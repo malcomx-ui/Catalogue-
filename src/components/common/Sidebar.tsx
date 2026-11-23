@@ -779,7 +779,7 @@ export const Sidebar: React.FC = () => {
         {/* =============================================================== */}
         {/* SECONDARY SECTIONS (Documents, Intelligence, Administration)    */}
         {/* =============================================================== */}
-        {systemSettings.features.enableDocuments && (
+        {systemSettings.features.enableDocuments && isSuperAdminUser(effectiveUser) && (
           <div className="pt-2.5 mt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-1">
             <div className="px-3 pb-0.5 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
               Registry Files

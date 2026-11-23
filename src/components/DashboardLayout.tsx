@@ -403,8 +403,16 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         },
       },
       { id: 'calendar', label: 'Calendar & Deadlines', icon: Calendar, tab: 'causelist' },
-      { id: 'documents', label: 'Documents & Custody', icon: FolderLock, tab: 'documents' },
     ];
+
+    if (isSuperAdmin) {
+      practiceItems.push({
+        id: 'documents',
+        label: 'Documents & Custody',
+        icon: FolderLock,
+        tab: 'documents',
+      });
+    }
 
     const financeItems: SidebarNavItem[] = [
       { id: 'mortgages', label: 'Mortgages', icon: Landmark, tab: 'mortgages' },

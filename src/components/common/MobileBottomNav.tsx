@@ -1,6 +1,7 @@
 import React from 'react';
 import { useApp, NavigationTab } from '../../context/AppContext';
-import { isUserAdmin } from '../../lib/supabase';
+import { isUserAdmin, getEffectiveUser } from '../../lib/supabase';
+import { isSuperAdminUser } from '../../lib/hrSupabase';
 import {
   Briefcase,
   CalendarDays,
@@ -23,7 +24,9 @@ export const MobileBottomNav: React.FC = () => {
     userPermissions,
   } = useApp();
 
-  const isAdmin = isUserAdmin(currentUser);
+  const effectiveUser = getEffectiveUser(currentUser);
+  const isAdmin = isUserAdmin(effectiveUser);
+  const isSuperAdmin = isSuperAdminUser(effectiveUser);
   const scheduledHearingsCount = hearings.filter((h) => h.status === 'Scheduled').length;
   const branchScopedCasesCount = React.useMemo(() => {
     if (userPermissions.canViewAllBranches) return cases.length;
@@ -95,23 +98,25 @@ export const MobileBottomNav: React.FC = () => {
         )}
       </button>
 
-      {/* Pleadings / Documents Tab */}
-      <button
-        onClick={() => setActiveTab('documents')}
-        className={`flex-1 py-1 px-1 flex flex-col items-center justify-center min-h-[44px] rounded-lg transition-colors relative ${
-          activeTab === 'documents'
-            ? 'text-[#000065] dark:text-[#C5A880] font-bold'
-            : 'text-slate-500 hover:text-[#000065] dark:hover:text-white'
-        }`}
-      >
-        <FolderOpen className="w-5 h-5 mb-0.5" />
-        <span className="text-[10px] leading-tight">Docs</span>
-        {documents.length > 0 && (
-          <span className="absolute top-1 right-1/4 translate-x-2 text-[9px] font-mono tabular-nums bg-emerald-700 text-white rounded-full px-1.5 min-w-[16px] text-center">
-            {documents.length}
-          </span>
-        )}
-      </button>
+      {/* Pleadings / Documents Tab - Restricted to Super Admins only */}
+      {isSuperAdmin && (
+        <button
+          onClick={() => setActiveTab('documents')}
+          className={`flex-1 py-1 px-1 flex flex-col items-center justify-center min-h-[44px] rounded-lg transition-colors relative ${
+            activeTab === 'documents'
+              ? 'text-[#000065] dark:text-[#C5A880] font-bold'
+              : 'text-slate-500 hover:text-[#000065] dark:hover:text-white'
+          }`}
+        >
+          <FolderOpen className="w-5 h-5 mb-0.5" />
+          <span className="text-[10px] leading-tight">Docs</span>
+          {documents.length > 0 && (
+            <span className="absolute top-1 right-1/4 translate-x-2 text-[9px] font-mono tabular-nums bg-emerald-700 text-white rounded-full px-1.5 min-w-[16px] text-center">
+              {documents.length}
+            </span>
+          )}
+        </button>
+      )}
 
       {/* Branch Circuits Tab - Strictly restricted to Super Admins / Admins only */}
       {isAdmin && (

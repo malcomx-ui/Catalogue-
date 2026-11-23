@@ -382,7 +382,9 @@ const MainLayout: React.FC = () => {
         if (canAccessRestrictedWorkflow) setActiveTab('cash_requisitions');
       }}
       onCreateCashRequisition={handleCreateCashRequisition}
-      onOpenDocuments={() => setActiveTab('documents')}
+      onOpenDocuments={() => {
+        if (isSuperAdmin) setActiveTab('documents');
+      }}
       onOpenCases={() => setActiveTab('catalogue')}
       onOpenWorkload={() => {
         if (canAccessRestrictedWorkflow) setActiveTab('legal_team');
@@ -477,7 +479,8 @@ const MainLayout: React.FC = () => {
           (canAccessRestrictedWorkflow ? <AuditTrailSecurityView /> : renderStaffDashboard())}
         {activeTab === 'synchub' && (isAdmin ? <BranchSyncHub /> : renderStaffDashboard())}
         {activeTab === 'conflicts' && (isPartnerOrSuperadmin ? <ConflictChecker /> : renderStaffDashboard())}
-        {activeTab === 'documents' && <DocumentRepository />}
+        {activeTab === 'documents' &&
+          (isSuperAdmin ? <DocumentRepository /> : renderStaffDashboard())}
         {activeTab === 'analytics' && (isPartnerOrSuperadmin ? <LitigationAnalytics /> : renderStaffDashboard())}
         {activeTab === 'hr' &&
           (isSuperAdmin ? (
