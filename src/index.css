@@ -6,18 +6,18 @@
   --font-display: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
   --font-sans: 'DM Sans', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --color-mk-navy: #0F2354;
-  --color-mk-royal: #1B3B8B;
-  --color-mk-navy-mid: #162E6B;
-  --color-mk-navy-light: #24489E;
-  --color-mk-navy-deep: #0B1528;
-  --color-mk-tint: #EDF2FA;
-  --color-mk-gold: #C99A3B;
-  --color-mk-gold-dark: #9E7422;
-  --color-mk-gold-light: #E2B75B;
-  --color-mk-gold-soft: #FBF6EA;
-  --color-mk-canvas: #F6F8FB;
-  --color-mk-border: #E2E8F0;
+  --color-mk-navy: #1D2D3E;
+  --color-mk-royal: #0070F2;
+  --color-mk-navy-mid: #0057D2;
+  --color-mk-navy-light: #4DB1FF;
+  --color-mk-navy-deep: #1B2A38;
+  --color-mk-tint: #EBF5FF;
+  --color-mk-gold: #0070F2;
+  --color-mk-gold-dark: #0057D2;
+  --color-mk-gold-light: #4DB1FF;
+  --color-mk-gold-soft: #EBF5FF;
+  --color-mk-canvas: #F5F6F7;
+  --color-mk-border: #D9DFE6;
 }
 
 @layer base {
@@ -25,23 +25,23 @@
     --font-display: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-sans: 'DM Sans', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --mk-navy: #0F2354;
-    --mk-royal: #1B3B8B;
-    --mk-navy-mid: #162E6B;
-    --mk-navy-deep: #0B1528;
-    --mk-tint: #EDF2FA;
-    --mk-gold: #C99A3B;
-    --mk-gold-dark: #9E7422;
-    --mk-gold-light: #E2B75B;
-    --mk-gold-soft: #FBF6EA;
-    --mk-canvas: #F6F8FB;
-    --mk-border: #E2E8F0;
+    --mk-navy: #1D2D3E;
+    --mk-royal: #0070F2;
+    --mk-navy-mid: #0057D2;
+    --mk-navy-deep: #1B2A38;
+    --mk-tint: #EBF5FF;
+    --mk-gold: #0070F2;
+    --mk-gold-dark: #0057D2;
+    --mk-gold-light: #4DB1FF;
+    --mk-gold-soft: #EBF5FF;
+    --mk-canvas: #F5F6F7;
+    --mk-border: #D9DFE6;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #F6F8FB;
-    color: #0F172A;
+    background-color: #F5F6F7;
+    color: #1D2D3E;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -86,20 +86,20 @@
   font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
 }
 
-/* Custom smooth scrollbar blended with refined executive slate-navy */
+/* Custom smooth scrollbar blended with SAP Fiori Horizon slate */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #EDF2FA;
+  background: #ECEFF3;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(15, 35, 84, 0.22);
+  background: rgba(29, 45, 62, 0.24);
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(15, 35, 84, 0.48);
+  background: rgba(0, 112, 242, 0.52);
 }
 
 /* Sleek ultra-thin scrollbar for obsidian-navy sidebar */

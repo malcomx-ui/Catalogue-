@@ -1118,12 +1118,12 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   };
 
   const avatarGradients = [
-    'from-[#0B132B] to-[#000065]',
-    'from-emerald-700 to-teal-800',
-    'from-[#131C42] to-[#0B132B]',
-    'from-[#9E7B46] to-[#7A5D32]',
-    'from-[#000065] to-[#1E2B58]',
-    'from-slate-800 to-[#0B132B]',
+    'bg-[#1B2A38] border border-[#2B3E50] text-[#4DB1FF]',
+    'bg-[#0070F2] border border-[#0057D2] text-white',
+    'bg-[#1D2D3E] border border-[#2E3742] text-[#EAECEE]',
+    'bg-[#188918] border border-[#147214] text-white',
+    'bg-[#24394E] border border-[#2B3E50] text-[#4DB1FF]',
+    'bg-[#354A5F] border border-[#2B3E50] text-white',
   ];
 
   const selectedStaff = useMemo(
@@ -1201,10 +1201,10 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       {/* 1. MODULE HEADER & ACTION BUTTONS */}
       <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B132B] dark:text-white tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight">
             Staff Management &amp; Workflow Delegation
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
+          <p className="text-sm text-[#556B82] dark:text-[#8A9DB2]">
             Leave administration, staff directory, task workflows, and staff birthday notifications.
           </p>
         </div>
@@ -1213,36 +1213,36 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           <button
             type="button"
             onClick={() => openApplyLeaveModal()}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shadow-xs"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap"
           >
-            <CalendarDays className="w-4 h-4 text-[#000065] dark:text-[#C5A880] shrink-0" />
+            <CalendarDays className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
             <span>Apply for Leave</span>
           </button>
 
           <button
             type="button"
             onClick={() => openDelegateTaskModal()}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0B132B] hover:bg-[#000065] text-white text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shadow-xs"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-4 h-4 text-[#C5A880] shrink-0" />
-            <span>+ Delegate Task</span>
+            <Plus className="w-4 h-4 text-white shrink-0" />
+            <span>Delegate Task</span>
           </button>
         </div>
       </header>
 
       {/* Active Filter Context Indicator when searching or branch-filtering */}
       {(searchQuery.trim() || (selectedBranchFilter && selectedBranchFilter !== 'all')) && (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[#556B82] dark:text-[#8A9DB2] bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg px-4 py-2.5">
           {selectedBranchFilter && selectedBranchFilter !== 'all' && (
             <span className="inline-flex items-center gap-1.5 font-medium">
-              <Building2 className="w-3.5 h-3.5 text-[#000065] dark:text-[#C5A880]" />
-              Branch Scope: <strong className="text-slate-900 dark:text-white">{activeBranchObj?.name || selectedBranchFilter}</strong>
+              <Building2 className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF]" />
+              Branch Scope: <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{activeBranchObj?.name || selectedBranchFilter}</strong>
             </span>
           )}
           {searchQuery.trim() && selectedBranchFilter && selectedBranchFilter !== 'all' && <span aria-hidden="true">·</span>}
           {searchQuery.trim() && (
             <span className="inline-flex items-center gap-1.5 font-medium">
-              <Search className="w-3.5 h-3.5 text-[#000065] dark:text-[#C5A880]" />
+              <Search className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF]" />
               Filtering by &ldquo;{searchQuery.trim()}&rdquo;
             </span>
           )}
@@ -1250,14 +1250,14 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       )}
 
       {/* 2. SUB-NAVIGATION TABS */}
-      <div className="border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto">
+      <div className="border-b border-[#D9DFE6] dark:border-[#2E3742] flex items-center gap-1 overflow-x-auto">
         <button
           type="button"
           onClick={() => setActiveSubTab('directory')}
           className={`inline-flex items-center gap-2 px-4 py-3 text-xs sm:text-sm font-semibold border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
             activeSubTab === 'directory'
-              ? 'border-[#000065] dark:border-[#C5A880] text-[#000065] dark:text-[#E2CFAF]'
-              : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              ? 'border-[#0070F2] dark:border-[#4DB1FF] text-[#0070F2] dark:text-[#4DB1FF]'
+              : 'border-transparent text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE]'
           }`}
         >
           <Users className="w-4 h-4 shrink-0" />
@@ -1269,8 +1269,8 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           onClick={() => setActiveSubTab('tasks')}
           className={`inline-flex items-center gap-2 px-4 py-3 text-xs sm:text-sm font-semibold border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
             activeSubTab === 'tasks'
-              ? 'border-[#000065] dark:border-[#C5A880] text-[#000065] dark:text-[#E2CFAF]'
-              : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              ? 'border-[#0070F2] dark:border-[#4DB1FF] text-[#0070F2] dark:text-[#4DB1FF]'
+              : 'border-transparent text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE]'
           }`}
         >
           <ListChecks className="w-4 h-4 shrink-0" />
@@ -1282,14 +1282,14 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           onClick={() => setActiveSubTab('leaves')}
           className={`inline-flex items-center gap-2 px-4 py-3 text-xs sm:text-sm font-semibold border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
             activeSubTab === 'leaves'
-              ? 'border-[#000065] dark:border-[#C5A880] text-[#000065] dark:text-[#E2CFAF]'
-              : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              ? 'border-[#0070F2] dark:border-[#4DB1FF] text-[#0070F2] dark:text-[#4DB1FF]'
+              : 'border-transparent text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE]'
           }`}
         >
           <CalendarClock className="w-4 h-4 shrink-0" />
           <span>Leave Management &amp; Allowances</span>
           {pendingLeaveCount > 0 && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 tabular-nums">
+            <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-bold bg-[#FFF4E5] dark:bg-[#C35500]/25 text-[#C35500] dark:text-[#FFAC4B] border border-[#FFD6A5] dark:border-[#C35500]/40 tabular-nums">
               {pendingLeaveCount}
             </span>
           )}
@@ -1300,12 +1300,12 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       {activeSubTab === 'directory' && (
         <section>
           {filteredStaff.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-2">
-              <Users className="w-8 h-8 text-slate-300 mx-auto" />
-              <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-10 text-center space-y-2">
+              <Users className="w-8 h-8 text-[#556B82]/50 mx-auto" />
+              <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                 No staff members match the active branch or search filter.
               </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
                 Try switching the top branch selector to &ldquo;All Firm Branches&rdquo; or clearing the search query.
               </p>
             </div>
@@ -1328,7 +1328,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                         setSelectedStaffId(staff.id);
                       }
                     }}
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-2xs hover:border-blue-300 dark:hover:border-blue-700 transition cursor-pointer group"
+                    className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 flex flex-col justify-between gap-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] transition cursor-pointer group"
                   >
                     {/* Top Row: Avatar, Name, Role, Branch, Birthday Gift Button */}
                     <div className="flex items-start justify-between gap-3">
@@ -1338,11 +1338,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                             src={staff.avatarUrl}
                             alt={staff.name}
                             referrerPolicy="no-referrer"
-                            className="w-12 h-12 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                            className="w-12 h-12 rounded-lg object-cover shrink-0 border border-[#D9DFE6] dark:border-[#2E3742]"
                           />
                         ) : (
                           <div
-                            className={`w-12 h-12 rounded-full bg-gradient-to-br ${gradient} text-white font-bold text-sm flex items-center justify-center shrink-0`}
+                            className={`w-12 h-12 rounded-lg ${gradient} font-bold text-sm flex items-center justify-center shrink-0`}
                           >
                             {getInitials(staff.name)}
                           </div>
@@ -1859,28 +1859,28 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                     const pct = s.leaveRemainingPercent;
                     const barColor =
                       pct >= 50
-                        ? 'bg-[#000065] dark:bg-[#C5A880]'
+                        ? 'bg-[#0070F2] dark:bg-[#4DB1FF]'
                         : pct >= 20
-                        ? 'bg-amber-500 dark:bg-amber-400'
-                        : 'bg-rose-600 dark:bg-rose-500';
+                        ? 'bg-[#C35500] dark:bg-[#FFAC4B]'
+                        : 'bg-[#AA0808] dark:bg-[#FF7A7A]';
                     const textAccent =
                       pct >= 50
-                        ? 'text-[#000065] dark:text-[#E2CFAF]'
+                        ? 'text-[#0070F2] dark:text-[#4DB1FF]'
                         : pct >= 20
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-rose-600 dark:text-rose-400';
+                        ? 'text-[#C35500] dark:text-[#FFAC4B]'
+                        : 'text-[#AA0808] dark:text-[#FF7A7A]';
 
                     return (
                       <div
                         key={s.id}
-                        className="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 flex flex-col justify-between gap-3.5"
+                        className="p-4 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] flex flex-col justify-between gap-3.5"
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div
-                              className={`w-9 h-9 rounded-full bg-gradient-to-br ${
+                              className={`w-9 h-9 rounded-lg ${
                                 avatarGradients[idx % avatarGradients.length]
-                              } text-white text-xs font-bold flex items-center justify-center shrink-0`}
+                              } text-xs font-bold flex items-center justify-center shrink-0`}
                             >
                               {getInitials(s.name)}
                             </div>
@@ -1888,11 +1888,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setSelectedStaffId(s.id)}
-                                className="text-xs font-bold text-slate-900 dark:text-white hover:text-[#000065] dark:hover:text-[#C5A880] hover:underline truncate block text-left cursor-pointer"
+                                className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] hover:underline truncate block text-left cursor-pointer"
                               >
                                 {s.name}
                               </button>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] truncate">
                                 {s.roleTitle}
                               </p>
                             </div>
@@ -1900,11 +1900,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                           <div className="text-right shrink-0 tabular-nums">
                             <p className={`text-sm font-bold leading-tight ${textAccent}`}>
                               {s.leaveRemaining}{' '}
-                              <span className="text-[11px] font-semibold text-slate-400">
+                              <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2]">
                                 / {s.annualAllowance}d
                               </span>
                             </p>
-                            <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                            <p className="text-[10px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
                               {pct}% remaining
                             </p>
                           </div>
@@ -1919,30 +1919,30 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                             aria-valuemin={0}
                             aria-valuemax={s.annualAllowance}
                             title={`${s.leaveRemaining} of ${s.annualAllowance} annual leave days remaining (${pct}%)`}
-                            className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-700/80 overflow-hidden"
+                            className="h-2.5 w-full rounded-[4px] bg-[#EBEEF2] dark:bg-[#2E3742] overflow-hidden"
                           >
                             <div
-                              className={`h-full rounded-full transition-all duration-500 ${barColor}`}
+                              className={`h-full rounded-[4px] transition-all duration-500 ${barColor}`}
                               style={{ width: `${pct}%` }}
                             />
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span>
-                                Used: <strong className="text-slate-700 dark:text-slate-200">{s.usedLeaveDays}d</strong>
+                                Used: <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{s.usedLeaveDays}d</strong>
                               </span>
                               <span aria-hidden="true">·</span>
                               <span>
                                 Pending:{' '}
-                                <strong className="text-amber-600 dark:text-amber-400">{s.pendingLeaveDays}d</strong>
+                                <strong className="text-[#C35500] dark:text-[#FFAC4B]">{s.pendingLeaveDays}d</strong>
                               </span>
                               {s.otherLeaveDays > 0 && (
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span>
                                     Other:{' '}
-                                    <strong className="text-slate-600 dark:text-slate-300">{s.otherLeaveDays}d</strong>
+                                    <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{s.otherLeaveDays}d</strong>
                                   </span>
                                 </>
                               )}
@@ -1950,7 +1950,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                             <button
                               type="button"
                               onClick={() => openApplyLeaveModal(s.id)}
-                              className="text-[11px] font-semibold text-[#000065] dark:text-[#C5A880] hover:underline cursor-pointer shrink-0"
+                              className="text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer shrink-0"
                             >
                               Apply
                             </button>
@@ -1964,22 +1964,22 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             </div>
 
             {/* Leave Requests Queue */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
                     Leave Applications &amp; Approvals
                   </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
                     Submit and track annual, sick, and study leave schedules across branches
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => openApplyLeaveModal()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B132B] hover:bg-[#000065] text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5 text-[#C5A880]" />
+                  <Plus className="w-3.5 h-3.5 text-white" />
                   New Application
                 </button>
               </div>
@@ -2229,7 +2229,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                       <button
                         type="submit"
                         disabled={submittingLeave || !breakdown.isValidRange || breakdown.workingDays <= 0}
-                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0B132B] hover:bg-[#000065] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {submittingLeave && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                         <span>Submit Leave Request</span>
@@ -2245,24 +2245,24 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
 
       {/* MODAL: DELEGATE TASK */}
       {isDelegateModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#12171C]/65 backdrop-blur-xs">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="delegate-task-modal-title"
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-5"
+            className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg max-w-lg w-full p-6 shadow-2xl space-y-5"
           >
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E5E8EC] dark:border-[#2E3742]">
               <div className="flex items-center gap-2">
-                <Briefcase className="w-5 h-5 text-[#000065] dark:text-[#C5A880]" />
-                <h2 id="delegate-task-modal-title" className="text-base font-bold text-slate-900 dark:text-white">
+                <Briefcase className="w-5 h-5 text-[#0070F2] dark:text-[#4DB1FF]" />
+                <h2 id="delegate-task-modal-title" className="text-base font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
                   Delegate Workflow Task
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setIsDelegateModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1.5 rounded-md text-[#556B82] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE] cursor-pointer"
                 aria-label="Close modal"
               >
                 <X className="w-4 h-4" />
@@ -2271,7 +2271,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
 
             <form onSubmit={handleSubmitDelegatedTask} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                <label className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1.5">
                   Task Title
                 </label>
                 <input
@@ -2280,19 +2280,19 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                   value={taskForm.title}
                   onChange={(e) => setTaskForm((f) => ({ ...f, title: e.target.value }))}
                   placeholder="e.g. Draft Affidavit in Reply & File Commercial Court Bundle"
-                  className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+                  className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <label className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1.5">
                     Assign To
                   </label>
                   <select
                     value={taskForm.assignee}
                     onChange={(e) => setTaskForm((f) => ({ ...f, assignee: e.target.value }))}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
                   >
                     {allStaffCards.map((s) => (
                       <option key={s.id} value={s.name}>
@@ -2303,13 +2303,13 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <label className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1.5">
                     Priority
                   </label>
                   <select
                     value={taskForm.priority}
                     onChange={(e) => setTaskForm((f) => ({ ...f, priority: e.target.value as TaskPriority }))}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
                   >
                     <option value="URGENT">URGENT</option>
                     <option value="HIGH">HIGH</option>
@@ -2320,7 +2320,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <label className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1.5">
                     Case File / Doc Code
                   </label>
                   <input
@@ -2328,12 +2328,12 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                     value={taskForm.caseCode}
                     onChange={(e) => setTaskForm((f) => ({ ...f, caseCode: e.target.value }))}
                     placeholder="e.g. LF-2026-0142"
-                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+                    className="w-full px-3.5 py-2 text-sm font-mono bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <label className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1.5">
                     Due Date
                   </label>
                   <input
@@ -2341,7 +2341,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                     required
                     value={taskForm.dueDate}
                     onChange={(e) => setTaskForm((f) => ({ ...f, dueDate: e.target.value }))}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
                   />
                 </div>
               </div>
@@ -2350,15 +2350,15 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsDelegateModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  className="px-4 py-2 rounded-md text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0B132B] hover:bg-[#000065] text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5 text-[#C5A880]" />
+                  <Plus className="w-3.5 h-3.5 text-white" />
                   <span>Delegate Task</span>
                 </button>
               </div>

@@ -338,20 +338,20 @@ export const SystemSettingsManager: React.FC = () => {
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
       {/* Top Header Card */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-white dark:bg-[#1D232A] rounded-lg p-5 sm:p-6 border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-xl bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 flex items-center justify-center border border-purple-200 dark:border-purple-800 shrink-0">
+          <div className="w-12 h-12 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/15 text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-center border border-[#B3D7FF] dark:border-[#0070F2]/30 shrink-0">
             <Sliders className="w-6 h-6" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">System Settings &amp; Dynamic Entry Engine</h1>
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+              <h1 className="text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE]">System Settings &amp; Dynamic Entry Engine</h1>
+              <span className="px-2 py-0.5 rounded-[4px] text-[11px] font-semibold bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border border-[#B3D7FF] dark:border-[#0070F2]/35">
                 Super Admin Exclusive
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Update firm intake requirements, feature toggles, court lists, and branding <strong className="text-slate-700 dark:text-slate-200">without needing to rebuild or re-migrate</strong>.
+            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">
+              Update firm intake requirements, feature toggles, court lists, and branding <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">without needing to rebuild or re-migrate</strong>.
             </p>
           </div>
         </div>
@@ -360,7 +360,7 @@ export const SystemSettingsManager: React.FC = () => {
           <button
             type="button"
             onClick={handleSave}
-            className="px-4 py-2 text-xs font-semibold text-white bg-purple-700 hover:bg-purple-800 rounded-xl shadow-xs transition-colors flex items-center gap-1.5"
+            className="px-4 py-2 text-xs font-semibold text-white bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] rounded-md transition-colors flex items-center gap-1.5 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             <span>Save &amp; Deploy Changes</span>
@@ -370,103 +370,103 @@ export const SystemSettingsManager: React.FC = () => {
 
       {/* Success Banner */}
       {savedSuccess && (
-        <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 flex items-center justify-between animate-in fade-in duration-200">
+        <div className="p-4 rounded-lg bg-[#EBF8EE] dark:bg-[#188918]/20 border border-[#B7E4C0] dark:border-[#188918]/40 text-[#188918] dark:text-[#4CD964] flex items-center justify-between animate-in fade-in duration-200">
           <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <CheckCircle2 className="w-5 h-5 shrink-0" />
             <div className="text-xs">
               <strong className="font-bold">System Configuration Updated Successfully!</strong>
-              <p className="text-emerald-700 dark:text-emerald-300 mt-0.5">
+              <p className="opacity-90 mt-0.5">
                 All changes have been saved to the central database and immediately broadcasted to all firm workstations, laptops, and mobile phones.
               </p>
             </div>
           </div>
-          <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/40 px-2.5 py-1 rounded-full">Live Synced</span>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded-[4px] bg-white/70 dark:bg-[#188918]/30 font-semibold">Live Synced</span>
         </div>
       )}
 
       {/* Sub-tab Navigation */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-1.5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center gap-1 overflow-x-auto text-xs">
+      <div className="bg-white dark:bg-[#1D232A] rounded-lg p-1.5 border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] flex items-center gap-1 overflow-x-auto text-xs">
         <button
           onClick={() => setActiveTab('intake')}
-          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors flex items-center gap-2 whitespace-nowrap ${
+          className={`px-3.5 py-2 rounded-md font-semibold transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer ${
             activeTab === 'intake'
-              ? 'bg-purple-50 dark:bg-purple-900/30 text-purple-900 dark:text-purple-200 border border-purple-200 dark:border-purple-800 shadow-2xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              ? 'bg-[#0070F2] text-white'
+              : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
           }`}
         >
-          <FileText className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+          <FileText className="w-3.5 h-3.5" />
           <span>Case Intake &amp; Entry Requirements</span>
         </button>
 
         <button
           onClick={() => setActiveTab('features')}
-          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors flex items-center gap-2 whitespace-nowrap ${
+          className={`px-3.5 py-2 rounded-md font-semibold transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer ${
             activeTab === 'features'
-              ? 'bg-purple-50 dark:bg-purple-900/30 text-purple-900 dark:text-purple-200 border border-purple-200 dark:border-purple-800 shadow-2xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              ? 'bg-[#0070F2] text-white'
+              : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
           }`}
         >
-          <Layers className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+          <Layers className="w-3.5 h-3.5" />
           <span>Operational Feature Toggles</span>
         </button>
 
         <button
           onClick={() => setActiveTab('courts')}
-          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors flex items-center gap-2 whitespace-nowrap tabular-nums ${
+          className={`px-3.5 py-2 rounded-md font-semibold transition-colors flex items-center gap-2 whitespace-nowrap tabular-nums cursor-pointer ${
             activeTab === 'courts'
-              ? 'bg-purple-50 dark:bg-purple-900/30 text-purple-900 dark:text-purple-200 border border-purple-200 dark:border-purple-800 shadow-2xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              ? 'bg-[#0070F2] text-white'
+              : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
           }`}
         >
-          <Scale className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+          <Scale className="w-3.5 h-3.5" />
           <span>Courts &amp; Tribunals List ({formData.courtList.length})</span>
         </button>
 
         <button
           onClick={() => setActiveTab('practice')}
-          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors flex items-center gap-2 whitespace-nowrap tabular-nums ${
+          className={`px-3.5 py-2 rounded-md font-semibold transition-colors flex items-center gap-2 whitespace-nowrap tabular-nums cursor-pointer ${
             activeTab === 'practice'
-              ? 'bg-purple-50 dark:bg-purple-900/30 text-purple-900 dark:text-purple-200 border border-purple-200 dark:border-purple-800 shadow-2xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              ? 'bg-[#0070F2] text-white'
+              : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
           }`}
         >
-          <Building2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+          <Building2 className="w-3.5 h-3.5" />
           <span>Practice Areas ({formData.practiceAreas.length})</span>
         </button>
 
         <button
           onClick={() => setActiveTab('holidays')}
-          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors flex items-center gap-2 whitespace-nowrap tabular-nums ${
+          className={`px-3.5 py-2 rounded-md font-semibold transition-colors flex items-center gap-2 whitespace-nowrap tabular-nums cursor-pointer ${
             activeTab === 'holidays'
-              ? 'bg-purple-50 dark:bg-purple-900/30 text-purple-900 dark:text-purple-200 border border-purple-200 dark:border-purple-800 shadow-2xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              ? 'bg-[#0070F2] text-white'
+              : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
           }`}
         >
-          <CalendarDays className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+          <CalendarDays className="w-3.5 h-3.5" />
           <span>Public Holidays ({configuredHolidays.length})</span>
         </button>
 
         <button
           onClick={() => setActiveTab('notifications')}
-          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors flex items-center gap-2 whitespace-nowrap ${
+          className={`px-3.5 py-2 rounded-md font-semibold transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer ${
             activeTab === 'notifications'
-              ? 'bg-purple-50 dark:bg-purple-900/30 text-purple-900 dark:text-purple-200 border border-purple-200 dark:border-purple-800 shadow-2xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              ? 'bg-[#0070F2] text-white'
+              : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
           }`}
         >
-          <Bell className="w-3.5 h-3.5 text-[#D99B26]" />
+          <Bell className="w-3.5 h-3.5" />
           <span>Notification Rules</span>
         </button>
 
         <button
           onClick={() => setActiveTab('firm')}
-          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors flex items-center gap-2 whitespace-nowrap ${
+          className={`px-3.5 py-2 rounded-md font-semibold transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer ${
             activeTab === 'firm'
-              ? 'bg-purple-50 dark:bg-purple-900/30 text-purple-900 dark:text-purple-200 border border-purple-200 dark:border-purple-800 shadow-2xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              ? 'bg-[#0070F2] text-white'
+              : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
           }`}
         >
-          <Globe className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" />
+          <Globe className="w-3.5 h-3.5" />
           <span>Firm Profile &amp; Metadata</span>
         </button>
       </div>
@@ -475,34 +475,34 @@ export const SystemSettingsManager: React.FC = () => {
       {activeTab === 'intake' && (
         <div className="space-y-4">
           {/* Quick Presets & Explanation */}
-          <div className="bg-purple-50/70 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800/80 rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+          <div className="bg-[#EBF5FF] dark:bg-[#0070F2]/15 border border-[#B3D7FF] dark:border-[#0070F2]/30 rounded-lg p-5 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
             <div>
-              <strong className="text-purple-950 dark:text-purple-100 block text-sm font-bold">Dynamic Case Intake Requirements</strong>
-              <p className="text-purple-900 dark:text-purple-300 text-xs mt-0.5">
+              <strong className="text-[#1D2D3E] dark:text-[#EAECEE] block text-sm font-bold">Dynamic Case Intake Requirements</strong>
+              <p className="text-[#556B82] dark:text-[#8A9DB2] text-xs mt-0.5">
                 Set fields to <strong>Mandatory</strong> (strictly required for case saving), <strong>Optional</strong>, or <strong>Hidden</strong> (omitted from intake form).
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <span className="text-[11px] text-purple-800 dark:text-purple-300 font-semibold">Quick Presets:</span>
+              <span className="text-[11px] text-[#0070F2] dark:text-[#4DB1FF] font-semibold">Quick Presets:</span>
               <button
                 type="button"
                 onClick={() => applyPreset('minimal')}
-                className="px-2.5 py-1 bg-white dark:bg-slate-800 border border-purple-200 dark:border-purple-700 hover:bg-purple-100 dark:hover:bg-purple-900/40 text-purple-900 dark:text-purple-200 rounded-lg text-xs font-medium transition-colors"
+                className="px-2.5 py-1 bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-medium transition-colors cursor-pointer"
               >
                 Minimal
               </button>
               <button
                 type="button"
                 onClick={() => applyPreset('standard')}
-                className="px-2.5 py-1 bg-white dark:bg-slate-800 border border-purple-200 dark:border-purple-700 hover:bg-purple-100 dark:hover:bg-purple-900/40 text-purple-900 dark:text-purple-200 rounded-lg text-xs font-medium transition-colors"
+                className="px-2.5 py-1 bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-medium transition-colors cursor-pointer"
               >
                 Standard
               </button>
               <button
                 type="button"
                 onClick={() => applyPreset('strict')}
-                className="px-2.5 py-1 bg-white dark:bg-slate-800 border border-purple-200 dark:border-purple-700 hover:bg-purple-100 dark:hover:bg-purple-900/40 text-purple-900 dark:text-purple-200 rounded-lg text-xs font-medium transition-colors"
+                className="px-2.5 py-1 bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-medium transition-colors cursor-pointer"
               >
                 Strict / Comprehensive
               </button>
@@ -510,14 +510,14 @@ export const SystemSettingsManager: React.FC = () => {
           </div>
 
           {/* Case Auto-Numbering Rule */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs hover:shadow-md transition-shadow space-y-3">
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <h4 className="font-bold text-slate-900 dark:text-slate-100 text-xs flex items-center gap-2">
-                  <Hash className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                <h4 className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] text-xs flex items-center gap-2">
+                  <Hash className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
                   <span>Case Auto-Numbering Engine</span>
                 </h4>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                   When enabled, automatically generates an official firm reference if no court suit number is provided during initial intake.
                 </p>
               </div>
@@ -525,24 +525,24 @@ export const SystemSettingsManager: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleToggleFeature('enableCaseAutoNumbering')}
-                className={`p-1.5 rounded-lg border flex items-center gap-1.5 text-xs font-semibold transition-colors ${
+                className={`p-1.5 rounded-md border flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   formData.features.enableCaseAutoNumbering
-                    ? 'bg-purple-100 dark:bg-purple-900/30 text-purple-900 dark:text-purple-200 border-purple-300 dark:border-purple-700'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                    ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40'
+                    : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]'
                 }`}
               >
                 {formData.features.enableCaseAutoNumbering ? (
-                  <ToggleRight className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+                  <ToggleRight className="w-5 h-5 text-[#0070F2] dark:text-[#4DB1FF]" />
                 ) : (
-                  <ToggleLeft className="w-5 h-5 text-slate-400" />
+                  <ToggleLeft className="w-5 h-5 text-[#556B82]" />
                 )}
                 <span>{formData.features.enableCaseAutoNumbering ? 'Enabled' : 'Disabled'}</span>
               </button>
             </div>
 
             {formData.features.enableCaseAutoNumbering && (
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-3">
-                <label className="text-xs text-slate-700 dark:text-slate-300 font-medium">MK Case No. Prefix:</label>
+              <div className="pt-2 border-t border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center gap-3">
+                <label className="text-xs text-[#1D2D3E] dark:text-[#EAECEE] font-medium">MK Case No. Prefix:</label>
                 <input
                   type="text"
                   value={formData.features.caseNumberPrefix}
@@ -552,27 +552,27 @@ export const SystemSettingsManager: React.FC = () => {
                       features: { ...prev.features, caseNumberPrefix: e.target.value },
                     }))
                   }
-                  className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg text-xs font-mono w-48 focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                  className="px-3 py-1.5 border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-mono w-48 focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
                   placeholder="e.g. MKA/ or MKA/LIT/"
                 />
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  Example generated: <code className="font-mono text-purple-700 dark:text-purple-300">{formData.features.caseNumberPrefix}{new Date().getFullYear()}/4891</code>
+                <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                  Example generated: <code className="font-mono text-[#0070F2] dark:text-[#4DB1FF]">{formData.features.caseNumberPrefix}{new Date().getFullYear()}/4891</code>
                 </span>
               </div>
             )}
           </div>
 
           {/* Intake Field Configuration Table */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs hover:shadow-md transition-shadow">
-            <div className="px-5 py-3.5 bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+            <div className="px-5 py-3.5 bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] flex flex-col sm:flex-row sm:items-center justify-between gap-1">
               <div>
-                <span className="font-bold text-slate-800 dark:text-slate-100 text-xs">Standard Case Entry Fields &amp; Labels</span>
-                <p className="text-[11px] text-purple-700 dark:text-purple-400 font-medium flex items-center gap-1 mt-0.5">
+                <span className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] text-xs">Standard Case Entry Fields &amp; Labels</span>
+                <p className="text-[11px] text-[#0070F2] dark:text-[#4DB1FF] font-medium flex items-center gap-1 mt-0.5">
                   <Edit2 className="w-3 h-3 shrink-0" />
                   <span>Click any label to change its name. Your custom name will immediately appear on the case intake form.</span>
                 </p>
               </div>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">{Object.keys(formData.intakeFields).length} Intake Fields Configured</span>
+              <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums shrink-0">{Object.keys(formData.intakeFields).length} Intake Fields Configured</span>
             </div>
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -620,7 +620,7 @@ export const SystemSettingsManager: React.FC = () => {
                             type="text"
                             value={field.label}
                             onChange={(e) => handleLabelChange(key, e.target.value)}
-                            className="text-xs font-bold text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-800 hover:bg-purple-50/40 dark:hover:bg-slate-800/90 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-purple-400 dark:hover:border-purple-500 focus:bg-white dark:focus:bg-slate-800 focus:border-purple-600 focus:ring-1 focus:ring-purple-500 focus:outline-none transition-colors pr-7 w-56 sm:w-64"
+                            className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] bg-white dark:bg-[#171C22] hover:bg-[#EBF5FF]/50 dark:hover:bg-[#1D232A] px-2.5 py-1 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] focus:bg-white dark:focus:bg-[#171C22] focus:border-[#0070F2] focus:ring-2 focus:ring-[#0070F2]/25 focus:outline-none transition-colors pr-7 w-56 sm:w-64"
                             title="Click to rename this field label"
                           />
                           <Edit2 className="w-3 h-3 text-slate-400 absolute right-2 pointer-events-none" />
@@ -682,14 +682,14 @@ export const SystemSettingsManager: React.FC = () => {
           </div>
 
           {/* Custom User-Defined Fields */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs hover:shadow-md transition-shadow space-y-3">
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <h4 className="font-bold text-slate-900 dark:text-slate-100 text-xs flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                <h4 className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] text-xs flex items-center gap-1.5">
+                  <Sliders className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
                   <span>Custom Firm Intake Fields</span>
                 </h4>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                   Need additional custom fields for your firm? Add arbitrary fields here without modifying code.
                 </p>
               </div>
@@ -697,7 +697,7 @@ export const SystemSettingsManager: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsAddingCustomField(true)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 bg-purple-100 dark:bg-purple-900/30 hover:bg-purple-200 dark:hover:bg-purple-900/50 text-purple-900 dark:text-purple-200 rounded-lg text-xs font-semibold transition-colors"
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#EBF5FF] dark:bg-[#0070F2]/20 hover:bg-[#D9ECFF] dark:hover:bg-[#0070F2]/30 text-[#0070F2] dark:text-[#4DB1FF] border border-[#B3D7FF] dark:border-[#0070F2]/35 rounded-md text-xs font-semibold transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Custom Field</span>
@@ -705,26 +705,26 @@ export const SystemSettingsManager: React.FC = () => {
             </div>
 
             {isAddingCustomField && (
-              <form onSubmit={handleAddCustomField} className="bg-purple-50/50 dark:bg-purple-900/15 border border-purple-200 dark:border-purple-800/80 rounded-xl p-3.5 space-y-3">
+              <form onSubmit={handleAddCustomField} className="bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">Field Name / Label:</label>
+                    <label className="text-[11px] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] block mb-1">Field Name / Label:</label>
                     <input
                       type="text"
                       required
                       value={customFieldForm.name}
                       onChange={(e) => setCustomFieldForm({ ...customFieldForm, name: e.target.value })}
                       placeholder="e.g. Arbitration Clause Present"
-                      className="w-full px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                      className="w-full px-3 py-1.5 text-xs border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE] rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
                     />
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">Field Type:</label>
+                    <label className="text-[11px] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] block mb-1">Field Type:</label>
                     <select
                       value={customFieldForm.type}
                       onChange={(e) => setCustomFieldForm({ ...customFieldForm, type: e.target.value as any })}
-                      className="w-full px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                      className="w-full px-3 py-1.5 text-xs border border-[#D9DFE6] dark:border-[#2E3742] rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE]"
                     >
                       <option value="text">Text (Single Line)</option>
                       <option value="number">Numeric Quantum</option>
@@ -734,11 +734,11 @@ export const SystemSettingsManager: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">Requirement Level:</label>
+                    <label className="text-[11px] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] block mb-1">Requirement Level:</label>
                     <select
                       value={customFieldForm.requirement}
                       onChange={(e) => setCustomFieldForm({ ...customFieldForm, requirement: e.target.value as any })}
-                      className="w-full px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                      className="w-full px-3 py-1.5 text-xs border border-[#D9DFE6] dark:border-[#2E3742] rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE]"
                     >
                       <option value="optional">Optional</option>
                       <option value="mandatory">Mandatory (*)</option>
@@ -750,13 +750,13 @@ export const SystemSettingsManager: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setIsAddingCustomField(false)}
-                    className="px-3 py-1 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-white"
+                    className="px-3 py-1 text-xs text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-white cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-3.5 py-1 text-xs font-semibold bg-purple-700 hover:bg-purple-800 text-white rounded-lg shadow-2xs"
+                    className="px-3.5 py-1 text-xs font-semibold bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md cursor-pointer"
                   >
                     Save Custom Field
                   </button>
@@ -765,15 +765,15 @@ export const SystemSettingsManager: React.FC = () => {
             )}
 
             {formData.customFields && formData.customFields.length > 0 ? (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden">
                 {formData.customFields.map((f) => (
-                  <div key={f.id} className="p-3 flex items-center justify-between text-xs hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                  <div key={f.id} className="p-3 flex items-center justify-between text-xs hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40">
                     <div>
-                      <strong className="text-slate-800 dark:text-slate-100 font-bold">{f.name}</strong>
-                      <span className="ml-2 text-[10px] bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-300 px-2 py-0.5 rounded-full font-mono uppercase">
+                      <strong className="text-[#1D2D3E] dark:text-[#EAECEE] font-bold">{f.name}</strong>
+                      <span className="ml-2 text-[10px] bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] px-2 py-0.5 rounded-[4px] font-mono uppercase">
                         {f.type}
                       </span>
-                      <span className="ml-2 text-[10px] text-slate-500 dark:text-slate-400">
+                      <span className="ml-2 text-[10px] text-[#556B82] dark:text-[#8A9DB2]">
                         ({f.requirement})
                       </span>
                     </div>
@@ -1007,7 +1007,7 @@ export const SystemSettingsManager: React.FC = () => {
               />
               <button
                 type="submit"
-                className="px-3.5 py-1.5 bg-[#0B132B] hover:bg-[#000065] text-white rounded-lg text-xs font-semibold shadow-2xs transition-colors shrink-0 flex items-center gap-1"
+                className="px-3.5 py-1.5 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold transition-colors shrink-0 flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Court</span>
@@ -1115,7 +1115,7 @@ export const SystemSettingsManager: React.FC = () => {
           if (cat === 'Religious') {
             return 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800';
           }
-          return 'bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800';
+          return 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40';
         };
 
         return (
@@ -1142,7 +1142,7 @@ export const SystemSettingsManager: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleSave}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold transition cursor-pointer shadow-2xs"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>Save Holidays</span>
@@ -1151,8 +1151,8 @@ export const SystemSettingsManager: React.FC = () => {
             </div>
 
             {holidayError && (
-              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <div className="p-3 rounded-lg bg-[#FFEFEF] dark:bg-[#AA0808]/20 border border-[#F7B9B9] dark:border-[#AA0808]/40 text-[#AA0808] dark:text-[#FF7A7A] text-xs font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>{holidayError}</span>
               </div>
             )}
@@ -1160,19 +1160,19 @@ export const SystemSettingsManager: React.FC = () => {
             {/* Add Public Holiday Form */}
             <form
               onSubmit={handleAddHoliday}
-              className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-3"
+              className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] space-y-3"
             >
               <div className="flex items-center justify-between gap-2">
-                <h4 className="font-bold text-slate-900 dark:text-slate-100 text-xs flex items-center gap-1.5">
-                  <Plus className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                <h4 className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] text-xs flex items-center gap-1.5">
+                  <Plus className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
                   <span>Add Public Holiday or Gazetted Non-Working Day</span>
                 </h4>
-                <span className="text-[11px] text-slate-400">Applies immediately upon Save</span>
+                <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">Applies immediately upon Save</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
                 <div className="lg:col-span-3">
-                  <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                  <label className="text-[11px] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] block mb-1">
                     Date (YYYY-MM-DD) *
                   </label>
                   <input
@@ -1180,12 +1180,12 @@ export const SystemSettingsManager: React.FC = () => {
                     required
                     value={newHoliday.date}
                     onChange={(e) => setNewHoliday((p) => ({ ...p, date: e.target.value }))}
-                    className="w-full px-3 py-2 text-xs font-mono tabular-nums border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                    className="w-full px-3 py-2 text-xs font-mono tabular-nums border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] text-[#1D2D3E] dark:text-[#EAECEE] rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
                   />
                 </div>
 
                 <div className="lg:col-span-4">
-                  <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                  <label className="text-[11px] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] block mb-1">
                     Holiday Name *
                   </label>
                   <input
@@ -1194,12 +1194,12 @@ export const SystemSettingsManager: React.FC = () => {
                     value={newHoliday.name}
                     onChange={(e) => setNewHoliday((p) => ({ ...p, name: e.target.value }))}
                     placeholder="e.g., Presidential Inauguration Day"
-                    className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                    className="w-full px-3 py-2 text-xs border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] text-[#1D2D3E] dark:text-[#EAECEE] rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
                   />
                 </div>
 
                 <div className="lg:col-span-2">
-                  <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                  <label className="text-[11px] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] block mb-1">
                     Category
                   </label>
                   <select
@@ -1210,7 +1210,7 @@ export const SystemSettingsManager: React.FC = () => {
                         category: e.target.value as PublicHolidayConfig['category'],
                       }))
                     }
-                    className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                    className="w-full px-3 py-2 text-xs border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] text-[#1D2D3E] dark:text-[#EAECEE] rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
                   >
                     <option value="Statutory">Statutory</option>
                     <option value="Religious">Religious</option>
@@ -1219,21 +1219,21 @@ export const SystemSettingsManager: React.FC = () => {
                 </div>
 
                 <div className="lg:col-span-3 flex items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 font-medium cursor-pointer select-none py-2">
+                  <label className="inline-flex items-center gap-2 text-xs text-[#1D2D3E] dark:text-[#EAECEE] font-medium cursor-pointer select-none py-2">
                     <input
                       type="checkbox"
                       checked={newHoliday.recurring}
                       onChange={(e) =>
                         setNewHoliday((p) => ({ ...p, recurring: e.target.checked }))
                       }
-                      className="rounded border-slate-300 text-purple-600 focus:ring-purple-500"
+                      className="rounded border-[#D9DFE6] text-[#0070F2] focus:ring-[#0070F2]"
                     />
                     <span>Recurring yearly</span>
                   </label>
 
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold transition cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add</span>
@@ -1243,8 +1243,8 @@ export const SystemSettingsManager: React.FC = () => {
             </form>
 
             {/* Configured Holidays List */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
-              <div className="px-5 py-3.5 bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+              <div className="px-5 py-3.5 bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(['All', 'Statutory', 'Religious', 'Custom'] as const).map((cat) => {
                     const count =
@@ -1256,10 +1256,10 @@ export const SystemSettingsManager: React.FC = () => {
                         key={cat}
                         type="button"
                         onClick={() => setHolidayCategoryFilter(cat)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition cursor-pointer tabular-nums ${
+                        className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer tabular-nums ${
                           holidayCategoryFilter === cat
-                            ? 'bg-purple-700 text-white shadow-2xs'
-                            : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                            ? 'bg-[#0070F2] text-white'
+                            : 'bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#EBEEF2]'
                         }`}
                       >
                         {cat} ({count})
@@ -1273,7 +1273,7 @@ export const SystemSettingsManager: React.FC = () => {
                   value={holidaySearch}
                   onChange={(e) => setHolidaySearch(e.target.value)}
                   placeholder="Filter by holiday name or date..."
-                  className="px-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-purple-500 focus:outline-none sm:w-64"
+                  className="px-3 py-1.5 text-xs bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none sm:w-64"
                 />
               </div>
 
@@ -1289,7 +1289,7 @@ export const SystemSettingsManager: React.FC = () => {
                       return (
                         <div
                           key={h.id}
-                          className="p-3.5 bg-purple-50/40 dark:bg-purple-950/20 flex flex-col lg:flex-row lg:items-center gap-2.5 text-xs"
+                          className="p-3.5 bg-[#EBF5FF]/50 dark:bg-[#0070F2]/10 flex flex-col lg:flex-row lg:items-center gap-2.5 text-xs"
                         >
                           <input
                             type="date"
@@ -1399,7 +1399,7 @@ export const SystemSettingsManager: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => handleStartEditHoliday(h)}
-                            className="p-1.5 text-slate-500 hover:text-purple-700 dark:hover:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-900/30 rounded-lg transition cursor-pointer"
+                            className="p-1.5 text-[#556B82] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/20 rounded-md transition cursor-pointer"
                             title="Edit holiday"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
@@ -1465,47 +1465,47 @@ export const SystemSettingsManager: React.FC = () => {
         return (
           <div className="space-y-5 text-xs">
             {/* Overview Banner */}
-            <div className="bg-[#000065] text-white rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 border border-[#0F0F80]">
+            <div className="bg-[#1B2A38] text-white rounded-lg p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 border border-[#2B3E50]">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
-                  <Bell className="w-4 h-4 text-[#D99B26]" />
+                  <Bell className="w-4 h-4 text-[#4DB1FF]" />
                   <h4 className="font-display text-sm font-bold tracking-tight">
                     Firm Notification Rules &amp; Unread Alert Governance
                   </h4>
                 </div>
-                <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-                  Control how unread notifications pop up, how far ahead upcoming court appearances alert staff, and how role-restricted financial workflow notices are scoped. Click <strong>Save &amp; Publish Changes</strong> above to apply firm-wide.
+                <p className="text-xs text-[#A9B9CA] max-w-2xl leading-relaxed">
+                  Control how unread notifications pop up, how far ahead upcoming court appearances alert staff, and how role-restricted financial workflow notices are scoped. Click <strong>Save &amp; Deploy Changes</strong> above to apply firm-wide.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={resetNotificationRules}
-                className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 self-start md:self-center"
+                className="px-3 py-2 rounded-md bg-[#24394E] hover:bg-[#2E4863] border border-[#2B3E50] text-xs font-semibold text-white inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 self-start md:self-center"
               >
-                <RotateCcw className="w-3.5 h-3.5 text-[#D99B26]" />
+                <RotateCcw className="w-3.5 h-3.5 text-[#4DB1FF]" />
                 <span>Restore Rule Defaults</span>
               </button>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               {/* Persistent Popup & Read Behavior */}
-              <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-2xl p-5 space-y-4">
+              <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 space-y-4">
                 <div>
-                  <h5 className="font-display text-sm font-bold text-[#000065] dark:text-white">
+                  <h5 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
                     Unread Popup &amp; Read Behavior
                   </h5>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                     Enforces persistent delivery of unread notices until acknowledged.
                   </p>
                 </div>
 
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
                   <div className="py-3 flex items-start justify-between gap-3">
                     <div>
-                      <p className="font-semibold text-[#000065] dark:text-slate-100">
+                      <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                         Always Pop Up Latest Unread Notification Until Read
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                         Keeps the highest-priority unread notification pinned on screen with no auto-dismiss timer until the user clicks Mark Read or opens it.
                       </p>
                     </div>
@@ -1516,19 +1516,19 @@ export const SystemSettingsManager: React.FC = () => {
                       aria-label="Toggle persistent unread popup"
                     >
                       {notifRules.persistentUnreadPopup ? (
-                        <ToggleRight className="w-8 h-8 text-[#D99B26]" />
+                        <ToggleRight className="w-8 h-8 text-[#0070F2] dark:text-[#4DB1FF]" />
                       ) : (
-                        <ToggleLeft className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                        <ToggleLeft className="w-8 h-8 text-[#556B82]/50" />
                       )}
                     </button>
                   </div>
 
                   <div className="py-3 flex items-start justify-between gap-3">
                     <div>
-                      <p className="font-semibold text-[#000065] dark:text-slate-100">
+                      <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                         Mark Notification Read Automatically on Open
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                         Clicking &ldquo;Open &amp; Read&rdquo; or selecting an alert in the header bell marks it read while navigating to the matter or queue.
                       </p>
                     </div>
@@ -1539,19 +1539,19 @@ export const SystemSettingsManager: React.FC = () => {
                       aria-label="Toggle mark read on open"
                     >
                       {notifRules.markReadOnOpen ? (
-                        <ToggleRight className="w-8 h-8 text-[#D99B26]" />
+                        <ToggleRight className="w-8 h-8 text-[#0070F2] dark:text-[#4DB1FF]" />
                       ) : (
-                        <ToggleLeft className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                        <ToggleLeft className="w-8 h-8 text-[#556B82]/50" />
                       )}
                     </button>
                   </div>
 
                   <div className="py-3 flex items-start justify-between gap-3">
                     <div>
-                      <p className="font-semibold text-[#000065] dark:text-slate-100">
+                      <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                         Allow Bulk &ldquo;Mark All Read&rdquo; Action
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                         Disable to require staff to review and acknowledge each unread notification individually.
                       </p>
                     </div>
@@ -1562,9 +1562,9 @@ export const SystemSettingsManager: React.FC = () => {
                       aria-label="Toggle allow mark all read"
                     >
                       {notifRules.allowMarkAllRead ? (
-                        <ToggleRight className="w-8 h-8 text-[#D99B26]" />
+                        <ToggleRight className="w-8 h-8 text-[#0070F2] dark:text-[#4DB1FF]" />
                       ) : (
-                        <ToggleLeft className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                        <ToggleLeft className="w-8 h-8 text-[#556B82]/50" />
                       )}
                     </button>
                   </div>
@@ -1572,23 +1572,23 @@ export const SystemSettingsManager: React.FC = () => {
               </div>
 
               {/* Court Deadlines, Scope & RBAC Channels */}
-              <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-2xl p-5 space-y-4">
+              <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 space-y-4">
                 <div>
-                  <h5 className="font-display text-sm font-bold text-[#000065] dark:text-white">
+                  <h5 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
                     Alert Channels, Lead Window &amp; Role Scope
                   </h5>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                     Controls which modules trigger alerts and enforces branch &amp; RBAC boundaries.
                   </p>
                 </div>
 
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
                   <div className="py-3 flex items-start justify-between gap-3">
                     <div>
-                      <p className="font-semibold text-[#000065] dark:text-slate-100">
+                      <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                         Upcoming Court Hearings &amp; Deadlines
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                         Triggers alerts for scheduled hearings and active case deadlines within the lead window.
                       </p>
                     </div>
@@ -1599,9 +1599,9 @@ export const SystemSettingsManager: React.FC = () => {
                       aria-label="Toggle court hearing alerts"
                     >
                       {notifRules.enableHearingAlerts ? (
-                        <ToggleRight className="w-8 h-8 text-[#D99B26]" />
+                        <ToggleRight className="w-8 h-8 text-[#0070F2] dark:text-[#4DB1FF]" />
                       ) : (
-                        <ToggleLeft className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                        <ToggleLeft className="w-8 h-8 text-[#556B82]/50" />
                       )}
                     </button>
                   </div>
@@ -1609,10 +1609,10 @@ export const SystemSettingsManager: React.FC = () => {
                   {/* Lead Time Window Control */}
                   <div className="py-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <label className="font-semibold text-[#000065] dark:text-slate-100">
+                      <label className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                         Hearing &amp; Deadline Lead-Time Window
                       </label>
-                      <span className="font-mono font-bold text-[#000065] dark:text-[#D99B26] tabular-nums">
+                      <span className="font-mono font-bold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
                         {notifRules.hearingLeadDays} day{notifRules.hearingLeadDays === 1 ? '' : 's'} ahead
                       </span>
                     </div>
@@ -1622,10 +1622,10 @@ export const SystemSettingsManager: React.FC = () => {
                           key={preset}
                           type="button"
                           onClick={() => setLeadDays(preset)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold tabular-nums transition cursor-pointer border ${
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold tabular-nums transition cursor-pointer border ${
                             notifRules.hearingLeadDays === preset
-                              ? 'bg-[#000065] text-white border-[#000065]'
-                              : 'bg-[#F4F6F9] dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-[#E2E8F0] dark:border-slate-700 hover:border-[#000065]'
+                              ? 'bg-[#0070F2] text-white border-[#0070F2]'
+                              : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]'
                           }`}
                         >
                           {preset} days
@@ -1637,17 +1637,17 @@ export const SystemSettingsManager: React.FC = () => {
                         max={60}
                         value={notifRules.hearingLeadDays}
                         onChange={(e) => setLeadDays(Number(e.target.value))}
-                        className="w-20 h-7 px-2 text-xs font-mono tabular-nums border border-[#E2E8F0] dark:border-slate-700 bg-white dark:bg-slate-800 rounded-lg text-[#000065] dark:text-white focus:outline-none focus:border-[#000065]"
+                        className="w-20 h-7 px-2 text-xs font-mono tabular-nums border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
                       />
                     </div>
                   </div>
 
                   <div className="py-3 flex items-start justify-between gap-3">
                     <div>
-                      <p className="font-semibold text-[#000065] dark:text-slate-100">
+                      <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                         Exclude Past / Expired Hearing Dates
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                         Prevents historical scheduled court rows from triggering unread popups.
                       </p>
                     </div>
@@ -1658,19 +1658,19 @@ export const SystemSettingsManager: React.FC = () => {
                       aria-label="Toggle exclude past hearings"
                     >
                       {notifRules.excludePastHearings ? (
-                        <ToggleRight className="w-8 h-8 text-[#D99B26]" />
+                        <ToggleRight className="w-8 h-8 text-[#0070F2] dark:text-[#4DB1FF]" />
                       ) : (
-                        <ToggleLeft className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                        <ToggleLeft className="w-8 h-8 text-[#556B82]/50" />
                       )}
                     </button>
                   </div>
 
                   <div className="py-3 flex items-start justify-between gap-3">
                     <div>
-                      <p className="font-semibold text-[#000065] dark:text-slate-100">
+                      <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                         Scope Matter &amp; Hearing Alerts to Active Branch
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                         Limits staff deadline alerts to their assigned branch or the currently selected branch filter.
                       </p>
                     </div>
@@ -1681,9 +1681,9 @@ export const SystemSettingsManager: React.FC = () => {
                       aria-label="Toggle branch scoped alerts"
                     >
                       {notifRules.branchScopedAlerts ? (
-                        <ToggleRight className="w-8 h-8 text-[#D99B26]" />
+                        <ToggleRight className="w-8 h-8 text-[#0070F2] dark:text-[#4DB1FF]" />
                       ) : (
-                        <ToggleLeft className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                        <ToggleLeft className="w-8 h-8 text-[#556B82]/50" />
                       )}
                     </button>
                   </div>
@@ -1691,14 +1691,14 @@ export const SystemSettingsManager: React.FC = () => {
                   <div className="py-3 flex items-start justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2">
-                        <p className="font-semibold text-[#000065] dark:text-slate-100">
+                        <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                           Cash Requisition Decision Alerts
                         </p>
-                        <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
+                        <span className="px-1.5 py-0.5 rounded-[4px] bg-[#FFF4E5] dark:bg-[#C35500]/20 text-[#C35500] dark:text-[#FFAC4B] text-[10px] font-semibold">
                           RBAC Restricted
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                         Notifies authorized workflow roles on Approved, Reviewed, and Denied requisitions.
                       </p>
                     </div>
@@ -1709,9 +1709,9 @@ export const SystemSettingsManager: React.FC = () => {
                       aria-label="Toggle cash requisition alerts"
                     >
                       {notifRules.enableCashRequisitionAlerts ? (
-                        <ToggleRight className="w-8 h-8 text-[#D99B26]" />
+                        <ToggleRight className="w-8 h-8 text-[#0070F2] dark:text-[#4DB1FF]" />
                       ) : (
-                        <ToggleLeft className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                        <ToggleLeft className="w-8 h-8 text-[#556B82]/50" />
                       )}
                     </button>
                   </div>
@@ -1719,14 +1719,14 @@ export const SystemSettingsManager: React.FC = () => {
                   <div className="py-3 flex items-start justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2">
-                        <p className="font-semibold text-[#000065] dark:text-slate-100">
+                        <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                           Pending Approval Queue Alerts
                         </p>
-                        <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
+                        <span className="px-1.5 py-0.5 rounded-[4px] bg-[#FFF4E5] dark:bg-[#C35500]/20 text-[#C35500] dark:text-[#FFAC4B] text-[10px] font-semibold">
                           RBAC Restricted
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                         Alerts authorized approvers whenever pending workflow items require executive sign-off.
                       </p>
                     </div>
@@ -1737,9 +1737,9 @@ export const SystemSettingsManager: React.FC = () => {
                       aria-label="Toggle approval queue alerts"
                     >
                       {notifRules.enableApprovalAlerts ? (
-                        <ToggleRight className="w-8 h-8 text-[#D99B26]" />
+                        <ToggleRight className="w-8 h-8 text-[#0070F2] dark:text-[#4DB1FF]" />
                       ) : (
-                        <ToggleLeft className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                        <ToggleLeft className="w-8 h-8 text-[#556B82]/50" />
                       )}
                     </button>
                   </div>
@@ -1771,7 +1771,7 @@ export const SystemSettingsManager: React.FC = () => {
                     firm: { ...prev.firm, firmName: e.target.value },
                   }))
                 }
-                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
               />
             </div>
 
@@ -1786,7 +1786,7 @@ export const SystemSettingsManager: React.FC = () => {
                     firm: { ...prev.firm, firmTagline: e.target.value },
                   }))
                 }
-                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
               />
             </div>
 
@@ -1801,7 +1801,7 @@ export const SystemSettingsManager: React.FC = () => {
                     firm: { ...prev.firm, officialEmail: e.target.value },
                   }))
                 }
-                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
               />
             </div>
 
@@ -1816,7 +1816,7 @@ export const SystemSettingsManager: React.FC = () => {
                     firm: { ...prev.firm, officialPhone: e.target.value },
                   }))
                 }
-                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none tabular-nums"
+                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none tabular-nums"
               />
             </div>
 
@@ -1831,7 +1831,7 @@ export const SystemSettingsManager: React.FC = () => {
                     firm: { ...prev.firm, headquartersAddress: e.target.value },
                   }))
                 }
-                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
               />
             </div>
 
@@ -1845,7 +1845,7 @@ export const SystemSettingsManager: React.FC = () => {
                     firm: { ...prev.firm, currencySymbol: e.target.value },
                   }))
                 }
-                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               >
                 <option value="UGX">UGX (Ugandan Shilling)</option>
                 <option value="USD">USD (US Dollar)</option>
@@ -1865,7 +1865,7 @@ export const SystemSettingsManager: React.FC = () => {
                     firm: { ...prev.firm, jurisdiction: e.target.value },
                   }))
                 }
-                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"
+                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
               />
             </div>
           </div>
@@ -1873,12 +1873,12 @@ export const SystemSettingsManager: React.FC = () => {
       )}
 
       {/* Floating Save Actions Bar at Bottom */}
-      <div className="bg-slate-900 text-white p-4 rounded-xl flex items-center justify-between gap-4 shadow-xl">
-        <div className="flex items-center gap-2 text-xs text-slate-300">
-          <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />
+      <div className="bg-[#1B2A38] border border-[#2B3E50] text-white p-4 rounded-lg flex items-center justify-between gap-4 shadow-md">
+        <div className="flex items-center gap-2 text-xs text-[#A9B9CA]">
+          <Save className="w-4 h-4 text-[#4DB1FF] shrink-0" />
           <span>
             Last saved: <strong className="text-white">{formData.lastUpdated ? new Date(formData.lastUpdated).toLocaleDateString() : 'Never'}</strong> by{' '}
-            <strong className="text-purple-300">{formData.updatedBy || currentUser.name}</strong>
+            <strong className="text-[#4DB1FF]">{formData.updatedBy || currentUser.name}</strong>
           </span>
         </div>
 
@@ -1886,7 +1886,7 @@ export const SystemSettingsManager: React.FC = () => {
           <button
             type="button"
             onClick={handleSave}
-            className="px-5 py-2 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
+            className="px-5 py-2 text-xs font-semibold text-white bg-[#0070F2] hover:bg-[#0057D2] rounded-md transition-colors flex items-center gap-1.5 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             <span>Save &amp; Broadcast Changes</span>

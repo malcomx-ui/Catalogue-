@@ -134,23 +134,23 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-2xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-lg max-h-[94vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white dark:bg-[#1D232A] rounded-lg shadow-2xl border border-[#D9DFE6] dark:border-[#2E3742] w-full max-w-lg max-h-[94vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 p-4 sm:p-5 text-white flex items-center justify-between shrink-0">
+        <div className="bg-[#1B2A38] border-b border-[#2B3E50] p-4 sm:p-5 text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-amber-400 shrink-0">
+            <div className="w-10 h-10 rounded-lg bg-[#0070F2]/20 border border-[#4DB1FF]/30 flex items-center justify-center text-[#4DB1FF] shrink-0">
               <UserCheck className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base sm:text-lg font-bold">Edit Staff Account</h2>
                 {user.isSuperAdmin && (
-                  <span className="text-[10px] font-mono bg-purple-500/20 text-purple-300 border border-purple-400/30 px-2.5 py-0.5 rounded-full font-bold">
+                  <span className="text-[10px] font-mono bg-[#0070F2]/20 text-[#4DB1FF] border border-[#4DB1FF]/30 px-2 py-0.5 rounded-[4px] font-bold">
                     Super Admin
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-300 mt-0.5">
+              <p className="text-xs text-[#A9B9CA] mt-0.5">
                 Update credentials, name, password, and station assignment for {user.name}
               </p>
             </div>
@@ -158,7 +158,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
 
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-md text-[#A9B9CA] hover:text-white hover:bg-[#24394E] transition-colors"
           >
             <X className="w-5 h-5" />
           </button>

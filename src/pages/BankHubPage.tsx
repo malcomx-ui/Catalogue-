@@ -79,8 +79,8 @@ export const BankHubPage: React.FC<{
       {/* Header with Title, Month/Year Selector and Excel Import */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Mortgage Portfolios</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
+          <h1 className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE]">Mortgage Portfolios</h1>
+          <p className="text-sm text-[#556B82] dark:text-[#8A9DB2]">
             Select a lending partner to manage branch registers and mortgage files.
           </p>
         </div>
@@ -88,9 +88,9 @@ export const BankHubPage: React.FC<{
           <button
             type="button"
             onClick={() => setIsAddModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0B132B] hover:bg-[#000065] text-white rounded-lg text-xs font-semibold shadow-xs transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold transition cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5 text-[#C5A880]" />
+            <Plus className="w-3.5 h-3.5 text-white" />
             <span>Add New Mortgage</span>
           </button>
 
@@ -98,19 +98,19 @@ export const BankHubPage: React.FC<{
             <button
               type="button"
               onClick={() => setIsImportModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-semibold shadow-xs transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#188918] hover:bg-[#126B12] text-white rounded-md text-xs font-semibold transition cursor-pointer"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>Import Excel</span>
             </button>
           )}
 
-          <div className="flex items-center space-x-2 bg-white dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
-            <label className="text-xs font-medium text-slate-700 dark:text-slate-300 pl-1">Month:</label>
+          <div className="flex items-center space-x-2 bg-white dark:bg-[#1D232A] p-1.5 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742]">
+            <label className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2] pl-1">Month:</label>
             <select
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(e.target.value)}
-              className="rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:text-blue-400 focus:outline-none cursor-pointer"
+              className="rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] px-2.5 py-1 text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] focus:outline-none focus:border-[#0070F2] cursor-pointer"
             >
               {MONTHS.map((m) => (
                 <option key={m} value={m}>
@@ -120,12 +120,12 @@ export const BankHubPage: React.FC<{
             </select>
           </div>
 
-          <div className="flex items-center space-x-2 bg-white dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
-            <label className="text-xs font-medium text-slate-700 dark:text-slate-300 pl-1">Financial Year:</label>
+          <div className="flex items-center space-x-2 bg-white dark:bg-[#1D232A] p-1.5 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742]">
+            <label className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2] pl-1">Financial Year:</label>
             <select
               value={selectedYear}
               onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:text-blue-400 focus:outline-none cursor-pointer tabular-nums"
+              className="rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] px-2.5 py-1 text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] focus:outline-none focus:border-[#0070F2] cursor-pointer tabular-nums"
             >
               <option value={2026}>2026</option>
               <option value={2027}>2027</option>

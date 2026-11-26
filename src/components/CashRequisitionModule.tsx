@@ -303,51 +303,51 @@ export default function CashRequisitionModule({
   function getStageBadgeClass(stage: RequisitionStage) {
     switch (stage) {
       case 'Approved':
-        return 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
+        return 'bg-[#EBF8EE] dark:bg-[#188918]/20 text-[#188918] dark:text-[#4CD964] border-[#B7E4C0] dark:border-[#188918]/40';
       case 'Level 1 Approved':
-        return 'bg-[#000065]/8 dark:bg-[#000065]/40 text-[#000065] dark:text-[#E2CFAF] border-[#000065]/20 dark:border-[#C5A880]/40';
+        return 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40';
       case 'Denied':
-        return 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800';
+        return 'bg-[#FFEFEF] dark:bg-[#AA0808]/20 text-[#AA0808] dark:text-[#FF7A7A] border-[#F7B9B9] dark:border-[#AA0808]/40';
       default:
-        return 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800';
+        return 'bg-[#FFF4E5] dark:bg-[#C35500]/20 text-[#C35500] dark:text-[#FFAC4B] border-[#FFD6A5] dark:border-[#C35500]/40';
     }
   }
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-5 max-w-7xl mx-auto">
       {/* Top Header & Decision Notifications Feed */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4">
+      <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#000065]/8 dark:bg-[#000065]/50 text-[#000065] dark:text-[#E2CFAF] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#B3D7FF] dark:border-[#0070F2]/35 text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-center shrink-0">
               <Banknote className="w-5 h-5" />
             </div>
             <div>
               {compactHeader ? (
-                <h2 className="text-base sm:text-lg font-bold text-[#0B132B] dark:text-white tracking-tight">
+                <h2 className="text-base sm:text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight">
                   Cash Requisitions — Multi-Level Review &amp; Approval
                 </h2>
               ) : (
-                <h1 className="text-lg sm:text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
+                <h1 className="text-lg sm:text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight">
                   Cash Requisition &amp; Multi-Level Approval Workflow
                 </h1>
               )}
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+              <p className="text-xs sm:text-[13px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                 Submit requisitions, complete Level 1 &amp; Level 2 reviews, and log mandatory reasons on every decision.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-lg bg-[#F7F1E7] dark:bg-[#C5A880]/15 text-[#0B132B] dark:text-[#E2CFAF] border border-[#C5A880]/50 dark:border-[#C5A880]/40 tabular-nums">
-              <Bell className="w-3.5 h-3.5 text-[#9E7B46] dark:text-[#C5A880]" />
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-[4px] bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border border-[#B3D7FF] dark:border-[#0070F2]/35 tabular-nums">
+              <Bell className="w-3.5 h-3.5" />
               {unreadCount} Unread Notice{unreadCount === 1 ? '' : 's'}
             </span>
             {unreadCount > 0 && (
               <button
                 type="button"
                 onClick={markAllNotificationsRead}
-                className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline cursor-pointer whitespace-nowrap"
+                className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap"
               >
                 Mark all read
               </button>
@@ -357,8 +357,8 @@ export default function CashRequisitionModule({
 
         {/* Decision Notifications Banner List */}
         {notifications.length > 0 && (
-          <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <div className="space-y-2 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742]">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
               <span>Decision Notifications (Reviewed, Approved &amp; Denied)</span>
               <span className="tabular-nums normal-case font-medium">
                 Showing latest {Math.min(4, notifications.length)} of {notifications.length}
@@ -369,31 +369,31 @@ export default function CashRequisitionModule({
                 <div
                   key={n.id}
                   onClick={() => n.unread && markSingleNotificationRead(n.id)}
-                  className={`p-3 rounded-xl border text-xs space-y-1 transition ${
-                    n.unread ? 'cursor-pointer ring-1 ring-[#C5A880]/50' : 'opacity-85'
+                  className={`p-3 rounded-md border text-xs space-y-1 transition ${
+                    n.unread ? 'cursor-pointer ring-1 ring-[#0070F2]/40' : 'opacity-85'
                   } ${
                     n.status === 'Denied'
-                      ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/60 text-rose-950 dark:text-rose-100'
+                      ? 'bg-[#FFEFEF] dark:bg-[#AA0808]/20 border-[#F7B9B9] dark:border-[#AA0808]/40 text-[#AA0808] dark:text-[#FF7A7A]'
                       : n.status === 'Approved'
-                      ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/60 text-emerald-950 dark:text-emerald-100'
-                      : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60 text-amber-950 dark:text-amber-100'
+                      ? 'bg-[#EBF8EE] dark:bg-[#188918]/20 border-[#B7E4C0] dark:border-[#188918]/40 text-[#188918] dark:text-[#4CD964]'
+                      : 'bg-[#FFF4E5] dark:bg-[#C35500]/20 border-[#FFD6A5] dark:border-[#C35500]/40 text-[#C35500] dark:text-[#FFAC4B]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 font-bold">
                     <span className="inline-flex items-center gap-1.5 font-mono">
                       {n.unread && (
                         <span
-                          className="w-2 h-2 rounded-full bg-[#000065] dark:bg-[#C5A880] shrink-0"
+                          className="w-2 h-2 rounded-full bg-[#0070F2] dark:bg-[#4DB1FF] shrink-0"
                           title="Unread decision notice"
                         />
                       )}
                       {n.referenceCode} · {n.status}
                     </span>
-                    <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 tabular-nums">
+                    <span className="text-[11px] font-normal text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                       {n.createdAt}
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  <div className="text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3]">
                     For <strong>{n.recipientName}</strong> by <strong>{n.actorName}</strong>
                   </div>
                   <div className="text-xs font-medium pt-0.5">Reason: &ldquo;{n.reason}&rdquo;</div>
@@ -407,25 +407,25 @@ export default function CashRequisitionModule({
       {formError && (
         <div
           role="alert"
-          className="px-4 py-3 text-xs font-semibold text-rose-800 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-xl flex items-center gap-2"
+          className="px-4 py-3 text-xs font-semibold text-[#AA0808] dark:text-[#FF7A7A] bg-[#FFEFEF] dark:bg-[#AA0808]/20 border border-[#F7B9B9] dark:border-[#AA0808]/40 rounded-lg flex items-center gap-2"
         >
-          <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+          <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{formError}</span>
         </div>
       )}
 
       {/* Main Grid: New Requisition Form + Queue & Multi-Level Approvals */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
         {/* New Cash Requisition Form */}
         <form
           onSubmit={handleCreateRequest}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4 h-fit"
+          className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] space-y-4 h-fit"
         >
-          <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+          <div className="pb-3 border-b border-[#E5E8EC] dark:border-[#2E3742]">
+            <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
               New Cash Requisition Request
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
               Requests start at Level 1 Review and progress to Level 2 Final Approval.
             </p>
           </div>
@@ -433,7 +433,7 @@ export default function CashRequisitionModule({
           <div>
             <label
               htmlFor="req-purpose"
-              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+              className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#D5DCE3] mb-1.5"
             >
               Purpose / Expense Details *
             </label>
@@ -444,7 +444,7 @@ export default function CashRequisitionModule({
               value={purpose}
               onChange={(e) => setPurpose(e.target.value)}
               placeholder="e.g., Court filing fees, witness travel, registry stamps..."
-              className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
             />
           </div>
 
@@ -452,7 +452,7 @@ export default function CashRequisitionModule({
             <div>
               <label
                 htmlFor="req-amount"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#D5DCE3] mb-1.5"
               >
                 Amount *
               </label>
@@ -465,14 +465,14 @@ export default function CashRequisitionModule({
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 placeholder="250000"
-                className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+                className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
               />
             </div>
 
             <div>
               <label
                 htmlFor="req-currency"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#D5DCE3] mb-1.5"
               >
                 Currency
               </label>
@@ -480,7 +480,7 @@ export default function CashRequisitionModule({
                 id="req-currency"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as 'UGX' | 'USD')}
-                className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+                className="w-full px-3 py-2 text-xs bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
               >
                 <option value="UGX">UGX</option>
                 <option value="USD">USD</option>
@@ -491,7 +491,7 @@ export default function CashRequisitionModule({
           <div>
             <label
               htmlFor="req-branch"
-              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+              className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#D5DCE3] mb-1.5"
             >
               Branch
             </label>
@@ -499,7 +499,7 @@ export default function CashRequisitionModule({
               id="req-branch"
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
-              className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
             >
               {branchChoices.map((b) => (
                 <option key={b} value={b}>
@@ -512,7 +512,7 @@ export default function CashRequisitionModule({
           <div>
             <label
               htmlFor="req-case-ref"
-              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+              className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#D5DCE3] mb-1.5"
             >
               Case File Reference (Optional)
             </label>
@@ -523,7 +523,7 @@ export default function CashRequisitionModule({
               value={caseRef}
               onChange={(e) => setCaseRef(e.target.value)}
               placeholder="e.g., HC-2026-CV-019"
-              className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+              className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
             />
             {caseSuggestions.length > 0 && (
               <datalist id="mk-cash-req-case-suggestions">
@@ -538,27 +538,27 @@ export default function CashRequisitionModule({
 
           <button
             type="submit"
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0B132B] hover:bg-[#000065] text-white text-xs font-semibold transition cursor-pointer shadow-xs"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white text-xs font-semibold transition cursor-pointer shadow-xs"
           >
-            <Send className="w-3.5 h-3.5 text-[#C5A880]" />
+            <Send className="w-3.5 h-3.5" />
             <span>Submit Cash Requisition</span>
           </button>
         </form>
 
         {/* Requisition Queue & Multi-Level Approval Workspace */}
         <section className="lg:col-span-2 space-y-4">
-          {/* Stage Filter Tabs */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl overflow-x-auto">
+          {/* SAP Horizon Segmented Filter Bar */}
+          <div className="inline-flex items-center gap-1 p-0.5 bg-[#EBEEF2] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md overflow-x-auto max-w-full">
             {(['All', 'Pending Review', 'Level 1 Approved', 'Approved', 'Denied'] as const).map(
               (stage) => (
                 <button
                   key={stage}
                   type="button"
                   onClick={() => setFilterStage(stage)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                  className={`px-3 py-1.5 rounded-[4px] text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                     filterStage === stage
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-[#0070F2] text-white shadow-xs'
+                      : 'text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
                   }`}
                 >
                   {stage} ({stageCounts[stage]})
@@ -568,17 +568,17 @@ export default function CashRequisitionModule({
           </div>
 
           {visibleRequisitions.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-2">
-              <Banknote className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
-              <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-10 text-center space-y-2">
+              <Banknote className="w-8 h-8 text-[#8A9DB2] mx-auto" />
+              <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                 No cash requisitions match this stage or search filter.
               </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
                 Switch the filter above or submit a new cash requisition request on the left.
               </p>
             </div>
           ) : (
-            <div className="space-y-3.5">
+            <div className="space-y-3">
               {visibleRequisitions.map((req) => {
                 const isFinalized = req.stage === 'Approved' || req.stage === 'Denied';
                 const isDeciding = activeDecisionId === req.id;
@@ -588,49 +588,49 @@ export default function CashRequisitionModule({
                 return (
                   <article
                     key={req.id}
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4"
+                    className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] space-y-4"
                   >
                     {/* Header Row */}
                     <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono font-bold text-[#000065] dark:text-[#E2CFAF]">
+                          <span className="font-mono font-bold text-[#0070F2] dark:text-[#4DB1FF]">
                             {req.referenceCode}
                           </span>
                           <span
-                            className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-semibold border ${getStageBadgeClass(
+                            className={`inline-flex items-center px-2 py-0.5 rounded-[4px] text-[11px] font-semibold border ${getStageBadgeClass(
                               req.stage
                             )}`}
                           >
                             {req.stage}
                           </span>
                           {!isFinalized && (
-                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2]">
                               Level {req.currentLevel} of 2
                             </span>
                           )}
                         </div>
 
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                        <h3 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
                           {req.purpose}
                         </h3>
 
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                          <span className="font-semibold text-[#1D2D3E] dark:text-[#D5DCE3]">
                             {req.requesterName}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{req.requesterRole}</span>
                           <span aria-hidden="true">·</span>
                           <span className="inline-flex items-center gap-1">
-                            <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                            <Building2 className="w-3.5 h-3.5 text-[#556B82]" />
                             {req.branch}
                           </span>
                           {req.caseRef && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 font-mono text-slate-700 dark:text-slate-300">
-                                <FileText className="w-3.5 h-3.5 text-slate-400" />
+                              <span className="inline-flex items-center gap-1 font-mono text-[#1D2D3E] dark:text-[#D5DCE3]">
+                                <FileText className="w-3.5 h-3.5 text-[#556B82]" />
                                 {req.caseRef}
                               </span>
                             </>
@@ -639,26 +639,26 @@ export default function CashRequisitionModule({
                       </div>
 
                       <div className="sm:text-right shrink-0 space-y-1">
-                        <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-white font-mono tabular-nums">
+                        <p className="text-base sm:text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] font-mono tabular-nums">
                           {formatRequisitionMoney(req.amount, req.currency)}
                         </p>
-                        <p className="text-[11px] text-slate-400 tabular-nums">{req.createdAt}</p>
+                        <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">{req.createdAt}</p>
                       </div>
                     </div>
 
                     {/* Latest Decision Note Preview */}
                     {latestLog && (
-                      <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 flex items-start gap-2 text-xs">
-                        <MessageSquareQuote className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                      <div className="px-3 py-2 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] flex items-start gap-2 text-xs">
+                        <MessageSquareQuote className="w-3.5 h-3.5 text-[#556B82] shrink-0 mt-0.5" />
                         <div className="min-w-0">
-                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                             {latestLog.levelLabel} ({latestLog.action})
                           </span>
-                          <span className="text-slate-500 dark:text-slate-400">
+                          <span className="text-[#556B82] dark:text-[#8A9DB2]">
                             {' '}
                             by {latestLog.actorName}:{' '}
                           </span>
-                          <span className="text-slate-700 dark:text-slate-300">
+                          <span className="text-[#1D2D3E] dark:text-[#D5DCE3]">
                             &ldquo;{latestLog.reason}&rdquo;
                           </span>
                         </div>
@@ -666,32 +666,32 @@ export default function CashRequisitionModule({
                     )}
 
                     {/* Multi-Level Progress Bar / Stepper */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742] text-xs">
                       <div className="flex flex-wrap items-center gap-3 text-[11px]">
                         <span
                           className={`inline-flex items-center gap-1 font-semibold ${
                             req.stage === 'Level 1 Approved' || req.stage === 'Approved'
-                              ? 'text-emerald-700 dark:text-emerald-400'
+                              ? 'text-[#188918] dark:text-[#4CD964]'
                               : req.stage === 'Denied'
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-amber-700 dark:text-amber-400'
+                              ? 'text-[#AA0808] dark:text-[#FF7A7A]'
+                              : 'text-[#C35500] dark:text-[#FFAC4B]'
                           }`}
                         >
                           <Clock className="w-3.5 h-3.5" />
                           Level 1: {req.stage === 'Pending Review' ? 'Awaiting Review' : 'Cleared'}
                         </span>
-                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                        <span aria-hidden="true" className="text-[#8A9DB2]">
                           →
                         </span>
                         <span
                           className={`inline-flex items-center gap-1 font-semibold ${
                             req.stage === 'Approved'
-                              ? 'text-emerald-700 dark:text-emerald-400'
+                              ? 'text-[#188918] dark:text-[#4CD964]'
                               : req.stage === 'Denied'
-                              ? 'text-rose-600 dark:text-rose-400'
+                              ? 'text-[#AA0808] dark:text-[#FF7A7A]'
                               : req.stage === 'Level 1 Approved'
-                              ? 'text-[#000065] dark:text-[#E2CFAF]'
-                              : 'text-slate-400 dark:text-slate-500'
+                              ? 'text-[#0070F2] dark:text-[#4DB1FF]'
+                              : 'text-[#556B82] dark:text-[#8A9DB2]'
                           }`}
                         >
                           <ShieldCheck className="w-3.5 h-3.5" />
@@ -710,7 +710,7 @@ export default function CashRequisitionModule({
                         <button
                           type="button"
                           onClick={() => setExpandedLogsId(isLogsOpen ? null : req.id)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold text-[#556B82] dark:text-[#A9B7C6] hover:bg-[#F5F6F7] dark:hover:bg-[#232A33] hover:text-[#1D2D3E] dark:hover:text-white transition cursor-pointer"
                         >
                           <History className="w-3.5 h-3.5" />
                           <span>Audit Trail ({req.logs.length})</span>
@@ -729,10 +729,10 @@ export default function CashRequisitionModule({
                                 setFormError(null);
                               }
                             }}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
                               isDeciding
-                                ? 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-white'
-                                : 'bg-[#0B132B] hover:bg-[#000065] text-white'
+                                ? 'bg-[#EBEEF2] dark:bg-[#2E3742] text-[#1D2D3E] dark:text-white'
+                                : 'bg-[#0070F2] hover:bg-[#0057D2] text-white'
                             }`}
                           >
                             {isDeciding
@@ -747,18 +747,18 @@ export default function CashRequisitionModule({
 
                     {/* Inline Review / Approval Panel with Mandatory Reason */}
                     {isDeciding && isApprover && !isFinalized && (
-                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
+                      <div className="p-4 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <label
                             htmlFor={`decision-reason-${req.id}`}
-                            className="text-xs font-bold text-slate-900 dark:text-white"
+                            className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]"
                           >
                             {req.currentLevel === 1
                               ? 'Level 1 Review / Approval Decision'
                               : 'Level 2 Final Finance Approval Decision'}{' '}
                             — Mandatory Reason *
                           </label>
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
                             Acting as {currentUserName}
                           </span>
                         </div>
@@ -769,14 +769,14 @@ export default function CashRequisitionModule({
                           value={decisionReason}
                           onChange={(e) => setDecisionReason(e.target.value)}
                           placeholder="Enter verification notes, budget check, or denial justification (sent in decision notification)..."
-                          className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+                          className="w-full px-3 py-2 text-xs bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
                         />
 
                         <div className="flex flex-wrap items-center justify-end gap-2">
                           <button
                             type="button"
                             onClick={() => handleApplyDecision(req, 'Reviewed')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 hover:bg-amber-200 dark:hover:bg-amber-900/70 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-xs font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#FFF4E5] dark:bg-[#C35500]/20 hover:bg-[#FFE8C8] text-[#C35500] dark:text-[#FFAC4B] border border-[#FFD6A5] dark:border-[#C35500]/40 text-xs font-semibold cursor-pointer"
                           >
                             <Clock className="w-3.5 h-3.5" />
                             <span>Log Reviewed</span>
@@ -785,7 +785,7 @@ export default function CashRequisitionModule({
                           <button
                             type="button"
                             onClick={() => handleApplyDecision(req, 'Denied')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-xs font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white dark:bg-[#1D232A] hover:bg-[#FFEFEF] dark:hover:bg-[#AA0808]/20 text-[#AA0808] dark:text-[#FF7A7A] border border-[#F7B9B9] dark:border-[#AA0808]/40 text-xs font-semibold cursor-pointer"
                           >
                             <XCircle className="w-3.5 h-3.5" />
                             <span>Deny</span>
@@ -794,7 +794,7 @@ export default function CashRequisitionModule({
                           <button
                             type="button"
                             onClick={() => handleApplyDecision(req, 'Approved')}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#188918] hover:bg-[#136E13] text-white text-xs font-semibold cursor-pointer"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>
@@ -809,37 +809,37 @@ export default function CashRequisitionModule({
 
                     {/* Decision Audit Log */}
                     {isLogsOpen && (
-                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      <div className="pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742] space-y-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                           Decision Audit Trail
                         </p>
                         <div className="space-y-2">
                           {req.logs.map((log) => (
                             <div
                               key={log.id}
-                              className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 text-xs space-y-1"
+                              className="p-3 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] text-xs space-y-1"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-semibold text-slate-900 dark:text-white">
+                                <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                                   {log.levelLabel} ·{' '}
                                   <span
                                     className={
                                       log.action === 'Denied'
-                                        ? 'text-rose-600 dark:text-rose-400'
+                                        ? 'text-[#AA0808] dark:text-[#FF7A7A]'
                                         : log.action === 'Approved'
-                                        ? 'text-emerald-700 dark:text-emerald-400'
-                                        : 'text-amber-700 dark:text-amber-400'
+                                        ? 'text-[#188918] dark:text-[#4CD964]'
+                                        : 'text-[#C35500] dark:text-[#FFAC4B]'
                                     }
                                   >
                                     {log.action}
                                   </span>
                                 </span>
-                                <span className="text-[11px] text-slate-400 tabular-nums">
+                                <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                                   {log.timestamp}
                                 </span>
                               </div>
-                              <p className="text-slate-600 dark:text-slate-300">{log.reason}</p>
-                              <p className="text-[11px] text-slate-400">
+                              <p className="text-[#1D2D3E] dark:text-[#D5DCE3]">{log.reason}</p>
+                              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
                                 {log.actorName} ({log.actorRole})
                               </p>
                             </div>

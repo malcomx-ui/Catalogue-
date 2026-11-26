@@ -47,15 +47,15 @@ export const MobileBottomNav: React.FC = () => {
   return (
     <nav
       aria-label="Mobile Navigation"
-      className="fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800 px-2 py-1 flex items-center justify-around shadow-lg lg:hidden no-print"
+      className="fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#1D232A]/95 backdrop-blur-md border-t border-[#D9DFE6] dark:border-[#2E3742] px-2 py-1 flex items-center justify-around shadow-lg lg:hidden no-print"
     >
       {/* Dashboard Tab */}
       <button
         onClick={() => setActiveTab('dashboard')}
         className={`flex-1 py-1 px-1 flex flex-col items-center justify-center min-h-[44px] rounded-lg transition-colors ${
           activeTab === 'dashboard'
-            ? 'text-[#0F2354] dark:text-[#E2B75B] font-bold'
-            : 'text-slate-500 hover:text-[#0F2354] dark:hover:text-white'
+            ? 'text-[#0070F2] dark:text-[#4DB1FF] font-bold'
+            : 'text-[#556B82] hover:text-[#1D2D3E] dark:hover:text-white'
         }`}
       >
         <LayoutDashboard className="w-5 h-5 mb-0.5" />
@@ -67,14 +67,14 @@ export const MobileBottomNav: React.FC = () => {
         onClick={() => setActiveTab('catalogue')}
         className={`flex-1 py-1 px-1 flex flex-col items-center justify-center min-h-[44px] rounded-lg transition-colors relative ${
           activeTab === 'catalogue'
-            ? 'text-[#0F2354] dark:text-[#E2B75B] font-bold'
-            : 'text-slate-500 hover:text-[#0F2354] dark:hover:text-white'
+            ? 'text-[#0070F2] dark:text-[#4DB1FF] font-bold'
+            : 'text-[#556B82] hover:text-[#1D2D3E] dark:hover:text-white'
         }`}
       >
         <Briefcase className="w-5 h-5 mb-0.5" />
         <span className="text-[10px] leading-tight">Cases</span>
         {branchScopedCasesCount > 0 && (
-          <span className="absolute top-1 right-1/4 translate-x-2 text-[9px] font-mono tabular-nums bg-[#0F2354] text-[#E2B75B] rounded-md px-1 min-w-[16px] text-center">
+          <span className="absolute top-1 right-1/4 translate-x-2 text-[9px] font-mono tabular-nums bg-[#0070F2] text-white rounded-[4px] px-1 min-w-[16px] text-center">
             {branchScopedCasesCount}
           </span>
         )}
@@ -85,14 +85,14 @@ export const MobileBottomNav: React.FC = () => {
         onClick={() => setActiveTab('causelist')}
         className={`flex-1 py-1 px-1 flex flex-col items-center justify-center min-h-[44px] rounded-lg transition-colors relative ${
           activeTab === 'causelist'
-            ? 'text-[#0F2354] dark:text-[#E2B75B] font-bold'
-            : 'text-slate-500 hover:text-[#0F2354] dark:hover:text-white'
+            ? 'text-[#0070F2] dark:text-[#4DB1FF] font-bold'
+            : 'text-[#556B82] hover:text-[#1D2D3E] dark:hover:text-white'
         }`}
       >
         <CalendarDays className="w-5 h-5 mb-0.5" />
         <span className="text-[10px] leading-tight">Diary</span>
         {scheduledHearingsCount > 0 && (
-          <span className="absolute top-1 right-1/4 translate-x-2 text-[9px] font-mono tabular-nums bg-[#C99A3B] text-[#0B1528] font-bold rounded-md px-1 min-w-[16px] text-center">
+          <span className="absolute top-1 right-1/4 translate-x-2 text-[9px] font-mono tabular-nums bg-[#1B2A38] dark:bg-[#0070F2] text-white font-bold rounded-[4px] px-1 min-w-[16px] text-center">
             {scheduledHearingsCount}
           </span>
         )}
@@ -104,14 +104,14 @@ export const MobileBottomNav: React.FC = () => {
           onClick={() => setActiveTab('documents')}
           className={`flex-1 py-1 px-1 flex flex-col items-center justify-center min-h-[44px] rounded-lg transition-colors relative ${
             activeTab === 'documents'
-              ? 'text-[#0F2354] dark:text-[#E2B75B] font-bold'
-              : 'text-slate-500 hover:text-[#0F2354] dark:hover:text-white'
+              ? 'text-[#0070F2] dark:text-[#4DB1FF] font-bold'
+              : 'text-[#556B82] hover:text-[#1D2D3E] dark:hover:text-white'
           }`}
         >
           <FolderOpen className="w-5 h-5 mb-0.5" />
           <span className="text-[10px] leading-tight">Docs</span>
           {documents.length > 0 && (
-            <span className="absolute top-1 right-1/4 translate-x-2 text-[9px] font-mono tabular-nums bg-emerald-700 text-white rounded-md px-1 min-w-[16px] text-center">
+            <span className="absolute top-1 right-1/4 translate-x-2 text-[9px] font-mono tabular-nums bg-[#188918] text-white rounded-[4px] px-1 min-w-[16px] text-center">
               {documents.length}
             </span>
           )}
@@ -124,8 +124,8 @@ export const MobileBottomNav: React.FC = () => {
           onClick={() => setActiveTab('synchub')}
           className={`hidden sm:flex flex-1 py-1 px-1 flex-col items-center justify-center min-h-[44px] rounded-lg transition-colors ${
             activeTab === 'synchub'
-              ? 'text-[#0F2354] dark:text-[#E2B75B] font-bold'
-              : 'text-slate-500 hover:text-[#0F2354] dark:hover:text-white'
+              ? 'text-[#0070F2] dark:text-[#4DB1FF] font-bold'
+              : 'text-[#556B82] hover:text-[#1D2D3E] dark:hover:text-white'
           }`}
         >
           <Network className="w-5 h-5 mb-0.5" />
@@ -136,9 +136,9 @@ export const MobileBottomNav: React.FC = () => {
       {/* Full Menu Drawer Trigger */}
       <button
         onClick={() => setIsMobileMenuOpen(true)}
-        className="flex-1 py-1 px-1 flex flex-col items-center justify-center min-h-[44px] rounded-lg text-slate-500 hover:text-[#0F2354] dark:hover:text-[#E2B75B] transition-colors"
+        className="flex-1 py-1 px-1 flex flex-col items-center justify-center min-h-[44px] rounded-lg text-[#556B82] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors"
       >
-        <Menu className="w-5 h-5 mb-0.5 text-slate-700 dark:text-slate-300" />
+        <Menu className="w-5 h-5 mb-0.5 text-[#1D2D3E] dark:text-slate-300" />
         <span className="text-[10px] leading-tight font-medium">Menu</span>
       </button>
     </nav>

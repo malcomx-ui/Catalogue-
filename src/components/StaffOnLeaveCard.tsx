@@ -349,22 +349,22 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
   const renderLeaveItem = (rec: StaffOnLeaveRecord) => (
     <div
       key={rec.id}
-      className="px-4 py-3 hover:bg-[#EDF2FA]/55 dark:hover:bg-[#1B3B8B]/15 transition-colors duration-150 flex items-start gap-2.5"
+      className="px-4 py-3 hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 flex items-start gap-2.5"
     >
-      <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#0F2354] to-[#1B3B8B] text-[#E2B75B] text-[11px] font-display font-bold flex items-center justify-center shrink-0 mt-0.5">
+      <div className="w-8 h-8 rounded-md bg-[#1B2A38] dark:bg-[#0070F2] text-white text-[11px] font-display font-bold flex items-center justify-center shrink-0 mt-0.5">
         {getInitials(rec.employeeName)}
       </div>
 
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-xs font-bold text-[#0F2354] dark:text-white truncate">
+            <p className="text-xs font-bold text-[#1D2D3E] dark:text-white truncate">
               {rec.employeeName}
             </p>
-            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
+            <p className="text-[11px] font-medium text-[#556B82] dark:text-slate-300 truncate">
               {rec.leaveType}
               {rec.branchName && rec.branchName !== 'Firm-Wide' ? (
-                <span className="text-slate-400 dark:text-slate-500 font-normal">
+                <span className="text-[#556B82]/80 dark:text-slate-500 font-normal">
                   {' '}
                   · {rec.branchName}
                 </span>
@@ -374,28 +374,28 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
           <span
             className={`text-[10px] font-semibold shrink-0 tabular-nums mt-0.5 ${
               rec.isCurrentlyAway
-                ? 'text-[#9E7422] dark:text-[#E2B75B]'
-                : 'text-emerald-700 dark:text-emerald-400'
+                ? 'text-[#C35500] dark:text-amber-300'
+                : 'text-[#188918] dark:text-emerald-400'
             }`}
           >
             {rec.isCurrentlyAway ? 'On Leave' : 'Approved'}
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200/80 dark:border-slate-800/80 tabular-nums">
+        <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E5E8EC] dark:border-[#2E3742] tabular-nums">
           <div>
-            <p className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+            <p className="text-[9px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-500">
               From Date
             </p>
-            <p className="text-[11px] font-semibold text-slate-900 dark:text-slate-200">
+            <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
               {formatReadableDate(rec.startDate)}
             </p>
           </div>
           <div>
-            <p className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+            <p className="text-[9px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-500">
               Return Date
             </p>
-            <p className="text-[11px] font-semibold text-[#9E7422] dark:text-[#E2B75B]">
+            <p className="text-[11px] font-semibold text-[#0064D9] dark:text-[#4DB1FF]">
               {formatReadableDate(rec.returnDate)}
             </p>
           </div>
@@ -405,20 +405,20 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
   );
 
   return (
-    <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
+    <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
       {/* Header */}
-      <div className="px-5 py-3.5 border-b border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 flex items-center justify-between gap-2">
+      <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <CalendarOff className="w-4 h-4 text-[#0F2354] dark:text-[#E2B75B] shrink-0" />
+          <CalendarOff className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
           <div className="min-w-0">
-            <h2 className="font-display text-sm font-bold text-[#0F2354] dark:text-white tracking-tight truncate">
+            <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
               Staff on Leave
             </h2>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+          <span className="text-[11px] font-semibold text-[#556B82] dark:text-slate-400 tabular-nums whitespace-nowrap">
             Firm-Wide · {totalApprovedCount}
           </span>
           <button
@@ -427,7 +427,7 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
             disabled={loading}
             title="Refresh firm-wide leave status"
             aria-label="Refresh firm-wide leave status"
-            className="p-1 rounded-md text-slate-400 hover:text-[#0F2354] hover:bg-[#EDF2FA] dark:hover:bg-slate-800 dark:hover:text-[#E2B75B] transition-colors cursor-pointer"
+            className="p-1 rounded-md text-[#556B82] hover:text-[#0070F2] hover:bg-[#EBF5FF] dark:hover:bg-slate-800 dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -436,31 +436,31 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
 
       {/* Body */}
       {loading && records.length === 0 ? (
-        <div className="px-4 py-6 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F2354] dark:text-[#E2B75B]" />
+        <div className="px-4 py-6 flex items-center justify-center gap-2 text-xs text-[#556B82] dark:text-slate-400">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0070F2] dark:text-[#4DB1FF]" />
           <span>Checking firm-wide leave registry...</span>
         </div>
       ) : totalApprovedCount === 0 ? (
         <div className="px-4 py-5 text-center space-y-1">
-          <p className="text-xs font-semibold text-[#0F2354] dark:text-slate-100">
+          <p className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100">
             All firm staff are currently on duty
           </p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="text-[11px] text-[#556B82] dark:text-slate-400">
             Approved staff leaves will appear here with leave type, from date, and return date.
           </p>
         </div>
       ) : (
-        <div className="divide-y divide-slate-200/80 dark:divide-slate-800 max-h-96 overflow-y-auto">
+        <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-96 overflow-y-auto">
           {currentlyAway.map((rec) => renderLeaveItem(rec))}
 
           {upcomingApproved.length > 0 && (
-            <div className="bg-slate-50/70 dark:bg-slate-800/30">
+            <div className="bg-[#F5F6F7]/70 dark:bg-[#242C35]/50">
               {currentlyAway.length > 0 && (
-                <div className="px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 border-b border-slate-200/70 dark:border-slate-800/80">
+                <div className="px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-500 border-b border-[#E5E8EC] dark:border-[#2E3742]">
                   Upcoming Approved Leave
                 </div>
               )}
-              <div className="divide-y divide-slate-200/70 dark:divide-slate-800/80">
+              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
                 {upcomingApproved.map((rec) => renderLeaveItem(rec))}
               </div>
             </div>
@@ -473,19 +473,19 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
         <button
           type="button"
           onClick={onOpenHrModule}
-          className="group w-full px-4 py-2.5 border-t border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-[#0F2354] hover:text-white dark:hover:bg-[#1B3B8B] text-xs font-semibold text-[#0F2354] dark:text-[#E2B75B] flex items-center justify-between transition-all duration-200 cursor-pointer"
+          className="group w-full px-4 py-2.5 border-t border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] hover:bg-[#0070F2] hover:text-white dark:hover:bg-[#0070F2] text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-between transition-all duration-150 cursor-pointer"
         >
           <span>Open HR &amp; Leave Registry</span>
-          <ArrowRight className="w-3.5 h-3.5 group-hover:text-[#E2B75B] transition-transform duration-150 group-hover:translate-x-0.5" />
+          <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
         </button>
       ) : onRequestLeave ? (
         <button
           type="button"
           onClick={onRequestLeave}
-          className="group w-full px-4 py-2.5 border-t border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-[#0F2354] hover:text-white dark:hover:bg-[#1B3B8B] text-xs font-semibold text-[#0F2354] dark:text-[#E2B75B] flex items-center justify-between transition-all duration-200 cursor-pointer"
+          className="group w-full px-4 py-2.5 border-t border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] hover:bg-[#0070F2] hover:text-white dark:hover:bg-[#0070F2] text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-between transition-all duration-150 cursor-pointer"
         >
           <span>Request Leave</span>
-          <Plus className="w-3.5 h-3.5 group-hover:text-[#E2B75B] transition-colors duration-150" />
+          <Plus className="w-3.5 h-3.5 transition-colors duration-150" />
         </button>
       ) : null}
     </div>

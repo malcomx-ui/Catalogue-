@@ -80,17 +80,17 @@ export default function UpdatePasswordPage({ onPasswordUpdated, onCancel, router
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="New password"
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              className="w-full rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] px-3 py-2 text-sm text-[#1D2D3E] dark:text-[#EAECEE] placeholder-[#556B82] focus:border-[#0070F2] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
             />
           </div>
 
-          {error && <p className="text-xs text-rose-600 dark:text-rose-400 text-center">{error}</p>}
-          {message && <p className="text-xs text-emerald-600 dark:text-emerald-400 text-center">{message}</p>}
+          {error && <p className="text-xs text-[#AA0808] dark:text-[#FF7A7A] text-center">{error}</p>}
+          {message && <p className="text-xs text-[#188918] dark:text-[#4CD964] text-center">{message}</p>}
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-xl bg-[#0B132B] px-3 py-2 text-sm font-medium text-white hover:bg-[#000065] focus:outline-none disabled:opacity-50 cursor-pointer"
+            className="w-full rounded-md bg-[#0070F2] px-3 py-2 text-sm font-semibold text-white hover:bg-[#0057D2] focus:outline-none disabled:opacity-50 cursor-pointer transition-colors"
           >
             {loading ? 'Updating...' : 'Update Password'}
           </button>

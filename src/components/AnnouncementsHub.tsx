@@ -202,18 +202,18 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header Banner */}
-      <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 shadow-[0_1px_2px_rgba(0,0,101,0.03)] px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-start gap-3.5 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#000065] to-[#121285] text-[#E8C06B] flex items-center justify-center shrink-0 shadow-[0_4px_12px_rgba(0,0,101,0.2)]">
+          <div className="w-10 h-10 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#B3D7FF] dark:border-[#0070F2]/35 text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-center shrink-0">
             <Megaphone className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <h1 className="font-display text-lg font-bold text-[#000065] dark:text-white tracking-tight">
+            <h1 className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight">
               Firm Announcements
             </h1>
-            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5 leading-relaxed">
               Post firm-wide directives, court notices, and branch updates. Published notices appear immediately in Notifications and the Dashboard announcements block.
             </p>
           </div>
@@ -222,10 +222,10 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
         <button
           type="button"
           onClick={() => setComposerOpen((prev) => !prev)}
-          className={`h-9 px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all duration-150 shrink-0 cursor-pointer ${
+          className={`h-9 px-4 rounded-md text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all duration-150 shrink-0 cursor-pointer ${
             composerOpen
-              ? 'border border-[#DFE5F2] dark:border-slate-700 bg-[#F5F7FB] hover:bg-[#EEF1FA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#000065] dark:text-slate-200'
-              : 'bg-[#000065] hover:bg-[#121285] active:bg-[#00004A] text-white shadow-[0_2px_8px_rgba(0,0,101,0.22)] hover:shadow-[0_4px_14px_rgba(0,0,101,0.3)]'
+              ? 'border border-[#D9DFE6] dark:border-[#374350] bg-white hover:bg-[#F5F6F7] dark:bg-[#232A33] dark:hover:bg-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE]'
+              : 'bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white shadow-xs'
           }`}
         >
           {composerOpen ? (
@@ -235,7 +235,7 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
             </>
           ) : (
             <>
-              <Plus className="w-4 h-4 text-[#E8C06B]" />
+              <Plus className="w-4 h-4" />
               <span>New Announcement</span>
             </>
           )}
@@ -243,24 +243,24 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
       </div>
 
       {/* Main Two-Column Grid: Composer (or Top Full Form) + Feed */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {composerOpen && (
-          <section className="lg:col-span-5 rounded-xl bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 shadow-[0_1px_2px_rgba(0,0,101,0.03)] overflow-hidden">
-            <div className="px-5 py-3.5 bg-gradient-to-r from-[#000065] to-[#121285] text-white flex items-center justify-between gap-2">
+          <section className="lg:col-span-5 rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 bg-[#1B2A38] border-b border-[#2B3E50] text-white flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Send className="w-4 h-4 text-[#E8C06B] shrink-0" />
-                <h2 className="font-display text-sm font-bold tracking-tight truncate">
+                <Send className="w-4 h-4 text-[#4DB1FF] shrink-0" />
+                <h2 className="text-sm font-bold tracking-tight truncate">
                   Compose Announcement
                 </h2>
               </div>
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#E8C06B]/90 shrink-0">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#4DB1FF] shrink-0">
                 Live Broadcast
               </span>
             </div>
 
             <form onSubmit={handlePublish} className="p-5 space-y-4">
               {formError && (
-                <div className="rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <div className="rounded-md bg-[#FFEFEF] dark:bg-[#AA0808]/20 border border-[#F7B9B9] dark:border-[#AA0808]/40 px-3 py-2 text-xs text-[#AA0808] dark:text-[#FF7A7A] flex items-center gap-2">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                   <span>{formError}</span>
                 </div>
@@ -269,9 +269,9 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
               <div className="space-y-1.5">
                 <label
                   htmlFor="announcement-title"
-                  className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300"
+                  className="block text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]"
                 >
-                  Headline <span className="text-rose-500">*</span>
+                  Headline <span className="text-[#AA0808]">*</span>
                 </label>
                 <input
                   id="announcement-title"
@@ -280,7 +280,7 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="e.g., Commercial Court Registry Hours Update"
                   maxLength={140}
-                  className="w-full h-10 px-3 rounded-lg bg-[#F5F7FB] dark:bg-slate-800 border border-[#DFE5F2] dark:border-slate-700 text-xs font-medium text-[#0F1336] dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-800 focus:border-[#000065] focus:ring-2 focus:ring-[#000065]/12 transition-all duration-150"
+                  className="w-full h-10 px-3 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-[#8A9DB2] focus:outline-none focus:bg-white dark:focus:bg-[#171C22] focus:border-[#0070F2] focus:ring-2 focus:ring-[#0070F2]/20 transition-all duration-150"
                 />
               </div>
 
@@ -288,7 +288,7 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                 <div className="space-y-1.5">
                   <label
                     htmlFor="announcement-category"
-                    className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]"
                   >
                     Category
                   </label>
@@ -296,7 +296,7 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                     id="announcement-category"
                     value={category}
                     onChange={(e) => setCategory(e.target.value as FirmAnnouncementCategory)}
-                    className="w-full h-10 px-3 rounded-lg bg-[#F5F7FB] dark:bg-slate-800 border border-[#DFE5F2] dark:border-slate-700 text-xs font-medium text-[#0F1336] dark:text-slate-100 focus:outline-none focus:bg-white dark:focus:bg-slate-800 focus:border-[#000065] focus:ring-2 focus:ring-[#000065]/12 transition-all duration-150 cursor-pointer"
+                    className="w-full h-10 px-3 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:bg-white dark:focus:bg-[#171C22] focus:border-[#0070F2] focus:ring-2 focus:ring-[#0070F2]/20 transition-all duration-150 cursor-pointer"
                   >
                     {ANNOUNCEMENT_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -309,7 +309,7 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                 <div className="space-y-1.5">
                   <label
                     htmlFor="announcement-branch"
-                    className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]"
                   >
                     Audience Scope
                   </label>
@@ -317,7 +317,7 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                     id="announcement-branch"
                     value={branchScope}
                     onChange={(e) => setBranchScope(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg bg-[#F5F7FB] dark:bg-slate-800 border border-[#DFE5F2] dark:border-slate-700 text-xs font-medium text-[#0F1336] dark:text-slate-100 focus:outline-none focus:bg-white dark:focus:bg-slate-800 focus:border-[#000065] focus:ring-2 focus:ring-[#000065]/12 transition-all duration-150 cursor-pointer"
+                    className="w-full h-10 px-3 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:bg-white dark:focus:bg-[#171C22] focus:border-[#0070F2] focus:ring-2 focus:ring-[#0070F2]/20 transition-all duration-150 cursor-pointer"
                   >
                     {branchScopeOptions.map((scope) => (
                       <option key={scope} value={scope}>
@@ -330,10 +330,10 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                     Priority Level
                   </span>
-                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#F5F7FB] dark:bg-slate-800 border border-[#DFE5F2] dark:border-slate-700">
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-md bg-[#EBEEF2] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742]">
                     {(['Normal', 'Urgent'] as FirmAnnouncementPriority[]).map((level) => {
                       const active = priority === level;
                       return (
@@ -341,12 +341,12 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                           key={level}
                           type="button"
                           onClick={() => setPriority(level)}
-                          className={`h-8 rounded-md text-xs font-semibold transition-all duration-150 cursor-pointer ${
+                          className={`h-8 rounded-[4px] text-xs font-semibold transition-all duration-150 cursor-pointer ${
                             active
                               ? level === 'Urgent'
-                                ? 'bg-rose-600 text-white shadow-sm'
-                                : 'bg-[#000065] text-white shadow-sm'
-                              : 'text-slate-600 dark:text-slate-300 hover:bg-[#EEF1FA] dark:hover:bg-slate-700/60'
+                                ? 'bg-[#AA0808] text-white shadow-xs'
+                                : 'bg-[#0070F2] text-white shadow-xs'
+                              : 'text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
                           }`}
                         >
                           {level === 'Normal' ? 'Standard' : 'Urgent'}
@@ -357,19 +357,19 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                 </div>
 
                 <div className="space-y-1.5">
-                  <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                     Dashboard Placement
                   </span>
                   <button
                     type="button"
                     onClick={() => setPinned((p) => !p)}
-                    className={`w-full h-10 px-3 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all duration-150 cursor-pointer ${
+                    className={`w-full h-10 px-3 rounded-md border text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all duration-150 cursor-pointer ${
                       pinned
-                        ? 'bg-[#FBF7EE] border-[#D99B26]/50 text-[#000065] dark:bg-[#D99B26]/15 dark:text-[#F5D28B]'
-                        : 'bg-[#F5F7FB] hover:bg-[#EEF1FA] border-[#DFE5F2] text-slate-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300'
+                        ? 'bg-[#EBF5FF] border-[#B3D7FF] text-[#0070F2] dark:bg-[#0070F2]/20 dark:border-[#0070F2]/40 dark:text-[#4DB1FF]'
+                        : 'bg-[#F5F6F7] hover:bg-[#EBF5FF]/60 border-[#D9DFE6] text-[#556B82] dark:bg-[#171C22] dark:border-[#374350] dark:text-[#A9B7C6]'
                     }`}
                   >
-                    <Pin className={`w-3.5 h-3.5 ${pinned ? 'text-[#D99B26]' : 'text-slate-400'}`} />
+                    <Pin className={`w-3.5 h-3.5 ${pinned ? 'text-[#0070F2] dark:text-[#4DB1FF]' : 'text-[#8A9DB2]'}`} />
                     <span>{pinned ? 'Pinned to Top' : 'Pin to Top'}</span>
                   </button>
                 </div>
@@ -378,9 +378,9 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
               <div className="space-y-1.5">
                 <label
                   htmlFor="announcement-body"
-                  className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300"
+                  className="block text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]"
                 >
-                  Announcement Message <span className="text-rose-500">*</span>
+                  Announcement Message <span className="text-[#AA0808]">*</span>
                 </label>
                 <textarea
                   id="announcement-body"
@@ -388,15 +388,15 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
                   placeholder="Write clear instructions, deadlines, or updates for the team..."
-                  className="w-full p-3 rounded-lg bg-[#F5F7FB] dark:bg-slate-800 border border-[#DFE5F2] dark:border-slate-700 text-xs text-[#0F1336] dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-800 focus:border-[#000065] focus:ring-2 focus:ring-[#000065]/12 transition-all duration-150 resize-y leading-relaxed"
+                  className="w-full p-3 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-[#8A9DB2] focus:outline-none focus:bg-white dark:focus:bg-[#171C22] focus:border-[#0070F2] focus:ring-2 focus:ring-[#0070F2]/20 transition-all duration-150 resize-y leading-relaxed"
                 />
               </div>
 
-              <div className="rounded-lg bg-[#F5F7FB] dark:bg-slate-800/70 border border-[#DFE5F2] dark:border-slate-700 px-3 py-2.5 flex items-start gap-2">
-                <CheckCircle2 className="w-4 h-4 text-[#000065] dark:text-[#E8C06B] shrink-0 mt-0.5" />
-                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              <div className="rounded-md bg-[#EBF5FF]/70 dark:bg-[#0070F2]/10 border border-[#B3D7FF] dark:border-[#0070F2]/30 px-3 py-2.5 flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
+                <p className="text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3] leading-relaxed">
                   Posting as{' '}
-                  <span className="font-semibold text-[#000065] dark:text-white">
+                  <span className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
                     {effectiveUser?.name || 'Firm Staff'}
                   </span>
                   . This will immediately pop up in Notifications and update the Dashboard Firm Announcements block.
@@ -411,16 +411,16 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                     setBody('');
                     setFormError(null);
                   }}
-                  className="h-9 px-3.5 rounded-lg border border-[#DFE5F2] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#EEF1FA] dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                  className="h-9 px-3.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#232A33] hover:bg-[#F5F6F7] dark:hover:bg-[#2E3742] text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] transition-colors cursor-pointer"
                 >
                   Clear
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="h-9 px-4 rounded-lg bg-[#000065] hover:bg-[#121285] active:bg-[#00004A] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 shadow-[0_2px_8px_rgba(0,0,101,0.22)] hover:shadow-[0_4px_14px_rgba(0,0,101,0.3)] transition-all duration-150 cursor-pointer"
+                  className="h-9 px-4 rounded-md bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 shadow-xs transition-all duration-150 cursor-pointer"
                 >
-                  <Megaphone className="w-3.5 h-3.5 text-[#E8C06B]" />
+                  <Megaphone className="w-3.5 h-3.5" />
                   <span>{isSubmitting ? 'Publishing...' : 'Publish Announcement'}</span>
                 </button>
               </div>
@@ -432,11 +432,11 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
         <section
           className={`${
             composerOpen ? 'lg:col-span-7' : 'lg:col-span-12'
-          } rounded-xl bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 shadow-[0_1px_2px_rgba(0,0,101,0.03)] overflow-hidden`}
+          } rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] overflow-hidden`}
         >
           {/* Feed Filter Header */}
-          <div className="px-5 py-3.5 border-b border-[#DFE5F2] dark:border-slate-800 bg-[#F8FAFE] dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#EEF1FA] dark:bg-slate-800">
+          <div className="px-5 py-3.5 border-b border-[#E5E8EC] dark:border-[#2E3742] bg-[#F5F6F7]/70 dark:bg-[#171C22] flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-1 p-0.5 rounded-md bg-[#EBEEF2] dark:bg-[#12171C] border border-[#D9DFE6] dark:border-[#2E3742]">
               {(
                 [
                   { id: 'all', label: `All (${stats.total})` },
@@ -450,10 +450,10 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                     key={tab.id}
                     type="button"
                     onClick={() => setFilterTab(tab.id)}
-                    className={`px-3 py-1 rounded-md text-xs font-semibold tabular-nums transition-all duration-150 cursor-pointer ${
+                    className={`px-3 py-1 rounded-[4px] text-xs font-semibold tabular-nums transition-all duration-150 cursor-pointer ${
                       active
-                        ? 'bg-[#000065] text-white shadow-sm'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-[#000065] dark:hover:text-white'
+                        ? 'bg-[#0070F2] text-white shadow-xs'
+                        : 'text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
                     }`}
                   >
                     {tab.label}
@@ -463,12 +463,12 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
             </div>
 
             <div className="flex items-center gap-2">
-              <Filter className="w-3.5 h-3.5 text-slate-400" />
+              <Filter className="w-3.5 h-3.5 text-[#556B82]" />
               <select
                 aria-label="Filter announcements by category"
                 value={selectedCategory}
                 onChange={(e) => setSelectedCategory(e.target.value)}
-                className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-[#DFE5F2] dark:border-slate-700 text-xs font-medium text-[#000065] dark:text-slate-200 focus:outline-none focus:border-[#000065] cursor-pointer"
+                className="h-8 px-2.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2] cursor-pointer"
               >
                 <option value="All">All Categories</option>
                 {ANNOUNCEMENT_CATEGORIES.map((cat) => (
@@ -481,14 +481,14 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
           </div>
 
           {/* Feed Items */}
-          <div className="divide-y divide-[#DFE5F2]/80 dark:divide-slate-800">
+          <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
             {filteredAnnouncements.length === 0 ? (
               <div className="px-6 py-12 text-center space-y-2">
-                <Megaphone className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
-                <p className="font-display text-sm font-bold text-[#000065] dark:text-white">
+                <Megaphone className="w-8 h-8 text-[#8A9DB2] mx-auto" />
+                <p className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
                   No announcements match this filter
                 </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
                   Adjust the category filter or publish a new firm announcement.
                 </p>
               </div>
@@ -502,30 +502,30 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                     key={item.id}
                     className={`p-5 transition-colors duration-150 ${
                       item.pinned
-                        ? 'bg-[#FBF7EE]/85 hover:bg-[#F7F0DF]/90 dark:bg-[#D99B26]/[0.06] dark:hover:bg-[#D99B26]/[0.10]'
-                        : 'hover:bg-[#F7F9FD] dark:hover:bg-slate-800/35'
+                        ? 'bg-[#EBF5FF]/55 hover:bg-[#EBF5FF]/85 dark:bg-[#0070F2]/[0.08] dark:hover:bg-[#0070F2]/[0.12]'
+                        : 'hover:bg-[#F5F6F7]/70 dark:hover:bg-[#232A33]/60'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex flex-wrap items-center gap-2">
                         {item.pinned && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-[#000065] text-[#E8C06B]">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] text-[10px] font-bold uppercase tracking-wider bg-[#0070F2] text-white">
                             <Pin className="w-2.5 h-2.5" />
                             Pinned
                           </span>
                         )}
                         {item.priority === 'Urgent' && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] text-[10px] font-bold uppercase tracking-wider bg-[#FFEFEF] border border-[#F7B9B9] text-[#AA0808] dark:bg-[#AA0808]/20 dark:border-[#AA0808]/40 dark:text-[#FF7A7A]">
                             <AlertTriangle className="w-2.5 h-2.5" />
                             Urgent
                           </span>
                         )}
-                        <span className="text-[11px] font-semibold text-[#000065]/75 dark:text-slate-300">
+                        <span className="text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
                           {item.category}
                         </span>
-                        <span className="text-slate-300 dark:text-slate-600">·</span>
-                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
-                          <Building2 className="w-3 h-3 text-slate-400" />
+                        <span className="text-[#8A9DB2]">·</span>
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                          <Building2 className="w-3 h-3 text-[#556B82]" />
                           {item.branchScope}
                         </span>
                       </div>
@@ -536,7 +536,7 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                             type="button"
                             onClick={() => handleTogglePin(item)}
                             title={item.pinned ? 'Unpin announcement' : 'Pin announcement'}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-[#000065] hover:bg-[#EEF1FA] dark:hover:text-[#E8C06B] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                            className="p-1.5 rounded-md text-[#556B82] hover:text-[#0070F2] hover:bg-[#EBF5FF] dark:hover:text-[#4DB1FF] dark:hover:bg-[#24394E] transition-colors cursor-pointer"
                           >
                             {item.pinned ? (
                               <PinOff className="w-3.5 h-3.5" />
@@ -548,7 +548,7 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                             type="button"
                             onClick={() => handleDelete(item)}
                             title="Delete announcement"
-                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                            className="p-1.5 rounded-md text-[#556B82] hover:text-[#AA0808] hover:bg-[#FFEFEF] dark:hover:bg-[#AA0808]/20 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -556,25 +556,25 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                       )}
                     </div>
 
-                    <h3 className="font-display text-sm font-bold text-[#000065] dark:text-white mt-2 leading-snug">
+                    <h3 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-2 leading-snug">
                       {item.title}
                     </h3>
 
-                    <p className="text-xs text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed whitespace-pre-line">
+                    <p className="text-xs text-[#1D2D3E]/85 dark:text-[#D5DCE3] mt-1.5 leading-relaxed whitespace-pre-line">
                       {item.body}
                     </p>
 
-                    <div className="mt-3.5 pt-3 border-t border-[#DFE5F2]/60 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                    <div className="mt-3.5 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <div className="w-6 h-6 rounded-md bg-gradient-to-br from-[#000065] to-[#121285] text-[#E8C06B] text-[10px] font-display font-bold flex items-center justify-center shrink-0">
+                        <div className="w-6 h-6 rounded-[4px] bg-[#1B2A38] text-[#4DB1FF] text-[10px] font-bold flex items-center justify-center shrink-0">
                           {getInitials(item.issuer)}
                         </div>
-                        <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
-                          <span className="font-semibold text-[#0F1336] dark:text-slate-200">
+                        <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] truncate">
+                          <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                             {item.issuer}
                           </span>
                           {item.issuerRole && (
-                            <span className="text-slate-400 dark:text-slate-500">
+                            <span className="text-[#556B82] dark:text-[#8A9DB2]">
                               {' '}
                               · {item.issuerRole}
                             </span>
@@ -582,7 +582,7 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
                         </div>
                       </div>
 
-                      <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 tabular-nums shrink-0">
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums shrink-0">
                         <Clock className="w-3 h-3" />
                         {timestamp}
                       </span>

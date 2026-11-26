@@ -835,8 +835,8 @@ export const CaseDetailModal: React.FC = () => {
                 }
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors border disabled:opacity-45 disabled:cursor-not-allowed disabled:bg-slate-100 dark:disabled:bg-slate-800 disabled:text-slate-400 disabled:border-slate-200 dark:disabled:border-slate-700 ${
                   isEditing
-                    ? 'bg-[#0B132B] dark:bg-[#000065] text-white border-[#0B132B] dark:border-[#C5A880]/50'
-                    : 'bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                    ? 'bg-[#0070F2] text-white border-[#0070F2]'
+                    : 'bg-white dark:bg-[#1D232A] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] border-[#D9DFE6] dark:border-[#2E3742]'
                 }`}
               >
                 <Edit3 className="w-3.5 h-3.5" />
@@ -1586,7 +1586,7 @@ export const CaseDetailModal: React.FC = () => {
                                 setActiveTab('movement');
                                 setIsRecordingMovement(true);
                               }}
-                              className="text-[10px] px-2 py-0.5 bg-[#0B132B] hover:bg-[#000065] text-white rounded-md font-medium transition-colors flex items-center gap-1"
+                              className="text-[10px] px-2 py-0.5 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-[4px] font-semibold transition-colors flex items-center gap-1"
                             >
                               <ArrowRightLeft className="w-2.5 h-2.5" />
                               <span>Log Movement</span>
@@ -1707,7 +1707,7 @@ export const CaseDetailModal: React.FC = () => {
                                   <div className="flex items-center gap-1.5">
                                     <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                                       note.category === 'Court Milestone' ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300' :
-                                      note.category === 'Client Communication' ? 'bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-300' :
+                                      note.category === 'Client Communication' ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF]' :
                                       note.category === 'Strategy' ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300' :
                                       note.category === 'Settlement / Recovery' ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300' :
                                       'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
@@ -1890,10 +1890,10 @@ export const CaseDetailModal: React.FC = () => {
                           key={chip.id}
                           type="button"
                           onClick={() => setSelectedNoteFilter(chip.id)}
-                          className={`text-[11px] px-2.5 py-1 rounded-full whitespace-nowrap font-medium transition-colors border ${
+                          className={`text-[11px] px-2.5 py-1 rounded-[4px] whitespace-nowrap font-semibold transition-colors border ${
                             selectedNoteFilter === chip.id
-                              ? 'bg-[#0B132B] dark:bg-[#000065] text-white border-[#0B132B] dark:border-[#C5A880]/50'
-                              : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                              ? 'bg-[#0070F2] text-white border-[#0070F2]'
+                              : 'bg-white dark:bg-[#1D232A] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]'
                           }`}
                         >
                           {chip.label}
@@ -1947,7 +1947,7 @@ export const CaseDetailModal: React.FC = () => {
                                 setNoteSearch('');
                                 setIsAddingNote(true);
                               }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0B132B] hover:bg-[#000065] text-white rounded-lg text-xs font-medium transition-colors"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold transition-colors"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>Add First Progressive Note</span>
@@ -1962,7 +1962,7 @@ export const CaseDetailModal: React.FC = () => {
                         {filtered.map((note: ProgressiveNote) => {
                           const categoryStyles: Record<string, { bg: string; text: string; border: string; dot: string }> = {
                             'Court Milestone': { bg: 'bg-amber-50 dark:bg-amber-950/50', text: 'text-amber-800 dark:text-amber-300', border: 'border-amber-200 dark:border-amber-800/60', dot: 'bg-amber-500' },
-                            'Client Communication': { bg: 'bg-purple-50 dark:bg-purple-950/50', text: 'text-purple-800 dark:text-purple-300', border: 'border-purple-200 dark:border-purple-800/60', dot: 'bg-purple-500' },
+                            'Client Communication': { bg: 'bg-[#EBF5FF] dark:bg-[#0070F2]/20', text: 'text-[#0070F2] dark:text-[#4DB1FF]', border: 'border-[#B3D7FF] dark:border-[#0070F2]/40', dot: 'bg-[#0070F2]' },
                             'Strategy': { bg: 'bg-indigo-50 dark:bg-indigo-950/50', text: 'text-indigo-800 dark:text-indigo-300', border: 'border-indigo-200 dark:border-indigo-800/60', dot: 'bg-indigo-500' },
                             'Registry & Filing': { bg: 'bg-slate-100 dark:bg-slate-800', text: 'text-slate-800 dark:text-slate-300', border: 'border-slate-300 dark:border-slate-700', dot: 'bg-slate-600' },
                             'Settlement / Recovery': { bg: 'bg-emerald-50 dark:bg-emerald-950/50', text: 'text-emerald-800 dark:text-emerald-300', border: 'border-emerald-200 dark:border-emerald-800/60', dot: 'bg-emerald-500' },
@@ -2269,7 +2269,7 @@ export const CaseDetailModal: React.FC = () => {
                                 : record.status === 'In Court'
                                 ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
                                 : record.status === 'In Transit'
-                                ? 'bg-purple-50 dark:bg-purple-950/50 text-purple-800 dark:text-purple-300 border-purple-200 dark:border-purple-800/60'
+                                ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40'
                                 : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700';
 
                             return (
@@ -2554,7 +2554,7 @@ export const CaseDetailModal: React.FC = () => {
                     <div className="flex justify-end">
                       <button
                         type="submit"
-                        className="px-4 py-2 bg-[#0B132B] hover:bg-[#000065] text-white rounded-xl font-medium flex items-center gap-1.5"
+                        className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md font-semibold flex items-center gap-1.5 transition-colors"
                       >
                         <ArrowRightLeft className="w-3.5 h-3.5" />
                         <span>Transfer Matter</span>

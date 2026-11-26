@@ -43,7 +43,7 @@ export const ConflictChecker: React.FC = () => {
         </p>
         <button
           onClick={() => setActiveTab('dashboard')}
-          className="px-4 py-2 bg-[#0B132B] dark:bg-[#000065] hover:bg-[#000065] dark:hover:bg-[#131C42] text-white text-xs font-semibold rounded-xl transition-colors shadow-2xs"
+          className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold rounded-md transition-colors"
         >
           Return to Dashboard
         </button>
@@ -198,7 +198,7 @@ export const ConflictChecker: React.FC = () => {
                           {originalCase && (
                             <button
                               onClick={() => setSelectedCase(originalCase)}
-                              className="mt-1 px-3 py-1.5 bg-[#0B132B] dark:bg-[#000065] hover:bg-[#000065] dark:hover:bg-[#131C42] text-white rounded-lg text-[11px] font-medium transition-colors"
+                              className="mt-1 px-3 py-1.5 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-[11px] font-semibold transition-colors"
                             >
                               Inspect Docket
                             </button>

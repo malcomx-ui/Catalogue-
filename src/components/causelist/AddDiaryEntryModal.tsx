@@ -322,7 +322,7 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-2 bg-[#0B132B] dark:bg-[#000065] hover:bg-[#000065] dark:hover:bg-[#131C42] disabled:opacity-60 text-white rounded-xl font-semibold transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-60 text-white rounded-md font-semibold transition-colors whitespace-nowrap shrink-0"
             >
               {saving ? 'Saving...' : 'Save Diary Entry'}
             </button>

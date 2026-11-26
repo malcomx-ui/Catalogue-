@@ -42,8 +42,8 @@ export const NotificationToast: React.FC = () => {
           iconEl = <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />;
         } else if (n.type === 'birthday') {
           bgStyle =
-            'bg-gradient-to-r from-[#000065] to-[#121285] text-white border-[#E8C06B]/60 shadow-[0_14px_32px_-8px_rgba(0,0,101,0.45)]';
-          iconEl = <Cake className="w-4 h-4 text-[#E8C06B] shrink-0 mt-0.5" />;
+            'bg-[#1B2A38] text-white border-[#2B3E50] shadow-xl';
+          iconEl = <Cake className="w-4 h-4 text-[#4DB1FF] shrink-0 mt-0.5" />;
         }
 
         return (

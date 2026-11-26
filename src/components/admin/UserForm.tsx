@@ -201,7 +201,7 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
         <button
           type="submit"
           disabled={loading}
-          className="px-4 py-2 text-sm font-medium text-white bg-[#0B132B] rounded-xl hover:bg-[#000065] disabled:opacity-50 transition-colors"
+          className="px-4 py-2 text-sm font-semibold text-white bg-[#0070F2] rounded-md hover:bg-[#0057D2] disabled:opacity-50 transition-colors"
         >
           {loading ? 'Saving...' : 'Save User'}
         </button>

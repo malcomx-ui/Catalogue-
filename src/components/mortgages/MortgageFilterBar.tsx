@@ -223,7 +223,7 @@ export const MortgageFilterBar: React.FC<MortgageFilterBarProps> = ({
               onClick={onOpenAddModal}
               disabled={!canAdd}
               title={!canAdd ? addDisabledReason : 'Register a new mortgage file'}
-              className="px-3 py-2 bg-[#0B132B] hover:bg-[#000065] text-white rounded-lg text-xs font-semibold shadow-xs flex items-center gap-1 transition shrink-0 disabled:opacity-45 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+              className="px-3 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold flex items-center gap-1 transition shrink-0 disabled:opacity-45 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
             >
               <span>+</span>
               <span>{canAdd ? 'New File' : 'New File (View-Only)'}</span>
@@ -261,12 +261,12 @@ export const MortgageFilterBar: React.FC<MortgageFilterBarProps> = ({
             </span>
           )}
           {filters.branch && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border border-[#B3D7FF] dark:border-[#0070F2]/40">
               Branch: {filters.branch}
               <button
                 type="button"
                 onClick={() => updateFilter('branch', '')}
-                className="hover:text-purple-900 dark:hover:text-purple-100"
+                className="hover:text-[#0040B0] dark:hover:text-white"
               >
                 ×
               </button>

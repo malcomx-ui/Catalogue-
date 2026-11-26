@@ -927,18 +927,18 @@ NOTIFY pgrst, 'reload schema';`;
                     <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">{role.description}</p>
                   </div>
 
-                  <div className="flex flex-wrap gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800 text-[10px]">
-                    <span className={`px-2.5 py-0.5 rounded-full font-medium ${role.permissions.canViewAllBranches ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300' : 'bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300'}`}>
+                  <div className="flex flex-wrap gap-1.5 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742] text-[10px]">
+                    <span className={`px-2 py-0.5 rounded-[4px] border font-semibold ${role.permissions.canViewAllBranches ? 'bg-[#EBF8EE] dark:bg-[#188918]/20 text-[#188918] dark:text-[#4CD964] border-[#B7E4C0] dark:border-[#188918]/40' : 'bg-[#FFF4E5] dark:bg-[#C35500]/20 text-[#C35500] dark:text-[#FFAC4B] border-[#FFD6A5] dark:border-[#C35500]/40'}`}>
                       {role.permissions.canViewAllBranches ? 'All Branches' : 'Own Branch Only'}
                     </span>
-                    {role.permissions.canCreateCases && <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">Create Cases</span>}
-                    {role.permissions.canEditCases && <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">Edit Cases</span>}
-                    {role.permissions.canDeleteCases && <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">Delete Cases</span>}
-                    {role.permissions.canManageUsers && <span className="px-2.5 py-0.5 rounded-full bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-300 font-medium">Manage Users &amp; Roles</span>}
-                    {role.permissions.canManageSettings && <span className="px-2.5 py-0.5 rounded-full bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-300 font-medium">System Settings</span>}
-                    {role.permissions.canBulkImport && <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/30 text-indigo-800 dark:text-indigo-300 font-medium">Bulk Import/Export</span>}
+                    {role.permissions.canCreateCases && <span className="px-2 py-0.5 rounded-[4px] bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] font-medium">Create Cases</span>}
+                    {role.permissions.canEditCases && <span className="px-2 py-0.5 rounded-[4px] bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] font-medium">Edit Cases</span>}
+                    {role.permissions.canDeleteCases && <span className="px-2 py-0.5 rounded-[4px] bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] font-medium">Delete Cases</span>}
+                    {role.permissions.canManageUsers && <span className="px-2 py-0.5 rounded-[4px] bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#B3D7FF] dark:border-[#0070F2]/40 text-[#0070F2] dark:text-[#4DB1FF] font-semibold">Manage Users &amp; Roles</span>}
+                    {role.permissions.canManageSettings && <span className="px-2 py-0.5 rounded-[4px] bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#B3D7FF] dark:border-[#0070F2]/40 text-[#0070F2] dark:text-[#4DB1FF] font-semibold">System Settings</span>}
+                    {role.permissions.canBulkImport && <span className="px-2 py-0.5 rounded-[4px] bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] font-medium">Bulk Import/Export</span>}
                     {(role.isSuperAdmin || role.permissions.can_import_mortgages || role.permissions.canImportMortgages) && (
-                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-300 font-medium">
+                      <span className="px-2 py-0.5 rounded-[4px] bg-[#EBF8EE] dark:bg-[#188918]/20 border border-[#B7E4C0] dark:border-[#188918]/40 text-[#188918] dark:text-[#4CD964] font-semibold">
                         Import Mortgages
                       </span>
                     )}

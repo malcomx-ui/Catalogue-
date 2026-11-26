@@ -228,16 +228,16 @@ export const ClientsDirectory: React.FC = () => {
             </div>
           )}
 
-          <div className="inline-flex rounded-xl border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5">
+          <div className="inline-flex rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-[#EBEEF2] dark:bg-[#171C22] p-0.5">
             {(['all', 'active', 'closed'] as const).map((mode) => (
               <button
                 key={mode}
                 type="button"
                 onClick={() => setStatusScope(mode)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] transition whitespace-nowrap shrink-0 cursor-pointer ${
                   statusScope === mode
-                    ? 'bg-[#0B132B] dark:bg-[#000065] text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-[#0070F2] text-white'
+                    : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-white'
                 }`}
               >
                 {mode === 'all' ? 'All Clients' : mode === 'active' ? 'Active Matters' : 'Closed Matters'}
@@ -259,7 +259,7 @@ export const ClientsDirectory: React.FC = () => {
             <button
               type="button"
               onClick={() => navigateToRoute('catalogue')}
-              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 bg-[#0B132B] dark:bg-[#000065] text-white text-xs font-semibold rounded-xl hover:bg-[#000065] dark:hover:bg-[#131C42] transition whitespace-nowrap shrink-0 cursor-pointer"
+              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold rounded-md transition whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Briefcase className="w-3.5 h-3.5" />
               <span>Go to Cases</span>

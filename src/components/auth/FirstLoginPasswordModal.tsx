@@ -207,7 +207,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Re-type your new password"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                  className="w-full px-3 py-2 text-xs border border-[#D9DFE6] dark:border-[#2E3742] rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none bg-white dark:bg-[#171C22] text-[#1D2D3E] dark:text-[#EAECEE]"
                   required
                 />
               </div>
@@ -216,7 +216,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full sm:flex-1 py-2.5 px-4 bg-[#0B132B] hover:bg-[#000065] disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full sm:flex-1 py-2.5 px-4 bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white rounded-md text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Lock className="w-3.5 h-3.5" />
                   <span>{loading ? 'Securing Password...' : 'Save & Secure Account'}</span>

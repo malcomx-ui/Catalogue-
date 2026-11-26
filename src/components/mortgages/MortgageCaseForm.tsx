@@ -466,7 +466,7 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
           <button
             type="submit"
             disabled={loading}
-            className="w-full bg-[#0B132B] text-white font-semibold py-3 rounded-xl hover:bg-[#000065] transition-colors shadow-md disabled:opacity-50"
+            className="w-full bg-[#0070F2] text-white font-semibold py-3 rounded-md hover:bg-[#0057D2] transition-colors disabled:opacity-50"
           >
             {loading ? 'Saving Record...' : 'Save Mortgage Case'}
           </button>

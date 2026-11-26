@@ -309,7 +309,7 @@ export const WeeklyMattersNotificationModal: React.FC<WeeklyMattersNotificationM
                       <button
                         type="button"
                         onClick={() => handleOpenCase(m)}
-                        className="px-3 py-1.5 bg-[#0B132B] dark:bg-[#000065] hover:bg-[#000065] dark:hover:bg-[#131C42] text-white rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors shadow-2xs"
+                        className="px-3 py-1.5 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold flex items-center gap-1 transition-colors"
                       >
                         <span>View Case</span>
                         <ChevronRight className="w-3.5 h-3.5" />
@@ -333,7 +333,7 @@ export const WeeklyMattersNotificationModal: React.FC<WeeklyMattersNotificationM
             <button
               type="button"
               onClick={handleGoToDiary}
-              className="px-4 py-2 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-semibold rounded-xl transition-colors flex items-center gap-1.5"
+              className="px-4 py-2 bg-[#EBF5FF] dark:bg-[#0070F2]/20 hover:bg-[#D8ECFF] dark:hover:bg-[#0070F2]/30 text-[#0070F2] dark:text-[#4DB1FF] border border-[#B3D7FF] dark:border-[#0070F2]/40 font-semibold rounded-md transition-colors flex items-center gap-1.5"
             >
               <span>Open Cause Diary</span>
               <ExternalLink className="w-3.5 h-3.5" />
@@ -341,7 +341,7 @@ export const WeeklyMattersNotificationModal: React.FC<WeeklyMattersNotificationM
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 bg-[#0B132B] dark:bg-[#000065] hover:bg-[#000065] dark:hover:bg-[#131C42] text-white font-semibold rounded-xl transition-colors shadow-2xs"
+              className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold rounded-md transition-colors"
             >
               Acknowledge
             </button>

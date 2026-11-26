@@ -518,16 +518,16 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   const leavePct = Math.min(100, Math.max(0, staff.leaveRemainingPercent));
   const leaveBarColor =
     leavePct >= 50
-      ? 'bg-[#000065] dark:bg-[#C5A880]'
+      ? 'bg-[#0070F2] dark:bg-[#4DB1FF]'
       : leavePct >= 20
-      ? 'bg-amber-500 dark:bg-amber-400'
-      : 'bg-rose-600 dark:bg-rose-500';
+      ? 'bg-[#C35500] dark:bg-[#FFAC4B]'
+      : 'bg-[#AA0808] dark:bg-[#FF7A7A]';
   const leaveAccentColor =
     leavePct >= 50
-      ? 'text-[#000065] dark:text-[#E2CFAF]'
+      ? 'text-[#0070F2] dark:text-[#4DB1FF]'
       : leavePct >= 20
-      ? 'text-amber-600 dark:text-amber-400'
-      : 'text-rose-600 dark:text-rose-400';
+      ? 'text-[#C35500] dark:text-[#FFAC4B]'
+      : 'text-[#AA0808] dark:text-[#FF7A7A]';
 
   const handleSubmitWish = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -578,7 +578,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
             <span>Back to Directory</span>
@@ -586,11 +586,11 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
 
           <nav
             aria-label="Breadcrumb"
-            className="hidden md:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate"
+            className="hidden md:flex items-center gap-2 text-xs text-[#556B82] dark:text-[#8A9DB2] truncate"
           >
             <span>Staff Directory</span>
             <span aria-hidden="true">/</span>
-            <span className="font-semibold text-slate-900 dark:text-white truncate">{staff.name}</span>
+            <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] truncate">{staff.name}</span>
           </nav>
         </div>
 
@@ -599,9 +599,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => onApplyLeave(staff.id)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] text-xs font-semibold transition cursor-pointer whitespace-nowrap"
             >
-              <CalendarDays className="w-4 h-4 text-[#000065] dark:text-[#C5A880] shrink-0" />
+              <CalendarDays className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
               <span>Apply for Leave</span>
             </button>
           )}
@@ -610,9 +610,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => onDelegateTask(staff.name)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0B132B] hover:bg-[#000065] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-4 h-4 text-[#C5A880] shrink-0" />
+              <Plus className="w-4 h-4 text-white shrink-0" />
               <span>Delegate Task</span>
             </button>
           )}
@@ -620,7 +620,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       </div>
 
       {/* STAFF MEMBER HEADER CARD */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5">
+      <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 sm:p-6 space-y-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
           <div className="flex items-start sm:items-center gap-4 min-w-0">
             {staff.avatarUrl ? (
@@ -628,25 +628,25 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 src={staff.avatarUrl}
                 alt={staff.name}
                 referrerPolicy="no-referrer"
-                className="w-16 h-16 rounded-2xl object-cover shrink-0 border border-[#C5A880]/50 dark:border-[#C5A880]/30"
+                className="w-16 h-16 rounded-lg object-cover shrink-0 border border-[#D9DFE6] dark:border-[#2E3742]"
               />
             ) : (
-              <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#0B132B] to-[#000065] ring-1 ring-[#C5A880]/50 text-[#E2CFAF] font-bold text-lg flex items-center justify-center shrink-0">
+              <div className="w-16 h-16 rounded-lg bg-[#1B2A38] border border-[#2B3E50] text-[#4DB1FF] font-bold text-lg flex items-center justify-center shrink-0">
                 {getInitials(staff.name)}
               </div>
             )}
 
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                <h1 className="text-xl sm:text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight truncate">
                   {staff.name}
                   {staff.isCurrentUser ? ' (You)' : ''}
                 </h1>
                 <span
                   className={`inline-flex items-center gap-1 text-xs font-semibold ${
                     staff.isActive
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-slate-500 dark:text-slate-400'
+                      ? 'text-[#188918] dark:text-[#4CD964]'
+                      : 'text-[#556B82] dark:text-[#8A9DB2]'
                   }`}
                 >
                   <UserCheck className="w-3.5 h-3.5 shrink-0" />
@@ -654,36 +654,36 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                <span className="font-semibold text-slate-800 dark:text-slate-100">{staff.roleTitle}</span>
-                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-[#556B82] dark:text-[#8A9DB2]">
+                <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">{staff.roleTitle}</span>
+                <span aria-hidden="true" className="text-[#D9DFE6] dark:text-[#2E3742]">
                   ·
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <Building2 className="w-3.5 h-3.5 text-[#556B82] dark:text-[#8A9DB2] shrink-0" />
                   <span>{staff.department || staff.branchName}</span>
                 </span>
                 {staff.department && staff.branchName && staff.department !== staff.branchName && (
                   <>
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                    <span aria-hidden="true" className="text-[#D9DFE6] dark:text-[#2E3742]">
                       ·
                     </span>
-                    <span className="text-slate-500 dark:text-slate-400">{staff.branchName}</span>
+                    <span className="text-[#556B82] dark:text-[#8A9DB2]">{staff.branchName}</span>
                   </>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-[#556B82] dark:text-[#8A9DB2]">
                 <a
                   href={`mailto:${staff.email}`}
-                  className="inline-flex items-center gap-1.5 hover:text-[#000065] dark:hover:text-[#C5A880] transition"
+                  className="inline-flex items-center gap-1.5 hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition"
                 >
-                  <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <Mail className="w-3.5 h-3.5 text-[#556B82] dark:text-[#8A9DB2] shrink-0" />
                   <span className="truncate">{staff.email}</span>
                 </a>
                 {staff.phone && (
                   <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                    <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <Phone className="w-3.5 h-3.5 text-[#556B82] dark:text-[#8A9DB2] shrink-0" />
                     <span>{staff.phone}</span>
                   </span>
                 )}
@@ -692,27 +692,27 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
           </div>
 
           {/* Key Non-Rate Workspace Metrics Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-4 lg:pt-0 border-t lg:border-t-0 border-slate-100 dark:border-slate-800 shrink-0">
-            <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 min-w-[105px]">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Assigned Cases</p>
-              <p className="text-lg font-bold text-[#0B132B] dark:text-white mt-0.5 tabular-nums">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-4 lg:pt-0 border-t lg:border-t-0 border-[#E5E8EC] dark:border-[#2E3742] shrink-0">
+            <div className="px-3.5 py-2.5 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[105px]">
+              <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Assigned Cases</p>
+              <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
                 {staffCases.length}
               </p>
             </div>
-            <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 min-w-[105px]">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Upcoming Dates</p>
-              <p className="text-lg font-bold text-[#0B132B] dark:text-white mt-0.5 tabular-nums">
+            <div className="px-3.5 py-2.5 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[105px]">
+              <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Upcoming Dates</p>
+              <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
                 {upcomingHearings.length}
               </p>
             </div>
-            <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 min-w-[105px]">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Open Tasks</p>
-              <p className="text-lg font-bold text-[#0B132B] dark:text-white mt-0.5 tabular-nums">
+            <div className="px-3.5 py-2.5 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[105px]">
+              <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Open Tasks</p>
+              <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
                 {openTasksCount}
               </p>
             </div>
-            <div className="px-3.5 py-2.5 rounded-xl bg-[#F7F1E7] dark:bg-[#C5A880]/15 border border-[#C5A880]/50 dark:border-[#C5A880]/35 min-w-[105px]">
-              <p className="text-[11px] font-medium text-slate-600 dark:text-[#E2CFAF]">Leave Remaining</p>
+            <div className="px-3.5 py-2.5 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/15 border border-[#B3D7FF] dark:border-[#0070F2]/30 min-w-[105px]">
+              <p className="text-[11px] font-medium text-[#0070F2] dark:text-[#4DB1FF]">Leave Remaining</p>
               <p className={`text-lg font-bold mt-0.5 tabular-nums ${leaveAccentColor}`}>
                 {staff.leaveRemaining}d
               </p>
@@ -843,7 +843,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => onApplyLeave(staff.id)}
-                  className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B132B] dark:bg-[#000065] hover:bg-[#000065] dark:hover:bg-[#131C42] text-white text-xs font-semibold cursor-pointer"
+                  className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Submit Leave Request

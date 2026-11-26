@@ -170,7 +170,7 @@ export const BranchesDirectory: React.FC = () => {
             <button
               type="button"
               onClick={openAddModal}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0B132B] dark:bg-[#000065] hover:bg-[#000065] dark:hover:bg-[#131C42] text-white rounded-xl text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add Branch Location</span>
@@ -294,7 +294,7 @@ export const BranchesDirectory: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleOpenBranchDocket(branch.id)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 hover:bg-[#0B132B] dark:hover:bg-[#000065] hover:text-white hover:border-[#0B132B] dark:hover:border-[#C5A880]/50 text-slate-700 dark:text-slate-200 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#0070F2] hover:text-white hover:border-[#0070F2] text-[#1D2D3E] dark:text-[#EAECEE] text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Briefcase className="w-3.5 h-3.5" />
                 <span>Open Docket</span>
@@ -415,7 +415,7 @@ export const BranchesDirectory: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0B132B] dark:bg-[#000065] hover:bg-[#000065] dark:hover:bg-[#131C42] text-white rounded-xl font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md font-semibold cursor-pointer transition-colors"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>{editingBranchId ? 'Save Changes' : 'Create Branch'}</span>

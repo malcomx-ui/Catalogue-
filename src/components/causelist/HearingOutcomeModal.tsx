@@ -34,10 +34,10 @@ export const HearingOutcomeModal: React.FC<HearingOutcomeModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-        <div className="bg-[#0B132B] text-slate-100 p-5 border-b border-slate-800 flex items-center justify-between">
+      <div className="relative w-full max-w-lg bg-white dark:bg-[#1D232A] rounded-lg shadow-2xl border border-[#D9DFE6] dark:border-[#2E3742] overflow-hidden">
+        <div className="bg-[#1B2A38] text-white p-5 border-b border-[#2B3E50] flex items-center justify-between">
           <div>
-            <div className="text-[11px] font-semibold text-amber-400 uppercase tracking-wider">
+            <div className="text-[11px] font-semibold text-[#4DB1FF]">
               Court Outcome Log
             </div>
             <h3 className="font-sans text-lg font-bold text-white tabular-nums">
@@ -46,7 +46,7 @@ export const HearingOutcomeModal: React.FC<HearingOutcomeModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="text-slate-400 hover:text-white transition-colors"
+            className="p-1.5 rounded-md text-[#A9B9CA] hover:text-white hover:bg-[#24394E] transition-colors"
           >
             <X className="w-5 h-5" />
           </button>

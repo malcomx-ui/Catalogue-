@@ -825,25 +825,25 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
       </div>
 
       {/* Header with Back Button & Record Action */}
-      <div className="no-print flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs hover:shadow-md transition-shadow w-full min-w-0">
+      <div className="no-print flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-white dark:bg-[#1D232A] p-5 sm:p-6 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] w-full min-w-0">
         <div className="flex flex-wrap items-center gap-3 sm:gap-4 min-w-0">
           <button
             onClick={onBack}
-            className="px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium flex items-center gap-1.5 transition shrink-0 cursor-pointer"
+            className="px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition shrink-0 cursor-pointer"
           >
             <span>←</span>
             <span>Back to Portfolios</span>
           </button>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-lg sm:text-xl font-bold text-[#0B132B] dark:text-slate-100 truncate">{bankName}</h1>
-              <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#F7F1E7] dark:bg-[#C5A880]/15 text-[#0B132B] dark:text-[#E2CFAF] border border-[#C5A880]/60 dark:border-[#C5A880]/40 font-medium whitespace-nowrap tabular-nums">
-                {useServerCentenaryPagination
+              <h1 className="text-lg sm:text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">{bankName}</h1>
+              <span className="text-xs text-[#0070F2] dark:text-[#4DB1FF] font-semibold whitespace-nowrap tabular-nums">
+                · {useServerCentenaryPagination
                   ? `${totalCount.toLocaleString()} Total Records`
                   : `${mortgages.length.toLocaleString()} Files Loaded`}
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
               Active Securities &amp; 19-Column Mortgage Register ·{' '}
               {isGlobalAdmin
                 ? 'Unrestricted Firm-Wide Custody'
@@ -853,9 +853,9 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 w-full lg:w-auto lg:justify-end">
-          <div className="text-left sm:text-right sm:border-r sm:border-slate-200 dark:sm:border-slate-800 sm:pr-4 mr-auto lg:mr-0">
-            <span className="text-xs text-slate-500 dark:text-slate-400 block">Total Portfolio Value</span>
-            <span className="text-sm font-bold text-[#000065] dark:text-[#E2CFAF] font-mono tabular-nums whitespace-nowrap">
+          <div className="text-left sm:text-right sm:border-r sm:border-[#E5E8EC] dark:sm:border-[#2E3742] sm:pr-4 mr-auto lg:mr-0">
+            <span className="text-xs text-[#556B82] dark:text-[#8A9DB2] block">Total Portfolio Value</span>
+            <span className="text-sm font-bold text-[#0070F2] dark:text-[#4DB1FF] font-mono tabular-nums whitespace-nowrap">
               {totalValue > 0 ? `UGX ${(totalValue / 1e9).toFixed(2)}B` : 'UGX 0'}
             </span>
           </div>
@@ -863,9 +863,9 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
           <button
             type="button"
             onClick={handlePrint}
-            className="px-3.5 py-2 bg-[#0B132B] hover:bg-[#000065] text-white rounded-lg text-xs font-semibold shadow-xs flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
+            className="px-3.5 py-2 bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
           >
-            <Printer className="w-3.5 h-3.5 text-[#C5A880]" />
+            <Printer className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF]" />
             <span>Print Monthly Report</span>
           </button>
 
@@ -873,7 +873,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setIsImportModalOpen(true)}
-              className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-semibold shadow-xs flex items-center gap-1.5 transition whitespace-nowrap"
+              className="px-3.5 py-2 bg-[#188918] hover:bg-[#147214] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>Import Excel</span>
@@ -885,7 +885,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
             disabled={!canAddInActiveBranchView}
             title={addDisabledTooltip}
             onClick={() => setIsModalOpen(true)}
-            className="px-4 py-2 bg-[#C5A880] hover:bg-[#D4BA94] text-[#0B132B] rounded-lg text-xs font-bold shadow-xs flex items-center gap-1.5 transition whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+            className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 cursor-pointer"
           >
             <span>+</span>
             <span>{canAddInActiveBranchView ? 'Add Mortgage File' : 'Add Mortgage (View-Only)'}</span>
@@ -1016,45 +1016,45 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
       {/* Filtered Summary Strip (Screen only; hidden when printing) */}
       {(!loading || useServerCentenaryPagination) && (useServerCentenaryPagination ? totalCount > 0 : mortgages.length > 0) && (
         <div className="no-print kpi-summary-cards grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5 w-full min-w-0">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-md transition-shadow min-w-0">
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0">
+            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">
               {useServerCentenaryPagination ? 'Total Records' : 'Showing Files'}
             </span>
-            <span className="text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums truncate block mt-1">
+            <span className="text-base font-bold text-[#1D2D3E] dark:text-[#EAECEE] font-mono tabular-nums truncate block mt-1">
               {useServerCentenaryPagination ? (
                 <>
                   {mortgages.length}{' '}
-                  <span className="text-xs font-normal text-slate-400">/ {totalCount.toLocaleString()}</span>
+                  <span className="text-xs font-normal text-[#556B82] dark:text-[#8A9DB2]">/ {totalCount.toLocaleString()}</span>
                 </>
               ) : (
                 <>
                   {filteredMortgages.length}{' '}
-                  <span className="text-xs font-normal text-slate-400">/ {mortgages.length}</span>
+                  <span className="text-xs font-normal text-[#556B82] dark:text-[#8A9DB2]">/ {mortgages.length}</span>
                 </>
               )}
             </span>
           </div>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-md transition-shadow min-w-0">
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">Loan Facilities</span>
-            <span className="text-sm font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums truncate block mt-1">
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0">
+            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">Loan Facilities</span>
+            <span className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] font-mono tabular-nums truncate block mt-1">
               UGX {filteredTotals.loan.toLocaleString()}
             </span>
           </div>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-md transition-shadow min-w-0">
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">Total Disbursements</span>
-            <span className="text-sm font-bold text-amber-700 dark:text-amber-400 font-mono tabular-nums truncate block mt-1">
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0">
+            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">Total Disbursements</span>
+            <span className="text-sm font-bold text-[#C35500] dark:text-[#FFAC4B] font-mono tabular-nums truncate block mt-1">
               UGX {filteredTotals.disbursements.toLocaleString()}
             </span>
           </div>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-md transition-shadow min-w-0">
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">Legal Fees + 18% VAT</span>
-            <span className="text-sm font-bold text-indigo-700 dark:text-indigo-400 font-mono tabular-nums truncate block mt-1">
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0">
+            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">Legal Fees + 18% VAT</span>
+            <span className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] font-mono tabular-nums truncate block mt-1">
               UGX {(filteredTotals.legalFees + filteredTotals.vat).toLocaleString()}
             </span>
           </div>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-md transition-shadow min-w-0 sm:col-span-2 md:col-span-1">
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">Grand Total Billed</span>
-            <span className="text-sm font-bold text-blue-700 dark:text-blue-400 font-mono tabular-nums truncate block mt-1">
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0 sm:col-span-2 md:col-span-1">
+            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">Grand Total Billed</span>
+            <span className="text-sm font-bold text-[#0070F2] dark:text-[#4DB1FF] font-mono tabular-nums truncate block mt-1">
               UGX {filteredTotals.grandTotal.toLocaleString()}
             </span>
           </div>
@@ -1062,18 +1062,18 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
       )}
 
       {/* Full Register Container (Table + All-Fields Cards View) */}
-      <div className="mortgage-print-table-wrap bg-white dark:bg-slate-900 print:bg-white rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden w-full min-w-0">
+      <div className="mortgage-print-table-wrap bg-white dark:bg-[#1D232A] print:bg-white rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] overflow-hidden w-full min-w-0">
         {(useServerCentenaryPagination || (!loading && filteredMortgages.length > 0)) && (
-          <div className="no-print px-5 py-3 bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="no-print px-5 py-3 bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 shadow-2xs">
+              <div className="inline-flex rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-[#EBEEF2] dark:bg-[#171C22] p-0.5">
                 <button
                   type="button"
                   onClick={() => setViewMode('table')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
                     viewMode === 'table'
-                      ? 'bg-[#0B132B] dark:bg-[#000065] text-white shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      ? 'bg-[#0070F2] text-white shadow-xs'
+                      : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE]'
                   }`}
                 >
                   <Table2 className="w-3.5 h-3.5" />
@@ -1082,10 +1082,10 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => setViewMode('cards')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
                     viewMode === 'cards'
-                      ? 'bg-[#0B132B] dark:bg-[#000065] text-white shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      ? 'bg-[#0070F2] text-white shadow-xs'
+                      : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE]'
                   }`}
                 >
                   <LayoutGrid className="w-3.5 h-3.5" />
@@ -1175,7 +1175,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                       disabled={!canAddInActiveBranchView}
                       title={addDisabledTooltip}
                       onClick={() => setIsModalOpen(true)}
-                      className="px-4 py-2 bg-[#0B132B] hover:bg-[#000065] text-white rounded-lg text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
+                      className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       {canAddInActiveBranchView ? '+ Add Mortgage File' : 'Add Mortgage (View-Only)'}
                     </button>
@@ -1195,16 +1195,16 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
             </div>
           </>
         ) : loading ? (
-          <div className="p-12 text-center text-gray-500 text-sm">
+          <div className="p-12 text-center text-[#556B82] dark:text-[#8A9DB2] text-sm">
             Loading {bankName} mortgage registers...
           </div>
         ) : filteredMortgages.length === 0 ? (
           <div className="p-12 text-center space-y-3">
-            <div className="w-12 h-12 mx-auto rounded-full bg-blue-50 flex items-center justify-center text-blue-600 font-bold text-lg">
+            <div className="w-12 h-12 mx-auto rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/15 border border-[#B3D7FF] dark:border-[#0070F2]/30 flex items-center justify-center text-[#0070F2] dark:text-[#4DB1FF] font-bold text-lg">
               📄
             </div>
-            <h3 className="text-base font-semibold text-gray-800">No Mortgage Files Found</h3>
-            <p className="text-xs text-gray-500 max-w-md mx-auto">
+            <h3 className="text-base font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">No Mortgage Files Found</h3>
+            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] max-w-md mx-auto">
               There are currently no mortgage or security files recorded under {bankName} matching your search filter.
             </p>
             <div className="no-print flex items-center justify-center gap-2.5 mt-2">
@@ -1212,7 +1212,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsImportModalOpen(true)}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
+                  className="px-4 py-2 bg-[#188918] hover:bg-[#147214] text-white rounded-md text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   <span>Import Excel</span>
@@ -1223,7 +1223,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                 disabled={!canAddInActiveBranchView}
                 title={addDisabledTooltip}
                 onClick={() => setIsModalOpen(true)}
-                className="px-4 py-2 bg-[#0B132B] hover:bg-[#000065] text-white rounded-lg text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+                className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
               >
                 {canAddInActiveBranchView ? '+ Add Mortgage File' : 'Add Mortgage (View-Only)'}
               </button>
@@ -2023,7 +2023,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                           setSelectedRecordForView(null);
                           handleEditRequest(rec);
                         }}
-                        className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg text-xs font-semibold transition bg-[#0B132B] hover:bg-[#000065] text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:opacity-70 disabled:cursor-not-allowed"
+                        className="inline-flex items-center gap-1.5 px-5 py-2 rounded-md text-xs font-semibold transition bg-[#0070F2] hover:bg-[#0057D2] text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer"
                       >
                         {!canModifySelected && <Lock className="w-3.5 h-3.5" />}
                         <span>{canModifySelected ? 'Edit / Transfer File' : 'View-Only (External Branch)'}</span>

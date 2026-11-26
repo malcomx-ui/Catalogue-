@@ -444,7 +444,7 @@ export const NewCaseModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleAutoGenerateNumber}
-                      className="text-[10px] text-purple-600 dark:text-purple-400 hover:text-purple-800 dark:hover:text-purple-300 font-medium flex items-center gap-1"
+                      className="text-[10px] text-[#0070F2] dark:text-[#4DB1FF] hover:text-[#0057D2] dark:hover:text-[#7BC8FF] font-semibold flex items-center gap-1"
                     >
                       <Sparkles className="w-3 h-3" />
                       <span>Auto-Generate</span>
@@ -746,9 +746,9 @@ export const NewCaseModal: React.FC = () => {
                     ? `View-Only Mode: Creating cases is restricted to ${effectiveUser?.branchName || currentUser?.branchName || 'your assigned branch'}`
                     : 'Register new case'
                 }
-                className="px-5 py-2 bg-[#0B132B] hover:bg-[#000065] dark:bg-[#000065] dark:hover:bg-[#131C42] text-white rounded-lg font-medium shadow-xs transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="px-5 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md font-semibold transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Save className="w-4 h-4 text-[#C5A880]" />
+                <Save className="w-4 h-4 text-white" />
                 <span>
                   {!isActiveBranchValid
                     ? 'Active Branch Required'

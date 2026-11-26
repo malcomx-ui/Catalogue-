@@ -1426,21 +1426,21 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     <div className="space-y-5">
       {/* Standalone fallback header only if mounted outside DashboardLayout */}
       {!hideTopHeader && (
-        <header className="sticky top-0 z-20 px-4 py-3 bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-3">
+        <header className="sticky top-0 z-20 px-4 py-3 bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[240px] max-w-xl">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-[#556B82] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
               placeholder="Search Case File # (e.g. LF-2026), Doc Code (e.g. DOC-PLD), or Client..."
-              className="w-full h-9 pl-10 pr-8 text-xs sm:text-sm bg-[#F4F6F9] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 rounded-lg text-[#000065] dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#000065]"
+              className="w-full h-9 pl-10 pr-8 text-xs sm:text-sm bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg text-[#1D2D3E] dark:text-slate-100 placeholder:text-[#556B82]/75 focus:outline-none focus:border-[#0070F2]"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => handleSearchChange('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#000065] p-1 cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#556B82] hover:text-[#0070F2] p-1 cursor-pointer"
                 aria-label="Clear search"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1449,12 +1449,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           </div>
 
           <div className="relative flex items-center">
-            <Building2 className="w-3.5 h-3.5 text-slate-500 absolute left-3 pointer-events-none" />
+            <Building2 className="w-3.5 h-3.5 text-[#556B82] absolute left-3 pointer-events-none" />
             <select
               aria-label="Active branch context"
               value={activeBranchId}
               onChange={(e) => handleBranchSelect(e.target.value)}
-              className="h-9 pl-8 pr-7 text-xs font-semibold bg-white dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 rounded-lg text-[#000065] dark:text-slate-200 focus:outline-none focus:border-[#000065] cursor-pointer"
+              className="h-9 pl-8 pr-7 text-xs font-semibold bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg text-[#1D2D3E] dark:text-slate-200 focus:outline-none focus:border-[#0070F2] cursor-pointer"
             >
               {resolvedBranchOptions.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -1466,12 +1466,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </header>
       )}
 
-      {/* Live Global Search Results Bar (filters Case ID, Client Names & Branch Codes across the dashboard) */}
+      {/* Live Global Search Results Bar (SAP Enterprise Search Overlay) */}
       {isGlobalSearchActive && (
-        <section className="bg-white dark:bg-slate-900 border border-[#D99B26]/70 rounded-xl p-4 space-y-3 shadow-xs">
+        <section className="bg-white dark:bg-[#1D232A] border border-[#0070F2]/60 rounded-lg p-4 space-y-3 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#000065] dark:text-[#E8C06B] flex-wrap">
-              <Search className="w-3.5 h-3.5 text-[#D99B26] shrink-0" />
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#1D2D3E] dark:text-[#4DB1FF] flex-wrap">
+              <Search className="w-3.5 h-3.5 text-[#0070F2] shrink-0" />
               <span>
                 Global search for &ldquo;{trimmedSearchQuery}&rdquo; —{' '}
                 <span className="tabular-nums font-bold">{searchMatchedCases.length}</span> case(s),{' '}
@@ -1482,7 +1482,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <button
               type="button"
               onClick={() => handleSearchChange('')}
-              className="text-xs font-semibold text-slate-500 hover:text-[#000065] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer shrink-0"
+              className="text-xs font-semibold text-[#556B82] hover:text-[#0070F2] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer shrink-0"
             >
               <X className="w-3.5 h-3.5" />
               <span>Clear search</span>
@@ -1490,7 +1490,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           </div>
 
           {matchingCases.length === 0 && searchMatchedMortgages.length === 0 && branchCaseBlocks.length === 0 ? (
-            <div className="px-3 py-2.5 rounded-lg bg-[#F4F6F9] dark:bg-slate-800/60 text-xs text-slate-500 dark:text-slate-400">
+            <div className="px-3 py-2.5 rounded-lg bg-[#F5F6F7] dark:bg-[#242C35] text-xs text-[#556B82] dark:text-slate-400">
               No records matched &ldquo;{trimmedSearchQuery}&rdquo; across Case IDs, client names, or branch codes.
             </div>
           ) : (
@@ -1509,21 +1509,21 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       key={c.id}
                       type="button"
                       onClick={() => setSelectedCase(c)}
-                      className="text-left p-3 rounded-lg bg-[#F4F6F9] dark:bg-slate-800/70 hover:bg-[#FBF5E8] dark:hover:bg-[#000065]/60 border border-[#E2E8F0] dark:border-slate-700 transition cursor-pointer flex items-start justify-between gap-2.5"
+                      className="text-left p-3 rounded-lg bg-[#F5F6F7] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/50 transition cursor-pointer flex items-start justify-between gap-2.5"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-mono font-bold text-[#000065] dark:text-[#E8C06B] truncate tabular-nums">
+                          <span className="text-xs font-mono font-bold text-[#0057D2] dark:text-[#4DB1FF] truncate tabular-nums">
                             {c.suitNumber || c.firmRefNumber || c.case_number || c.id}
                           </span>
-                          <span className="px-1.5 py-0.5 rounded bg-[#000065] text-[#E8C06B] font-mono text-[10px] font-semibold shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-[#0070F2] text-white font-mono text-[10px] font-semibold shrink-0">
                             {branchCode}
                           </span>
                         </div>
-                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate mt-1">
+                        <p className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate mt-1">
                           {c.title || c.clientName || c.client || 'Active Firm Matter'}
                         </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate mt-0.5">
                           {c.clientName || c.client || 'Firm Client'} · {c.status || 'Active'}
                         </p>
                         {matchDims.length > 0 && (
@@ -1531,7 +1531,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                             {matchDims.map((dim) => (
                               <span
                                 key={dim}
-                                className="px-1.5 py-0.5 rounded bg-[#FBF5E8] dark:bg-[#D99B26]/15 text-[#9A6B11] dark:text-[#F5D28B] text-[9px] font-semibold uppercase tracking-wider"
+                                className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[9px] font-semibold uppercase tracking-wider"
                               >
                                 {dim}
                               </span>
@@ -1539,7 +1539,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           </div>
                         )}
                       </div>
-                      <ArrowUpRight className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                      <ArrowUpRight className="w-4 h-4 text-[#556B82] shrink-0 mt-0.5" />
                     </button>
                   );
                 })}
@@ -1549,19 +1549,21 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </section>
       )}
 
-      {/* ROW 1 — Top Quick Actions Ribbon (Single Sleek Horizontal Bar) */}
-      <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(11,21,40,0.04)] px-5 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#0F2354] to-[#1B3B8B] text-[#E2B75B] flex items-center justify-center shrink-0 shadow-[0_2px_6px_rgba(15,35,84,0.2)]">
+      {/* ROW 1 — SAP Fiori Horizon Launchpad Header & Quick Action Toolbar */}
+      <section className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.05)] px-5 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border border-[#B3D7FF] dark:border-[#0070F2]/40 flex items-center justify-center shrink-0">
             <Zap className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white tracking-tight leading-tight">
-              Quick Actions
+            <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight leading-tight">
+              Launchpad Quick Actions
             </h2>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate flex items-center gap-1 mt-0.5">
-              <MapPin className="w-3 h-3 text-[#C99A3B] shrink-0" />
+            <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate flex items-center gap-1.5 mt-0.5">
+              <MapPin className="w-3 h-3 text-[#0070F2] shrink-0" />
               <span>{activeBranchLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums font-medium">{kpiMetrics.pendingCases + kpiMetrics.accomplishedCases} Total Matters</span>
             </p>
           </div>
         </div>
@@ -1570,113 +1572,127 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           <button
             type="button"
             onClick={triggerNewCase}
-            className="h-9 px-3.5 rounded-lg bg-[#0F2354] hover:bg-[#1B3B8B] active:bg-[#0B1528] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_2px_8px_rgba(15,35,84,0.22)] hover:shadow-[0_6px_16px_-4px_rgba(15,35,84,0.34)] transition-all duration-150 cursor-pointer whitespace-nowrap"
+            className="h-9 px-3.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_2px_6px_rgba(0,112,242,0.28)] transition-all duration-150 cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-3.5 h-3.5 text-[#E2B75B] shrink-0" />
+            <Plus className="w-3.5 h-3.5 shrink-0" />
             <span>New Case File</span>
           </button>
 
           <button
             type="button"
             onClick={() => openQuickModal('requisition')}
-            className="h-9 px-3.5 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-[#0F2354] hover:text-white text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F2354] hover:shadow-[0_4px_12px_-3px_rgba(15,35,84,0.24)] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
+            className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
           >
-            <Banknote className="w-3.5 h-3.5 text-[#9E7422] group-hover:text-[#E2B75B] transition-colors duration-150 shrink-0" />
+            <Banknote className="w-3.5 h-3.5 text-[#0070F2] transition-colors duration-150 shrink-0" />
             <span>eRequisition</span>
           </button>
 
           <button
             type="button"
             onClick={() => openQuickModal('document')}
-            className="h-9 px-3.5 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-[#0F2354] hover:text-white text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F2354] hover:shadow-[0_4px_12px_-3px_rgba(15,35,84,0.24)] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
+            className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
           >
-            <Upload className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 group-hover:text-[#E2B75B] transition-colors duration-150 shrink-0" />
+            <Upload className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
             <span>Upload Doc</span>
           </button>
 
           <button
             type="button"
             onClick={() => openQuickModal('note')}
-            className="h-9 px-3.5 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-[#0F2354] hover:text-white text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F2354] hover:shadow-[0_4px_12px_-3px_rgba(15,35,84,0.24)] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
+            className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
           >
-            <FileText className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 group-hover:text-[#E2B75B] transition-colors duration-150 shrink-0" />
+            <FileText className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
             <span>Case Note</span>
           </button>
 
           <button
             type="button"
             onClick={() => openQuickModal('leave')}
-            className="h-9 px-3.5 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-[#0F2354] hover:text-white text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#0F2354] hover:shadow-[0_4px_12px_-3px_rgba(15,35,84,0.24)] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
+            className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
           >
-            <CalendarDays className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 group-hover:text-[#E2B75B] transition-colors duration-150 shrink-0" />
+            <CalendarDays className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
             <span>Request Leave</span>
           </button>
         </div>
       </section>
 
-      {/* ROW 2 — 4 Signed-In Branch Stat Blocks (Pending Cases | Accomplished Cases | Pending Approvals | Vault) */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
-        {/* Block 1: Pending Cases */}
+      {/* ROW 2 — 4 SAP Fiori Analytical KPI Numeric Tiles */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {/* SAP Tile 1: Pending Cases */}
         <button
           type="button"
           onClick={() => (onOpenCases ? onOpenCases() : setActiveTab('catalogue'))}
-          className="group text-left rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 hover:border-[#1B3B8B]/40 dark:hover:border-[#C99A3B]/50 hover:bg-gradient-to-br hover:from-white hover:to-[#EDF2FA]/70 dark:hover:from-slate-900 dark:hover:to-[#0F2354]/25 hover:shadow-[0_12px_26px_-14px_rgba(15,35,84,0.24)] hover:-translate-y-0.5 p-5 flex flex-col justify-between min-h-[130px] transition-all duration-200 cursor-pointer"
+          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] transition-all duration-150 cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 group-hover:text-[#0F2354] dark:group-hover:text-slate-200 transition-colors duration-200">
-              Pending Cases
-            </span>
-            <div className="w-8 h-8 rounded-lg bg-[#EDF2FA] dark:bg-slate-800 text-[#0F2354] dark:text-[#E2B75B] group-hover:bg-[#0F2354] group-hover:text-[#E2B75B] flex items-center justify-center shrink-0 transition-colors duration-200">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="font-display text-[13px] font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors">
+                Pending Cases
+              </span>
+              <p className="text-[11px] text-[#556B82] dark:text-slate-400 mt-0.5">
+                Active Docket
+              </p>
+            </div>
+            <div className="w-8 h-8 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
               <FolderClock className="w-4 h-4" />
             </div>
           </div>
 
-          <div className="mt-4 flex items-end justify-between gap-2">
-            <span className="font-display text-3xl font-bold text-slate-900 dark:text-white tabular-nums tracking-tight leading-none">
+          <div className="mt-3">
+            <span className="font-display text-[32px] font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none">
               {kpiMetrics.pendingCases}
             </span>
-            <div className="flex items-center gap-1.5 text-[11px] tabular-nums">
-              <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-200/70 dark:border-emerald-800/50">
-                Active: {kpiMetrics.activePendingCases}
-              </span>
-              <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-semibold border border-amber-200/70 dark:border-amber-800/50">
-                Inactive: {kpiMetrics.inactivePendingCases}
-              </span>
-            </div>
+          </div>
+
+          <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px] tabular-nums">
+            <span className="font-semibold text-[#188918] dark:text-emerald-400">
+              Active: {kpiMetrics.activePendingCases}
+            </span>
+            <span aria-hidden="true" className="text-[#C5CED7]">·</span>
+            <span className="font-semibold text-[#C35500] dark:text-amber-300">
+              Inactive: {kpiMetrics.inactivePendingCases}
+            </span>
           </div>
         </button>
 
-        {/* Block 2: Accomplished Cases */}
+        {/* SAP Tile 2: Accomplished Cases (Concluded & Closed separated) */}
         <button
           type="button"
           onClick={() => (onOpenCases ? onOpenCases() : setActiveTab('catalogue'))}
-          className="group text-left rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 hover:border-[#1B3B8B]/40 dark:hover:border-[#C99A3B]/50 hover:bg-gradient-to-br hover:from-white hover:to-[#EDF2FA]/70 dark:hover:from-slate-900 dark:hover:to-[#0F2354]/25 hover:shadow-[0_12px_26px_-14px_rgba(15,35,84,0.24)] hover:-translate-y-0.5 p-5 flex flex-col justify-between min-h-[130px] transition-all duration-200 cursor-pointer"
+          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] transition-all duration-150 cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 group-hover:text-[#0F2354] dark:group-hover:text-slate-200 transition-colors duration-200">
-              Accomplished Cases
-            </span>
-            <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 group-hover:bg-[#0F2354] group-hover:text-[#E2B75B] flex items-center justify-center shrink-0 transition-colors duration-200">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="font-display text-[13px] font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors">
+                Accomplished Cases
+              </span>
+              <p className="text-[11px] text-[#556B82] dark:text-slate-400 mt-0.5">
+                Disposition Breakdown
+              </p>
+            </div>
+            <div className="w-8 h-8 rounded-md bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-400 group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
               <Award className="w-4 h-4" />
             </div>
           </div>
 
-          <div className="mt-4 flex items-end justify-between gap-2">
-            <span className="font-display text-3xl font-bold text-slate-900 dark:text-white tabular-nums tracking-tight leading-none">
+          <div className="mt-3">
+            <span className="font-display text-[32px] font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none">
               {kpiMetrics.accomplishedCases}
             </span>
-            <div className="flex items-center gap-1.5 text-[11px] tabular-nums flex-wrap justify-end">
-              <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-200/70 dark:border-emerald-800/50">
-                Concluded: {kpiMetrics.concludedCases}
-              </span>
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold border border-slate-200 dark:border-slate-700">
-                Closed: {kpiMetrics.closedCases}
-              </span>
-            </div>
+          </div>
+
+          <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px] tabular-nums">
+            <span className="font-semibold text-[#188918] dark:text-emerald-400">
+              Concluded: {kpiMetrics.concludedCases}
+            </span>
+            <span aria-hidden="true" className="text-[#C5CED7]">·</span>
+            <span className="font-semibold text-[#556B82] dark:text-slate-300">
+              Closed: {kpiMetrics.closedCases}
+            </span>
           </div>
         </button>
 
-        {/* Block 3: Pending Approvals (RBAC-aware: Approvals for restricted workflow users, Mortgages for general staff) */}
+        {/* SAP Tile 3: Pending Approvals / Branch Mortgages */}
         <button
           type="button"
           onClick={() => {
@@ -1687,13 +1703,18 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               setActiveTab('mortgages');
             }
           }}
-          className="group text-left rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 hover:border-[#1B3B8B]/40 dark:hover:border-[#C99A3B]/50 hover:bg-gradient-to-br hover:from-white hover:to-[#EDF2FA]/70 dark:hover:from-slate-900 dark:hover:to-[#0F2354]/25 hover:shadow-[0_12px_26px_-14px_rgba(15,35,84,0.24)] hover:-translate-y-0.5 p-5 flex flex-col justify-between min-h-[130px] transition-all duration-200 cursor-pointer"
+          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] transition-all duration-150 cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 group-hover:text-[#0F2354] dark:group-hover:text-slate-200 transition-colors duration-200">
-              {canAccessRestrictedWorkflow ? 'Pending Approvals' : 'Branch Mortgages'}
-            </span>
-            <div className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400 group-hover:bg-[#0F2354] group-hover:text-[#E2B75B] flex items-center justify-center shrink-0 transition-colors duration-200">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="font-display text-[13px] font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors">
+                {canAccessRestrictedWorkflow ? 'Pending Approvals' : 'Branch Mortgages'}
+              </span>
+              <p className="text-[11px] text-[#556B82] dark:text-slate-400 mt-0.5">
+                {canAccessRestrictedWorkflow ? 'Workflow Inbox' : 'Securities Portfolio'}
+              </p>
+            </div>
+            <div className="w-8 h-8 rounded-md bg-[#FFF4E5] dark:bg-amber-950/50 text-[#C35500] dark:text-amber-400 group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
               {canAccessRestrictedWorkflow ? (
                 <ClipboardList className="w-4 h-4" />
               ) : (
@@ -1702,50 +1723,63 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             </div>
           </div>
 
-          <div className="mt-4 flex items-end justify-between gap-2">
-            <span className="font-display text-3xl font-bold text-slate-900 dark:text-white tabular-nums tracking-tight leading-none">
+          <div className="mt-3">
+            <span className="font-display text-[32px] font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none">
               {canAccessRestrictedWorkflow ? kpiMetrics.approvals : kpiMetrics.mortgagesCount}
             </span>
+          </div>
+
+          <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px]">
             <span
-              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+              className={`font-semibold ${
                 (canAccessRestrictedWorkflow ? kpiMetrics.approvals : kpiMetrics.mortgagesCount) > 0
-                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200/70 dark:border-amber-800/50'
-                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                  ? 'text-[#C35500] dark:text-amber-300'
+                  : 'text-[#188918] dark:text-emerald-400'
               }`}
             >
               {canAccessRestrictedWorkflow
                 ? kpiMetrics.approvals > 0
-                  ? 'Awaiting review'
-                  : 'All clear'
+                  ? 'Awaiting authorization'
+                  : 'Queue cleared'
                 : isGlobalSearchActive
                 ? 'Search matched'
                 : 'Securities active'}
             </span>
+            <ArrowRight className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] group-hover:translate-x-0.5 transition-all" />
           </div>
         </button>
 
-        {/* Block 4: Vault */}
+        {/* SAP Tile 4: Vault */}
         <button
           type="button"
           onClick={() => (onOpenDocuments ? onOpenDocuments() : setActiveTab('documents'))}
-          className="group text-left rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 hover:border-[#1B3B8B]/40 dark:hover:border-[#C99A3B]/50 hover:bg-gradient-to-br hover:from-white hover:to-[#EDF2FA]/70 dark:hover:from-slate-900 dark:hover:to-[#0F2354]/25 hover:shadow-[0_12px_26px_-14px_rgba(15,35,84,0.24)] hover:-translate-y-0.5 p-5 flex flex-col justify-between min-h-[130px] transition-all duration-200 cursor-pointer"
+          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] transition-all duration-150 cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 group-hover:text-[#0F2354] dark:group-hover:text-slate-200 transition-colors duration-200">
-              Vault
-            </span>
-            <div className="w-8 h-8 rounded-lg bg-[#FBF6EA] dark:bg-[#C99A3B]/15 text-[#9E7422] dark:text-[#E2B75B] group-hover:bg-[#0F2354] group-hover:text-[#E2B75B] flex items-center justify-center shrink-0 transition-colors duration-200">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="font-display text-[13px] font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors">
+                Vault
+              </span>
+              <p className="text-[11px] text-[#556B82] dark:text-slate-400 mt-0.5">
+                Custody Registry
+              </p>
+            </div>
+            <div className="w-8 h-8 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0064D9] dark:text-[#4DB1FF] group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
               <Lock className="w-4 h-4" />
             </div>
           </div>
 
-          <div className="mt-4 flex items-end justify-between gap-2">
-            <span className="font-display text-3xl font-bold text-slate-900 dark:text-white tabular-nums tracking-tight leading-none">
+          <div className="mt-3">
+            <span className="font-display text-[32px] font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none">
               {kpiMetrics.vaultCustody}
             </span>
-            <span className="px-2 py-0.5 rounded-md bg-[#FBF6EA] dark:bg-[#C99A3B]/15 text-[#9E7422] dark:text-[#E2B75B] text-[11px] font-semibold border border-[#C99A3B]/30">
+          </div>
+
+          <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-semibold text-[#0064D9] dark:text-[#4DB1FF]">
               Files in custody
             </span>
+            <ArrowRight className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] group-hover:translate-x-0.5 transition-all" />
           </div>
         </button>
       </section>
@@ -1754,14 +1788,14 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* LEFT COLUMN (lg:col-span-8 space-y-5): Upcoming Cases Table -> Branch Case Blocks */}
         <div className="lg:col-span-8 space-y-5">
-          {/* 1. Upcoming Cases Table */}
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200/90 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          {/* 1. SAP Smart Table — Upcoming Cases */}
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <h2 className="font-display text-sm font-bold text-[#0F2354] dark:text-white tracking-tight">
+                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight">
                   Upcoming Cases
                 </h2>
-                <span className="text-xs text-slate-400 font-medium tabular-nums">
+                <span className="text-xs text-[#556B82] font-semibold tabular-nums">
                   ({upcomingCasesRows.length})
                 </span>
               </div>
@@ -1770,7 +1804,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 <div
                   role="tablist"
                   aria-label="Filter upcoming cases by practice"
-                  className="inline-flex items-center p-0.5 rounded-lg bg-[#EDF2FA] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700"
+                  className="inline-flex items-center p-0.5 rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                 >
                   {(['Litigation', 'Mortgages'] as CaseFilterTab[]).map((tab) => {
                     const selected = activeCaseFilter === tab;
@@ -1781,10 +1815,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         role="tab"
                         aria-selected={selected}
                         onClick={() => setActiveCaseFilter(tab)}
-                        className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                        className={`px-2.5 py-1 rounded text-xs font-semibold transition-all duration-150 cursor-pointer whitespace-nowrap ${
                           selected
-                            ? 'bg-[#0F2354] text-white shadow-2xs'
-                            : 'text-[#0F2354]/75 dark:text-slate-400 hover:text-[#0F2354] hover:bg-white/80 dark:hover:text-slate-200'
+                            ? 'bg-[#0070F2] text-white shadow-2xs'
+                            : 'text-[#556B82] dark:text-slate-400 hover:text-[#1D2D3E] hover:bg-white dark:hover:text-slate-200'
                         }`}
                       >
                         {tab}
@@ -1800,7 +1834,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     else if (onOpenCases) onOpenCases();
                     else setActiveTab('catalogue');
                   }}
-                  className="group inline-flex items-center gap-1 text-xs font-semibold text-[#0F2354] dark:text-[#E2B75B] hover:text-[#9E7422] dark:hover:text-[#F0CF85] transition-colors duration-150 cursor-pointer whitespace-nowrap"
+                  className="group inline-flex items-center gap-1 text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:text-[#0040B0] dark:hover:text-white transition-colors duration-150 cursor-pointer whitespace-nowrap"
                 >
                   <span>View All</span>
                   <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
@@ -1811,29 +1845,29 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <div className="overflow-x-auto">
               {upcomingCasesRows.length === 0 ? (
                 <div className="px-6 py-10 text-center space-y-2.5">
-                  <p className="text-xs font-semibold text-[#0F2354] dark:text-white">
+                  <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
                     No upcoming cases found for {activeBranchLabel}.
                   </p>
                   <button
                     type="button"
                     onClick={triggerNewCase}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F2354] hover:bg-[#1B3B8B] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5 text-[#E2B75B]" />
+                    <Plus className="w-3.5 h-3.5" />
                     <span>New Case File</span>
                   </button>
                 </div>
               ) : (
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      <th className="py-3 pl-5 pr-3">Case ID &amp; Matter</th>
-                      <th className="py-3 px-3">Practice / Branch</th>
-                      <th className="py-3 px-3">Stage / Purpose</th>
-                      <th className="py-3 pl-3 pr-5 text-right">Next Date</th>
+                    <tr className="border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#242C35] text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
+                      <th className="py-2.5 pl-5 pr-3">Case ID &amp; Matter</th>
+                      <th className="py-2.5 px-3">Practice / Branch</th>
+                      <th className="py-2.5 px-3">Stage / Purpose</th>
+                      <th className="py-2.5 pl-3 pr-5 text-right">Next Date</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800 text-xs">
+                  <tbody className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] text-xs">
                     {upcomingCasesRows.map((row) => (
                       <tr
                         key={row.id}
@@ -1841,39 +1875,39 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           if (row.rawCase) setSelectedCase(row.rawCase);
                           else if (row.isMortgage) setActiveTab('mortgages');
                         }}
-                        className="group hover:bg-[#EDF2FA]/55 dark:hover:bg-[#1B3B8B]/15 transition-colors duration-150 cursor-pointer"
+                        className="group hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer"
                       >
-                        <td className="py-3 pl-5 pr-3 max-w-[270px]">
+                        <td className="py-2.5 pl-5 pr-3 max-w-[270px]">
                           <div className="flex items-center gap-1.5">
-                            {row.isMortgage && <Landmark className="w-3.5 h-3.5 text-[#C99A3B] shrink-0" />}
-                            <span className="font-mono text-[11px] font-semibold text-[#1B3B8B] dark:text-[#E2B75B] group-hover:text-[#0F2354] tabular-nums truncate transition-colors">
+                            {row.isMortgage && <Landmark className="w-3.5 h-3.5 text-[#0070F2] shrink-0" />}
+                            <span className="font-mono text-[11px] font-semibold text-[#0057D2] dark:text-[#4DB1FF] group-hover:text-[#0040B0] tabular-nums truncate transition-colors">
                               {row.code}
                             </span>
                           </div>
-                          <p className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 group-hover:text-[#0F2354] dark:group-hover:text-white truncate mt-0.5 transition-colors">
+                          <p className="text-[13px] font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0070F2] dark:group-hover:text-white truncate mt-0.5 transition-colors">
                             {row.title}
                           </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate">
                             {row.client}
                           </p>
                         </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <p className="font-medium text-slate-800 dark:text-slate-200">{row.practiceLabel}</p>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <p className="font-medium text-[#1D2D3E] dark:text-slate-200">{row.practiceLabel}</p>
                           <div className="flex items-center gap-1.5 mt-0.5">
-                            <span className="px-1.5 py-0.5 rounded bg-[#EDF2FA] group-hover:bg-[#0F2354] text-[#0F2354] group-hover:text-[#E2B75B] dark:bg-slate-800 dark:text-[#E2B75B] font-mono text-[10px] font-semibold transition-colors duration-150">
+                            <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] group-hover:bg-[#0070F2] text-[#0057D2] group-hover:text-white dark:bg-[#242C35] dark:text-[#4DB1FF] font-mono text-[10px] font-semibold transition-colors duration-150">
                               {row.branchCode}
                             </span>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[130px]">
+                            <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate max-w-[130px]">
                               {row.branch}
                             </p>
                           </div>
                         </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-50 group-hover:bg-white dark:bg-slate-800 text-[#0F2354] dark:text-slate-200 border border-slate-200/90 group-hover:border-[#1B3B8B]/25 dark:border-slate-700 max-w-[165px] truncate transition-colors duration-150">
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-[#F5F6F7] group-hover:bg-white dark:bg-[#242C35] text-[#1D2D3E] dark:text-slate-200 border border-[#D9DFE6] group-hover:border-[#0070F2]/35 dark:border-[#2E3742] max-w-[165px] truncate transition-colors duration-150">
                             {row.stage}
                           </span>
                         </td>
-                        <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap tabular-nums text-slate-900 dark:text-slate-200 font-semibold">
+                        <td className="py-2.5 pl-3 pr-5 text-right whitespace-nowrap tabular-nums text-[#1D2D3E] dark:text-slate-200 font-semibold">
                           {row.nextDateLabel}
                         </td>
                       </tr>
@@ -1884,19 +1918,19 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             </div>
           </div>
 
-          {/* 2. Branch Case Blocks (Other firm stations with live DB-accurate tallies) */}
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-slate-200/90 dark:border-slate-800">
+          {/* 2. SAP Organizational Units — Branch Case Blocks */}
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742]">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-[#EDF2FA] dark:bg-slate-800 text-[#0F2354] dark:text-[#E2B75B] flex items-center justify-center shrink-0">
+                <div className="w-8 h-8 rounded-md bg-[#EBF5FF] dark:bg-[#242C35] text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-center shrink-0">
                   <Building2 className="w-4 h-4" />
                 </div>
                 <div>
-                  <h2 className="font-display text-sm font-bold text-[#0F2354] dark:text-white tracking-tight">
+                  <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight">
                     Branch Case Blocks
                   </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Click any branch block to scope dashboard metrics to that station
+                  <p className="text-[11px] text-[#556B82] dark:text-slate-400">
+                    Click any organizational unit to scope dashboard metrics to that branch
                   </p>
                 </div>
               </div>
@@ -1906,7 +1940,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => handleBranchSelect('all')}
-                    className="text-xs font-semibold text-[#9E7422] dark:text-[#E2B75B] hover:text-[#0F2354] dark:hover:text-white transition-colors cursor-pointer"
+                    className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:text-[#0040B0] dark:hover:text-white transition-colors cursor-pointer"
                   >
                     Show All Branches
                   </button>
@@ -1914,7 +1948,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTab('branches')}
-                  className="group inline-flex items-center gap-1 text-xs font-semibold text-[#0F2354] dark:text-[#E2B75B] hover:text-[#9E7422] dark:hover:text-[#F0CF85] transition-colors cursor-pointer"
+                  className="group inline-flex items-center gap-1 text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:text-[#0040B0] dark:hover:text-white transition-colors cursor-pointer"
                 >
                   <span>Directory</span>
                   <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
@@ -1923,7 +1957,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             </div>
 
             {branchCaseBlocks.length === 0 ? (
-              <div className="p-6 text-center rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+              <div className="p-6 text-center rounded-lg bg-[#F5F6F7] dark:bg-[#242C35] border border-dashed border-[#D9DFE6] dark:border-[#2E3742] text-xs text-[#556B82] dark:text-slate-400">
                 {isGlobalSearchActive
                   ? `No other branches matched “${trimmedSearchQuery}”. Try searching a branch code (e.g. MSK-REG, MBR-REG), Case ID, or client name.`
                   : 'No other firm branches are currently listed.'}
@@ -1937,10 +1971,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     key={branch.id}
                     type="button"
                     onClick={() => handleBranchSelect(isSelected ? 'all' : branch.id)}
-                    className={`group text-left rounded-xl p-4 border transition-all duration-200 cursor-pointer flex flex-col justify-between gap-3 ${
+                    className={`group text-left rounded-lg p-4 border transition-all duration-150 cursor-pointer flex flex-col justify-between gap-3 ${
                       isSelected
-                        ? 'bg-gradient-to-br from-[#0E1A30] to-[#1B3B8B] text-white border-[#0F2354] shadow-[0_12px_26px_-10px_rgba(15,35,84,0.4)]'
-                        : 'bg-[#F8FAFC] dark:bg-slate-800/50 hover:bg-white dark:hover:bg-slate-800 border-slate-200/90 dark:border-slate-700 hover:border-[#1B3B8B]/35 hover:shadow-[0_10px_24px_-14px_rgba(15,35,84,0.22)] hover:-translate-y-0.5'
+                        ? 'bg-gradient-to-br from-[#0057D2] to-[#0070F2] text-white border-[#0040B0] shadow-[0_8px_20px_-8px_rgba(0,112,242,0.5)]'
+                        : 'bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-white dark:hover:bg-[#2A333E] border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 hover:shadow-[0_6px_16px_-10px_rgba(0,112,242,0.22)]'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -1948,16 +1982,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         <div className="flex items-center gap-1.5 min-w-0">
                           <p
                             className={`font-display text-[13px] font-bold truncate ${
-                              isSelected ? 'text-white' : 'text-[#0F2354] dark:text-white'
+                              isSelected ? 'text-white' : 'text-[#1D2D3E] dark:text-white'
                             }`}
                           >
                             {branch.name}
                           </p>
                           <span
-                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0 transition-colors duration-200 ${
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0 transition-colors duration-150 ${
                               isSelected
-                                ? 'bg-[#C99A3B]/25 text-[#F0CF85]'
-                                : 'bg-[#EDF2FA] group-hover:bg-[#0F2354] text-[#0F2354] group-hover:text-[#E2B75B] dark:bg-slate-700 dark:text-[#E2B75B]'
+                                ? 'bg-white/20 text-white'
+                                : 'bg-[#EBF5FF] group-hover:bg-[#0070F2] text-[#0057D2] group-hover:text-white dark:bg-[#1D232A] dark:text-[#4DB1FF]'
                             }`}
                           >
                             {branch.code}
@@ -1965,7 +1999,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         </div>
                         <p
                           className={`text-[11px] truncate mt-0.5 ${
-                            isSelected ? 'text-[#E2B75B]' : 'text-slate-500 dark:text-slate-400'
+                            isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'
                           }`}
                         >
                           {branch.isHeadquarters ? 'Head Office' : `${branch.city} Station`}
@@ -1973,7 +2007,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       </div>
                       <span
                         className={`font-display text-lg font-bold tabular-nums leading-none shrink-0 ${
-                          isSelected ? 'text-[#E2B75B]' : 'text-[#0F2354] dark:text-white'
+                          isSelected ? 'text-white' : 'text-[#1D2D3E] dark:text-white'
                         }`}
                       >
                         {branch.total}
@@ -1982,30 +2016,30 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
                     <div
                       className={`pt-2.5 border-t grid grid-cols-3 gap-2 text-[11px] tabular-nums ${
-                        isSelected ? 'border-white/15' : 'border-slate-200/90 dark:border-slate-700'
+                        isSelected ? 'border-white/20' : 'border-[#E5E8EC] dark:border-[#2E3742]'
                       }`}
                     >
                       <div>
-                        <p className={isSelected ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'}>
+                        <p className={isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'}>
                           Pending
                         </p>
-                        <p className={`font-bold mt-0.5 ${isSelected ? 'text-white' : 'text-slate-900 dark:text-slate-100'}`}>
+                        <p className={`font-bold mt-0.5 ${isSelected ? 'text-white' : 'text-[#1D2D3E] dark:text-slate-100'}`}>
                           {branch.pending}
                         </p>
                       </div>
                       <div>
-                        <p className={isSelected ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'}>
+                        <p className={isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'}>
                           Closed
                         </p>
-                        <p className={`font-bold mt-0.5 ${isSelected ? 'text-emerald-300' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                        <p className={`font-bold mt-0.5 ${isSelected ? 'text-emerald-200' : 'text-[#188918] dark:text-emerald-400'}`}>
                           {branch.accomplished}
                         </p>
                       </div>
                       <div>
-                        <p className={isSelected ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'}>
+                        <p className={isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'}>
                           Mortgages
                         </p>
-                        <p className={`font-bold mt-0.5 ${isSelected ? 'text-[#E2B75B]' : 'text-[#9E7422] dark:text-[#E2B75B]'}`}>
+                        <p className={`font-bold mt-0.5 ${isSelected ? 'text-white' : 'text-[#0064D9] dark:text-[#4DB1FF]'}`}>
                           {branch.mortgages}
                         </p>
                       </div>
@@ -2021,64 +2055,68 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
         {/* RIGHT COLUMN (lg:col-span-4 space-y-5): 1) Firm Announcements -> 2) Staff Birthdays & Wishes -> 3) Staff on Leave (Firm-Wide) */}
         <div className="lg:col-span-4 space-y-5">
-          {/* 1. Firm Announcements (live feed, capped to 2 latest) */}
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 flex items-center justify-between gap-2">
+          {/* 1. Firm Announcements (SAP Fiori Notification Feed Card) */}
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Megaphone className="w-4 h-4 text-[#0F2354] dark:text-[#E2B75B] shrink-0" />
-                <h2 className="font-display text-sm font-bold text-[#0F2354] dark:text-white tracking-tight truncate">
+                <Megaphone className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
                   Firm Announcements
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveTab('announcements')}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F2354] hover:text-[#1B3B8B] dark:text-[#E2B75B] dark:hover:text-[#F0CF85] transition-colors shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
               >
                 <span>Post / View All</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <div className="divide-y divide-slate-200/80 dark:divide-slate-800">
+            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
               {firmAnnouncements.slice(0, 2).map((notice) => (
                 <article
                   key={notice.id}
                   onClick={() => setActiveTab('announcements')}
                   className={`px-4 py-3.5 space-y-1.5 transition-colors duration-150 cursor-pointer ${
                     notice.pinned
-                      ? 'bg-[#FBF6EA] hover:bg-[#F7EED7] dark:bg-[#C99A3B]/[0.06] dark:hover:bg-[#C99A3B]/[0.10]'
-                      : 'hover:bg-[#EDF2FA]/45 dark:hover:bg-slate-800/40'
+                      ? 'bg-[#EBF5FF]/45 hover:bg-[#EBF5FF]/75 dark:bg-[#0070F2]/10 dark:hover:bg-[#0070F2]/15'
+                      : 'hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]/60'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {notice.pinned && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-[#0F2354] text-[#E2B75B] shrink-0">
+                        <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-[#0070F2] dark:text-[#4DB1FF] shrink-0">
                           <Pin className="w-2.5 h-2.5" />
                           Pinned
                         </span>
                       )}
+                      {notice.pinned && <span aria-hidden="true" className="text-[#C5CED7]">·</span>}
                       {notice.priority === 'Urgent' && (
-                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300 shrink-0">
-                          Urgent
-                        </span>
+                        <>
+                          <span className="font-bold uppercase tracking-wider text-[#AA0808] dark:text-rose-400 shrink-0">
+                            Urgent
+                          </span>
+                          <span aria-hidden="true" className="text-[#C5CED7]">·</span>
+                        </>
                       )}
-                      <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                      <span className="font-semibold text-[#556B82] dark:text-slate-400 truncate">
                         {notice.category}
                       </span>
                     </div>
-                    <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                    <span className="text-[#556B82] tabular-nums shrink-0">
                       {formatAnnouncementTimestamp(notice.createdAtIso, notice.date)}
                     </span>
                   </div>
-                  <h3 className="font-display text-xs font-bold text-[#0F2354] dark:text-white leading-snug">
+                  <h3 className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white leading-snug">
                     {notice.title}
                   </h3>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
+                  <p className="text-[11px] text-[#556B82] dark:text-slate-300 leading-relaxed line-clamp-2">
                     {notice.body}
                   </p>
-                  <p className="text-[10px] text-slate-400 dark:text-slate-500 truncate pt-0.5">
+                  <p className="text-[10px] text-[#556B82]/85 dark:text-slate-400 truncate pt-0.5">
                     {notice.issuer} · {notice.branchScope}
                   </p>
                 </article>
@@ -2086,7 +2124,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             </div>
           </div>
 
-          {/* 2. Staff Birthdays & Wishes (with Super Admin LockedBirthdayWidget + Live Wishes) */}
+          {/* 2. Staff Birthdays & Wishes */}
           {isSuperAdmin && (
             <LockedBirthdayWidget
               currentUser={effectiveUser}
@@ -2094,36 +2132,36 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             />
           )}
 
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 flex items-center justify-between gap-2">
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Cake className="w-4 h-4 text-[#C99A3B] shrink-0" />
-                <h2 className="font-display text-sm font-bold text-[#0F2354] dark:text-white tracking-tight truncate">
+                <Cake className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
                   Staff Birthdays &amp; Wishes
                 </h2>
               </div>
-              {loadingBirthdays && <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin shrink-0" />}
+              {loadingBirthdays && <Loader2 className="w-3.5 h-3.5 text-[#556B82] animate-spin shrink-0" />}
             </div>
 
-            <div className="divide-y divide-slate-200/80 dark:divide-slate-800">
+            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
               {celebrants.map((celebrant) => {
                 const isWishOpen = activeWishId === celebrant.id;
                 return (
-                  <div key={celebrant.id} className="p-4 space-y-2.5 hover:bg-slate-50/75 dark:hover:bg-slate-800/35 transition-colors duration-150">
+                  <div key={celebrant.id} className="p-4 space-y-2.5 hover:bg-[#F5F6F7]/75 dark:hover:bg-[#242C35]/50 transition-colors duration-150">
                     <div className="flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#0F2354] to-[#1B3B8B] text-[#E2B75B] text-[11px] font-display font-bold flex items-center justify-center shrink-0">
+                        <div className="w-8 h-8 rounded-md bg-[#1B2A38] dark:bg-[#0070F2] text-white text-[11px] font-display font-bold flex items-center justify-center shrink-0">
                           {getInitials(celebrant.name)}
                         </div>
                         <div className="min-w-0">
-                          <p className="text-xs font-bold text-[#0F2354] dark:text-white truncate">
+                          <p className="text-xs font-bold text-[#1D2D3E] dark:text-white truncate">
                             {celebrant.name}
                           </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate">
                             <span
                               className={
                                 celebrant.isToday || celebrant.isWithinThreeDays
-                                  ? 'font-semibold text-[#9E7422] dark:text-[#E2B75B]'
+                                  ? 'font-semibold text-[#0070F2] dark:text-[#4DB1FF]'
                                   : ''
                               }
                             >
@@ -2141,7 +2179,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           setActiveWishId(isWishOpen ? null : celebrant.id);
                           setWishDraft('');
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-[#0F2354] hover:text-white border border-slate-200/90 dark:border-slate-700 hover:border-[#0F2354] text-[11px] font-semibold text-[#0F2354] dark:text-slate-200 transition-all duration-150 cursor-pointer shrink-0"
+                        className="px-2.5 py-1 rounded-md bg-white dark:bg-[#242C35] hover:bg-[#0070F2] hover:text-white border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200 transition-all duration-150 cursor-pointer shrink-0"
                       >
                         {isWishOpen ? 'Close' : 'Wish'}
                       </button>
@@ -2160,18 +2198,18 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                             }
                           }}
                           placeholder={`Wish ${celebrant.name.split(' ')[0]}...`}
-                          className="flex-1 h-8 px-2.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#1B3B8B] focus:ring-2 focus:ring-[#1B3B8B]/15 transition-all duration-150"
+                          className="flex-1 h-8 px-2.5 text-xs rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100 focus:outline-none focus:border-[#0070F2] focus:ring-2 focus:ring-[#0070F2]/15 transition-all duration-150"
                         />
                         <button
                           type="button"
                           disabled={sendingWishId === celebrant.id || !wishDraft.trim()}
                           onClick={() => void handleSendBirthdayWish(celebrant)}
-                          className="h-8 px-2.5 rounded-lg bg-[#0F2354] hover:bg-[#1B3B8B] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors duration-150 cursor-pointer shrink-0"
+                          className="h-8 px-2.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors duration-150 cursor-pointer shrink-0"
                         >
                           {sendingWishId === celebrant.id ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
-                            <Send className="w-3 h-3 text-[#E2B75B]" />
+                            <Send className="w-3 h-3" />
                           )}
                         </button>
                       </div>
@@ -2182,13 +2220,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         {celebrant.wishes.slice(0, 2).map((w) => (
                           <div
                             key={w.id}
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 text-[11px]"
+                            className="px-2.5 py-1.5 rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] text-[11px]"
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-[#0F2354] dark:text-slate-200">{w.sender}</span>
-                              <span className="text-[10px] text-slate-400 tabular-nums">{w.createdAt}</span>
+                              <span className="font-semibold text-[#1D2D3E] dark:text-slate-200">{w.sender}</span>
+                              <span className="text-[10px] text-[#556B82] tabular-nums">{w.createdAt}</span>
                             </div>
-                            <p className="text-slate-600 dark:text-slate-300 mt-0.5">{w.message}</p>
+                            <p className="text-[#556B82] dark:text-slate-300 mt-0.5">{w.message}</p>
                           </div>
                         ))}
                       </div>
@@ -2213,45 +2251,45 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       {/* IN-PLACE QUICK ACTION MODALS */}
       {activeModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B1528]/65 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#15222E]/65 backdrop-blur-xs"
           onClick={() => setActiveModal(null)}
         >
           <div
             role="dialog"
             aria-modal="true"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+            className="w-full max-w-lg rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-2xl overflow-hidden"
           >
             {activeModal === 'requisition' && (
               <form onSubmit={handleSubmitRequisition}>
-                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="px-5 py-4 border-b border-[#D9DFE6] dark:border-[#2E3742] flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <Banknote className="w-4 h-4 text-[#C99A3B]" />
-                    <h3 className="font-display text-sm font-bold text-[#0F2354] dark:text-white">
+                    <Banknote className="w-4 h-4 text-[#0070F2]" />
+                    <h3 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white">
                       New eRequisition
                     </h3>
                   </div>
                   <button
                     type="button"
                     onClick={() => setActiveModal(null)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-[#0F2354] cursor-pointer"
+                    className="p-1.5 rounded-lg text-[#556B82] hover:text-[#0070F2] cursor-pointer"
                     aria-label="Close modal"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
                 <div className="p-5 space-y-4 text-xs">
-                  <div className="px-3 py-2 rounded-lg bg-[#F6F8FB] dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Requester: <strong className="text-[#0F2354] dark:text-white">{effectiveUser?.name || 'Firm Staff'}</strong>
+                  <div className="px-3 py-2 rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-[#556B82] dark:text-slate-400">
+                      Requester: <strong className="text-[#1D2D3E] dark:text-white">{effectiveUser?.name || 'Firm Staff'}</strong>
                     </span>
-                    <span className="font-semibold text-[#0F2354] dark:text-[#E2B75B]">
+                    <span className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
                       {activeBranchLabel}
                     </span>
                   </div>
 
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Disbursement Purpose / Particulars
                     </label>
                     <textarea
@@ -2260,26 +2298,26 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       value={reqPurpose}
                       onChange={(e) => setReqPurpose(e.target.value)}
                       placeholder="e.g. Court filing fees, process service, registry search stamps, or witness facilitation..."
-                      className="w-full p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                      className="w-full p-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100 focus:outline-none focus:border-[#0070F2]"
                     />
                   </div>
 
                   <div className="grid grid-cols-3 gap-3.5">
                     <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                         Currency
                       </label>
                       <select
                         value={reqCurrency}
                         onChange={(e) => setReqCurrency(e.target.value as 'UGX' | 'USD')}
-                        className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                        className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100"
                       >
                         <option value="UGX">UGX</option>
                         <option value="USD">USD</option>
                       </select>
                     </div>
                     <div className="col-span-2">
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                         Amount
                       </label>
                       <input
@@ -2290,19 +2328,19 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         value={reqAmount}
                         onChange={(e) => setReqAmount(e.target.value)}
                         placeholder="e.g. 250000"
-                        className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 tabular-nums"
+                        className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100 tabular-nums"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Linked Matter / Case Reference (Optional)
                     </label>
                     <select
                       value={reqCaseRef}
                       onChange={(e) => setReqCaseRef(e.target.value)}
-                      className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                      className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100"
                     >
                       <option value="">General Office / Non-Matter Expense</option>
                       {cases.slice(0, 60).map((c) => {
@@ -2316,7 +2354,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </select>
                   </div>
                 </div>
-                <div className="px-5 py-3.5 bg-[#F6F8FB] dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div className="px-5 py-3.5 bg-[#F5F6F7] dark:bg-[#242C35] border-t border-[#D9DFE6] dark:border-[#2E3742] flex items-center justify-between gap-2">
                   <div>
                     {canAccessRestrictedWorkflow && (
                       <button
@@ -2326,7 +2364,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           if (onOpenCashRequisitions) onOpenCashRequisitions();
                           else setActiveTab('cash_requisitions');
                         }}
-                        className="text-xs font-semibold text-[#0F2354] dark:text-[#E2B75B] hover:underline cursor-pointer"
+                        className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer"
                       >
                         Open All eRequisitions →
                       </button>
@@ -2336,13 +2374,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     <button
                       type="button"
                       onClick={() => setActiveModal(null)}
-                      className="h-9 px-3.5 rounded-lg border border-slate-200 bg-white dark:bg-slate-800 text-xs font-semibold cursor-pointer"
+                      className="h-9 px-3.5 rounded-lg border border-[#BCC6D2] bg-white dark:bg-[#1D232A] text-xs font-semibold cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
-                      className="h-9 px-4 rounded-lg bg-[#0F2354] hover:bg-[#1B3B8B] text-white text-xs font-semibold cursor-pointer"
+                      className="h-9 px-4 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer"
                     >
                       Submit eRequisition
                     </button>
@@ -2353,14 +2391,14 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
             {activeModal === 'document' && (
               <form onSubmit={handleSubmitDocument}>
-                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                  <h3 className="font-display text-sm font-bold text-[#0F2354] dark:text-white">
+                <div className="px-5 py-4 border-b border-[#D9DFE6] dark:border-[#2E3742] flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white">
                     Upload Document to Registry
                   </h3>
                   <button
                     type="button"
                     onClick={() => setActiveModal(null)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-[#0F2354] cursor-pointer"
+                    className="p-1.5 rounded-lg text-[#556B82] hover:text-[#0070F2] cursor-pointer"
                     aria-label="Close modal"
                   >
                     <X className="w-4 h-4" />
@@ -2368,13 +2406,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 </div>
                 <div className="p-5 space-y-4 text-xs">
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Linked Matter
                     </label>
                     <select
                       value={docCaseId}
                       onChange={(e) => setDocCaseId(e.target.value)}
-                      className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                     >
                       {cases.slice(0, 60).map((c) => (
                         <option key={c.id} value={c.id}>
@@ -2385,7 +2423,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                         Document Title
                       </label>
                       <input
@@ -2394,17 +2432,17 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         value={docTitle}
                         onChange={(e) => setDocTitle(e.target.value)}
                         placeholder="e.g. Affidavit in Reply"
-                        className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                        className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                         Category
                       </label>
                       <select
                         value={docType}
                         onChange={(e) => setDocType(e.target.value as PleadingDocument['documentType'])}
-                        className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                        className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                       >
                         <option value="Legal Submissions">Legal Submissions</option>
                         <option value="Plaint">Plaint</option>
@@ -2418,7 +2456,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </div>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Attach File (Optional)
                     </label>
                     <input
@@ -2433,21 +2471,21 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           if (!docTitle.trim()) setDocTitle(file.name.replace(/\.[^.]+$/, ''));
                         }
                       }}
-                      className="w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#EDF2FA] file:text-[#0F2354] cursor-pointer"
+                      className="w-full text-xs text-[#556B82] dark:text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-[#EBF5FF] file:text-[#0057D2] cursor-pointer"
                     />
                   </div>
                 </div>
-                <div className="px-5 py-3.5 bg-[#F6F8FB] dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">
+                <div className="px-5 py-3.5 bg-[#F5F6F7] dark:bg-[#242C35] border-t border-[#D9DFE6] dark:border-[#2E3742] flex justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => setActiveModal(null)}
-                    className="h-9 px-3.5 rounded-lg border border-slate-200 bg-white dark:bg-slate-800 text-xs font-semibold cursor-pointer"
+                    className="h-9 px-3.5 rounded-lg border border-[#BCC6D2] bg-white dark:bg-[#1D232A] text-xs font-semibold cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="h-9 px-4 rounded-lg bg-[#0F2354] hover:bg-[#1B3B8B] text-white text-xs font-semibold cursor-pointer"
+                    className="h-9 px-4 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer"
                   >
                     Index Document
                   </button>
@@ -2457,14 +2495,14 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
             {activeModal === 'note' && (
               <form onSubmit={handleSubmitCaseNote}>
-                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                  <h3 className="font-display text-sm font-bold text-[#0F2354] dark:text-white">
+                <div className="px-5 py-4 border-b border-[#D9DFE6] dark:border-[#2E3742] flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white">
                     New Case Note
                   </h3>
                   <button
                     type="button"
                     onClick={() => setActiveModal(null)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-[#0F2354] cursor-pointer"
+                    className="p-1.5 rounded-lg text-[#556B82] hover:text-[#0070F2] cursor-pointer"
                     aria-label="Close modal"
                   >
                     <X className="w-4 h-4" />
@@ -2472,13 +2510,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 </div>
                 <div className="p-5 space-y-4 text-xs">
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Matter / Case File
                     </label>
                     <select
                       value={noteCaseId}
                       onChange={(e) => setNoteCaseId(e.target.value)}
-                      className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                     >
                       {cases.slice(0, 60).map((c) => (
                         <option key={c.id} value={c.id}>
@@ -2488,13 +2526,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Category
                     </label>
                     <select
                       value={noteCategory}
                       onChange={(e) => setNoteCategory(e.target.value as ProgressiveNote['category'])}
-                      className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                     >
                       <option value="Court Milestone">Court Milestone</option>
                       <option value="Client Communication">Client Communication</option>
@@ -2505,7 +2543,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Note Details
                     </label>
                     <textarea
@@ -2514,22 +2552,22 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       value={noteContent}
                       onChange={(e) => setNoteContent(e.target.value)}
                       placeholder="Record court directions, client instructions, or procedural updates..."
-                      className="w-full p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      className="w-full p-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                     />
                   </div>
                 </div>
-                <div className="px-5 py-3.5 bg-[#F6F8FB] dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">
+                <div className="px-5 py-3.5 bg-[#F5F6F7] dark:bg-[#242C35] border-t border-[#D9DFE6] dark:border-[#2E3742] flex justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => setActiveModal(null)}
-                    className="h-9 px-3.5 rounded-lg border border-slate-200 bg-white dark:bg-slate-800 text-xs font-semibold cursor-pointer"
+                    className="h-9 px-3.5 rounded-lg border border-[#BCC6D2] bg-white dark:bg-[#1D232A] text-xs font-semibold cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={submittingNote}
-                    className="h-9 px-4 rounded-lg bg-[#0F2354] hover:bg-[#1B3B8B] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                    className="h-9 px-4 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                   >
                     {submittingNote ? 'Saving...' : 'Save Note'}
                   </button>
@@ -2539,14 +2577,14 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
             {activeModal === 'leave' && (
               <form onSubmit={handleSubmitLeaveRequest}>
-                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                  <h3 className="font-display text-sm font-bold text-[#0F2354] dark:text-white">
+                <div className="px-5 py-4 border-b border-[#D9DFE6] dark:border-[#2E3742] flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white">
                     Request Leave
                   </h3>
                   <button
                     type="button"
                     onClick={() => setActiveModal(null)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-[#0F2354] cursor-pointer"
+                    className="p-1.5 rounded-lg text-[#556B82] hover:text-[#0070F2] cursor-pointer"
                     aria-label="Close modal"
                   >
                     <X className="w-4 h-4" />
@@ -2554,13 +2592,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 </div>
                 <div className="p-5 space-y-4 text-xs">
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Leave Type
                     </label>
                     <select
                       value={leaveType}
                       onChange={(e) => setLeaveType(e.target.value)}
-                      className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                     >
                       <option value="Annual Leave">Annual Leave</option>
                       <option value="Sick Leave">Sick Leave</option>
@@ -2571,7 +2609,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   </div>
                   <div className="grid grid-cols-2 gap-3.5">
                     <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                         Start Date
                       </label>
                       <input
@@ -2579,11 +2617,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         required
                         value={leaveStart}
                         onChange={(e) => setLeaveStart(e.target.value)}
-                        className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 tabular-nums"
+                        className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] tabular-nums"
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                         End Date
                       </label>
                       <input
@@ -2591,22 +2629,22 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         required
                         value={leaveEnd}
                         onChange={(e) => setLeaveEnd(e.target.value)}
-                        className="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 tabular-nums"
+                        className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] tabular-nums"
                       />
                     </div>
                   </div>
-                  <div className="rounded-lg bg-[#F6F8FB] dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 space-y-1">
+                  <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] p-3 space-y-1">
                     {leaveBreakdown.isValidRange ? (
                       <>
                         <div className="flex items-center justify-between">
-                          <span className="font-semibold text-[#0F2354] dark:text-white">
+                          <span className="font-semibold text-[#1D2D3E] dark:text-white">
                             Deductible Working Days
                           </span>
-                          <span className="font-display text-sm font-bold text-[#0F2354] dark:text-[#E2B75B] tabular-nums">
+                          <span className="font-display text-sm font-bold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
                             {leaveBreakdown.workingDays} day{leaveBreakdown.workingDays === 1 ? '' : 's'}
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-500 tabular-nums">
+                        <p className="text-[11px] text-[#556B82] tabular-nums">
                           {leaveBreakdown.totalCalendarDays} calendar days · {leaveBreakdown.weekendDays} weekend day(s) excluded
                           {leaveBreakdown.excludedHolidays.length > 0
                             ? ` · ${leaveBreakdown.excludedHolidays.length} public holiday(s) skipped (${leaveBreakdown.excludedHolidays
@@ -2616,14 +2654,14 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         </p>
                       </>
                     ) : (
-                      <div className="flex items-center gap-1.5 text-rose-600 font-medium">
+                      <div className="flex items-center gap-1.5 text-[#AA0808] font-medium">
                         <AlertCircle className="w-3.5 h-3.5" />
                         <span>End date must be on or after the start date.</span>
                       </div>
                     )}
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Reason / Handover Note
                     </label>
                     <textarea
@@ -2632,22 +2670,22 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       value={leaveReason}
                       onChange={(e) => setLeaveReason(e.target.value)}
                       placeholder="State handover advocate and brief reason..."
-                      className="w-full p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      className="w-full p-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                     />
                   </div>
                 </div>
-                <div className="px-5 py-3.5 bg-[#F6F8FB] dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">
+                <div className="px-5 py-3.5 bg-[#F5F6F7] dark:bg-[#242C35] border-t border-[#D9DFE6] dark:border-[#2E3742] flex justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => setActiveModal(null)}
-                    className="h-9 px-3.5 rounded-lg border border-slate-200 bg-white dark:bg-slate-800 text-xs font-semibold cursor-pointer"
+                    className="h-9 px-3.5 rounded-lg border border-[#BCC6D2] bg-white dark:bg-[#1D232A] text-xs font-semibold cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={submittingLeave || !leaveBreakdown.isValidRange || leaveBreakdown.workingDays <= 0}
-                    className="h-9 px-4 rounded-lg bg-[#0F2354] hover:bg-[#1B3B8B] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                    className="h-9 px-4 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                   >
                     {submittingLeave ? 'Submitting...' : 'Submit Leave Request'}
                   </button>

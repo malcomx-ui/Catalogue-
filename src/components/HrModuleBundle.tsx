@@ -597,7 +597,7 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
             <button
               type="button"
               onClick={onOpenHrModule}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B132B] dark:bg-[#000065] hover:bg-[#000065] dark:hover:bg-[#131C42] text-white text-xs font-semibold transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer"
             >
               <span>Open HR Suite</span>
               <ChevronRight className="w-3.5 h-3.5" />
@@ -1393,19 +1393,19 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       ) : (
       <>
       {/* Executive Header */}
-      <div className="bg-gradient-to-r from-[#0B132B] via-[#131C42] to-[#000065] text-white rounded-2xl p-6 border border-[#C5A880]/30 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-[#1B2A38] text-white rounded-lg p-6 border border-[#2B3E50] shadow-[0_1px_2px_rgba(29,45,62,0.08)] flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-[#C5A880]/15 border border-[#C5A880]/40 flex items-center justify-center text-[#E2CFAF] shrink-0">
+          <div className="w-12 h-12 rounded-lg bg-[#24394E] border border-[#2B3E50] flex items-center justify-center text-[#4DB1FF] shrink-0">
             <Users className="w-6 h-6" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl font-bold tracking-tight font-serif-legal">HR &amp; People Operations</h1>
-              <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#C5A880]/20 text-[#E2CFAF] border border-[#C5A880]/40 font-semibold">
+              <h1 className="text-xl font-bold tracking-tight">HR &amp; People Operations</h1>
+              <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[4px] bg-[#0070F2] text-white font-semibold">
                 Super Admin
               </span>
             </div>
-            <p className="text-xs text-slate-300 mt-1">
+            <p className="text-xs text-[#A9B9CA] mt-1">
               Centralized staff directory, leave approvals, and birthday milestone tracking across MK Advocates
             </p>
           </div>
@@ -1416,25 +1416,25 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             type="button"
             onClick={loadHrData}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-[#C5A880]/30 text-xs font-medium text-white transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#24394E] hover:bg-[#2E4863] border border-[#2B3E50] text-xs font-medium text-white transition cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#C5A880] ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 text-[#4DB1FF] ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
           <button
             type="button"
             onClick={handleSyncFromFirmUsers}
             disabled={syncingStaff}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-[#C5A880]/30 text-xs font-medium text-white transition cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#24394E] hover:bg-[#2E4863] border border-[#2B3E50] text-xs font-medium text-white transition cursor-pointer disabled:opacity-50"
             title="Import existing MK Firm user profiles into the HR employees directory"
           >
-            {syncingStaff ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C5A880]" /> : <Download className="w-3.5 h-3.5 text-[#C5A880]" />}
+            {syncingStaff ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4DB1FF]" /> : <Download className="w-3.5 h-3.5 text-[#4DB1FF]" />}
             <span>Sync Firm Staff</span>
           </button>
           <button
             type="button"
             onClick={openAddEmployee}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C5A880] hover:bg-[#D4BA94] text-[#0B132B] text-xs font-bold shadow-xs transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer"
           >
             <UserPlus className="w-4 h-4" />
             <span>Add Employee</span>
@@ -1444,15 +1444,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       {/* Error Alert */}
       {errorMsg && (
-        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-800 dark:text-rose-300 flex items-center justify-between gap-3">
+        <div className="p-4 rounded-lg bg-[#FFEFEF] dark:bg-[#AA0808]/20 border border-[#F7B9B9] dark:border-[#AA0808]/40 text-xs text-[#AA0808] dark:text-[#FF7A7A] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{errorMsg}</span>
           </div>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="p-1 rounded hover:bg-rose-100 dark:hover:bg-rose-900/50 cursor-pointer"
+            className="p-1 rounded hover:bg-[#AA0808]/10 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -1461,84 +1461,84 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs">
+        <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
               Total Staff
             </span>
-            <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/15 text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-center">
               <Users className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-extrabold text-slate-900 dark:text-slate-100 tabular-nums mt-3">
+          <div className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums mt-3">
             {employees.length}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">
             {firmProfilesCount > 0 ? `${firmProfilesCount} connected firm users` : 'Registered in HR directory'}
           </p>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs">
+        <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
               Active Staff
             </span>
-            <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-md bg-[#EBF8EE] dark:bg-[#188918]/20 text-[#188918] dark:text-[#4CD964] flex items-center justify-center">
               <CheckCircle2 className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums mt-3">
+          <div className="text-2xl font-bold text-[#188918] dark:text-[#4CD964] tabular-nums mt-3">
             {activeStaffCount}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Currently on active duty</p>
+          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">Currently on active duty</p>
         </div>
 
         <div
           onClick={() => setActiveSubTab('leaves')}
-          className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs hover:border-amber-300 dark:hover:border-amber-700 transition cursor-pointer"
+          className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] transition cursor-pointer"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
               Pending Leave
             </span>
-            <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-md bg-[#FFF4E5] dark:bg-[#C35500]/20 text-[#C35500] dark:text-[#FFAC4B] flex items-center justify-center">
               <CalendarClock className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-extrabold text-amber-700 dark:text-amber-400 tabular-nums mt-3">
+          <div className="text-2xl font-bold text-[#C35500] dark:text-[#FFAC4B] tabular-nums mt-3">
             {pendingLeaveCount}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Awaiting partner decision</p>
+          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">Awaiting partner decision</p>
         </div>
 
         <div
           onClick={() => setActiveSubTab('birthdays')}
-          className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs hover:border-rose-300 dark:hover:border-rose-700 transition cursor-pointer"
+          className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] transition cursor-pointer"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
               Upcoming Birthdays
             </span>
-            <div className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/15 text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-center">
               <Cake className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-extrabold text-rose-700 dark:text-rose-400 tabular-nums mt-3">
+          <div className="text-2xl font-bold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums mt-3">
             {upcomingBirthdaysCount}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Within the next 30 days</p>
+          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">Within the next 30 days</p>
         </div>
       </div>
 
       {/* Section Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#D9DFE6] dark:border-[#2E3742] pb-3">
         <button
           type="button"
           onClick={() => setActiveSubTab('employees')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition cursor-pointer ${
             activeSubTab === 'employees'
-              ? 'bg-[#0B132B] dark:bg-[#000065] text-white shadow-xs ring-1 ring-[#C5A880]/40'
-              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+              ? 'bg-[#0070F2] text-white'
+              : 'bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
           }`}
         >
           <Users className="w-4 h-4" />
@@ -1548,16 +1548,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         <button
           type="button"
           onClick={() => setActiveSubTab('leaves')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition cursor-pointer ${
             activeSubTab === 'leaves'
-              ? 'bg-[#0B132B] dark:bg-[#000065] text-white shadow-xs ring-1 ring-[#C5A880]/40'
-              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+              ? 'bg-[#0070F2] text-white'
+              : 'bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
           }`}
         >
           <CalendarClock className="w-4 h-4" />
           <span>Leave Requests ({leaveRequests.length})</span>
           {pendingLeaveCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#C5A880] text-[#0B132B] tabular-nums">
+            <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold bg-[#FFF4E5] text-[#C35500] tabular-nums">
               {pendingLeaveCount}
             </span>
           )}
@@ -1566,10 +1566,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         <button
           type="button"
           onClick={() => setActiveSubTab('birthdays')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition cursor-pointer ${
             activeSubTab === 'birthdays'
-              ? 'bg-[#0B132B] dark:bg-[#000065] text-white shadow-xs ring-1 ring-[#C5A880]/40'
-              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+              ? 'bg-[#0070F2] text-white'
+              : 'bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
           }`}
         >
           <Cake className="w-4 h-4" />
@@ -1579,16 +1579,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       {/* TAB 1: EMPLOYEE DIRECTORY */}
       {activeSubTab === 'employees' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
-          <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+        <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg shadow-[0_1px_2px_rgba(29,45,62,0.04)] overflow-hidden">
+          <div className="p-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
             <div className="relative flex-1 max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-[#556B82] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search by name, email, role, or department..."
-                className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880] focus:outline-none"
+                className="w-full pl-9 pr-3 py-2 text-xs rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
               />
             </div>
 
@@ -1653,7 +1653,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   <button
                     type="button"
                     onClick={openAddEmployee}
-                    className="px-4 py-2 rounded-xl bg-[#0B132B] hover:bg-[#000065] text-white text-xs font-semibold transition cursor-pointer"
+                    className="px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer"
                   >
                     + Add First Employee
                   </button>
@@ -1663,7 +1663,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200/80 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[11px] uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                   <tr>
                     <th className="py-3 px-4 font-semibold">Employee</th>
                     <th className="py-3 px-4 font-semibold">Role &amp; Department</th>
@@ -1673,28 +1673,28 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     <th className="py-3 px-4 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                <tbody className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
                   {filteredEmployees.map((emp) => (
                     <tr
                       key={emp.id}
-                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                      className="hover:bg-[#EBF5FF]/55 dark:hover:bg-[#24394E]/40 transition-colors"
                     >
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-3">
                           <button
                             type="button"
                             onClick={() => setSelectedEmployeeId(emp.id)}
-                            className="w-9 h-9 rounded-full bg-gradient-to-br from-[#0B132B] to-[#000065] text-[#E2CFAF] border border-[#C5A880]/50 flex items-center justify-center text-xs font-bold shrink-0 cursor-pointer hover:ring-2 hover:ring-[#C5A880] transition"
+                            className="w-9 h-9 rounded-lg bg-[#1B2A38] text-[#4DB1FF] border border-[#2B3E50] flex items-center justify-center text-xs font-bold shrink-0 cursor-pointer hover:ring-2 hover:ring-[#0070F2] transition"
                             title="Open Staff Member Workspace"
                           >
                             {getInitials(emp.first_name, emp.last_name)}
                           </button>
                           <div>
-                            <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
+                            <div className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-1.5 flex-wrap">
                               <button
                                 type="button"
                                 onClick={() => setSelectedEmployeeId(emp.id)}
-                                className="hover:text-[#000065] dark:hover:text-[#C5A880] hover:underline transition text-left cursor-pointer"
+                                className="hover:text-[#0070F2] dark:hover:text-[#4DB1FF] hover:underline transition text-left cursor-pointer"
                               >
                                 {emp.first_name} {emp.last_name}
                               </button>
@@ -1821,10 +1821,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   key={st}
                   type="button"
                   onClick={() => setLeaveStatusFilter(st)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
                     leaveStatusFilter === st
-                      ? 'bg-[#0B132B] dark:bg-[#000065] text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      ? 'bg-[#0070F2] text-white'
+                      : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40'
                   }`}
                 >
                   {st === 'ALL' ? 'All Requests' : st}
@@ -1836,9 +1836,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               type="button"
               onClick={() => openNewLeaveModal()}
               disabled={employees.length === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B132B] hover:bg-[#000065] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
             >
-              <CalendarClock className="w-3.5 h-3.5 text-[#C5A880]" />
+              <CalendarClock className="w-3.5 h-3.5 text-white" />
               <span>Log Leave Request</span>
             </button>
           </div>
@@ -2104,7 +2104,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 <button
                   type="submit"
                   disabled={savingEmployee}
-                  className="px-5 py-2 rounded-lg bg-[#0B132B] hover:bg-[#000065] text-white font-semibold disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   {savingEmployee && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>{editingEmployee ? 'Save Changes' : 'Create Employee'}</span>
@@ -2223,23 +2223,23 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 return (
                   <>
                     <div
-                      className={`p-3 rounded-xl border text-xs space-y-1 ${
+                      className={`p-3 rounded-lg border text-xs space-y-1 ${
                         zeroWorkingDays
-                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                          : 'bg-[#F7F1E7]/70 dark:bg-[#000065]/30 border-[#C5A880]/40 dark:border-[#C5A880]/30 text-slate-700 dark:text-slate-200'
+                          ? 'bg-[#FFF4E5] dark:bg-[#C35500]/20 border-[#FFD6A5] dark:border-[#C35500]/40 text-[#C35500] dark:text-[#FFAC4B]'
+                          : 'bg-[#EBF5FF] dark:bg-[#0070F2]/15 border-[#B3D7FF] dark:border-[#0070F2]/30 text-[#1D2D3E] dark:text-[#EAECEE]'
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-bold text-[#000065] dark:text-[#E2CFAF] tabular-nums">
+                        <span className="font-bold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
                           Duration: {breakdown.workingDays} working day
                           {breakdown.workingDays === 1 ? '' : 's'}
                         </span>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
                           Excludes weekends &amp; Uganda public holidays
                         </span>
                       </div>
                       {(breakdown.weekendDays > 0 || breakdown.excludedHolidays.length > 0) && (
-                        <div className="text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                        <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
                           {breakdown.weekendDays > 0 && (
                             <span>
                               {breakdown.weekendDays} weekend day
@@ -2262,24 +2262,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                         </div>
                       )}
                       {zeroWorkingDays && (
-                        <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 pt-0.5">
+                        <p className="text-[11px] font-semibold text-[#C35500] dark:text-[#FFAC4B] pt-0.5">
                           Selected dates fall exclusively on weekends or Uganda public holidays. Please adjust your dates.
                         </p>
                       )}
                     </div>
 
-                    <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-200 dark:border-slate-800">
+                    <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-[#E5E8EC] dark:border-[#2E3742]">
                       <button
                         type="button"
                         onClick={() => setIsLeaveModalOpen(false)}
-                        className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer"
+                        className="px-4 py-2 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 font-medium cursor-pointer"
                       >
                         Cancel
                       </button>
                       <button
                         type="submit"
                         disabled={savingLeave || !breakdown.isValidRange || breakdown.workingDays <= 0}
-                        className="px-5 py-2 rounded-lg bg-[#0B132B] hover:bg-[#000065] text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 cursor-pointer"
+                        className="px-5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         {savingLeave && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                         <span>Submit Leave Request</span>
