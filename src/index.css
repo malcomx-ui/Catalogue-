@@ -3,45 +3,45 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
-  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-sans: 'DM Sans', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --color-mk-navy: #000065;
-  --color-mk-royal: #000065;
-  --color-mk-navy-mid: #121285;
-  --color-mk-navy-light: #20209E;
-  --color-mk-navy-deep: #00004A;
-  --color-mk-tint: #EEF1FA;
-  --color-mk-gold: #D99B26;
-  --color-mk-gold-dark: #B57E1A;
-  --color-mk-gold-light: #E8C06B;
-  --color-mk-gold-soft: #FBF5E8;
-  --color-mk-canvas: #F5F7FB;
-  --color-mk-border: #DFE5F2;
+  --color-mk-navy: #0F2354;
+  --color-mk-royal: #1B3B8B;
+  --color-mk-navy-mid: #162E6B;
+  --color-mk-navy-light: #24489E;
+  --color-mk-navy-deep: #0B1528;
+  --color-mk-tint: #EDF2FA;
+  --color-mk-gold: #C99A3B;
+  --color-mk-gold-dark: #9E7422;
+  --color-mk-gold-light: #E2B75B;
+  --color-mk-gold-soft: #FBF6EA;
+  --color-mk-canvas: #F6F8FB;
+  --color-mk-border: #E2E8F0;
 }
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
-    --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-display: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --mk-navy: #000065;
-    --mk-royal: #000065;
-    --mk-navy-mid: #121285;
-    --mk-navy-deep: #00004A;
-    --mk-tint: #EEF1FA;
-    --mk-gold: #D99B26;
-    --mk-gold-dark: #B57E1A;
-    --mk-gold-light: #E8C06B;
-    --mk-gold-soft: #FBF5E8;
-    --mk-canvas: #F5F7FB;
-    --mk-border: #DFE5F2;
+    --mk-navy: #0F2354;
+    --mk-royal: #1B3B8B;
+    --mk-navy-mid: #162E6B;
+    --mk-navy-deep: #0B1528;
+    --mk-tint: #EDF2FA;
+    --mk-gold: #C99A3B;
+    --mk-gold-dark: #9E7422;
+    --mk-gold-light: #E2B75B;
+    --mk-gold-soft: #FBF6EA;
+    --mk-canvas: #F6F8FB;
+    --mk-border: #E2E8F0;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #F5F7FB;
-    color: #0F1336;
+    background-color: #F6F8FB;
+    color: #0F172A;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -66,7 +66,7 @@
 }
 
 .font-nav {
-  font-family: 'Source Sans 3', 'Inter', system-ui, -apple-system, sans-serif;
+  font-family: var(--font-display);
 }
 
 .font-sans-legal {
@@ -86,26 +86,26 @@
   font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
 }
 
-/* Custom smooth scrollbar blended with firm navy */
+/* Custom smooth scrollbar blended with refined executive slate-navy */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #EEF1FA;
+  background: #EDF2FA;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 101, 0.24);
+  background: rgba(15, 35, 84, 0.22);
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 101, 0.52);
+  background: rgba(15, 35, 84, 0.48);
 }
 
-/* Sleek ultra-thin scrollbar for dark navy sidebar */
+/* Sleek ultra-thin scrollbar for obsidian-navy sidebar */
 .sidebar-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
 }
 .sidebar-scroll::-webkit-scrollbar {
   width: 4px;

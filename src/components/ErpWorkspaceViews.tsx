@@ -182,8 +182,8 @@ export const ApprovalsQueueView: React.FC<{
     <div className="space-y-6 max-w-7xl mx-auto">
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#0B132B] dark:text-slate-100 tracking-tight flex items-center gap-2.5">
-            <ClipboardCheck className="w-6 h-6 text-[#000065] dark:text-[#C5A880]" />
+          <h1 className="text-2xl font-bold text-[#0F2354] dark:text-slate-100 tracking-tight flex items-center gap-2.5">
+            <ClipboardCheck className="w-6 h-6 text-[#1B3B8B] dark:text-[#E2B75B]" />
             Approval Workflows
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
@@ -192,13 +192,13 @@ export const ApprovalsQueueView: React.FC<{
         </div>
 
         {/* Section Switcher */}
-        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl self-start overflow-x-auto max-w-full">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl self-start overflow-x-auto max-w-full border border-slate-200/80 dark:border-slate-700">
           <button
             type="button"
             onClick={() => setWorkspaceSection('all')}
             className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
               workspaceSection === 'all'
-                ? 'bg-[#0B132B] dark:bg-[#000065] text-white shadow-xs'
+                ? 'bg-[#0F2354] dark:bg-[#1B3B8B] text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -209,11 +209,11 @@ export const ApprovalsQueueView: React.FC<{
             onClick={() => setWorkspaceSection('cash')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
               workspaceSection === 'cash'
-                ? 'bg-[#0B132B] dark:bg-[#000065] text-white shadow-xs'
+                ? 'bg-[#0F2354] dark:bg-[#1B3B8B] text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Banknote className={`w-3.5 h-3.5 ${workspaceSection === 'cash' ? 'text-[#C5A880]' : 'text-[#000065] dark:text-[#C5A880]'}`} />
+            <Banknote className={`w-3.5 h-3.5 ${workspaceSection === 'cash' ? 'text-[#E2B75B]' : 'text-[#0F2354] dark:text-[#E2B75B]'}`} />
             Cash Requisitions ({activeCashCount})
           </button>
           <button
@@ -221,7 +221,7 @@ export const ApprovalsQueueView: React.FC<{
             onClick={() => setWorkspaceSection('general')}
             className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
               workspaceSection === 'general'
-                ? 'bg-[#0B132B] dark:bg-[#000065] text-white shadow-xs'
+                ? 'bg-[#0F2354] dark:bg-[#1B3B8B] text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -232,15 +232,15 @@ export const ApprovalsQueueView: React.FC<{
 
       {/* Decision Notifications Quick Banner when on General tab */}
       {workspaceSection === 'general' && cashNotifications.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 border border-[#C5A880]/50 dark:border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="bg-white dark:bg-slate-900 border border-[#C99A3B]/45 dark:border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0">
-            <Bell className="w-4 h-4 text-[#000065] dark:text-[#C5A880] shrink-0 mt-0.5" />
+            <Bell className="w-4 h-4 text-[#0F2354] dark:text-[#E2B75B] shrink-0 mt-0.5" />
             <div className="text-xs min-w-0">
               <p className="font-semibold text-slate-900 dark:text-white">
                 Latest Cash Requisition Notice: {cashNotifications[0].referenceCode} ·{' '}
                 {cashNotifications[0].status}
                 {unreadNoticeCount > 0 && (
-                  <span className="ml-2 text-[#000065] dark:text-[#C5A880] tabular-nums">
+                  <span className="ml-2 text-[#1B3B8B] dark:text-[#E2B75B] tabular-nums">
                     ({unreadNoticeCount} unread)
                   </span>
                 )}
@@ -253,7 +253,7 @@ export const ApprovalsQueueView: React.FC<{
           <button
             type="button"
             onClick={() => setWorkspaceSection('cash')}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#000065] dark:text-[#C5A880] hover:underline shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F2354] dark:text-[#E2B75B] hover:underline shrink-0 cursor-pointer"
           >
             <span>Open Cash Requisitions</span>
             <ArrowRight className="w-3.5 h-3.5" />
@@ -318,7 +318,7 @@ export const ApprovalsQueueView: React.FC<{
               >
                 <div className="space-y-1.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span className="font-mono font-semibold text-[#000065] dark:text-[#E2CFAF]">
+                    <span className="font-mono font-semibold text-[#1B3B8B] dark:text-[#E2B75B]">
                       {item.code}
                     </span>
                     <span>·</span>
@@ -425,8 +425,8 @@ export const TeamMessengerView: React.FC<{
     <div className="max-w-6xl mx-auto space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-[#0B132B] dark:text-slate-100 tracking-tight flex items-center gap-2.5">
-            <MessageSquare className="w-6 h-6 text-[#000065] dark:text-[#C5A880]" />
+          <h1 className="text-2xl font-bold text-[#0F2354] dark:text-slate-100 tracking-tight flex items-center gap-2.5">
+            <MessageSquare className="w-6 h-6 text-[#1B3B8B] dark:text-[#E2B75B]" />
             Team Messenger
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
@@ -460,12 +460,12 @@ export const TeamMessengerView: React.FC<{
                 }}
                 className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
                   isSelected
-                    ? 'bg-[#0B132B] dark:bg-[#000065] text-white font-semibold'
+                    ? 'bg-[#0F2354] dark:bg-[#1B3B8B] text-white font-semibold'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                 }`}
               >
                 <span className="truncate">{ch}</span>
-                <span className={`text-xs tabular-nums ${isSelected ? 'text-[#E2CFAF]' : 'text-slate-400'}`}>{count}</span>
+                <span className={`text-xs tabular-nums ${isSelected ? 'text-[#E2B75B]' : 'text-slate-400'}`}>{count}</span>
               </button>
             );
           })}
@@ -474,7 +474,7 @@ export const TeamMessengerView: React.FC<{
         <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl flex flex-col min-h-[420px]">
           <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{activeChannel}</h2>
-            <span className="text-xs text-[#9E7B46] dark:text-[#C5A880] font-medium">Encrypted Firm Channel</span>
+            <span className="text-xs text-[#9E7422] dark:text-[#E2B75B] font-medium">Encrypted Firm Channel</span>
           </div>
 
           <div className="flex-1 p-5 space-y-4 overflow-y-auto">
@@ -499,13 +499,13 @@ export const TeamMessengerView: React.FC<{
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder={`Message ${activeChannel}...`}
-              className="flex-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#000065] dark:focus:ring-[#C5A880]"
+              className="flex-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1B3B8B] dark:focus:ring-[#E2B75B]"
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0B132B] hover:bg-[#000065] text-white text-xs font-semibold transition cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0F2354] hover:bg-[#1B3B8B] text-white text-xs font-semibold transition cursor-pointer shrink-0"
             >
-              <Send className="w-3.5 h-3.5 text-[#C5A880]" />
+              <Send className="w-3.5 h-3.5 text-[#E2B75B]" />
               Send
             </button>
           </form>
@@ -693,17 +693,17 @@ export const AuditTrailSecurityView: React.FC = () => {
   };
 
   const renderDeviceIcon = (deviceType: UserLoginSession['deviceType']) => {
-    if (deviceType === 'Mobile') return <Smartphone className="w-4 h-4 text-[#000065] dark:text-[#C5A880]" />;
-    if (deviceType === 'Tablet') return <Tablet className="w-4 h-4 text-[#000065] dark:text-[#C5A880]" />;
-    return <Monitor className="w-4 h-4 text-[#000065] dark:text-[#C5A880]" />;
+    if (deviceType === 'Mobile') return <Smartphone className="w-4 h-4 text-[#0F2354] dark:text-[#E2B75B]" />;
+    if (deviceType === 'Tablet') return <Tablet className="w-4 h-4 text-[#0F2354] dark:text-[#E2B75B]" />;
+    return <Monitor className="w-4 h-4 text-[#0F2354] dark:text-[#E2B75B]" />;
   };
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#0B132B] dark:text-slate-100 tracking-tight flex items-center gap-2.5">
-            <ShieldCheck className="w-6 h-6 text-[#000065] dark:text-[#C5A880]" />
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight flex items-center gap-2.5">
+            <ShieldCheck className="w-6 h-6 text-[#0F2354] dark:text-[#E2B75B]" />
             Audit Trail &amp; Security Governance
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
@@ -716,23 +716,23 @@ export const AuditTrailSecurityView: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('roles')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors"
             >
-              <Users className="w-3.5 h-3.5 text-[#000065] dark:text-[#C5A880]" />
+              <Users className="w-3.5 h-3.5 text-[#0F2354] dark:text-[#E2B75B]" />
               Access Roles &amp; Staff
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('synchub')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors"
             >
-              <Network className="w-3.5 h-3.5 text-[#9E7B46] dark:text-[#C5A880]" />
+              <Network className="w-3.5 h-3.5 text-[#9E7422] dark:text-[#E2B75B]" />
               Branch Sync Hub
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#000065] dark:bg-[#C5A880] text-white dark:text-[#0B132B] text-xs font-semibold hover:bg-[#000049] dark:hover:bg-[#D4BA94] cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F2354] dark:bg-[#E2B75B] text-white dark:text-[#0B1528] text-xs font-semibold hover:bg-[#1B3B8B] dark:hover:bg-[#E9C578] cursor-pointer transition-colors"
             >
               <Sliders className="w-3.5 h-3.5" />
               System Settings
@@ -742,22 +742,22 @@ export const AuditTrailSecurityView: React.FC = () => {
       </div>
 
       {/* Dashboard Tab Bar */}
-      <div className="border-b border-[#DFE5F2] dark:border-slate-800 flex items-center gap-1 overflow-x-auto">
+      <div className="border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto">
         <button
           type="button"
           onClick={() => setActiveSection('sessions')}
           className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
             activeSection === 'sessions'
-              ? 'border-[#000065] dark:border-[#C5A880] text-[#000065] dark:text-[#C5A880]'
+              ? 'border-[#0F2354] dark:border-[#E2B75B] text-[#0F2354] dark:text-[#E2B75B]'
               : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
           }`}
         >
           <KeyRound className="w-4 h-4" />
           Session Management
           <span
-            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums ${
+            className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold tabular-nums ${
               activeSection === 'sessions'
-                ? 'bg-[#000065]/10 text-[#000065] dark:bg-[#C5A880]/20 dark:text-[#C5A880]'
+                ? 'bg-[#0F2354]/10 text-[#0F2354] dark:bg-[#E2B75B]/20 dark:text-[#E2B75B]'
                 : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
             }`}
           >
@@ -770,16 +770,16 @@ export const AuditTrailSecurityView: React.FC = () => {
           onClick={() => setActiveSection('activity')}
           className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
             activeSection === 'activity'
-              ? 'border-[#000065] dark:border-[#C5A880] text-[#000065] dark:text-[#C5A880]'
+              ? 'border-[#0F2354] dark:border-[#E2B75B] text-[#0F2354] dark:text-[#E2B75B]'
               : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
           }`}
         >
           <Activity className="w-4 h-4" />
           Activity &amp; Compliance Log
           <span
-            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums ${
+            className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold tabular-nums ${
               activeSection === 'activity'
-                ? 'bg-[#000065]/10 text-[#000065] dark:bg-[#C5A880]/20 dark:text-[#C5A880]'
+                ? 'bg-[#0F2354]/10 text-[#0F2354] dark:bg-[#E2B75B]/20 dark:text-[#E2B75B]'
                 : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
             }`}
           >
@@ -792,11 +792,11 @@ export const AuditTrailSecurityView: React.FC = () => {
         <div className="space-y-5">
           {/* KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 rounded-xl p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Total Login Sessions
               </p>
-              <p className="text-2xl font-bold text-[#0B132B] dark:text-slate-100 mt-1 tabular-nums">
+              <p className="text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1 tabular-nums">
                 {sessionMetrics.total}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -804,7 +804,7 @@ export const AuditTrailSecurityView: React.FC = () => {
               </p>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 rounded-xl p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Active Sessions
               </p>
@@ -816,11 +816,11 @@ export const AuditTrailSecurityView: React.FC = () => {
               </p>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 rounded-xl p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Unique Staff Accounts
               </p>
-              <p className="text-2xl font-bold text-[#000065] dark:text-[#C5A880] mt-1 tabular-nums">
+              <p className="text-2xl font-bold text-[#0F2354] dark:text-[#E2B75B] mt-1 tabular-nums">
                 {sessionMetrics.uniqueUsers}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -828,11 +828,11 @@ export const AuditTrailSecurityView: React.FC = () => {
               </p>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 rounded-xl p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Distinct IP Addresses
               </p>
-              <p className="text-2xl font-bold text-[#0B132B] dark:text-slate-100 mt-1 tabular-nums">
+              <p className="text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1 tabular-nums">
                 {sessionMetrics.distinctIps}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -868,9 +868,9 @@ export const AuditTrailSecurityView: React.FC = () => {
           )}
 
           {/* Session Table Card */}
-          <div className="bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
             {/* Toolbar */}
-            <div className="px-5 py-4 border-b border-[#DFE5F2] dark:border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div className="relative flex-1 max-w-md">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -878,7 +878,7 @@ export const AuditTrailSecurityView: React.FC = () => {
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   placeholder="Search user, email, IP address, browser, or OS..."
-                  className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-[#DFE5F2] dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#000065]/20 focus:border-[#000065]"
+                  className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1B3B8B]/15 focus:border-[#1B3B8B]"
                 />
               </div>
 
@@ -887,7 +887,7 @@ export const AuditTrailSecurityView: React.FC = () => {
                   aria-label="Filter by session status"
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'Active' | 'Revoked')}
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#DFE5F2] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#000065]"
+                  className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#1B3B8B]"
                 >
                   <option value="ALL">All Statuses</option>
                   <option value="Active">Active</option>
@@ -898,7 +898,7 @@ export const AuditTrailSecurityView: React.FC = () => {
                   aria-label="Filter by device type"
                   value={deviceFilter}
                   onChange={(e) => setDeviceFilter(e.target.value as 'ALL' | 'Desktop' | 'Mobile' | 'Tablet')}
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-[#DFE5F2] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#000065]"
+                  className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#1B3B8B]"
                 >
                   <option value="ALL">All Devices</option>
                   <option value="Desktop">Desktop</option>
@@ -910,7 +910,7 @@ export const AuditTrailSecurityView: React.FC = () => {
                   type="button"
                   onClick={() => void loadSessions()}
                   disabled={isLoadingSessions}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-[#DFE5F2] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer transition-colors"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSessions ? 'animate-spin' : ''}`} />
                   Refresh
@@ -920,7 +920,7 @@ export const AuditTrailSecurityView: React.FC = () => {
                   type="button"
                   onClick={handleExportCsv}
                   disabled={filteredSessions.length === 0}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-[#000065] dark:bg-[#C5A880] text-white dark:text-[#0B132B] hover:bg-[#000049] dark:hover:bg-[#D4BA94] disabled:opacity-50 cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-[#0F2354] dark:bg-[#E2B75B] text-white dark:text-[#0B1528] hover:bg-[#1B3B8B] dark:hover:bg-[#E9C578] disabled:opacity-50 cursor-pointer transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Export CSV
@@ -935,7 +935,7 @@ export const AuditTrailSecurityView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void loadSessions()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#000065] text-white text-xs font-semibold hover:bg-[#000049] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F2354] text-white text-xs font-semibold hover:bg-[#1B3B8B] cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Retry Database Query
@@ -943,7 +943,7 @@ export const AuditTrailSecurityView: React.FC = () => {
               </div>
             ) : isLoadingSessions && sessions.length === 0 ? (
               <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400 flex items-center justify-center gap-2.5">
-                <Loader2 className="w-4 h-4 animate-spin text-[#000065] dark:text-[#C5A880]" />
+                <Loader2 className="w-4 h-4 animate-spin text-[#0F2354] dark:text-[#E2B75B]" />
                 Querying login session metadata from database...
               </div>
             ) : filteredSessions.length === 0 ? (
@@ -954,7 +954,7 @@ export const AuditTrailSecurityView: React.FC = () => {
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-slate-50/80 dark:bg-slate-800/60 border-b border-[#DFE5F2] dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <tr className="bg-slate-50/80 dark:bg-slate-800/60 border-b border-slate-200/90 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <th className="py-3 px-5">User &amp; Role</th>
                       <th className="py-3 px-4">IP Address</th>
                       <th className="py-3 px-4">Device Info</th>
@@ -962,7 +962,7 @@ export const AuditTrailSecurityView: React.FC = () => {
                       <th className="py-3 px-5 text-right">Status &amp; Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#EEF2F9] dark:divide-slate-800 text-xs">
+                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800 text-xs">
                     {filteredSessions.map((session) => {
                       const ts = formatSessionTimestamp(session.loginAt);
                       const initials = (session.userName || 'FS')
@@ -975,12 +975,12 @@ export const AuditTrailSecurityView: React.FC = () => {
                       return (
                         <tr
                           key={session.id}
-                          className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                          className="hover:bg-[#EDF2FA]/45 dark:hover:bg-slate-800/40 transition-colors"
                         >
                           {/* User & Role */}
                           <td className="py-3.5 px-5 align-top">
                             <div className="flex items-start gap-3">
-                              <div className="w-8 h-8 rounded-lg bg-[#000065]/10 dark:bg-[#C5A880]/15 text-[#000065] dark:text-[#C5A880] font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                              <div className="w-8 h-8 rounded-lg bg-[#EDF2FA] dark:bg-[#C99A3B]/15 text-[#0F2354] dark:text-[#E2B75B] font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
                                 {initials || 'MK'}
                               </div>
                               <div className="min-w-0">
@@ -1051,7 +1051,7 @@ export const AuditTrailSecurityView: React.FC = () => {
                                   Revoked
                                 </span>
                               ) : session.isCurrentSession ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#000065]/10 dark:bg-[#C5A880]/15 border border-[#000065]/20 dark:border-[#C5A880]/30 text-[#000065] dark:text-[#C5A880] text-[11px] font-semibold">
+                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#EDF2FA] dark:bg-[#C99A3B]/15 border border-[#1B3B8B]/20 dark:border-[#C99A3B]/30 text-[#0F2354] dark:text-[#E2B75B] text-[11px] font-semibold">
                                   <CheckCircle2 className="w-3 h-3" />
                                   Current Session
                                 </span>
@@ -1087,7 +1087,7 @@ export const AuditTrailSecurityView: React.FC = () => {
               </div>
             )}
 
-            <div className="px-5 py-3 border-t border-[#DFE5F2] dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="px-5 py-3 border-t border-slate-200/90 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400">
               <span>
                 Showing <strong className="text-slate-700 dark:text-slate-200 tabular-nums">{filteredSessions.length}</strong> of{' '}
                 <strong className="text-slate-700 dark:text-slate-200 tabular-nums">{sessions.length}</strong> login session records
@@ -1097,7 +1097,7 @@ export const AuditTrailSecurityView: React.FC = () => {
           </div>
         </div>
       ) : (
-        <div className="bg-white dark:bg-slate-900 border border-[#DFE5F2] dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <Lock className="w-4 h-4 text-slate-500" />
