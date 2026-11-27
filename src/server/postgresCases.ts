@@ -95,6 +95,17 @@ function isPrivateOrLocalHostname(hostname: string): boolean {
   return false;
 }
 
+export function resolvePostgresSslForHost(hostname: string, sslModeParam?: string): false | { rejectUnauthorized: false } {
+  const sslMode = String(sslModeParam || process.env.PGSSLMODE || '').trim().toLowerCase();
+  if (sslMode === 'disable') {
+    return false;
+  }
+  if (isPrivateOrLocalHostname(hostname)) {
+    return false;
+  }
+  return { rejectUnauthorized: false };
+}
+
 export function resolvePostgresSslConfig(connectionString: string): false | { rejectUnauthorized: false } {
   const raw = String(connectionString || '').trim();
   if (!raw) return false;
@@ -102,13 +113,7 @@ export function resolvePostgresSslConfig(connectionString: string): false | { re
   try {
     const parsed = new URL(raw);
     const sslMode = String(parsed.searchParams.get('sslmode') || '').toLowerCase();
-    if (sslMode === 'disable') {
-      return false;
-    }
-    if (isPrivateOrLocalHostname(parsed.hostname)) {
-      return false;
-    }
-    return { rejectUnauthorized: false };
+    return resolvePostgresSslForHost(parsed.hostname, sslMode);
   } catch {
     const lower = raw.toLowerCase();
     if (
@@ -126,33 +131,86 @@ export function resolvePostgresSslConfig(connectionString: string): false | { re
 
 export function getPostgresPool(): Pool | null {
   const connectionString = String(process.env.DATABASE_URL || '').trim();
-  if (!connectionString) {
-    if (!warnedMissingDbUrl) {
-      warnedMissingDbUrl = true;
-      console.warn('[PostgreSQL] DATABASE_URL is not configured; using local JSON fallback for /api/cases.');
+  if (connectionString) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(connectionString);
+    } catch {
+      throw new Error('Invalid DATABASE_URL format. Expected a valid PostgreSQL connection URI.');
     }
-    return null;
-  }
 
-  if (cachedPool && cachedConnString === connectionString) {
+    const parsedHost = String(parsedUrl.hostname || '').trim().toLowerCase();
+    if (!parsedHost || parsedHost === 'base') {
+      throw new Error(
+        `Invalid PostgreSQL hostname "${parsedHost || '(empty)'}" in DATABASE_URL. Configure a reachable PostgreSQL host.`
+      );
+    }
+
+    if (cachedPool && cachedConnString === connectionString) {
+      return cachedPool;
+    }
+
+    const ssl = resolvePostgresSslConfig(connectionString);
+    cachedPool = new Pool({
+      connectionString,
+      ssl,
+      max: 10,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000,
+    });
+    cachedConnString = connectionString;
+
+    cachedPool.on('error', (err) => {
+      console.error('[PostgreSQL Pool Error]', err?.message || 'Unexpected pool error');
+    });
+
     return cachedPool;
   }
 
-  const ssl = resolvePostgresSslConfig(connectionString);
-  cachedPool = new Pool({
-    connectionString,
-    ssl,
-    max: 10,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 10000,
-  });
-  cachedConnString = connectionString;
+  const pgHost = String(process.env.PGHOST || '').trim();
+  const pgDatabase = String(process.env.PGDATABASE || '').trim();
+  const pgUser = String(process.env.PGUSER || '').trim();
+  const pgPassword = process.env.PGPASSWORD !== undefined ? String(process.env.PGPASSWORD) : undefined;
+  const pgPort = Number(process.env.PGPORT || 5432);
 
-  cachedPool.on('error', (err) => {
-    console.error('[PostgreSQL Pool Error]', err?.message || 'Unexpected pool error');
-  });
+  if (pgHost || pgDatabase || pgUser) {
+    if (!pgHost || pgHost.toLowerCase() === 'base') {
+      throw new Error(
+        `Invalid PGHOST "${pgHost || '(empty)'}". Configure DATABASE_URL or an explicit valid PGHOST.`
+      );
+    }
 
-  return cachedPool;
+    const pgKey = `pg:${pgHost}:${pgPort}:${pgDatabase}:${pgUser}`;
+    if (cachedPool && cachedConnString === pgKey) {
+      return cachedPool;
+    }
+
+    const ssl = resolvePostgresSslForHost(pgHost);
+    cachedPool = new Pool({
+      host: pgHost,
+      port: Number.isFinite(pgPort) && pgPort > 0 ? pgPort : 5432,
+      database: pgDatabase || undefined,
+      user: pgUser || undefined,
+      password: pgPassword,
+      ssl,
+      max: 10,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000,
+    });
+    cachedConnString = pgKey;
+
+    cachedPool.on('error', (err) => {
+      console.error('[PostgreSQL Pool Error]', err?.message || 'Unexpected pool error');
+    });
+
+    return cachedPool;
+  }
+
+  if (!warnedMissingDbUrl) {
+    warnedMissingDbUrl = true;
+    console.warn('[PostgreSQL] DATABASE_URL and PGHOST are not configured; using local JSON fallback for /api/cases.');
+  }
+  return null;
 }
 
 async function ensureCasesTable(pool: Pool): Promise<void> {
