@@ -116,10 +116,15 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [selectedRecordForEdit, setSelectedRecordForEdit] = useState<any | null>(null);
   const [selectedRecordForView, setSelectedRecordForView] = useState<any | null>(null);
-  const { userPermissions } = useApp();
+  const { userPermissions, selectedBranchFilter, branches } = useApp();
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isStrictSuper = isStrictSuperAdmin(effectiveUser);
   const isGlobalAdmin = isUserAdmin(effectiveUser);
+  const activeBranchId = userPermissions?.canViewAllBranches
+    ? selectedBranchFilter || 'all'
+    : effectiveUser?.branchId || 'all';
+  const activeBranchName =
+    branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
   const canImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
   const isFinanceAssistant = isAdminFinanceAssistant(effectiveUser);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -269,6 +274,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
     bankName,
     effectiveUser?.id,
     effectiveUser?.roleId,
+    activeBranchId,
     isRestrictedBankForUser,
     useServerCentenaryPagination,
     page,
@@ -351,7 +357,10 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
         setTotalCount(pageResult.count || 0);
         setCentenarySummary(summaryResult);
       } else {
-        const data = await MortgageService.fetchMortgages(bankName, effectiveUser);
+        const data = await MortgageService.fetchMortgages(bankName, effectiveUser, {
+          branchId: activeBranchId,
+          branchName: activeBranchName,
+        });
         setMortgages(data || []);
         setTotalCount((data || []).length);
       }

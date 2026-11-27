@@ -28,7 +28,9 @@ export async function loadCaseReport(
 
   if (sourceCases.length === 0) {
     try {
-      const liveCases = await PocketBaseService.fetchCases();
+      const liveCases = await PocketBaseService.fetchCases(
+        queryBranch ? { branchId: queryBranch } : undefined
+      );
       if (Array.isArray(liveCases) && liveCases.length > 0) {
         sourceCases = liveCases;
         source = 'pocketbase';

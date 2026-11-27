@@ -313,7 +313,7 @@ async function fetchConnectedFirmProfiles(fallbackUsers?: any[]): Promise<RawFir
   const withoutEmail: RawFirmUserProfile[] = [];
 
   try {
-    const { data } = await safePbGetFullList<any>('users', { sort: 'full_name' });
+    const { data } = await safePbGetFullList<any>('users', { sort: 'full_name', pageSize: 150 });
     if (Array.isArray(data)) {
       data.forEach((row: any) => {
         const mapped: RawFirmUserProfile = {
@@ -852,7 +852,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       // Automatically sync auth.users / firm profiles into the HR `employees` table on load
       const [syncResult, leaveRes, firmProfiles] = await Promise.all([
         syncFirmUsersToHrModule({ fallbackUsers: availableUsers }),
-        safePbGetFullList<any>('leave_requests', { sort: '-created' }),
+        safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100 }),
         fetchConnectedFirmProfiles(availableUsers),
       ]);
 
@@ -864,7 +864,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       // If sync returned empty, also try a direct read from `employees`
       if (dbEmployees.length === 0) {
-        const empRes = await safePbGetFullList<any>('employees', { sort: 'first_name' });
+        const empRes = await safePbGetFullList<any>('employees', {
+          sort: 'first_name',
+          pageSize: 150,
+        });
         if (!empRes.error && Array.isArray(empRes.data)) {
           dbEmployees = empRes.data.map((e: any) => ({ ...e, created_at: e.created_at || e.created })) as HrEmployee[];
         }

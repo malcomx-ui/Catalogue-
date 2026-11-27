@@ -4,7 +4,7 @@ import { getEffectiveUser, isUserAdmin } from '../../lib/supabase';
 import {
   isValidPocketBaseId,
   escapePbFilterValue,
-  safePbGetFullList,
+  safePbGetPage,
   safePbCreate,
 } from '../../lib/pocketbase';
 import { showCleanMessage } from '../../utils/notification';
@@ -260,15 +260,15 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       }
       setLoadingWishes(true);
       try {
-        const { data, error } = await safePbGetFullList<any>('birthday_wishes', {
+        const { items, error } = await safePbGetPage<any>('birthday_wishes', 1, 20, {
           filter: `celebrant_id="${escapePbFilterValue(staff.id)}"`,
           sort: '-created',
         });
 
-        if (!active || error || !Array.isArray(data)) return;
+        if (!active || error || !Array.isArray(items)) return;
 
         setCloudWishes(
-          data.slice(0, 10).map((row: any) => ({
+          items.slice(0, 10).map((row: any) => ({
             id: String(row.id),
             sender: 'Firm Colleague',
             message: String(row.message || ''),

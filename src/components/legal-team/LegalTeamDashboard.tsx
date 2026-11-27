@@ -403,9 +403,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   const loadLiveStaffMetadata = useCallback(async () => {
     try {
       const [profilesRes, employeesRes, leavesRes] = await Promise.all([
-        safePbGetFullList<any>('users', { sort: 'full_name' }),
-        safePbGetFullList<any>('employees'),
-        safePbGetFullList<any>('leave_requests', { sort: '-created' }),
+        safePbGetFullList<any>('users', { sort: 'full_name', pageSize: 150 }),
+        safePbGetFullList<any>('employees', { pageSize: 150 }),
+        safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100 }),
         refreshLeaveBalances(),
       ]);
 

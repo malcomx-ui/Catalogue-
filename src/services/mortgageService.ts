@@ -1435,7 +1435,8 @@ export const MortgageService = {
   },
 
   /**
-   * Fetches mortgage registers for a specific bank from PocketBase `mortgage_cases`, local API, and localStorage.
+   * Fetches mortgage registers for a specific bank by filtering the deduplicated,
+   * branch-scoped `fetchAllMortgages` cache instead of firing separate per-bank queries.
    */
   async fetchMortgages(
     bankName: string,
@@ -1447,93 +1448,17 @@ export const MortgageService = {
       return [];
     }
 
-    const safeBank = escapePbFilterValue(bankName.replace(/[,()]/g, '').trim());
-    const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
-    const cacheKey = `mortgage:bank:${safeBank.toLowerCase()}:${canSeeRestrictedBanks}:${branchFilter || 'all'}`;
-
-    return cachedPbRequest(
-      cacheKey,
-      async () => {
-        const combined: any[] = [];
-        const indexById = new Map<string, number>();
-
-        const mergeRecord = (normalized: any, preferNewerLocal = false) => {
-          const id = String(normalized.id);
-          const existingIdx = indexById.get(id);
-          if (existingIdx === undefined) {
-            indexById.set(id, combined.length);
-            combined.push(normalized);
-            return;
-          }
-          const existing = combined[existingIdx];
-          if (!preferNewerLocal) {
-            combined[existingIdx] = normalizeMortgageRecord({ ...normalized, ...existing }, bankName);
-            return;
-          }
-          const existingTime = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
-          const incomingTime = normalized.updated_at ? new Date(normalized.updated_at).getTime() : 0;
-          if (incomingTime > 0 && incomingTime >= existingTime) {
-            combined[existingIdx] = normalizeMortgageRecord({ ...existing, ...normalized }, bankName);
-          } else {
-            combined[existingIdx] = normalizeMortgageRecord({ ...normalized, ...existing }, bankName);
-          }
-        };
-
-        // 1. Query PocketBase `mortgage_cases` (with paginated pageSize, no nonexistent `mortgages` 404s)
-        if (!missingPbMortgageCollections.has('mortgage_cases')) {
-          const bankClause = `(bank_name~"${safeBank}" || client_bank_name~"${safeBank}")`;
-          const combinedFilter = branchFilter ? `${bankClause} && ${branchFilter}` : bankClause;
-          const mcRes = await safePbGetFullList<any>('mortgage_cases', {
-            filter: combinedFilter,
-            sort: '-created',
-            pageSize: 150,
-            skipCache: options?.forceRefresh,
-          });
-          if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
-          if (Array.isArray(mcRes.data) && mcRes.data.length > 0) {
-            mcRes.data.forEach((row) => {
-              mergeRecord(normalizeMortgageRecord(row, bankName), false);
-            });
-          }
-        }
-
-        // 2. Fallback / dual-sync merge from local workstation backend (/api/mortgages)
-        try {
-          const authHeaders = await buildMortgageAuthHeaders(userProfile);
-          const res = await fetch(`/api/mortgages?client_bank_name=${encodeURIComponent(bankName)}`, {
-            headers: authHeaders,
-          });
-          const contentType = res.headers.get('content-type') || '';
-          if (res.ok && contentType.includes('application/json')) {
-            const json = await res.json();
-            if (json.data && Array.isArray(json.data)) {
-              json.data.forEach((row: any) => {
-                mergeRecord(normalizeMortgageRecord(row, bankName), true);
-              });
-            }
-          }
-        } catch {}
-
-        // 3. Merge browser localStorage mirror filtered by bankName
-        const targetBankLower = bankName.trim().toLowerCase();
-        readLocalMortgages().forEach((row: any) => {
-          const cb = String(row.client_bank_name || '').trim().toLowerCase();
-          const bn = String(row.bank_name || '').trim().toLowerCase();
-          if (
-            cb === targetBankLower ||
-            bn === targetBankLower ||
-            cb.includes(targetBankLower) ||
-            bn.includes(targetBankLower)
-          ) {
-            mergeRecord(normalizeMortgageRecord(row, bankName), true);
-          }
-        });
-
-        return combined;
-      },
-      12000,
-      options?.forceRefresh
-    );
+    const targetBankLower = bankName.trim().toLowerCase();
+    const allRecords = await this.fetchAllMortgages(userProfile, options);
+    return allRecords.filter((row: any) => {
+      const cb = String(row.client_bank_name || '').trim().toLowerCase();
+      const bn = String(row.bank_name || '').trim().toLowerCase();
+      return (
+        cb === targetBankLower ||
+        bn === targetBankLower ||
+        (targetBankLower !== '' && (cb.includes(targetBankLower) || bn.includes(targetBankLower)))
+      );
+    });
   },
 
   /**

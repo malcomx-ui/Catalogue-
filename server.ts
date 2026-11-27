@@ -72,12 +72,27 @@ async function pbListCollection<T = any>(
   token?: string,
   queryParams: Record<string, string> = {}
 ): Promise<T[]> {
-  const qs = new URLSearchParams({ perPage: '500', ...queryParams }).toString();
-  const res = await pbRequest<{ items?: T[] }>(
-    `/api/collections/${encodeURIComponent(collection)}/records?${qs}`,
-    { token }
-  );
-  return res.ok && Array.isArray(res.data?.items) ? res.data.items : [];
+  const perPage = Math.min(150, Math.max(1, Number(queryParams.perPage || 150) || 150));
+  const items: T[] = [];
+  let page = 1;
+  let totalPages = 1;
+  while (page <= totalPages && page <= 20) {
+    const qs = new URLSearchParams({
+      ...queryParams,
+      page: String(page),
+      perPage: String(perPage),
+    }).toString();
+    const res = await pbRequest<{ items?: T[]; totalPages?: number }>(
+      `/api/collections/${encodeURIComponent(collection)}/records?${qs}`,
+      { token }
+    );
+    if (!res.ok || !Array.isArray(res.data?.items)) break;
+    items.push(...res.data.items);
+    totalPages = Number(res.data?.totalPages) || 1;
+    if (res.data.items.length < perPage) break;
+    page += 1;
+  }
+  return items;
 }
 
 const __filename = fileURLToPath(import.meta.url);

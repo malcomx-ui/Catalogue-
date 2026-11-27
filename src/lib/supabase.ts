@@ -804,7 +804,6 @@ function buildCasesBranchFilter(branchId?: string, branchName?: string): string 
   if (cityToken && cityToken.length >= 3) {
     const safeCity = escapePbFilterValue(cityToken);
     clauses.push(
-      `assigned_branch~"${safeCity}"`,
       `branch_name~"${safeCity}"`,
       `branch~"${safeCity}"`
     );
@@ -1095,7 +1094,10 @@ export const PocketBaseService = {
 
   async fetchBranches(): Promise<Branch[] | null> {
     try {
-      const { data, error, missingCollection } = await safePbGetFullList<any>('branches', { sort: 'name' });
+      const { data, error, missingCollection } = await safePbGetFullList<any>('branches', {
+        sort: 'name',
+        pageSize: 100,
+      });
       if (missingCollection || error) return null;
       return (data || []).map((b: any) => ({
         id: b.branch_id || b.id,
@@ -1215,7 +1217,10 @@ export const PocketBaseService = {
     };
 
     try {
-      const { data: records, error } = await safePbGetFullList<any>('users', { sort: 'full_name' });
+      const { data: records, error } = await safePbGetFullList<any>('users', {
+        sort: 'full_name',
+        pageSize: 150,
+      });
       if (error) {
         console.warn('[PocketBase] users list notice:', formatPocketBaseError(error));
       } else if (Array.isArray(records)) {

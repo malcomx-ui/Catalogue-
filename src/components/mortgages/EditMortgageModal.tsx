@@ -189,7 +189,10 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
   useEffect(() => {
     async function loadLawyers() {
       try {
-        const { data, error: staffErr } = await safePbGetFullList<any>('users', { sort: 'full_name' });
+        const { data, error: staffErr } = await safePbGetFullList<any>('users', {
+          sort: 'full_name',
+          pageSize: 150,
+        });
         if (!staffErr && Array.isArray(data)) {
           setLawyersList(
             data.map((u: any) => ({
