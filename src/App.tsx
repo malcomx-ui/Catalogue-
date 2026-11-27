@@ -54,7 +54,7 @@ import { BranchesDirectory } from './components/branches/BranchesDirectory';
 import { LegalTeamDashboard } from './components/legal-team/LegalTeamDashboard';
 import { FirstLoginPasswordModal } from './components/auth/FirstLoginPasswordModal';
 import { NotificationToast } from './components/common/NotificationToast';
-import { isUserAdmin, getEffectiveUser, supabase } from './lib/supabase';
+import { isUserAdmin, getEffectiveUser } from './lib/supabase';
 import {
   isSuperAdminUser,
   isPilotTesterUser,
@@ -222,23 +222,33 @@ const MainLayout: React.FC = () => {
         hash.includes('type=recovery') ||
         path.includes('update-password') ||
         path.includes('reset-password') ||
-        search.includes('type=recovery')
+        path.includes('confirm-password-reset') ||
+        search.includes('type=recovery') ||
+        (search.includes('token=') && path.includes('reset'))
       );
     }
     return false;
   });
 
   React.useEffect(() => {
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'PASSWORD_RECOVERY') {
+    const checkRecoveryUrl = () => {
+      if (typeof window === 'undefined') return;
+      const hash = window.location.hash || '';
+      const path = window.location.pathname || '';
+      const search = window.location.search || '';
+      if (
+        hash.includes('type=recovery') ||
+        path.includes('update-password') ||
+        path.includes('reset-password') ||
+        path.includes('confirm-password-reset') ||
+        search.includes('type=recovery')
+      ) {
         setIsPasswordRecovery(true);
       }
-    });
-
+    };
+    window.addEventListener('hashchange', checkRecoveryUrl);
     return () => {
-      subscription?.unsubscribe();
+      window.removeEventListener('hashchange', checkRecoveryUrl);
     };
   }, []);
 

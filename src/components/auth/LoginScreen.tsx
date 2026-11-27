@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
-import { supabase } from '../../lib/supabase';
+import { pb, formatPocketBaseError } from '../../lib/pocketbase';
 import {
   Lock,
   Mail,
@@ -87,7 +87,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     e.preventDefault();
     setResetMsg(null);
     setResetError(null);
-    const cleanReset = resetEmail.trim();
+    const cleanReset = resetEmail.trim().toLowerCase();
     if (!cleanReset) {
       setResetError('Please enter your registered professional email address.');
       return;
@@ -95,23 +95,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
 
     setResetLoading(true);
     try {
-      const redirectUrl =
-        typeof window !== 'undefined'
-          ? `${window.location.origin}/#type=recovery`
-          : 'https://catalogue.mkadvocates.ug/#type=recovery';
-
-      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(cleanReset, {
-        redirectTo: redirectUrl,
-      });
-
-      if (resetErr) throw resetErr;
+      await pb.collection('users').requestPasswordReset(cleanReset);
 
       setResetMsg(
         'A password recovery link has been dispatched. Please check your firm inbox and follow the verification instructions.'
       );
     } catch (err: any) {
       setResetError(
-        err?.message || 'Unable to send recovery email. Please contact the Firm Administrator.'
+        formatPocketBaseError(err, 'Unable to send recovery email. Please contact the Firm Administrator.')
       );
     } finally {
       setResetLoading(false);

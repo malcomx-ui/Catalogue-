@@ -1,4 +1,5 @@
-import { supabase } from './supabase';
+import { pb } from './pocketbase';
 
-export { supabase };
-export default supabase;
+export { pb };
+export const supabase = pb as any;
+export default pb;

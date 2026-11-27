@@ -1,4 +1,4 @@
-import { supabase, isSupabaseConfigured } from './supabase';
+import { pb, isPocketBaseConfigured, isMissingCollectionError, isValidPocketBaseId } from './pocketbase';
 
 export type RequisitionStage =
   | 'Pending Review'
@@ -304,45 +304,20 @@ export function applyRequisitionDecision(
   return { updated, notification };
 }
 
-// Track whether remote table exists in Supabase so we never spam 404 requests
+// Track whether remote collection exists in PocketBase so we never spam 404 requests
 let remoteTableAvailable: boolean | null = null;
 
-function isMissingTableError(error: any): boolean {
-  if (!error) return false;
-  const code = String(error.code || '');
-  const msg = String(error.message || '').toLowerCase();
-  return (
-    code === '42P01' ||
-    code === 'PGRST205' ||
-    code === 'PGRST116' ||
-    msg.includes('could not find the table') ||
-    msg.includes('does not exist') ||
-    msg.includes('not found')
-  );
-}
-
 /**
- * Best-effort read of cash requisitions using the single shared Supabase client.
- * Gracefully falls back to local state if the optional `cash_requisitions` table
- * has not been created in the Supabase schema yet.
+ * Best-effort read of cash requisitions using PocketBase.
+ * Gracefully falls back to local state if the optional `cash_requisitions` collection
+ * has not been created in PocketBase yet.
  */
 export async function fetchCashRequisitionsFromSupabase(): Promise<CashRequisitionItem[] | null> {
-  if (!isSupabaseConfigured || remoteTableAvailable === false) return null;
+  if (!isPocketBaseConfigured || remoteTableAvailable === false) return null;
   try {
-    const { data, error } = await supabase
-      .from('cash_requisitions')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(100);
-
-    if (error) {
-      if (isMissingTableError(error)) {
-        remoteTableAvailable = false;
-      }
-      return null;
-    }
-
+    const res = await pb.collection('cash_requisitions').getList(1, 100, { sort: '-created' });
     remoteTableAvailable = true;
+    const data = res?.items || [];
     if (!Array.isArray(data) || data.length === 0) return null;
 
     return data.map((row: any): CashRequisitionItem => ({
@@ -357,43 +332,47 @@ export async function fetchCashRequisitionsFromSupabase(): Promise<CashRequisiti
       currency: row.currency === 'USD' ? 'USD' : 'UGX',
       stage: (row.stage as RequisitionStage) || 'Pending Review',
       currentLevel: Number(row.current_level || row.currentLevel) === 2 ? 2 : 1,
-      createdAt: String(row.created_at_label || row.created_at || formatTimestampNow()),
+      createdAt: String(row.created_at_label || row.created_at || row.created || formatTimestampNow()),
       logs: Array.isArray(row.logs) ? row.logs : [],
     }));
-  } catch {
+  } catch (err: any) {
+    if (isMissingCollectionError(err)) {
+      remoteTableAvailable = false;
+    }
     return null;
   }
 }
 
 /**
- * Best-effort persistence of a cash requisition using the shared Supabase client.
- * Silently no-ops if the optional table does not exist in Supabase yet.
+ * Best-effort persistence of a cash requisition using PocketBase.
+ * Silently no-ops if the optional collection does not exist in PocketBase yet.
  */
 export async function syncCashRequisitionToSupabase(item: CashRequisitionItem): Promise<void> {
-  if (!isSupabaseConfigured || remoteTableAvailable === false) return;
+  if (!isPocketBaseConfigured || remoteTableAvailable === false) return;
+  const payload = {
+    reference_code: item.referenceCode,
+    requester_name: item.requesterName,
+    requester_role: item.requesterRole,
+    branch: item.branch,
+    case_ref: item.caseRef || null,
+    purpose: item.purpose,
+    amount: item.amount,
+    currency: item.currency,
+    stage: item.stage,
+    current_level: item.currentLevel,
+    created_at_label: item.createdAt,
+    logs: item.logs,
+  };
   try {
-    const { error } = await supabase.from('cash_requisitions').upsert(
-      {
-        id: item.id,
-        reference_code: item.referenceCode,
-        requester_name: item.requesterName,
-        requester_role: item.requesterRole,
-        branch: item.branch,
-        case_ref: item.caseRef || null,
-        purpose: item.purpose,
-        amount: item.amount,
-        currency: item.currency,
-        stage: item.stage,
-        current_level: item.currentLevel,
-        created_at_label: item.createdAt,
-        logs: item.logs,
-      },
-      { onConflict: 'id' }
-    );
-    if (error && isMissingTableError(error)) {
+    if (isValidPocketBaseId(item.id)) {
+      await pb.collection('cash_requisitions').update(item.id, payload);
+    } else {
+      await pb.collection('cash_requisitions').create(payload);
+    }
+    remoteTableAvailable = true;
+  } catch (err: any) {
+    if (isMissingCollectionError(err)) {
       remoteTableAvailable = false;
     }
-  } catch {
-    // non-fatal; localStorage persistence already succeeded
   }
 }

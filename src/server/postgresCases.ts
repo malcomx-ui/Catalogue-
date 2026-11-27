@@ -13,8 +13,24 @@ export interface CasesRouterDeps {
   resolveCanonicalBranch: (branchId?: string, branchName?: string) => CanonicalBranch;
 }
 
+interface PostgresConnectionMeta {
+  key: string;
+  host: string;
+  port: number;
+  database?: string;
+  user?: string;
+  password?: string;
+  ssl: false | { rejectUnauthorized: false };
+  sslModeExplicitDisable: boolean;
+  sslModeExplicitRequire: boolean;
+}
+
+const UNRESOLVABLE_DOCKER_PG_HOST = 'postgresql-database-uypzjjaqtowfn1cjf9mdue2p';
+const DEFAULT_DB_HOST_IP = '65.21.179.190';
+
 let cachedPool: Pool | null = null;
-let cachedConnString: string | null = null;
+let cachedConnKey: string | null = null;
+let cachedMeta: PostgresConnectionMeta | null = null;
 let warnedMissingDbUrl = false;
 
 const CREATE_CASES_TABLE_SQL = `
@@ -129,8 +145,10 @@ export function resolvePostgresSslConfig(connectionString: string): false | { re
   }
 }
 
-export function getPostgresPool(): Pool | null {
+function resolvePostgresConnectionMeta(): PostgresConnectionMeta | null {
   const connectionString = String(process.env.DATABASE_URL || '').trim();
+  const envSslMode = String(process.env.PGSSLMODE || '').trim().toLowerCase();
+
   if (connectionString) {
     let parsedUrl: URL;
     try {
@@ -139,32 +157,35 @@ export function getPostgresPool(): Pool | null {
       throw new Error('Invalid DATABASE_URL format. Expected a valid PostgreSQL connection URI.');
     }
 
-    const parsedHost = String(parsedUrl.hostname || '').trim().toLowerCase();
-    if (!parsedHost || parsedHost === 'base') {
+    const parsedHost = String(parsedUrl.hostname || '').trim();
+    if (!parsedHost || parsedHost.toLowerCase() === 'base') {
       throw new Error(
         `Invalid PostgreSQL hostname "${parsedHost || '(empty)'}" in DATABASE_URL. Configure a reachable PostgreSQL host.`
       );
     }
 
-    if (cachedPool && cachedConnString === connectionString) {
-      return cachedPool;
-    }
+    const urlSslMode = String(parsedUrl.searchParams.get('sslmode') || '').trim().toLowerCase();
+    const effectiveSslMode = urlSslMode || envSslMode;
+    const parsedPort = Number(parsedUrl.port || process.env.PGPORT || 5432);
+    const database = decodeURIComponent(parsedUrl.pathname.replace(/^\/+/, '')) || process.env.PGDATABASE || undefined;
+    const user = parsedUrl.username ? decodeURIComponent(parsedUrl.username) : process.env.PGUSER || undefined;
+    const password = parsedUrl.password
+      ? decodeURIComponent(parsedUrl.password)
+      : process.env.PGPASSWORD !== undefined
+      ? String(process.env.PGPASSWORD)
+      : undefined;
 
-    const ssl = resolvePostgresSslConfig(connectionString);
-    cachedPool = new Pool({
-      connectionString,
-      ssl,
-      max: 10,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 10000,
-    });
-    cachedConnString = connectionString;
-
-    cachedPool.on('error', (err) => {
-      console.error('[PostgreSQL Pool Error]', err?.message || 'Unexpected pool error');
-    });
-
-    return cachedPool;
+    return {
+      key: `url:${connectionString}:${process.env.PGPORT || ''}:${effectiveSslMode}`,
+      host: parsedHost,
+      port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 5432,
+      database,
+      user,
+      password,
+      ssl: resolvePostgresSslForHost(parsedHost, effectiveSslMode),
+      sslModeExplicitDisable: effectiveSslMode === 'disable',
+      sslModeExplicitRequire: ['require', 'verify-ca', 'verify-full'].includes(effectiveSslMode),
+    };
   }
 
   const pgHost = String(process.env.PGHOST || '').trim();
@@ -180,30 +201,17 @@ export function getPostgresPool(): Pool | null {
       );
     }
 
-    const pgKey = `pg:${pgHost}:${pgPort}:${pgDatabase}:${pgUser}`;
-    if (cachedPool && cachedConnString === pgKey) {
-      return cachedPool;
-    }
-
-    const ssl = resolvePostgresSslForHost(pgHost);
-    cachedPool = new Pool({
+    return {
+      key: `pg:${pgHost}:${pgPort}:${pgDatabase}:${pgUser}:${envSslMode}`,
       host: pgHost,
       port: Number.isFinite(pgPort) && pgPort > 0 ? pgPort : 5432,
       database: pgDatabase || undefined,
       user: pgUser || undefined,
       password: pgPassword,
-      ssl,
-      max: 10,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 10000,
-    });
-    cachedConnString = pgKey;
-
-    cachedPool.on('error', (err) => {
-      console.error('[PostgreSQL Pool Error]', err?.message || 'Unexpected pool error');
-    });
-
-    return cachedPool;
+      ssl: resolvePostgresSslForHost(pgHost, envSslMode),
+      sslModeExplicitDisable: envSslMode === 'disable',
+      sslModeExplicitRequire: ['require', 'verify-ca', 'verify-full'].includes(envSslMode),
+    };
   }
 
   if (!warnedMissingDbUrl) {
@@ -211,6 +219,154 @@ export function getPostgresPool(): Pool | null {
     console.warn('[PostgreSQL] DATABASE_URL and PGHOST are not configured; using local JSON fallback for /api/cases.');
   }
   return null;
+}
+
+function createPoolFromMeta(meta: PostgresConnectionMeta): Pool {
+  const pool = new Pool({
+    host: meta.host,
+    port: meta.port,
+    database: meta.database,
+    user: meta.user,
+    password: meta.password,
+    ssl: meta.ssl,
+    max: 10,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+  });
+
+  pool.on('error', (err) => {
+    console.error('[PostgreSQL Pool Error]', err?.message || 'Unexpected pool error');
+  });
+
+  return pool;
+}
+
+export function getPostgresPool(): Pool | null {
+  const meta = resolvePostgresConnectionMeta();
+  if (!meta) return null;
+
+  if (cachedPool && cachedConnKey === meta.key) {
+    return cachedPool;
+  }
+
+  if (cachedPool && cachedConnKey && !cachedConnKey.startsWith('fallback:')) {
+    cachedPool.end().catch(() => {});
+  }
+
+  // If we already switched to the fallback IP for this configuration, keep using it
+  const fallbackIp = String(process.env.DB_HOST_IP || DEFAULT_DB_HOST_IP).trim();
+  const fallbackKey = `fallback:${fallbackIp}:${Number(process.env.PGPORT || meta.port || 5432)}:${meta.database || ''}:${meta.user || ''}`;
+  if (cachedPool && cachedConnKey === fallbackKey) {
+    return cachedPool;
+  }
+
+  cachedPool = createPoolFromMeta(meta);
+  cachedConnKey = meta.key;
+  cachedMeta = meta;
+  return cachedPool;
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    if (err.message && err.message.trim()) return err.message;
+    const agg = err as Error & { errors?: Array<{ message?: string; code?: string }> };
+    if (Array.isArray(agg.errors) && agg.errors.length > 0) {
+      const firstMsg = agg.errors.map((e) => e?.message).filter(Boolean).join('; ');
+      if (firstMsg) return firstMsg;
+    }
+  }
+  if (typeof err === 'string' && err.trim()) return err;
+  return fallback;
+}
+
+function isDnsResolutionError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').toUpperCase();
+  const msg = extractErrorMessage(err, '').toUpperCase();
+  if (code === 'EAI_AGAIN' || code === 'ENOTFOUND') return true;
+  if (msg.includes('EAI_AGAIN') || msg.includes('ENOTFOUND')) return true;
+  const agg = (err as any)?.errors;
+  if (Array.isArray(agg)) {
+    return agg.some((inner) => isDnsResolutionError(inner));
+  }
+  return false;
+}
+
+async function withPostgresPool<T>(operation: (pool: Pool) => Promise<T>): Promise<{ configured: false } | { configured: true; result: T }> {
+  const pool = getPostgresPool();
+  if (!pool || !cachedMeta) {
+    return { configured: false };
+  }
+
+  try {
+    const result = await operation(pool);
+    return { configured: true, result };
+  } catch (err) {
+    const failedHost = cachedMeta.host.toLowerCase();
+    const errText = extractErrorMessage(err, '');
+    const shouldRetryWithHostIp =
+      isDnsResolutionError(err) &&
+      (failedHost === UNRESOLVABLE_DOCKER_PG_HOST ||
+        errText.toLowerCase().includes(UNRESOLVABLE_DOCKER_PG_HOST) ||
+        Boolean(process.env.DB_HOST_IP));
+
+    if (!shouldRetryWithHostIp) {
+      throw err;
+    }
+
+    const fallbackHost = String(process.env.DB_HOST_IP || DEFAULT_DB_HOST_IP).trim();
+    const fallbackPort = Number(process.env.PGPORT || cachedMeta.port || 5432);
+    const resolvedFallbackPort = Number.isFinite(fallbackPort) && fallbackPort > 0 ? fallbackPort : 5432;
+
+    if (!fallbackHost || fallbackHost.toLowerCase() === failedHost) {
+      throw err;
+    }
+
+    console.warn(
+      `[PostgreSQL] DNS lookup failed for "${cachedMeta.host}" (${errText}). Retrying via host IP ${fallbackHost}:${resolvedFallbackPort}...`
+    );
+
+    const fallbackSsl = cachedMeta.sslModeExplicitDisable
+      ? false
+      : resolvePostgresSslForHost(fallbackHost);
+    const fallbackMeta: PostgresConnectionMeta = {
+      ...cachedMeta,
+      key: `fallback:${fallbackHost}:${resolvedFallbackPort}:${cachedMeta.database || ''}:${cachedMeta.user || ''}`,
+      host: fallbackHost,
+      port: resolvedFallbackPort,
+      ssl: fallbackSsl,
+    };
+
+    const oldPool = cachedPool;
+    let fallbackPool = createPoolFromMeta(fallbackMeta);
+    cachedPool = fallbackPool;
+    cachedConnKey = fallbackMeta.key;
+    cachedMeta = fallbackMeta;
+    if (oldPool && oldPool !== fallbackPool) {
+      oldPool.end().catch(() => {});
+    }
+
+    try {
+      const result = await operation(fallbackPool);
+      return { configured: true, result };
+    } catch (fallbackErr) {
+      const fallbackErrMsg = extractErrorMessage(fallbackErr, '').toLowerCase();
+      if (
+        !fallbackMeta.sslModeExplicitRequire &&
+        fallbackMeta.ssl !== false &&
+        fallbackErrMsg.includes('does not support ssl connections')
+      ) {
+        console.warn('[PostgreSQL] Fallback host rejected SSL handshake; retrying with SSL disabled.');
+        const noSslMeta: PostgresConnectionMeta = { ...fallbackMeta, ssl: false };
+        const noSslPool = createPoolFromMeta(noSslMeta);
+        fallbackPool.end().catch(() => {});
+        cachedPool = noSslPool;
+        cachedMeta = noSslMeta;
+        const result = await operation(noSslPool);
+        return { configured: true, result };
+      }
+      throw fallbackErr;
+    }
+  }
 }
 
 async function ensureCasesTable(pool: Pool): Promise<void> {
@@ -478,8 +634,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     const hasReminder = String(req.query.hasReminder || '').toLowerCase() === 'true';
 
     try {
-      const pool = getPostgresPool();
-      if (pool) {
+      const outcome = await withPostgresPool(async (pool) => {
         await ensureCasesTable(pool);
 
         const conditions: string[] = [];
@@ -502,10 +657,13 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
         const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
         const sql = `SELECT * FROM cases ${whereClause} ORDER BY created_at DESC;`;
         const result = await pool.query(sql, params);
-        const rows = hasReminder
+        return hasReminder
           ? result.rows.filter((r: any) => Boolean(r?.reminder_at || r?.reminderAt))
           : result.rows;
-        return res.json({ success: true, data: rows, source: 'postgresql' });
+      });
+
+      if (outcome.configured) {
+        return res.json({ success: true, data: outcome.result, source: 'postgresql' });
       }
 
       // Fallback when DATABASE_URL is not configured
@@ -552,7 +710,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       console.error(err);
       return res.status(500).json({
         success: false,
-        error: err instanceof Error ? err.message : 'Failed to load cases from PostgreSQL database.',
+        error: extractErrorMessage(err, 'Failed to load cases from PostgreSQL database.'),
       });
     }
   });
@@ -565,17 +723,20 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     }
 
     try {
-      const pool = getPostgresPool();
-      if (pool) {
+      const outcome = await withPostgresPool(async (pool) => {
         await ensureCasesTable(pool);
         const result = await pool.query(
           `SELECT * FROM cases WHERE id::text = $1 OR mk_case_no = $1 OR suit_no = $1 LIMIT 1;`,
           [idOrRef]
         );
-        if (result.rows.length === 0) {
+        return result.rows;
+      });
+
+      if (outcome.configured) {
+        if (outcome.result.length === 0) {
           return res.status(404).json({ success: false, error: 'Case not found.' });
         }
-        return res.json({ success: true, data: result.rows[0], source: 'postgresql' });
+        return res.json({ success: true, data: outcome.result[0], source: 'postgresql' });
       }
 
       const db = readDatabase();
@@ -594,7 +755,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       console.error(err);
       return res.status(500).json({
         success: false,
-        error: err instanceof Error ? err.message : 'Failed to fetch case details from PostgreSQL database.',
+        error: extractErrorMessage(err, 'Failed to fetch case details from PostgreSQL database.'),
       });
     }
   });
@@ -609,11 +770,14 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
 
       const cols = mapBodyToCaseColumns(rawBody, resolveCanonicalBranch);
 
-      const pool = getPostgresPool();
-      if (pool) {
+      const outcome = await withPostgresPool(async (pool) => {
         await pool.query(CREATE_CASES_TABLE_SQL);
         const result = await pool.query(INSERT_CASE_SQL, caseColumnsToInsertParams(cols));
-        const saved = result.rows[0];
+        return result.rows[0];
+      });
+
+      if (outcome.configured) {
+        const saved = outcome.result;
         mirrorUpsertToJson(saved);
         return res.status(201).json({ success: true, data: saved, source: 'postgresql' });
       }
@@ -628,7 +792,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     } catch (err) {
       console.error(err);
       return res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to save case to PostgreSQL database.',
+        error: extractErrorMessage(err, 'Failed to save case to PostgreSQL database.'),
       });
     }
   });
@@ -650,8 +814,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     );
 
     try {
-      const pool = getPostgresPool();
-      if (pool) {
+      const outcome = await withPostgresPool(async (pool) => {
         await ensureCasesTable(pool);
         const client = await pool.connect();
         const savedRows: any[] = [];
@@ -664,13 +827,17 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
             }
           }
           await client.query('COMMIT');
+          return savedRows;
         } catch (txErr) {
           await client.query('ROLLBACK').catch(() => {});
           throw txErr;
         } finally {
           client.release();
         }
+      });
 
+      if (outcome.configured) {
+        const savedRows = outcome.result;
         const db = readDatabase();
         const existing: any[] = Array.isArray(db.cases) ? db.cases : [];
         const byId = new Map<string, number>();
@@ -706,7 +873,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       console.error(err);
       return res.status(500).json({
         success: false,
-        error: err instanceof Error ? err.message : 'Failed to batch save cases to PostgreSQL database.',
+        error: extractErrorMessage(err, 'Failed to batch save cases to PostgreSQL database.'),
       });
     }
   });
@@ -722,8 +889,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     delete rawUpdates.id;
 
     try {
-      const pool = getPostgresPool();
-      if (pool) {
+      const outcome = await withPostgresPool(async (pool) => {
         await ensureCasesTable(pool);
         const entries = buildPartialUpdateEntries(rawUpdates, resolveCanonicalBranch);
 
@@ -734,23 +900,23 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
           const result = await pool.query(updateSql, params);
 
           if (result.rows.length > 0) {
-            const saved = { ...rawUpdates, ...result.rows[0] };
-            mirrorUpsertToJson(saved);
-            return res.json({ success: true, data: saved, source: 'postgresql' });
+            return { ...rawUpdates, ...result.rows[0] };
           }
         } else {
           const existingRes = await pool.query(`SELECT * FROM cases WHERE id::text = $1 LIMIT 1;`, [id]);
           if (existingRes.rows.length > 0) {
-            const saved = { ...existingRes.rows[0], ...rawUpdates, id: existingRes.rows[0].id };
-            mirrorUpsertToJson(saved);
-            return res.json({ success: true, data: saved, source: 'postgresql' });
+            return { ...existingRes.rows[0], ...rawUpdates, id: existingRes.rows[0].id };
           }
         }
 
         // If record did not exist in PostgreSQL yet, insert it
         const cols = mapBodyToCaseColumns(rawUpdates, resolveCanonicalBranch);
         const inserted = await pool.query(INSERT_CASE_SQL, caseColumnsToInsertParams(cols));
-        const saved = inserted.rows[0];
+        return inserted.rows[0];
+      });
+
+      if (outcome.configured) {
+        const saved = outcome.result;
         mirrorUpsertToJson(saved);
         return res.json({ success: true, data: saved, source: 'postgresql' });
       }
@@ -775,7 +941,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       console.error(err);
       return res.status(500).json({
         success: false,
-        error: err instanceof Error ? err.message : 'Failed to update case in PostgreSQL database.',
+        error: extractErrorMessage(err, 'Failed to update case in PostgreSQL database.'),
       });
     }
   });
@@ -788,21 +954,25 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     }
 
     try {
-      const pool = getPostgresPool();
-      if (pool) {
+      const outcome = await withPostgresPool(async (pool) => {
         await ensureCasesTable(pool);
         await pool.query(`DELETE FROM cases WHERE id::text = $1;`, [id]);
-      }
+        return true;
+      });
 
       const db = readDatabase();
       db.cases = (db.cases || []).filter((c: any) => String(c.id) !== id);
       writeDatabase(db);
-      return res.json({ success: true, deletedId: id, source: pool ? 'postgresql' : 'local_database' });
+      return res.json({
+        success: true,
+        deletedId: id,
+        source: outcome.configured ? 'postgresql' : 'local_database',
+      });
     } catch (err) {
       console.error(err);
       return res.status(500).json({
         success: false,
-        error: err instanceof Error ? err.message : 'Failed to delete case from PostgreSQL database.',
+        error: extractErrorMessage(err, 'Failed to delete case from PostgreSQL database.'),
       });
     }
   });

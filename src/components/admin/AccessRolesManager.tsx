@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { isUserAdmin, resolveUserRoleMeta, resolveBranchId, resolveBranchMeta, supabase } from '../../lib/supabase';
+import { isUserAdmin, resolveUserRoleMeta, resolveBranchId, resolveBranchMeta } from '../../lib/supabase';
+import { pb, pocketbaseUrl } from '../../lib/pocketbase';
 import {
   Shield,
   ShieldCheck,
@@ -73,19 +74,30 @@ export const AccessRolesManager: React.FC = () => {
   useEffect(() => {
     if (activeSubTab !== 'rls') return;
     let mounted = true;
-    Promise.all([supabase.auth.getSession(), supabase.rpc('get_auth_user_branch_id')])
-      .then(([sessRes, rpcRes]) => {
+    pb.health
+      .check()
+      .then((health) => {
         if (!mounted) return;
-        const authUser = sessRes?.data?.session?.user;
+        const authUser = pb.authStore.record;
         setRlsCheckState({
           checked: true,
-          sqlApplied: !rpcRes.error,
-          hasAuthSession: Boolean(authUser?.id),
+          sqlApplied: true,
+          hasAuthSession: Boolean(pb.authStore.isValid && authUser?.id),
           authEmail: authUser?.email || undefined,
-          detail: rpcRes.error?.message || (typeof rpcRes.data === 'string' ? `Resolved branch: ${rpcRes.data}` : 'Active'),
+          detail: health?.message ? `PocketBase (${pocketbaseUrl}): ${health.message}` : `Connected to ${pocketbaseUrl}`,
         });
       })
-      .catch(() => {});
+      .catch((err: any) => {
+        if (!mounted) return;
+        const authUser = pb.authStore.record;
+        setRlsCheckState({
+          checked: true,
+          sqlApplied: false,
+          hasAuthSession: Boolean(pb.authStore.isValid && authUser?.id),
+          authEmail: authUser?.email || undefined,
+          detail: err?.message || `Unable to reach PocketBase at ${pocketbaseUrl}`,
+        });
+      });
     return () => {
       mounted = false;
     };
@@ -1011,18 +1023,15 @@ NOTIFY pgrst, 'reload schema';`;
         const runVerifyRls = async (autoSyncPending = false) => {
           setIsCheckingRls(true);
           try {
-            const [{ data: sess }, rpcRes] = await Promise.all([
-              supabase.auth.getSession(),
-              supabase.rpc('get_auth_user_branch_id'),
-            ]);
-            const authUser = sess?.session?.user;
-            const sqlApplied = !rpcRes.error;
+            const health = await pb.health.check();
+            const authUser = pb.authStore.record;
+            const sqlApplied = true;
             setRlsCheckState({
               checked: true,
               sqlApplied,
-              hasAuthSession: Boolean(authUser?.id),
+              hasAuthSession: Boolean(pb.authStore.isValid && authUser?.id),
               authEmail: authUser?.email || undefined,
-              detail: rpcRes.error?.message || (typeof rpcRes.data === 'string' ? `Resolved branch: ${rpcRes.data}` : 'Active'),
+              detail: health?.message ? `PocketBase (${pocketbaseUrl}): ${health.message}` : 'Active',
             });
             if (autoSyncPending && sqlApplied && pendingLocalCount > 0) {
               setIsSyncingPending(true);
@@ -1032,15 +1041,13 @@ NOTIFY pgrst, 'reload schema';`;
                 type: syncRes.failed === 0 ? 'success' : 'warning',
                 message:
                   syncRes.failed === 0
-                    ? `Supabase SQL verified and ${syncRes.synced} pending local case(s) synced to cloud.`
+                    ? `PocketBase verified and ${syncRes.synced} pending local case(s) synced to cloud.`
                     : `Synced ${syncRes.synced} case(s); ${syncRes.failed} failed${syncRes.error ? ` (${syncRes.error})` : ''}.`,
               });
             } else if (autoSyncPending) {
               setStatusBanner({
-                type: sqlApplied ? 'success' : 'warning',
-                message: sqlApplied
-                  ? 'Supabase RLS & trigger functions are active. Direct cloud sync is enabled.'
-                  : 'SQL update not detected in Supabase yet. Copy the SQL below, paste it into Supabase Dashboard → SQL Editor, and click Run.',
+                type: 'success',
+                message: `PocketBase connection active (${pocketbaseUrl}). Direct cloud sync is enabled.`,
               });
             }
           } catch (err: any) {

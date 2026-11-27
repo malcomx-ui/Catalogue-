@@ -16,7 +16,7 @@ import {
   Lock,
   Trash2,
 } from 'lucide-react';
-import { supabase } from '../services/supabaseClient';
+import { safePbGetFullList } from '../lib/pocketbase';
 import { MortgageService, MONTHS, MORTGAGE_RLS_FIX_SQL } from '../services/mortgageService';
 import { AddMortgageModal } from './AddMortgageModal';
 import { EditMortgageModal } from './EditMortgageModal';
@@ -308,21 +308,17 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   useEffect(() => {
     async function loadLawyers() {
       try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('id, full_name, name, role, email')
-          .order('full_name', { ascending: true });
-
-        if (!error && data && data.length > 0) {
-          setLawyersList(data);
-        } else {
-          const { data: userData } = await supabase
-            .from('firm_users')
-            .select('id, name, email')
-            .order('name', { ascending: true });
-          if (userData && userData.length > 0) {
-            setLawyersList(userData.map(u => ({ id: u.id, full_name: u.name, email: u.email })));
-          }
+        const { data } = await safePbGetFullList<any>('users', { sort: 'full_name' });
+        if (Array.isArray(data) && data.length > 0) {
+          setLawyersList(
+            data.map((u: any) => ({
+              id: u.id,
+              full_name: u.full_name || u.name || u.email || 'Firm Advocate',
+              name: u.name || u.full_name || u.email || 'Firm Advocate',
+              role: u.role,
+              email: u.email,
+            }))
+          );
         }
       } catch (err) {
         console.warn('Notice loading lawyers for filter bar:', err);

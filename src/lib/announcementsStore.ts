@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { pb, isMissingCollectionError, isValidPocketBaseId } from './pocketbase';
 
 export type FirmAnnouncementCategory =
   | 'Practice Directive'
@@ -205,8 +205,10 @@ export function subscribeToAnnouncements(
   };
 }
 
-function mapSupabaseRow(row: Record<string, any>): FirmAnnouncement {
-  const createdAtIso = String(row.created_at || row.createdAtIso || new Date().toISOString());
+let remoteCollectionAvailable: boolean | null = null;
+
+function mapPocketBaseRow(row: Record<string, any>): FirmAnnouncement {
+  const createdAtIso = String(row.created_at || row.created || row.createdAtIso || new Date().toISOString());
   const categoryRaw = String(row.category || 'General');
   const category = ANNOUNCEMENT_CATEGORIES.includes(categoryRaw as FirmAnnouncementCategory)
     ? (categoryRaw as FirmAnnouncementCategory)
@@ -233,21 +235,20 @@ function mapSupabaseRow(row: Record<string, any>): FirmAnnouncement {
 
 export async function fetchAnnouncementsFromSupabase(): Promise<FirmAnnouncement[]> {
   const local = loadLocalAnnouncements();
-  try {
-    const { data, error } = await supabase
-      .from('firm_announcements')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(100);
+  if (remoteCollectionAvailable === false) return local;
 
-    if (error || !Array.isArray(data) || data.length === 0) {
+  try {
+    const res = await pb.collection('firm_announcements').getList(1, 100, { sort: '-created' });
+    remoteCollectionAvailable = true;
+    const data = res?.items || [];
+
+    if (!Array.isArray(data) || data.length === 0) {
       return local;
     }
 
-    const remoteMapped = data.map(mapSupabaseRow);
+    const remoteMapped = data.map(mapPocketBaseRow);
     const byId = new Map<string, FirmAnnouncement>();
 
-    // Preserve local non-seed announcements that may not have synced yet, plus remote rows
     local.forEach((item) => {
       if (!item.isSeed) byId.set(item.id, item);
     });
@@ -255,14 +256,16 @@ export async function fetchAnnouncementsFromSupabase(): Promise<FirmAnnouncement
       byId.set(item.id, item);
     });
 
-    // Keep seed notices only if no remote rows exist
     const merged = Array.from(byId.values());
     if (merged.length === 0) {
       return local;
     }
 
     return saveLocalAnnouncements(merged);
-  } catch {
+  } catch (err: any) {
+    if (isMissingCollectionError(err)) {
+      remoteCollectionAvailable = false;
+    }
     return local;
   }
 }
@@ -292,23 +295,33 @@ export async function publishAnnouncement(
   const current = loadLocalAnnouncements();
   saveLocalAnnouncements([announcement, ...current]);
 
-  // Best-effort sync to Supabase if firm_announcements table exists
-  try {
-    await supabase.from('firm_announcements').insert({
-      id: announcement.id,
-      title: announcement.title,
-      body: announcement.body,
-      category: announcement.category,
-      priority: announcement.priority,
-      pinned: announcement.pinned,
-      issuer: announcement.issuer,
-      issuer_email: announcement.issuerEmail || null,
-      issuer_role: announcement.issuerRole || null,
-      branch_scope: announcement.branchScope,
-      created_at: announcement.createdAtIso,
-    });
-  } catch {
-    // Graceful local persistence fallback
+  if (remoteCollectionAvailable !== false) {
+    try {
+      const created = await pb.collection('firm_announcements').create({
+        title: announcement.title,
+        body: announcement.body,
+        category: announcement.category,
+        priority: announcement.priority,
+        pinned: announcement.pinned,
+        issuer: announcement.issuer,
+        issuer_email: announcement.issuerEmail || null,
+        issuer_role: announcement.issuerRole || null,
+        branch_scope: announcement.branchScope,
+        created_at: announcement.createdAtIso,
+      });
+      if (created?.id) {
+        const synced: FirmAnnouncement = { ...announcement, id: String(created.id) };
+        const updatedList = loadLocalAnnouncements().map((item) =>
+          item.id === announcement.id ? synced : item
+        );
+        saveLocalAnnouncements(updatedList);
+        return synced;
+      }
+    } catch (err: any) {
+      if (isMissingCollectionError(err)) {
+        remoteCollectionAvailable = false;
+      }
+    }
   }
 
   return announcement;
@@ -327,13 +340,14 @@ export async function togglePinAnnouncement(id: string): Promise<FirmAnnouncemen
 
   const saved = saveLocalAnnouncements(updated);
 
-  try {
-    await supabase
-      .from('firm_announcements')
-      .update({ pinned: nextPinned })
-      .eq('id', id);
-  } catch {
-    // Ignore if table not provisioned
+  if (remoteCollectionAvailable !== false && isValidPocketBaseId(id)) {
+    try {
+      await pb.collection('firm_announcements').update(id, { pinned: nextPinned });
+    } catch (err: any) {
+      if (isMissingCollectionError(err)) {
+        remoteCollectionAvailable = false;
+      }
+    }
   }
 
   return saved;
@@ -344,10 +358,14 @@ export async function deleteAnnouncement(id: string): Promise<FirmAnnouncement[]
   const updated = current.filter((item) => item.id !== id);
   const saved = saveLocalAnnouncements(updated.length > 0 ? updated : SEED_ANNOUNCEMENTS);
 
-  try {
-    await supabase.from('firm_announcements').delete().eq('id', id);
-  } catch {
-    // Ignore if table not provisioned
+  if (remoteCollectionAvailable !== false && isValidPocketBaseId(id)) {
+    try {
+      await pb.collection('firm_announcements').delete(id);
+    } catch (err: any) {
+      if (isMissingCollectionError(err)) {
+        remoteCollectionAvailable = false;
+      }
+    }
   }
 
   return saved;

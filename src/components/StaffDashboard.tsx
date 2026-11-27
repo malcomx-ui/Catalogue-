@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { getEffectiveUser } from '../lib/supabase';
-import { hrSupabase, isSuperAdminUser, canAccessRestrictedWorkflowNav } from '../lib/hrSupabase';
+import { isSuperAdminUser, canAccessRestrictedWorkflowNav } from '../lib/hrSupabase';
+import {
+  pb,
+  isValidPocketBaseId,
+  escapePbFilterValue,
+  safePbGetFullList,
+  safePbCreate,
+} from '../lib/pocketbase';
 import { LockedBirthdayWidget } from './LockedHrComponents';
 import { StaffOnLeaveCard } from './StaffOnLeaveCard';
 import { MortgageService, getVisibleBanksForUser } from '../services/mortgageService';
@@ -129,7 +136,7 @@ export interface StaffDashboardProps {
 type CaseFilterTab = 'Litigation' | 'Mortgages';
 type QuickModalType = 'requisition' | 'document' | 'note' | 'leave' | null;
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// PocketBase ID validation provided via isValidPocketBaseId
 const TASKS_STORAGE_KEY = 'mk_staff_dashboard_tasks_v1';
 const LOCAL_WISHES_STORAGE_KEY = 'mk_staff_dashboard_wishes_v1';
 const LOCAL_HR_OVERRIDES_KEY = 'mk_hr_employee_overrides_v1';
@@ -737,15 +744,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     try {
       const currentYear = new Date().getFullYear();
       const [empRes, wishesRes] = await Promise.all([
-        hrSupabase
-          .from('employees')
-          .select('id, first_name, last_name, job_title, department, date_of_birth, status')
-          .neq('status', 'Terminated'),
-        hrSupabase
-          .from('birthday_wishes')
-          .select('id, celebrant_id, sender_id, message, wish_year, created_at')
-          .eq('wish_year', currentYear)
-          .order('created_at', { ascending: false }),
+        safePbGetFullList<any>('employees', { filter: 'status!="Terminated"' }),
+        safePbGetFullList<any>('birthday_wishes', {
+          filter: `wish_year=${currentYear}`,
+          sort: '-created',
+        }),
       ]);
 
       const localWishesMap = readLocalWishes();
@@ -825,7 +828,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             dateLabel: meta.label,
             isToday: meta.isToday,
             isWithinThreeDays: meta.isWithinThreeDays,
-            isUuid: UUID_REGEX.test(item.id),
+            isUuid: isValidPocketBaseId(item.id),
             wishes: mergedWishes,
             _daysUntil: meta.daysUntil,
           };
@@ -851,7 +854,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 role: u.roleTitle || u.role || 'Legal Counsel',
                 dateLabel: idx === 0 ? `${todayLabel} (Today)` : nextWeek,
                 isToday: idx === 0,
-                isUuid: UUID_REGEX.test(u.id),
+                isUuid: isValidPocketBaseId(u.id),
                 wishes: [
                   ...(dbWishesByCelebrant.get(u.id) || []),
                   ...(localWishesMap[u.id] || []),
@@ -936,29 +939,17 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     try {
       let persistedToCloud = false;
       if (celebrant.isUuid) {
-        let senderUuid: string | null =
-          effectiveUser?.id && UUID_REGEX.test(String(effectiveUser.id)) ? String(effectiveUser.id) : null;
-        if (!senderUuid) {
-          const { data: authData } = await hrSupabase.auth
-            .getUser()
-            .catch(() => ({ data: { user: null } } as any));
-          if (authData?.user?.id && UUID_REGEX.test(authData.user.id)) {
-            senderUuid = authData.user.id;
-          }
-        }
+        const senderUuid: string | null =
+          effectiveUser?.id && isValidPocketBaseId(String(effectiveUser.id))
+            ? String(effectiveUser.id)
+            : pb.authStore.record?.id || null;
 
-        const { data: inserted, error } = await hrSupabase
-          .from('birthday_wishes')
-          .insert([
-            {
-              celebrant_id: celebrant.id,
-              sender_id: senderUuid,
-              message: cleanMsg,
-              wish_year: new Date().getFullYear(),
-            },
-          ])
-          .select('id')
-          .maybeSingle();
+        const { data: inserted, error } = await safePbCreate<any>('birthday_wishes', {
+          celebrant_id: celebrant.id,
+          sender_id: senderUuid,
+          message: cleanMsg,
+          wish_year: new Date().getFullYear(),
+        });
 
         if (!error) {
           persistedToCloud = true;
@@ -1381,14 +1372,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         }
       }
       if (effectiveUser?.email) {
-        const { data: emp } = await hrSupabase
-          .from('employees')
-          .select('id')
-          .ilike('email', effectiveUser.email)
-          .maybeSingle();
-        if (emp?.id) {
-          await hrSupabase.from('leave_requests').insert([
-            {
+        try {
+          const emp = await pb
+            .collection('employees')
+            .getFirstListItem(`email~"${escapePbFilterValue(effectiveUser.email)}"`);
+          if (emp?.id) {
+            await safePbCreate('leave_requests', {
               employee_id: emp.id,
               leave_type: leaveType,
               start_date: leaveStart,
@@ -1396,8 +1385,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               total_days: leaveBreakdown.workingDays,
               reason: leaveReason.trim(),
               status: 'Pending',
-            },
-          ]);
+            });
+          }
+        } catch {
+          // Best-effort PocketBase sync; local record already captured
         }
       }
       setLeaveReason('');

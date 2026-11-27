@@ -1,4 +1,4 @@
-import { supabase } from '../lib/supabase';
+import { getPbAuthToken } from '../lib/pocketbase';
 
 export interface UserLoginSession {
   id: string;
@@ -47,13 +47,12 @@ async function buildAuthHeaders(user?: {
   };
 
   try {
-    const { data } = await supabase.auth.getSession();
-    const token = data?.session?.access_token;
+    const token = getPbAuthToken();
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
   } catch {
-    // Proceed with identity headers for server-side directory verification
+    // Proceed with identity headers
   }
 
   if (user?.id) headers['x-user-id'] = String(user.id);
@@ -110,7 +109,8 @@ export async function recordCurrentUserSession(
       }),
     });
 
-    if (response.ok) {
+    const contentType = response.headers.get('content-type') || '';
+    if (response.ok && contentType.includes('application/json')) {
       const json = await response.json().catch(() => null);
       if (typeof window !== 'undefined') {
         try {
@@ -149,6 +149,15 @@ export async function fetchLoginSessions(currentUser?: {
       method: 'GET',
       headers,
     });
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return {
+        sessions: [],
+        sourcesChecked: [],
+        error: 'Backend session endpoint unavailable on static deployment.',
+      };
+    }
 
     const json = await response.json().catch(() => null);
     if (!response.ok || !json?.success) {
@@ -199,7 +208,8 @@ export async function revokeUserSession(
       method: 'POST',
       headers,
     });
-    const json = await response.json().catch(() => null);
+    const contentType = response.headers.get('content-type') || '';
+    const json = contentType.includes('application/json') ? await response.json().catch(() => null) : null;
     if (!response.ok || !json?.success) {
       return { success: false, error: json?.error || 'Failed to revoke session.' };
     }

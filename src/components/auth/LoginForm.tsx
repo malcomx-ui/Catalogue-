@@ -1,12 +1,6 @@
 import React, { useState, useRef } from 'react';
-import { SupabaseClient } from '@supabase/supabase-js';
-import { supabase as sharedSupabase } from '../../lib/supabase';
+import { pb, formatPocketBaseError } from '../../lib/pocketbase';
 export { LoginScreen } from './LoginScreen';
-
-// Reuse the single module-level client instance (never recreated on render)
-function getSupabase(): SupabaseClient {
-  return sharedSupabase;
-}
 
 export interface LoginFormProps {
   onSuccess?: (sessionUser: { id: string; email?: string | null }) => void;
@@ -19,14 +13,13 @@ export default function LoginForm({ onSuccess, redirectTo }: LoginFormProps) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Guard against double-clicks / rapid duplicate submits
   const submittingRef = useRef(false);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (submittingRef.current) return;
 
-    const cleanEmail = email.trim();
+    const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !password) {
       setErrorMsg('Please enter your email and password.');
       return;
@@ -37,25 +30,16 @@ export default function LoginForm({ onSuccess, redirectTo }: LoginFormProps) {
     setErrorMsg(null);
 
     try {
-      const supabase = getSupabase();
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
-      });
+      const authData = await pb.collection('users').authWithPassword(cleanEmail, password);
 
-      if (error) {
-        setErrorMsg(error.message || 'Invalid email or password.');
-        return;
-      }
-
-      if (data.user) {
-        onSuccess?.({ id: data.user.id, email: data.user.email });
+      if (authData?.record) {
+        onSuccess?.({ id: authData.record.id, email: authData.record.email });
         if (redirectTo && typeof window !== 'undefined') {
           window.location.assign(redirectTo);
         }
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to sign in right now.');
+      setErrorMsg(formatPocketBaseError(err, 'Invalid email or password.'));
     } finally {
       submittingRef.current = false;
       setSubmitting(false);

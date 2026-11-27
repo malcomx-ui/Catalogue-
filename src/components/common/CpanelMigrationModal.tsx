@@ -32,7 +32,7 @@ import {
   SUPABASE_SCHEMA_SQL,
   downloadFileContent,
 } from '../../data/migrationAssets';
-import { isSupabaseConfigured } from '../../lib/supabase';
+import { isPocketBaseConfigured, pocketbaseUrl, pb } from '../../lib/pocketbase';
 
 interface CpanelMigrationModalProps {
   isOpen: boolean;
@@ -60,11 +60,11 @@ export const CpanelMigrationModal: React.FC<CpanelMigrationModalProps> = ({
     connected: boolean;
     message: string;
   }>({
-    tested: isSupabaseConfigured,
-    connected: isSupabaseConfigured,
-    message: isSupabaseConfigured
-      ? 'Supabase client is connected and active in environment.'
-      : 'Supabase URL & Anon Key not yet detected in environment.',
+    tested: isPocketBaseConfigured,
+    connected: isPocketBaseConfigured,
+    message: isPocketBaseConfigured
+      ? 'PocketBase client is configured and active in environment.'
+      : 'VITE_POCKETBASE_URL not yet detected in environment.',
   });
   const [serverStatus, setServerStatus] = useState<{
     tested: boolean;
@@ -130,38 +130,25 @@ export const CpanelMigrationModal: React.FC<CpanelMigrationModalProps> = ({
   const handleTestSupabaseConnection = async () => {
     setTestingSupabase(true);
     try {
-      if (!isSupabaseConfigured) {
+      if (!isPocketBaseConfigured) {
         setSupabaseTestStatus({
           tested: true,
           connected: false,
-          message: 'VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY not detected in current environment. Add them to Vercel Environment Variables when deploying.',
+          message: 'VITE_POCKETBASE_URL not detected in current environment. Add it to Vercel Environment Variables when deploying.',
         });
         return;
       }
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/rest/v1/branches?select=count`, {
-        headers: {
-          apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-        },
+      const health = await pb.health.check();
+      setSupabaseTestStatus({
+        tested: true,
+        connected: true,
+        message: `Successfully connected to live PocketBase server at ${pocketbaseUrl}${health?.message ? ` (${health.message})` : ''}!`,
       });
-      if (res.ok) {
-        setSupabaseTestStatus({
-          tested: true,
-          connected: true,
-          message: 'Successfully connected to live Supabase PostgreSQL database!',
-        });
-      } else {
-        setSupabaseTestStatus({
-          tested: true,
-          connected: false,
-          message: `Endpoint reached, but returned HTTP ${res.status}. Ensure you ran supabase_schema.sql in the Supabase SQL editor.`,
-        });
-      }
     } catch (err: any) {
       setSupabaseTestStatus({
         tested: true,
         connected: false,
-        message: err.message || 'Unable to connect to Supabase. Check URL and anon key.',
+        message: err?.message || `Unable to connect to PocketBase at ${pocketbaseUrl}.`,
       });
     } finally {
       setTestingSupabase(false);
@@ -489,7 +476,7 @@ CREATE TABLE IF NOT EXISTS \`users\` (
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(`VITE_SUPABASE_URL=https://your-project.supabase.co\nVITE_SUPABASE_ANON_KEY=your-anon-public-key`);
+                          navigator.clipboard.writeText(`VITE_POCKETBASE_URL=${pocketbaseUrl}`);
                           setCopiedEnv(true);
                           setTimeout(() => setCopiedEnv(false), 3000);
                         }}
@@ -500,8 +487,7 @@ CREATE TABLE IF NOT EXISTS \`users\` (
                       </button>
                     </div>
                     <div className="space-y-1">
-                      <div className="text-emerald-400">VITE_SUPABASE_URL = <span className="text-slate-300">https://your-project-id.supabase.co</span></div>
-                      <div className="text-emerald-400">VITE_SUPABASE_ANON_KEY = <span className="text-slate-300">eyJh... (Your Supabase Anon Key)</span></div>
+                      <div className="text-emerald-400">VITE_POCKETBASE_URL = <span className="text-slate-300">{pocketbaseUrl}</span></div>
                     </div>
                   </div>
 

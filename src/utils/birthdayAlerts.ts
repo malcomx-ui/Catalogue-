@@ -1,4 +1,5 @@
-import { hrSupabase, isSuperAdminUser, type ActiveUser } from '../lib/hrSupabase';
+import { isSuperAdminUser, type ActiveUser } from '../lib/hrSupabase';
+import { safePbGetFullList } from '../lib/pocketbase';
 import { showCleanMessage } from './notification';
 
 export const BIRTHDAY_ALERT_WINDOW_DAYS = 3;
@@ -211,10 +212,7 @@ export async function checkAndTriggerUpcomingBirthdayToasts(params: {
   }
 
   try {
-    const empRes = await hrSupabase
-      .from('employees')
-      .select('id, first_name, last_name, email, job_title, department, date_of_birth, status')
-      .neq('status', 'Terminated');
+    const empRes = await safePbGetFullList<any>('employees', { filter: 'status!="Terminated"' });
 
     if (!empRes.error && Array.isArray(empRes.data)) {
       empRes.data.forEach((e: any) => {

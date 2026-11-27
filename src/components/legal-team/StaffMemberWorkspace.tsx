@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { getEffectiveUser, isUserAdmin } from '../../lib/supabase';
-import { hrSupabase } from '../../lib/hrSupabase';
+import {
+  isValidPocketBaseId,
+  escapePbFilterValue,
+  safePbGetFullList,
+  safePbCreate,
+} from '../../lib/pocketbase';
 import { showCleanMessage } from '../../utils/notification';
 import { calculateUgandaWorkingDays } from '../../utils/ugandaHolidays';
 import type { CaseItem, CourtHearing } from '../../types';
@@ -108,7 +113,7 @@ export interface StaffMemberWorkspaceProps {
   onDelegateTask?: (staffName: string) => void;
 }
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// PocketBase ID validation provided via isValidPocketBaseId
 
 function getInitials(name?: string | null): string {
   const parts = String(name || 'MK')
@@ -249,28 +254,26 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   useEffect(() => {
     let active = true;
     const loadCloudWishes = async () => {
-      if (!staff.id || !UUID_REGEX.test(staff.id)) {
+      if (!staff.id || !isValidPocketBaseId(staff.id)) {
         setCloudWishes([]);
         return;
       }
       setLoadingWishes(true);
       try {
-        const { data, error } = await hrSupabase
-          .from('birthday_wishes')
-          .select('id, message, created_at, sender_id')
-          .eq('celebrant_id', staff.id)
-          .order('created_at', { ascending: false })
-          .limit(10);
+        const { data, error } = await safePbGetFullList<any>('birthday_wishes', {
+          filter: `celebrant_id="${escapePbFilterValue(staff.id)}"`,
+          sort: '-created',
+        });
 
         if (!active || error || !Array.isArray(data)) return;
 
         setCloudWishes(
-          data.map((row: any) => ({
+          data.slice(0, 10).map((row: any) => ({
             id: String(row.id),
             sender: 'Firm Colleague',
             message: String(row.message || ''),
-            createdAt: row.created_at
-              ? new Date(row.created_at).toLocaleDateString('en-GB', {
+            createdAt: row.created_at || row.created
+              ? new Date(row.created_at || row.created).toLocaleDateString('en-GB', {
                   day: 'numeric',
                   month: 'short',
                 })
@@ -538,20 +541,18 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       if (onSendWish) {
         await onSendWish(cleaned);
       } else {
-        // Standalone fallback persistence via shared hrSupabase
-        if (staff.id && UUID_REGEX.test(staff.id)) {
+        // Standalone fallback persistence via PocketBase
+        if (staff.id && isValidPocketBaseId(staff.id)) {
           const senderUuid =
-            effectiveUser?.id && UUID_REGEX.test(String(effectiveUser.id))
+            effectiveUser?.id && isValidPocketBaseId(String(effectiveUser.id))
               ? String(effectiveUser.id)
               : null;
-          await hrSupabase.from('birthday_wishes').insert([
-            {
-              celebrant_id: staff.id,
-              sender_id: senderUuid,
-              message: cleaned,
-              wish_year: new Date().getFullYear(),
-            },
-          ]);
+          await safePbCreate('birthday_wishes', {
+            celebrant_id: staff.id,
+            sender_id: senderUuid,
+            message: cleaned,
+            wish_year: new Date().getFullYear(),
+          });
         }
         setCloudWishes((prev) => [
           {

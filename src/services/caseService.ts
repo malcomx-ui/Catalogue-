@@ -1,4 +1,5 @@
 import {
+  PocketBaseService,
   getEffectiveUser,
   isUserAdmin,
   canUserModifyCase,
@@ -102,21 +103,14 @@ export async function handleSecureInsert(newCaseData: any, userProfile?: any): P
       }
     }
 
-    const res = await fetch('/api/cases', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...newCaseData,
-        branchId,
-        branchName: newCaseData?.branch_name || newCaseData?.branchName || branchName,
-        branch_id: branchId,
-        branch_name: newCaseData?.branch_name || newCaseData?.branchName || branchName,
-      }),
+    const saved = await PocketBaseService.insertCase({
+      ...newCaseData,
+      branchId,
+      branchName: newCaseData?.branch_name || newCaseData?.branchName || branchName,
     });
 
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json?.success) {
-      showCleanMessage(`An error occurred: ${json?.error || 'Failed to save case.'}`, 'error');
+    if (!saved) {
+      showCleanMessage('Failed to save case record to PocketBase.', 'error');
       return false;
     }
 
@@ -130,7 +124,7 @@ export async function handleSecureInsert(newCaseData: any, userProfile?: any): P
 }
 
 /**
- * Updates an existing case record in PostgreSQL via PUT /api/cases/:id.
+ * Updates an existing case record in PocketBase.
  */
 export async function handleSecureUpdate(caseId: string, updates: any, userProfile?: any, existingCase?: any): Promise<boolean> {
   try {
@@ -155,25 +149,16 @@ export async function handleSecureUpdate(caseId: string, updates: any, userProfi
 
     const payload: any = {
       ...updates,
-      updated_at: new Date().toISOString(),
     };
     if (updates?.branch_id || updates?.branchId || updates?.branch_name || updates?.branchName || updates?.branch) {
-      payload.branch_id = branchId;
-      payload.branch_name = branchName;
       payload.branchId = branchId;
       payload.branchName = branchName;
     }
     delete payload.id;
 
-    const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json?.success) {
-      showCleanMessage(`An error occurred: ${json?.error || 'Failed to update case.'}`, 'error');
+    const updated = await PocketBaseService.updateCase(caseId, payload);
+    if (!updated) {
+      showCleanMessage('Failed to update case record.', 'error');
       return false;
     }
 

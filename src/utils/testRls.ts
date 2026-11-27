@@ -1,4 +1,4 @@
-import { supabase } from '../services/supabaseClient';
+import { pb, formatPocketBaseError } from '../lib/pocketbase';
 
 export interface TestRlsResult {
   blocked: boolean;
@@ -8,44 +8,37 @@ export interface TestRlsResult {
 }
 
 /**
- * Diagnostic test for Supabase Row Level Security (RLS) and branch isolation.
+ * Diagnostic test for PocketBase Collection API Rules and branch isolation.
  * Attempts to insert a case record assigned to a foreign/unauthorized branch ('wrong-branch-id-123').
  */
 export async function testUnauthorizedInsert(): Promise<TestRlsResult> {
-  console.log('[RLS Test] Executing testUnauthorizedInsert() against Supabase cases table...');
+  try {
+    const created = await pb.collection('cases').create({
+      title: 'Test Case',
+      branch_id: 'wrong-branch-id-123',
+    });
 
-  // Attempt to insert a case into a different branch than the user belongs to
-  const { data, error } = await supabase
-    .from('cases')
-    .insert([
-      { title: 'Test Case', branch_id: 'wrong-branch-id-123' }
-    ])
-    .select('*');
-
-  if (error) {
-    console.log(" SUCCESS! RLS correctly blocked the unauthorized insert:", error.message);
-    return {
-      blocked: true,
-      message: `SUCCESS! RLS correctly blocked the unauthorized insert: ${error.message}`,
-      error,
-    };
-  } else {
-    console.warn(" WARNING: The insert went through. Check your RLS WITH CHECK policy.");
-    // Clean up rogue test record if it bypassed policies
-    if (data && data[0]?.id) {
+    if (created?.id) {
       try {
-        await supabase.from('cases').delete().eq('id', data[0].id);
-      } catch (e) {}
+        await pb.collection('cases').delete(created.id);
+      } catch {}
     }
+
     return {
       blocked: false,
-      message: "WARNING: The insert went through. Check your RLS WITH CHECK policy.",
-      data,
+      message: 'WARNING: The insert went through. Check your PocketBase Create Rule on the cases collection.',
+      data: created,
+    };
+  } catch (err: any) {
+    const msg = formatPocketBaseError(err, 'Unauthorized');
+    return {
+      blocked: true,
+      message: `SUCCESS! PocketBase Access Rules correctly blocked the unauthorized insert: ${msg}`,
+      error: err,
     };
   }
 }
 
-// Attach to window for direct browser console execution: window.testUnauthorizedInsert()
 if (typeof window !== 'undefined') {
   (window as any).testUnauthorizedInsert = testUnauthorizedInsert;
 }

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { supabase, cacheUserProfile } from '../../lib/supabase';
+import { cacheUserProfile } from '../../lib/supabase';
+import { pb, formatPocketBaseError } from '../../lib/pocketbase';
 import {
   Lock,
   Key,
@@ -43,8 +44,8 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
       setError('Please enter a new password.');
       return;
     }
-    if (cleanPass.length < 6) {
-      setError('Password must be at least 6 characters long.');
+    if (cleanPass.length < 8) {
+      setError('Password must be at least 8 characters long.');
       return;
     }
     if (cleanPass !== confirmPassword.trim()) {
@@ -54,40 +55,23 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
 
     setLoading(true);
     try {
-      // 1. Update Supabase Auth user password if active session exists (non-fatal for backend-authenticated staff)
-      try {
-        const { data: sessionData } = await supabase.auth.getSession();
-        if (sessionData?.session) {
-          await supabase.auth.updateUser({
-            password: cleanPass,
-            data: { must_change_password: false },
-          });
-        }
-      } catch (authWarn) {
-        console.warn('Supabase Auth updateUser notice:', authWarn);
+      const targetId = pb.authStore.record?.id || currentUser.id;
+      if (targetId) {
+        await pb.collection('users').update(targetId, {
+          password: cleanPass,
+          passwordConfirm: cleanPass,
+          must_change_password: false,
+        });
       }
 
-      // 2. Persist password update across backend database, profiles, and firm_users
-      const res = await fetch('/api/auth/update-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: currentUser.id,
-          email: currentUser.email,
-          newPassword: cleanPass,
-        }),
-      }).catch(() => null);
-
       const passRes = await updateUserPassword(currentUser.id, cleanPass);
-      if (!passRes.success && (!res || !res.ok)) {
+      if (!passRes.success) {
         throw new Error(passRes.error || 'Failed to update password.');
       }
 
-      // 3. Clear mustChangePassword in currentUser state while preserving branch and role
       const updatedUser = {
         ...currentUser,
         mustChangePassword: false,
-        password: cleanPass,
       };
       setCurrentUser(updatedUser);
       cacheUserProfile(updatedUser);
@@ -97,7 +81,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
         onClose();
       }, 1200);
     } catch (err: any) {
-      setError(err?.message || 'Failed to update password. Please try again.');
+      setError(formatPocketBaseError(err, 'Failed to update password. Please try again.'));
     } finally {
       setLoading(false);
     }

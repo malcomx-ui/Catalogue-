@@ -1,12 +1,17 @@
-import { supabase } from './supabase';
+import {
+  pb,
+  isValidPocketBaseId,
+  escapePbFilterValue,
+  safePbGetFullList,
+  isMissingCollectionError,
+  formatPocketBaseError,
+} from './pocketbase';
 import { calculateUgandaWorkingDays } from '../utils/ugandaHolidays';
 
 /**
- * Shared authenticated Supabase client for the HR Module.
- * Uses the application's configured Vite Supabase singleton so active auth sessions
- * and RLS policies remain synchronized across the ERP.
+ * Shared authenticated PocketBase client for the HR Module.
  */
-export const hrSupabase = supabase;
+export const hrSupabase: any = pb;
 
 export interface ActiveUser {
   id?: string | null;
@@ -43,7 +48,7 @@ export interface SyncFirmUsersResult {
   error?: string | null;
 }
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isValidId = isValidPocketBaseId;
 
 function splitUserFullName(rawName?: string | null, email?: string | null): { first_name: string; last_name: string } {
   const cleaned = String(rawName || '').trim();
@@ -88,65 +93,24 @@ function formatHrJobTitle(role?: string | null, roleTitle?: string | null): stri
 }
 
 /**
- * Fetches all firm users from Supabase `auth.users` (via the authenticated backend sync route
- * with automatic fallback to `public.profiles` and optional directory users) and upserts them
- * into the HR module's `employees` table while preserving existing HR-specific fields such as
- * date_of_birth, phone_number, department, and status.
+ * Fetches all firm users from PocketBase `users` collection (+ optional fallbackUsers)
+ * and synchronizes them into the HR module's `employees` collection while preserving
+ * existing HR-specific fields such as date_of_birth, phone_number, department, and status.
  */
 export async function syncFirmUsersToHrModule(options?: {
   fallbackUsers?: any[];
 }): Promise<SyncFirmUsersResult> {
-  // 1. Primary path: invoke server route that reads `auth.users` via Supabase Admin API and upserts into `employees`
   try {
-    const { data: sessionData } = await hrSupabase.auth.getSession();
-    const accessToken = sessionData?.session?.access_token;
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (accessToken) {
-      headers['Authorization'] = `Bearer ${accessToken}`;
-    }
-
-    const res = await fetch('/api/hr/sync-users', {
-      method: 'POST',
-      headers,
-    });
-
-    const contentType = res.headers.get('content-type') || '';
-    if (res.ok && contentType.includes('application/json')) {
-      const json = await res.json();
-      if (json?.success && Array.isArray(json.employees) && json.employees.length > 0 && !json.error) {
-        return {
-          success: true,
-          source: json.source === 'auth.users' ? 'auth.users' : 'profiles',
-          totalFetched: Number(json.totalFetched || json.employees.length),
-          upsertedCount: Number(json.upsertedCount || 0),
-          employees: json.employees as HrSyncedEmployee[],
-          error: null,
-        };
-      }
-    }
-  } catch {
-    // Backend route unavailable (e.g. static SPA host) — fall through to direct Supabase sync below
-  }
-
-  // 2. Fallback path: fetch firm accounts from `public.profiles` (mirrored from `auth.users`) + optional fallbackUsers
-  try {
-    const [profilesRes, existingRes] = await Promise.all([
-      hrSupabase
-        .from('profiles')
-        .select('id, full_name, email, role, role_title, branch, branch_name, is_suspended, created_at')
-        .order('full_name', { ascending: true }),
-      hrSupabase
-        .from('employees')
-        .select('id, first_name, last_name, email, phone_number, date_of_birth, job_title, department, status, created_at'),
+    const [usersRes, existingRes] = await Promise.all([
+      safePbGetFullList('users', { sort: 'full_name' }),
+      safePbGetFullList<HrSyncedEmployee>('employees', { sort: 'first_name' }),
     ]);
 
     const byEmail = new Map<string, any>();
     const withoutEmail: any[] = [];
 
-    if (!profilesRes.error && Array.isArray(profilesRes.data)) {
-      profilesRes.data.forEach((p: any) => {
+    if (Array.isArray(usersRes.data)) {
+      usersRes.data.forEach((p: any) => {
         const emailKey = String(p?.email || '').trim().toLowerCase();
         if (emailKey) {
           byEmail.set(emailKey, p);
@@ -175,10 +139,9 @@ export async function syncFirmUsersToHrModule(options?: {
     }
 
     const firmUsers = [...Array.from(byEmail.values()), ...withoutEmail];
-    const existingEmployees: HrSyncedEmployee[] =
-      !existingRes.error && Array.isArray(existingRes.data)
-        ? (existingRes.data as HrSyncedEmployee[])
-        : [];
+    const existingEmployees: HrSyncedEmployee[] = Array.isArray(existingRes.data)
+      ? existingRes.data.map((e: any) => ({ ...e, created_at: e.created_at || e.created }))
+      : [];
 
     const existingById = new Map<string, HrSyncedEmployee>();
     const existingByEmail = new Map<string, HrSyncedEmployee>();
@@ -187,70 +150,76 @@ export async function syncFirmUsersToHrModule(options?: {
       if (emp.email) existingByEmail.set(emp.email.trim().toLowerCase(), emp);
     });
 
-    const rowsToUpsert: Array<Record<string, any>> = firmUsers
-      .filter((u) => UUID_REGEX.test(String(u?.id || '')) || Boolean(u?.email))
-      .map((u) => {
-        const email = u?.email ? String(u.email).trim() : null;
-        const emailKey = email ? email.toLowerCase() : '';
-        const existing = existingById.get(String(u.id)) || (emailKey ? existingByEmail.get(emailKey) : undefined);
-        const { first_name, last_name } = splitUserFullName(u.full_name || u.name, email);
-
-        const row: Record<string, any> = {
-          first_name: existing?.first_name || first_name,
-          last_name: existing?.last_name || last_name,
-          email: email || existing?.email || null,
-          phone_number: existing?.phone_number || (u.phone ? String(u.phone).trim() : null),
-          date_of_birth: existing?.date_of_birth || null,
-          job_title: existing?.job_title || formatHrJobTitle(u.role, u.role_title || u.title),
-          department:
-            existing?.department ||
-            String(u.branch_name || u.branch || 'Kampala Central (Head Office)').trim(),
-          status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
-        };
-
-        const resolvedId = existing?.id || u.id;
-        if (UUID_REGEX.test(String(resolvedId || ''))) {
-          row.id = String(resolvedId);
-        }
-
-        return row;
-      });
-
+    const employeesCollectionMissing = Boolean(existingRes.missingCollection);
     let upsertedCount = 0;
-    let upsertError: string | null = null;
 
-    if (rowsToUpsert.length > 0) {
-      const withId = rowsToUpsert.filter((r) => Boolean(r.id));
-      if (withId.length > 0) {
-        const { data: upsertedData, error: upErr } = await hrSupabase
-          .from('employees')
-          .upsert(withId, { onConflict: 'id' })
-          .select('id, first_name, last_name, email, phone_number, date_of_birth, job_title, department, status, created_at');
-        if (upErr) {
-          upsertError = upErr.message;
-        } else {
-          upsertedCount = Array.isArray(upsertedData) ? upsertedData.length : withId.length;
+    const mappedRows: HrSyncedEmployee[] = [];
+    for (const u of firmUsers) {
+      if (!isValidId(String(u?.id || '')) && !u?.email) continue;
+      const email = u?.email ? String(u.email).trim() : null;
+      const emailKey = email ? email.toLowerCase() : '';
+      const existing = existingById.get(String(u.id)) || (emailKey ? existingByEmail.get(emailKey) : undefined);
+      const { first_name, last_name } = splitUserFullName(u.full_name || u.name, email);
+
+      const row: HrSyncedEmployee = {
+        id: String(existing?.id || u.id || `hr-${emailKey || Date.now()}`),
+        first_name: existing?.first_name || first_name,
+        last_name: existing?.last_name || last_name,
+        email: email || existing?.email || null,
+        phone_number: existing?.phone_number || (u.phone ? String(u.phone).trim() : null),
+        date_of_birth: existing?.date_of_birth || null,
+        job_title: existing?.job_title || formatHrJobTitle(u.role, u.role_title || u.title),
+        department:
+          existing?.department ||
+          String(u.branch_name || u.branch || 'Kampala Central (Head Office)').trim(),
+        status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
+        created_at: existing?.created_at || u.created,
+      };
+
+      if (!existing && !employeesCollectionMissing && email) {
+        try {
+          const created = await pb.collection('employees').create({
+            first_name: row.first_name,
+            last_name: row.last_name,
+            email: row.email,
+            phone_number: row.phone_number,
+            date_of_birth: row.date_of_birth,
+            job_title: row.job_title,
+            department: row.department,
+            status: row.status,
+          });
+          if (created?.id) {
+            row.id = String(created.id);
+            upsertedCount += 1;
+          }
+        } catch {
+          // Gracefully continue if employees collection has restricted create rules or is absent
         }
       }
+
+      mappedRows.push(row);
     }
 
-    const { data: refreshed } = await hrSupabase
-      .from('employees')
-      .select('id, first_name, last_name, email, phone_number, date_of_birth, job_title, department, status, created_at')
-      .order('first_name', { ascending: true });
+    const finalByKey = new Map<string, HrSyncedEmployee>();
+    existingEmployees.forEach((emp) => {
+      finalByKey.set(String(emp.email || emp.id).toLowerCase(), emp);
+    });
+    mappedRows.forEach((row) => {
+      const k = String(row.email || row.id).toLowerCase();
+      if (!finalByKey.has(k)) finalByKey.set(k, row);
+    });
 
-    const finalEmployees: HrSyncedEmployee[] =
-      Array.isArray(refreshed) && refreshed.length > 0
-        ? (refreshed as HrSyncedEmployee[])
-        : (rowsToUpsert as HrSyncedEmployee[]);
+    const finalEmployees = Array.from(finalByKey.values()).sort((a, b) =>
+      `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
+    );
 
     return {
-      success: !upsertError || finalEmployees.length > 0,
-      source: profilesRes.error ? 'local' : 'profiles',
+      success: true,
+      source: usersRes.data.length > 0 ? 'profiles' : 'local',
       totalFetched: firmUsers.length,
       upsertedCount,
       employees: finalEmployees,
-      error: upsertError,
+      error: null,
     };
   } catch (err: any) {
     return {
@@ -259,7 +228,7 @@ export async function syncFirmUsersToHrModule(options?: {
       totalFetched: 0,
       upsertedCount: 0,
       employees: [],
-      error: err?.message || 'Unable to sync firm users to HR module.',
+      error: formatPocketBaseError(err, 'Unable to sync firm users to HR module.'),
     };
   }
 }
@@ -297,11 +266,6 @@ export interface SubmitLeaveRequestResult {
   error: string | null;
 }
 
-/**
- * Inserts a new leave request into Supabase `leave_requests`.
- * Ensures a matching parent row exists in `employees` when `employee_id` is a valid UUID
- * so foreign-key constraints succeed cleanly for newly connected firm users.
- */
 export async function submitLeaveRequest(
   input: SubmitLeaveRequestInput
 ): Promise<SubmitLeaveRequestResult> {
@@ -342,74 +306,83 @@ export async function submitLeaveRequest(
     };
   }
 
-  if (!UUID_REGEX.test(employeeId)) {
-    return {
-      success: false,
-      data: null,
-      persistedInSupabase: false,
-      error: 'Selected staff account is not linked to a UUID employee record yet.',
-    };
-  }
+  let resolvedEmployeeId = employeeId;
 
   try {
-    // Ensure parent employee record exists in `employees` (best-effort; ignores RLS errors if already synced)
-    if (input.employee_name || input.employee_email) {
-      const { first_name, last_name } = splitUserFullName(input.employee_name, input.employee_email);
-      await hrSupabase
-        .from('employees')
-        .upsert(
-          [
-            {
-              id: employeeId,
-              first_name,
-              last_name,
-              email: input.employee_email ? String(input.employee_email).trim() : null,
-              job_title: input.job_title ? String(input.job_title).trim() : 'Firm Staff',
-              department: input.department ? String(input.department).trim() : 'Kampala Central (Head Office)',
-              status: 'Active',
-            },
-          ],
-          { onConflict: 'id', ignoreDuplicates: true }
-        )
-        .select('id');
+    if (input.employee_email || input.employee_name) {
+      const cleanEmail = input.employee_email ? String(input.employee_email).trim() : '';
+      let existingEmp: any = null;
+      if (isValidId(employeeId)) {
+        existingEmp = await pb.collection('employees').getOne(employeeId).catch(() => null);
+      }
+      if (!existingEmp && cleanEmail) {
+        existingEmp = await pb
+          .collection('employees')
+          .getFirstListItem(`email="${escapePbFilterValue(cleanEmail)}"`)
+          .catch(() => null);
+      }
+      if (existingEmp?.id) {
+        resolvedEmployeeId = String(existingEmp.id);
+      } else {
+        const { first_name, last_name } = splitUserFullName(input.employee_name, input.employee_email);
+        const createdEmp = await pb
+          .collection('employees')
+          .create({
+            first_name,
+            last_name,
+            email: cleanEmail || null,
+            job_title: input.job_title ? String(input.job_title).trim() : 'Firm Staff',
+            department: input.department ? String(input.department).trim() : 'Kampala Central (Head Office)',
+            status: 'Active',
+          })
+          .catch(() => null);
+        if (createdEmp?.id) {
+          resolvedEmployeeId = String(createdEmp.id);
+        }
+      }
     }
 
-    const { data, error } = await hrSupabase
-      .from('leave_requests')
-      .insert([
-        {
-          employee_id: employeeId,
-          leave_type: leaveType,
-          start_date: startDate,
-          end_date: endDate,
-          reason,
-          status,
-        },
-      ])
-      .select('id, employee_id, leave_type, start_date, end_date, reason, status, approved_by, created_at')
-      .single();
+    const created = await pb.collection('leave_requests').create({
+      employee_id: resolvedEmployeeId,
+      leave_type: leaveType,
+      start_date: startDate,
+      end_date: endDate,
+      reason,
+      status,
+    });
 
-    if (error) {
-      return {
-        success: false,
-        data: null,
-        persistedInSupabase: false,
-        error: error.message || 'Failed to insert leave request into Supabase.',
-      };
-    }
+    const record: HrLeaveRequestRecord = {
+      id: String(created.id),
+      employee_id: String(created.employee_id || resolvedEmployeeId),
+      leave_type: String(created.leave_type || leaveType),
+      start_date: String(created.start_date || startDate),
+      end_date: String(created.end_date || endDate),
+      reason: created.reason ?? reason,
+      status: String(created.status || status),
+      approved_by: created.approved_by || null,
+      created_at: String(created.created_at || created.created || new Date().toISOString()),
+    };
 
     return {
       success: true,
-      data: data as HrLeaveRequestRecord,
+      data: record,
       persistedInSupabase: true,
       error: null,
     };
   } catch (err: any) {
+    if (isMissingCollectionError(err)) {
+      return {
+        success: false,
+        data: null,
+        persistedInSupabase: false,
+        error: 'HR leave_requests collection is not yet created in PocketBase.',
+      };
+    }
     return {
       success: false,
       data: null,
       persistedInSupabase: false,
-      error: err?.message || 'Unexpected error while submitting leave request.',
+      error: formatPocketBaseError(err, 'Failed to submit leave request.'),
     };
   }
 }
@@ -526,34 +499,24 @@ export async function getStaffLeaveBalances(
       : null;
 
   try {
-    const validUuidFilter =
+    const validIdFilter =
       options.employeeIds && options.employeeIds.length > 0
-        ? options.employeeIds.filter((id) => UUID_REGEX.test(String(id).trim()))
+        ? options.employeeIds.filter((id) => isValidId(String(id).trim()))
         : [];
 
-    let leavesQuery = hrSupabase
-      .from('leave_requests')
-      .select('id, employee_id, leave_type, start_date, end_date, status, created_at');
+    const idFilterExpr =
+      validIdFilter.length > 0
+        ? validIdFilter.map((id) => `employee_id="${escapePbFilterValue(String(id).trim())}"`).join(' || ')
+        : undefined;
 
-    let allowancesQuery = hrSupabase.from('employee_allowances').select('*');
-
-    if (validUuidFilter.length > 0) {
-      leavesQuery = leavesQuery.in('employee_id', validUuidFilter);
-      allowancesQuery = allowancesQuery.in('employee_id', validUuidFilter);
-    }
-
-    const [allowancesRes, leavesRes, employeesRes, profilesRes] = await Promise.all([
-      allowancesQuery,
-      leavesQuery,
-      hrSupabase
-        .from('employees')
-        .select('id, first_name, last_name, email, job_title, department, status')
-        .order('first_name', { ascending: true }),
-      hrSupabase
-        .from('profiles')
-        .select('id, full_name, email, role, role_title, branch, branch_name')
-        .order('full_name', { ascending: true }),
+    const [allowancesRes, leavesRes, employeesRes, usersRes] = await Promise.all([
+      safePbGetFullList<EmployeeAllowanceRecord>('employee_allowances', idFilterExpr ? { filter: idFilterExpr } : undefined),
+      safePbGetFullList<any>('leave_requests', idFilterExpr ? { filter: idFilterExpr } : undefined),
+      safePbGetFullList<any>('employees', { sort: 'first_name' }),
+      safePbGetFullList<any>('users', { sort: 'full_name' }),
     ]);
+
+    const profilesRes = { data: usersRes.data, error: usersRes.error };
 
     if (allowancesRes.error && leavesRes.error && employeesRes.error && profilesRes.error) {
       return {
@@ -561,11 +524,10 @@ export async function getStaffLeaveBalances(
         balances: [],
         byEmployeeId: {},
         byEmail: {},
-        error:
-          leavesRes.error.message ||
-          allowancesRes.error.message ||
-          employeesRes.error.message ||
-          'Failed to fetch staff leave balances.',
+        error: formatPocketBaseError(
+          leavesRes.error || allowancesRes.error || employeesRes.error,
+          'Failed to fetch staff leave balances.'
+        ),
       };
     }
 

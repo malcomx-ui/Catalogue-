@@ -1,12 +1,20 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  hrSupabase,
   ActiveUser,
   isSuperAdminUser,
   syncFirmUsersToHrModule,
   getStaffLeaveBalances,
   type StaffLeaveBalance,
 } from '../lib/hrSupabase';
+import {
+  pb,
+  isValidPocketBaseId,
+  safePbGetFullList,
+  safePbCreate,
+  safePbUpdate,
+  safePbDelete,
+  formatPocketBaseError,
+} from '../lib/pocketbase';
 import { useApp } from '../context/AppContext';
 import { showCleanMessage } from '../utils/notification';
 import { emitStaffBirthdaysUpdated } from '../utils/birthdayAlerts';
@@ -133,7 +141,7 @@ const QUICK_WISH_TEMPLATES = [
   'Cheers to another inspiring year ahead. Happy Birthday!',
 ];
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// PocketBase ID validation is provided via isValidPocketBaseId
 
 function computeDaysUntilBirthday(dob?: string | null): { daysUntil: number; isToday: boolean; displayDate: string } {
   if (!dob) return { daysUntil: 999, isToday: false, displayDate: '—' };
@@ -175,16 +183,12 @@ function getInitials(first?: string | null, last?: string | null): string {
 }
 
 async function resolveSafeActorUuid(candidateId?: string | null): Promise<string | null> {
-  if (candidateId && UUID_REGEX.test(candidateId)) {
+  if (candidateId && isValidPocketBaseId(candidateId)) {
     return candidateId;
   }
-  try {
-    const { data } = await hrSupabase.auth.getUser();
-    if (data?.user?.id && UUID_REGEX.test(data.user.id)) {
-      return data.user.id;
-    }
-  } catch {
-    // ignore
+  const pbRecordId = pb.authStore.record?.id;
+  if (pbRecordId && isValidPocketBaseId(pbRecordId)) {
+    return pbRecordId;
   }
   return null;
 }
@@ -309,18 +313,27 @@ async function fetchConnectedFirmProfiles(fallbackUsers?: any[]): Promise<RawFir
   const withoutEmail: RawFirmUserProfile[] = [];
 
   try {
-    const { data, error } = await hrSupabase
-      .from('profiles')
-      .select('id, full_name, email, role, role_title, branch, branch_name, is_suspended, created_at')
-      .order('full_name', { ascending: true });
-
-    if (!error && Array.isArray(data)) {
+    const { data } = await safePbGetFullList<any>('users', { sort: 'full_name' });
+    if (Array.isArray(data)) {
       data.forEach((row: any) => {
-        const emailKey = String(row.email || '').trim().toLowerCase();
+        const mapped: RawFirmUserProfile = {
+          id: row.id,
+          full_name: row.full_name || row.name || null,
+          name: row.name || row.full_name || null,
+          email: row.email || null,
+          phone: row.phone || null,
+          role: row.role || null,
+          role_title: row.role_title || row.roleTitle || null,
+          branch: row.branch || row.branch_name || null,
+          branch_name: row.branch_name || row.branch || null,
+          is_suspended: Boolean(row.is_suspended),
+          created_at: row.created || row.created_at || null,
+        };
+        const emailKey = String(mapped.email || '').trim().toLowerCase();
         if (emailKey) {
-          byEmail.set(emailKey, row);
-        } else if (row.id) {
-          withoutEmail.push(row);
+          byEmail.set(emailKey, mapped);
+        } else if (mapped.id) {
+          withoutEmail.push(mapped);
         }
       });
     }
@@ -443,19 +456,12 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [viewRes, empRes, wishRes] = await Promise.all([
-        hrSupabase
-          .from('upcoming_birthdays')
-          .select('id, first_name, last_name, department, job_title, date_of_birth, is_today'),
-        hrSupabase
-          .from('employees')
-          .select('id, first_name, last_name, department, job_title, date_of_birth, status')
-          .not('date_of_birth', 'is', null),
-        hrSupabase
-          .from('birthday_wishes')
-          .select('id, celebrant_id, sender_id, message, wish_year, created_at')
-          .eq('wish_year', currentYear)
-          .order('created_at', { ascending: false }),
+      const [empRes, wishRes] = await Promise.all([
+        safePbGetFullList<any>('employees', { filter: 'date_of_birth!=""' }),
+        safePbGetFullList<any>('birthday_wishes', {
+          filter: `wish_year=${currentYear}`,
+          sort: '-created',
+        }),
       ]);
 
       const mergedMap = new Map<string, UpcomingBirthdayItem>();
@@ -479,9 +485,6 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
         }
       };
 
-      if (!viewRes.error && Array.isArray(viewRes.data)) {
-        viewRes.data.forEach(pushCandidate);
-      }
       if (!empRes.error && Array.isArray(empRes.data)) {
         empRes.data
           .filter((e) => (e.status || 'Active').toLowerCase() !== 'terminated')
@@ -502,7 +505,12 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
       setCelebrants(sorted);
 
       if (!wishRes.error && Array.isArray(wishRes.data)) {
-        setWishes(wishRes.data as HrBirthdayWish[]);
+        setWishes(
+          wishRes.data.map((w: any) => ({
+            ...w,
+            created_at: w.created_at || w.created,
+          })) as HrBirthdayWish[]
+        );
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to load upcoming birthdays.');
@@ -531,16 +539,11 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
         payload.sender_id = safeSenderId;
       }
 
-      const { data, error } = await hrSupabase
-        .from('birthday_wishes')
-        .insert([payload])
-        .select('id, celebrant_id, sender_id, message, wish_year, created_at')
-        .single();
-
-      if (error) throw error;
+      const { data, error } = await safePbCreate<any>('birthday_wishes', payload);
+      if (error) throw new Error(formatPocketBaseError(error, 'Could not send birthday wish.'));
 
       if (data) {
-        setWishes((prev) => [data as HrBirthdayWish, ...prev]);
+        setWishes((prev) => [{ ...data, created_at: data.created_at || data.created } as HrBirthdayWish, ...prev]);
       } else {
         await loadBirthdays();
       }
@@ -841,10 +844,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       // Automatically sync auth.users / firm profiles into the HR `employees` table on load
       const [syncResult, leaveRes, firmProfiles] = await Promise.all([
         syncFirmUsersToHrModule({ fallbackUsers: availableUsers }),
-        hrSupabase
-          .from('leave_requests')
-          .select('id, employee_id, leave_type, start_date, end_date, reason, status, approved_by, created_at')
-          .order('created_at', { ascending: false }),
+        safePbGetFullList<any>('leave_requests', { sort: '-created' }),
         fetchConnectedFirmProfiles(availableUsers),
       ]);
 
@@ -856,12 +856,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       // If sync returned empty, also try a direct read from `employees`
       if (dbEmployees.length === 0) {
-        const empRes = await hrSupabase
-          .from('employees')
-          .select('id, first_name, last_name, email, phone_number, date_of_birth, job_title, department, status, created_at')
-          .order('first_name', { ascending: true });
+        const empRes = await safePbGetFullList<any>('employees', { sort: 'first_name' });
         if (!empRes.error && Array.isArray(empRes.data)) {
-          dbEmployees = empRes.data as HrEmployee[];
+          dbEmployees = empRes.data.map((e: any) => ({ ...e, created_at: e.created_at || e.created })) as HrEmployee[];
         }
       }
 
@@ -869,9 +866,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       setEmployees(finalMerge.merged);
 
       if (!leaveRes.error && Array.isArray(leaveRes.data)) {
-        setLeaveRequests(leaveRes.data as HrLeaveRequest[]);
+        setLeaveRequests(
+          leaveRes.data.map((lr: any) => ({ ...lr, created_at: lr.created_at || lr.created })) as HrLeaveRequest[]
+        );
       } else if (leaveRes.error) {
-        setErrorMsg(`Leave requests notice: ${leaveRes.error.message}`);
+        setErrorMsg(`Leave requests notice: ${formatPocketBaseError(leaveRes.error)}`);
       }
     } catch (err: any) {
       // Even if Supabase query fails, fall back cleanly to AppContext firm users
@@ -990,37 +989,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       department: emp.department || null,
       status: emp.status || 'Active',
     };
-    if (UUID_REGEX.test(emp.id)) {
-      row.id = emp.id;
+    if (isValidPocketBaseId(emp.id)) {
+      const upd = await safePbUpdate<any>('employees', emp.id, row);
+      if (!upd.error && upd.data?.id) {
+        return upd.data.id;
+      }
     }
-    const { data, error } = await hrSupabase
-      .from('employees')
-      .upsert([row], { onConflict: 'id' })
-      .select('id')
-      .single();
-
-    if (!error && data?.id) {
-      return data.id;
-    }
-    // Retry without explicit id in case employees.id is generated or unique by email
-    const { data: insertData, error: insertError } = await hrSupabase
-      .from('employees')
-      .insert([
-        {
-          first_name: emp.first_name,
-          last_name: emp.last_name,
-          email: emp.email || null,
-          phone_number: emp.phone_number || null,
-          date_of_birth: emp.date_of_birth || null,
-          job_title: emp.job_title || null,
-          department: emp.department || null,
-          status: emp.status || 'Active',
-        },
-      ])
-      .select('id')
-      .single();
-    if (!insertError && insertData?.id) {
-      return insertData.id;
+    const ins = await safePbCreate<any>('employees', row);
+    if (!ins.error && ins.data?.id) {
+      return ins.data.id;
     }
     return null;
   };
@@ -1048,14 +1025,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     try {
       if (editingEmployee) {
         if (editingEmployee.source === 'firm_profile') {
-          const rowWithId = UUID_REGEX.test(editingEmployee.id)
-            ? { id: editingEmployee.id, ...payload }
-            : payload;
-          const { error } = await hrSupabase
-            .from('employees')
-            .upsert([rowWithId], { onConflict: 'id' });
-          if (error) {
-            // Save enrichment locally if RLS restricts direct employees table insert
+          let res = isValidPocketBaseId(editingEmployee.id)
+            ? await safePbUpdate<any>('employees', editingEmployee.id, payload)
+            : { data: null, error: { status: 404 } };
+          if (res.error) {
+            res = await safePbCreate<any>('employees', payload);
+          }
+          if (res.error) {
+            // Save enrichment locally if PocketBase employees collection isn't writable yet
             const overrideKey = editingEmployee.email || editingEmployee.id;
             writeLocalHrOverride(overrideKey, { id: editingEmployee.id, ...payload });
             setEmployees((prev) =>
@@ -1066,23 +1043,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             setIsEmpModalOpen(false);
             emitStaffBirthdaysUpdated();
             showCleanMessage(
-              `Saved HR details for ${payload.first_name} ${payload.last_name} locally (Supabase employees RLS requires write policy for cloud sync).`,
+              `Saved HR details for ${payload.first_name} ${payload.last_name} locally (cloud HR sync optional).`,
               'warning'
             );
             return;
           }
           showCleanMessage(`Synced & updated HR record for ${payload.first_name} ${payload.last_name}.`, 'success');
         } else {
-          const { error } = await hrSupabase
-            .from('employees')
-            .update(payload)
-            .eq('id', editingEmployee.id);
-          if (error) throw error;
+          const { error } = await safePbUpdate('employees', editingEmployee.id, payload);
+          if (error) throw new Error(formatPocketBaseError(error, 'Failed to update employee record.'));
           showCleanMessage(`Updated employee profile for ${payload.first_name} ${payload.last_name}.`, 'success');
         }
       } else {
-        const { error } = await hrSupabase.from('employees').insert([payload]);
-        if (error) throw error;
+        const { error } = await safePbCreate('employees', payload);
+        if (error) throw new Error(formatPocketBaseError(error, 'Failed to add employee record.'));
         showCleanMessage(`Added ${payload.first_name} ${payload.last_name} to the HR directory.`, 'success');
       }
       emitStaffBirthdaysUpdated();
@@ -1108,8 +1082,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       return;
     }
     try {
-      const { error } = await hrSupabase.from('employees').delete().eq('id', emp.id);
-      if (error) throw error;
+      const { error } = await safePbDelete('employees', emp.id);
+      if (error) throw new Error(formatPocketBaseError(error, 'Failed to delete employee record.'));
       setConfirmDeleteId(null);
       await loadHrData();
       showCleanMessage(`Removed HR record for ${emp.first_name} ${emp.last_name}.`, 'success');
@@ -1196,25 +1170,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       let persistedEmployeeId = leaveForm.employee_id;
       if (targetEmp && targetEmp.source === 'firm_profile') {
         const syncedId = await ensureEmployeePersisted(targetEmp);
-        if (!syncedId) {
-          throw new Error(
-            'Could not register this firm user in the Supabase employees table before logging leave (check Supabase employees RLS policy).'
-          );
+        if (syncedId) {
+          persistedEmployeeId = syncedId;
         }
-        persistedEmployeeId = syncedId;
       }
 
-      const { error } = await hrSupabase.from('leave_requests').insert([
-        {
-          employee_id: persistedEmployeeId,
-          leave_type: leaveForm.leave_type,
-          start_date: leaveForm.start_date,
-          end_date: leaveForm.end_date,
-          reason: leaveForm.reason.trim() || null,
-          status: 'Pending',
-        },
-      ]);
-      if (error) throw error;
+      const { error } = await safePbCreate('leave_requests', {
+        employee_id: persistedEmployeeId,
+        leave_type: leaveForm.leave_type,
+        start_date: leaveForm.start_date,
+        end_date: leaveForm.end_date,
+        reason: leaveForm.reason.trim() || null,
+        status: 'Pending',
+      });
+      if (error) throw new Error(formatPocketBaseError(error, 'Failed to submit leave request.'));
       setIsLeaveModalOpen(false);
       showCleanMessage('Leave request submitted for approval.', 'success');
       await loadHrData();
@@ -1239,11 +1208,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         updatePayload.approved_by = safeApproverId;
       }
 
-      const { error } = await hrSupabase
-        .from('leave_requests')
-        .update(updatePayload)
-        .eq('id', leave.id);
-      if (error) throw error;
+      const { error } = await safePbUpdate('leave_requests', leave.id, updatePayload);
+      if (error) throw new Error(formatPocketBaseError(error, 'Failed to update leave request status.'));
 
       setLeaveRequests((prev) =>
         prev.map((item) =>
@@ -1353,7 +1319,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       leaveRemainingPercent,
       dateOfBirth: selectedEmployee.date_of_birth,
       joinedAt: selectedEmployee.created_at || null,
-      isUuid: UUID_REGEX.test(selectedEmployee.id),
+      isUuid: isValidPocketBaseId(selectedEmployee.id),
     };
   }, [selectedEmployee, leaveBalancesById, leaveBalancesByEmail, hrWorkspaceLeaves]);
 

@@ -2,11 +2,17 @@ import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useApp } from '../../context/AppContext';
 import { getEffectiveUser, isUserAdmin } from '../../lib/supabase';
 import {
-  hrSupabase,
   submitLeaveRequest,
   getStaffLeaveBalances,
   type StaffLeaveBalance,
 } from '../../lib/hrSupabase';
+import {
+  pb,
+  isValidPocketBaseId,
+  safePbGetFullList,
+  safePbCreate,
+  safePbUpdate,
+} from '../../lib/pocketbase';
 import { showCleanMessage } from '../../utils/notification';
 import {
   calculateUgandaWorkingDays,
@@ -108,7 +114,7 @@ interface StaffMemberCardData {
   isUuid: boolean;
 }
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// PocketBase ID validation provided via isValidPocketBaseId
 const TASKS_STORAGE_KEY = 'mk_staff_dashboard_tasks_v1';
 const LOCAL_LEAVES_STORAGE_KEY = 'mk_staff_leave_requests_v1';
 const LOCAL_WISHES_STORAGE_KEY = 'mk_staff_dashboard_wishes_v1';
@@ -393,26 +399,24 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     }
   }, []);
 
-  // Fetch live Supabase profiles, employee DOBs, leave_requests, and leave balances on mount
+  // Fetch live PocketBase users, employee DOBs, leave_requests, and leave balances on mount
   const loadLiveStaffMetadata = useCallback(async () => {
     try {
       const [profilesRes, employeesRes, leavesRes] = await Promise.all([
-        hrSupabase
-          .from('profiles')
-          .select('id, full_name, email, role, role_title, branch, branch_name, is_suspended, created_at')
-          .order('full_name', { ascending: true }),
-        hrSupabase
-          .from('employees')
-          .select('id, email, phone_number, date_of_birth, first_name, last_name, created_at'),
-        hrSupabase
-          .from('leave_requests')
-          .select('id, employee_id, leave_type, start_date, end_date, reason, status, created_at')
-          .order('created_at', { ascending: false }),
+        safePbGetFullList<any>('users', { sort: 'full_name' }),
+        safePbGetFullList<any>('employees'),
+        safePbGetFullList<any>('leave_requests', { sort: '-created' }),
         refreshLeaveBalances(),
       ]);
 
       if (!profilesRes.error && Array.isArray(profilesRes.data)) {
-        setSupabaseProfiles(profilesRes.data);
+        setSupabaseProfiles(
+          profilesRes.data.map((row: any) => ({
+            ...row,
+            full_name: row.full_name || row.name || '',
+            created_at: row.created_at || row.created,
+          }))
+        );
       }
 
       const dobLookup: Record<string, string> = {};
@@ -770,7 +774,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         joinedAt,
         birthdayEligible,
         birthdayLabel,
-        isUuid: UUID_REGEX.test(idStr),
+        isUuid: isValidPocketBaseId(idStr),
       };
     });
   }, [
@@ -909,24 +913,16 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     try {
       let persistedCloud = false;
       if (staff.isUuid) {
-        let senderUuid: string | null =
-          effectiveUser?.id && UUID_REGEX.test(String(effectiveUser.id)) ? String(effectiveUser.id) : null;
-        if (!senderUuid) {
-          const { data } = await hrSupabase.auth.getUser().catch(() => ({ data: { user: null } } as any));
-          if (data?.user?.id && UUID_REGEX.test(data.user.id)) senderUuid = data.user.id;
-        }
-        const { data: inserted, error } = await hrSupabase
-          .from('birthday_wishes')
-          .insert([
-            {
-              celebrant_id: staff.id,
-              sender_id: senderUuid,
-              message: msg,
-              wish_year: new Date().getFullYear(),
-            },
-          ])
-          .select('id')
-          .maybeSingle();
+        const senderUuid: string | null =
+          effectiveUser?.id && isValidPocketBaseId(String(effectiveUser.id))
+            ? String(effectiveUser.id)
+            : pb.authStore.record?.id || null;
+        const { data: inserted, error } = await safePbCreate<any>('birthday_wishes', {
+          celebrant_id: staff.id,
+          sender_id: senderUuid,
+          message: msg,
+          wish_year: new Date().getFullYear(),
+        });
 
         if (!error) {
           persistedCloud = true;
@@ -1056,9 +1052,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
 
   const handleLeaveStatusChange = async (record: LeaveRequestRecord, nextStatus: 'Approved' | 'Rejected') => {
     setLeaveRequests((prev) => prev.map((l) => (l.id === record.id ? { ...l, status: nextStatus } : l)));
-    if (record.persistedInSupabase && UUID_REGEX.test(record.id)) {
+    if (record.persistedInSupabase && isValidPocketBaseId(record.id)) {
       try {
-        await hrSupabase.from('leave_requests').update({ status: nextStatus }).eq('id', record.id);
+        await safePbUpdate('leave_requests', record.id, { status: nextStatus });
         await refreshLeaveBalances();
       } catch {
         // local state already updated

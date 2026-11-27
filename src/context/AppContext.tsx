@@ -31,9 +31,14 @@ import { DEFAULT_UGANDA_HOLIDAYS, setConfiguredPublicHolidays } from '../utils/u
 import { cleanCaseNumber } from '../utils/caseNumber';
 import { recordCurrentUserSession } from '../services/sessionService';
 import {
+  pb,
+  formatPocketBaseError,
+  isValidPocketBaseId,
+  escapePbFilterValue,
+} from '../lib/pocketbase';
+import {
   SupabaseService,
   isSupabaseConfigured,
-  supabase,
   mapRowToCase,
   mapRowToUser,
   generateUuid,
@@ -846,7 +851,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return loggedInUser;
   };
 
-  // Login action: authenticates via Supabase Auth first, then falls back cleanly to central backend auth (/api/auth/login) for newly provisioned staff
+  // Login action: authenticates directly against PocketBase `users` collection
   const login = async (identifier: string, pass: string): Promise<{ success: boolean; error?: string; requirePasswordChange?: boolean; user?: User }> => {
     const cleanEmail = identifier.trim().toLowerCase();
     const cleanPass = pass.trim();
@@ -856,217 +861,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
-      let authUser: any = null;
-      let resolvedProfile: any = null;
+      const authData = await pb.collection('users').authWithPassword(cleanEmail, cleanPass);
+      const record: any = authData?.record;
 
-      // 1. Try Supabase Auth signInWithPassword
-      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password: cleanPass,
-      });
-
-      if (!authError && authData?.user) {
-        authUser = authData.user;
-      } else {
-        // 2. Fallback: verify via backend /api/auth/login (handles newly added staff & password resets persisted across profiles/firm_users/server DB)
-        try {
-          const apiRes = await fetch('/api/auth/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: cleanEmail, password: cleanPass }),
-          });
-          const contentType = apiRes.headers.get('content-type') || '';
-          const apiJson = contentType.includes('application/json') ? await apiRes.json().catch(() => null) : null;
-          if (apiRes.ok && apiJson?.success && apiJson?.user) {
-            if (apiJson.user.isSuspended) {
-              return {
-                success: false,
-                error: `This account is SUSPENDED: ${apiJson.user.suspendedReason || 'Access restricted by Super Admin. Please contact Managing Partner.'}`,
-              };
-            }
-            const loggedInUser = handleLoginSuccess({
-              user: apiJson.user,
-              profile: apiJson.profile || apiJson.user,
-            });
-            return {
-              success: true,
-              user: loggedInUser,
-              requirePasswordChange: Boolean(loggedInUser.mustChangePassword),
-            };
-          } else if (apiRes.status === 403 || (apiRes.status === 401 && apiJson?.invalidCredentials && !apiJson?.accountNotFound)) {
-            return {
-              success: false,
-              error: apiJson?.error || 'Invalid email or password. Please verify your credentials.',
-            };
-          }
-        } catch (apiErr) {
-          console.warn('[Auth] Backend login endpoint unreachable, trying directory verification:', apiErr);
-        }
-
-        // 3. Direct Supabase profiles & browser directory fallback (handles Vercel SPA or freshly provisioned local accounts)
-        let liveDirectory = availableUsers;
-        try {
-          const fetched = await SupabaseService.fetchStaff();
-          if (Array.isArray(fetched) && fetched.length > 0) {
-            const merged = [...fetched];
-            availableUsers.forEach((localU) => {
-              const idx = merged.findIndex((f) => f.email.toLowerCase() === localU.email.toLowerCase());
-              if (idx < 0) {
-                merged.push(localU);
-              } else if (!merged[idx].password && (localU.password || localU.temporaryPassword)) {
-                merged[idx] = {
-                  ...merged[idx],
-                  password: localU.password || localU.temporaryPassword,
-                  temporaryPassword: localU.temporaryPassword,
-                };
-              }
-            });
-            liveDirectory = merged;
-          }
-        } catch (e) {}
-
-        let matchedUser = liveDirectory.find(
-          (u) => u.email.toLowerCase() === cleanEmail || u.name.toLowerCase() === cleanEmail
-        );
-
-        // If still not found, query Supabase public.profiles directly by email
-        if (!matchedUser && isSupabaseConfigured) {
-          try {
-            const { data: directProfile } = await supabase
-              .from('profiles')
-              .select('*')
-              .ilike('email', cleanEmail)
-              .maybeSingle();
-            if (directProfile) {
-              matchedUser = mapRowToUser(directProfile);
-            }
-          } catch {}
-        }
-
-        if (matchedUser && (matchedUser.password === cleanPass || matchedUser.temporaryPassword === cleanPass)) {
-          if (matchedUser.isSuspended) {
-            return {
-              success: false,
-              error: `This account is SUSPENDED: ${matchedUser.suspendedReason || 'Access restricted by Super Admin. Please contact Managing Partner.'}`,
-            };
-          }
-          const loggedInUser = handleLoginSuccess({
-            user: matchedUser,
-            profile: {
-              id: matchedUser.id,
-              full_name: matchedUser.name,
-              email: matchedUser.email,
-              role: matchedUser.role,
-              role_id: matchedUser.roleId,
-              role_title: matchedUser.roleTitle,
-              branch_id: matchedUser.branchId,
-              branch_name: matchedUser.branchName,
-              is_super_admin: matchedUser.isSuperAdmin,
-              is_branch_admin: matchedUser.isBranchAdmin,
-              can_import_mortgages: matchedUser.can_import_mortgages,
-              must_change_password: matchedUser.mustChangePassword,
-            },
-          });
-          return {
-            success: true,
-            user: loggedInUser,
-            requirePasswordChange: Boolean(loggedInUser.mustChangePassword),
-          };
-        }
-
+      if (!record) {
         return {
           success: false,
-          error: authError?.message || 'Invalid email or password. Please verify your credentials.',
+          error: 'Authentication succeeded but no user record was returned.',
         };
       }
 
-      // Authenticated via Supabase Auth -> fetch latest authoritative profile
-      if (authUser.id) {
-        try {
-          const { data: profileData, error: profileError } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', authUser.id)
-            .maybeSingle();
-
-          if (profileData && !profileError) {
-            resolvedProfile = profileData;
-          }
-        } catch (e) {}
-      }
-
-      if (!resolvedProfile && authUser.email) {
-        try {
-          const { data: emailProfile } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('email', authUser.email.toLowerCase())
-            .maybeSingle();
-
-          if (emailProfile) resolvedProfile = emailProfile;
-        } catch (e) {}
-      }
-
-      if (!resolvedProfile && authUser.email) {
-        try {
-          const { data: firmUser } = await supabase
-            .from('firm_users')
-            .select('*')
-            .eq('email', authUser.email.toLowerCase())
-            .maybeSingle();
-
-          if (firmUser) {
-            resolvedProfile = {
-              role: firmUser.role,
-              role_id: firmUser.role_id,
-              role_title: firmUser.role_title,
-              is_super_admin: firmUser.is_super_admin,
-              is_branch_admin: firmUser.is_branch_admin,
-              branch_id: firmUser.branch_id,
-              branch_name: firmUser.branch_name,
-              full_name: firmUser.name,
-            };
-          }
-        } catch (e) {}
-      }
-
-      const matchedLocal = availableUsers.find(
-        (u) => u.email.toLowerCase() === cleanEmail || u.id === authUser.id
-      );
-      if (matchedLocal?.isSuspended) {
-        await supabase.auth.signOut().catch(() => {});
+      if (Boolean(record.is_suspended ?? record.isSuspended)) {
+        pb.authStore.clear();
+        clearCachedUserProfile();
         return {
           success: false,
-          error: `This account is SUSPENDED: ${matchedLocal.suspendedReason || 'Access restricted by Super Admin. Please contact Managing Partner.'}`,
+          error: `This account is SUSPENDED: ${record.suspended_reason || record.suspendedReason || 'Access restricted by Super Admin. Please contact Managing Partner.'}`,
         };
       }
-
-      const fallbackRole =
-        matchedLocal?.role ||
-        (authUser.user_metadata as any)?.role ||
-        (cleanEmail === 'infosightug@gmail.com' ? 'super_admin' : 'lawyer');
-      const fallbackBranch =
-        matchedLocal?.branchName ||
-        (authUser.user_metadata as any)?.branch_name ||
-        (authUser.user_metadata as any)?.branch ||
-        'Kampala Central (Head Office)';
 
       const loggedInUser = handleLoginSuccess({
-        user: authUser,
-        profile: resolvedProfile || {
-          role: fallbackRole,
-          role_id: matchedLocal?.roleId || (authUser.user_metadata as any)?.role_id,
-          is_super_admin: matchedLocal?.isSuperAdmin ?? (authUser.user_metadata as any)?.is_super_admin,
-          is_branch_admin: matchedLocal?.isBranchAdmin ?? (authUser.user_metadata as any)?.is_branch_admin,
-          branch_id: matchedLocal?.branchId || (authUser.user_metadata as any)?.branch_id || 'kla-hq',
-          branch: fallbackBranch,
-          full_name: matchedLocal?.name || (authUser.user_metadata as any)?.full_name || authUser.email?.split('@')[0] || 'User',
-        },
+        user: record,
+        profile: record,
       });
-
-      if (!resolvedProfile?.branch_id || !resolvedProfile?.branch_name) {
-        ensureAuthUserProfileBranch(loggedInUser.branchId, loggedInUser.branchName).catch(() => {});
-      }
 
       return {
         success: true,
@@ -1074,10 +891,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         requirePasswordChange: Boolean(loggedInUser.mustChangePassword),
       };
     } catch (err: any) {
-      console.error('[Supabase Auth Login Error]:', err);
+      console.error('[PocketBase Auth Login Error]:', err);
       return {
         success: false,
-        error: err?.message || 'Invalid email or password.',
+        error: formatPocketBaseError(err, 'Invalid email or password. Please verify your credentials.'),
       };
     }
   };
@@ -1088,7 +905,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveTab('dashboard');
     setSelectedBranchFilter('all');
     try {
-      supabase.auth.signOut().catch(() => {});
+      pb.authStore.clear();
       clearCachedUserProfile();
     } catch (e) {}
   };
@@ -1225,214 +1042,80 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isServerConnected, setIsServerConnected] = useState<boolean>(true);
   const [isCpanelMigrationModalOpen, setIsCpanelMigrationModalOpen] = useState<boolean>(false);
 
-  // Dedicated Initial Session & Database Profile Loader:
-  // On initial load or refresh, fetch the active user's record directly from the database
-  // ('profiles' table joined with auth session) rather than relying on stale browser localStorage or session cache.
-  // Ensures branch_id, branch_name, and role state variables are initialized from this fresh server fetch.
+  // Dedicated Initial Session & PocketBase User Loader:
   useEffect(() => {
     let isMounted = true;
 
     async function syncActiveUserProfileFromDb() {
       try {
-        const { data: sessionData } = await supabase.auth.getSession();
-        const authUser = sessionData?.session?.user;
-
-        if (!authUser) {
-          const cached = getCachedUserProfile();
-          const hasAuth = (() => {
-            try {
-              return (
-                localStorage.getItem(LOCAL_STORAGE_KEY_AUTH) === 'true' ||
-                sessionStorage.getItem(LOCAL_STORAGE_KEY_AUTH) === 'true'
-              );
-            } catch {
-              return false;
-            }
-          })();
-          if (!hasAuth && !cached?.email && isMounted) {
+        if (!pb.authStore.isValid || !pb.authStore.record) {
+          clearCachedUserProfile();
+          if (isMounted) {
             setIsAuthenticated(false);
-          } else if (cached?.email && isMounted) {
-            setCurrentUser((prev) => ({
-              ...EMPTY_USER,
-              ...(prev.email ? prev : {}),
-              ...cached,
-            } as User));
+            setCurrentUser(EMPTY_USER);
           }
           return;
         }
 
-        // Fetch fresh profile row (preferring merged /api/profiles when newer than stale RLS-locked profiles)
-        let freshProfile: any = null;
+        let authRecord: any = pb.authStore.record;
         try {
-          const token = sessionData?.session?.access_token;
-          const headers: Record<string, string> = {};
-          if (token) headers['Authorization'] = `Bearer ${token}`;
-          const apiRes = await fetch('/api/profiles', { headers });
-          if (apiRes.ok) {
-            const apiJson = await apiRes.json();
-            const pList = apiJson.profiles || apiJson.data || [];
-            freshProfile = pList.find(
-              (p: any) => p.id === authUser.id || (p.email && p.email.toLowerCase() === authUser.email?.toLowerCase())
-            );
+          const refreshed = await pb.collection('users').authRefresh();
+          if (refreshed?.record) {
+            authRecord = refreshed.record;
           }
-        } catch (e) {}
-
-        if (!freshProfile) {
-          try {
-            const { data: pById, error: idErr } = await supabase
-              .from('profiles')
-              .select('*')
-              .eq('id', authUser.id)
-              .maybeSingle();
-            if (pById && !idErr) freshProfile = pById;
-          } catch (e) {}
-        }
-
-        if (!freshProfile && authUser.email) {
-          try {
-            const { data: pEmail, error: emErr } = await supabase
-              .from('profiles')
-              .select('*')
-              .ilike('email', authUser.email.trim().toLowerCase())
-              .maybeSingle();
-            if (pEmail && !emErr) freshProfile = pEmail;
-          } catch (e) {}
-        }
-
-        if (!freshProfile && authUser.email) {
-          try {
-            const { data: firmUser } = await supabase
-              .from('firm_users')
-              .select('*')
-              .ilike('email', authUser.email.trim().toLowerCase())
-              .maybeSingle();
-            if (firmUser) {
-              freshProfile = {
-                role: firmUser.role,
-                role_id: firmUser.role_id,
-                is_super_admin: firmUser.is_super_admin,
-                branch_id: firmUser.branch_id,
-                branch_name: firmUser.branch_name,
-                full_name: firmUser.name,
-              };
+        } catch (refreshErr: any) {
+          const status = Number(refreshErr?.status ?? refreshErr?.response?.code ?? 0);
+          if (status === 401 || status === 403) {
+            pb.authStore.clear();
+            clearCachedUserProfile();
+            if (isMounted) {
+              setIsAuthenticated(false);
+              setCurrentUser(EMPTY_USER);
             }
-          } catch (e) {}
+            return;
+          }
         }
 
-        if (!isMounted) return;
+        if (!isMounted || !authRecord) return;
 
-        // Merge with cached profile so mobile/cross-device sessions never lose role/branch permissions
-        const cachedUser = getCachedUserProfile();
-        const email = (authUser.email || freshProfile?.email || cachedUser?.email || '').trim().toLowerCase();
-        const fullName =
-          freshProfile?.full_name ||
-          freshProfile?.name ||
-          authUser.user_metadata?.full_name ||
-          cachedUser?.name ||
-          email.split('@')[0] ||
-          'User';
+        if (Boolean(authRecord.is_suspended ?? authRecord.isSuspended)) {
+          pb.authStore.clear();
+          clearCachedUserProfile();
+          if (isMounted) {
+            setIsAuthenticated(false);
+            setCurrentUser(EMPTY_USER);
+          }
+          return;
+        }
 
-        const roleMeta = resolveUserRoleMeta(
-          freshProfile?.role || authUser.user_metadata?.role || cachedUser?.role,
-          freshProfile?.role_id || freshProfile?.roleId || authUser.user_metadata?.role_id || cachedUser?.roleId,
-          Boolean(
-            freshProfile?.is_super_admin ??
-            authUser.user_metadata?.is_super_admin ??
-            cachedUser?.isSuperAdmin
-          ),
-          email
-        );
-
-        const branchMeta = resolveBranchMeta(
-          freshProfile?.branch_id || authUser.user_metadata?.branch_id || cachedUser?.branchId || 'kla-hq',
-          freshProfile?.branch_name ||
-          freshProfile?.branch ||
-          authUser.user_metadata?.branch_name ||
-          authUser.user_metadata?.branch ||
-          cachedUser?.branchName ||
-          'Kampala Central (Head Office)'
-        );
-
-        const mustChangePassword = Boolean(
-          freshProfile?.must_change_password ??
-          authUser.user_metadata?.must_change_password ??
-          false
-        );
-
-        const canImportMortgagesFlag = Boolean(
-          freshProfile?.can_import_mortgages ??
-          freshProfile?.canImportMortgages ??
-          authUser.user_metadata?.can_import_mortgages ??
-          cachedUser?.can_import_mortgages ??
-          cachedUser?.canImportMortgages ??
-          false
-        );
-
-        const freshUser: User = {
-          id: authUser.id,
-          email,
-          name: fullName,
-          role: roleMeta.role as any,
-          roleId: roleMeta.roleId,
-          roleTitle: freshProfile?.role_title || roleMeta.roleTitle,
-          branchId: branchMeta.id,
-          branchName: branchMeta.name,
-          isSuperAdmin: roleMeta.isSuperAdmin,
-          isBranchAdmin: roleMeta.isBranchAdmin,
-          can_import_mortgages: canImportMortgagesFlag,
-          canImportMortgages: canImportMortgagesFlag,
-          mustChangePassword,
-        };
-
-        setCurrentUser(freshUser);
+        const mapped = mapRowToUser(authRecord);
+        setCurrentUser(mapped);
         setIsAuthenticated(true);
-        cacheUserProfile(freshUser);
+        cacheUserProfile(mapped);
 
-        if (!canUserViewAllBranches(freshUser)) {
-          setSelectedBranchFilter(branchMeta.id);
+        if (!canUserViewAllBranches(mapped)) {
+          setSelectedBranchFilter(mapped.branchId);
         }
       } catch (err) {
-        console.warn('Direct database profile initialization error:', err);
+        console.warn('PocketBase profile initialization error:', err);
       }
     }
 
     syncActiveUserProfileFromDb();
 
-    return () => { isMounted = false; };
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
-  // Initial Data Loader: Fetches live rows directly from Supabase tables (cases) once authenticated
+  // Initial Data Loader: Fetches live rows from PocketBase once authenticated
   useEffect(() => {
     if (!isAuthenticated) return;
     let isMounted = true;
+
     async function loadCentralDatabase() {
-
-      // 1. Clear out old cached case lists
       try {
-        localStorage.removeItem('cached_cases');
-        localStorage.removeItem(LOCAL_STORAGE_KEY_CASES);
-      } catch (e) {}
-
-      // 2. Clear IndexedDB local caches
-      if (typeof window !== 'undefined' && window.indexedDB) {
-        try {
-          indexedDB.deleteDatabase('your-app-offline-db');
-          indexedDB.deleteDatabase('mk_advocates_offline_db');
-          indexedDB.deleteDatabase('cached_cases_db');
-        } catch (e) {
-          console.warn('IndexedDB deleteDatabase notice:', e);
-        }
-      }
-
-      // 3. Fetch live case records directly from PostgreSQL backend (/api/cases)
-      try {
-        const res = await fetch('/api/cases', { cache: 'no-store' });
-        const json = await res.json().catch(() => null);
-        const liveCases: CaseItem[] | null =
-          res.ok && json?.success && Array.isArray(json.data)
-            ? json.data.map(mapRowToCase)
-            : null;
-
+        const liveCases = await SupabaseService.fetchCases();
         if (liveCases && isMounted) {
           setCases((prev) => {
             const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
@@ -1449,133 +1132,74 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setLastGlobalSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
         }
       } catch (err) {
-        console.warn('Initial /api/cases fetch notice:', err);
+        console.warn('Initial PocketBase cases fetch notice:', err);
       }
 
-      // 2. Fetch supporting hearings, branches, and staff accounts from Supabase
       try {
-        const [sbHearings, sbBranches, sbUsers] = await Promise.all([
+        const [pbHearings, pbBranches, pbUsers] = await Promise.all([
           SupabaseService.fetchHearings(),
           SupabaseService.fetchBranches(),
           SupabaseService.fetchStaff(),
         ]);
-        if (isMounted) {
-          if (Array.isArray(sbHearings) && sbHearings.length > 0) setHearings(sbHearings);
-          if (Array.isArray(sbBranches) && sbBranches.length > 0) setBranches(sbBranches);
-          if (Array.isArray(sbUsers) && sbUsers.length > 0) {
-            setAvailableUsers(sbUsers);
-            try {
-              localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(sbUsers));
+        if (!isMounted) return;
 
-              // Query fresh data directly from the profiles database table on load rather than relying on stale session JWT metadata
-              const { data: sessionData } = await supabase.auth.getSession();
-              const authUser = sessionData?.session?.user;
+        if (Array.isArray(pbHearings) && pbHearings.length > 0) setHearings(pbHearings);
+        if (Array.isArray(pbBranches) && pbBranches.length > 0) setBranches(pbBranches);
+        if (Array.isArray(pbUsers) && pbUsers.length > 0) {
+          setAvailableUsers(pbUsers);
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(pbUsers));
+          } catch {}
 
-              if (authUser && isMounted) {
-                // Fetch fresh profile row directly from public profiles table
-                let freshProfile: any = null;
-                try {
-                  const { data: pData } = await supabase
-                    .from('profiles')
-                    .select('*')
-                    .eq('id', authUser.id)
-                    .maybeSingle();
-                  if (pData) freshProfile = pData;
-                } catch (pe) {}
-
-                if (!freshProfile && authUser.email) {
-                  try {
-                    const { data: pEmail } = await supabase
-                      .from('profiles')
-                      .select('*')
-                      .eq('email', authUser.email.toLowerCase())
-                      .maybeSingle();
-                    if (pEmail) freshProfile = pEmail;
-                  } catch (pe) {}
-                }
-
-                // If profiles row was found, directly use it
-                if (freshProfile) {
-                  const restored = handleLoginSuccess({
-                    user: authUser,
-                    profile: freshProfile,
-                  });
-                  setCurrentUser(restored);
-                  setIsAuthenticated(true);
-                } else {
-                  // Check against freshly loaded sbUsers (which came from profiles table)
-                  const matchedFresh = sbUsers.find(
-                    (u) => u.id === authUser.id || (authUser.email && u.email.toLowerCase() === authUser.email.toLowerCase())
-                  );
-                  if (matchedFresh) {
-                    setCurrentUser(matchedFresh);
-                    setIsAuthenticated(true);
-                    localStorage.setItem(LOCAL_STORAGE_KEY_AUTH, 'true');
-                    localStorage.setItem(LOCAL_STORAGE_KEY_USER, JSON.stringify(matchedFresh));
-                  }
-                }
-              } else if (isMounted) {
-                // If local storage has previous login session, verify against fresh sbUsers from profiles
-                const savedUserStr = localStorage.getItem(LOCAL_STORAGE_KEY_USER);
-                if (savedUserStr) {
-                  const savedUser = JSON.parse(savedUserStr);
-                  const fresh = sbUsers.find(
-                    (u) => u.id === savedUser.id || (savedUser.email && u.email.toLowerCase() === savedUser.email.toLowerCase())
-                  );
-                  if (fresh) {
-                    setCurrentUser(fresh);
-                    setIsAuthenticated(true);
-                    localStorage.setItem(LOCAL_STORAGE_KEY_USER, JSON.stringify(fresh));
-                  }
-                }
-              }
-            } catch (e) {
-              console.warn('Error synchronizing fresh profile on load:', e);
+          const currentPbRecord = pb.authStore.record as Record<string, any> | null;
+          if (currentPbRecord) {
+            const matchedFresh = pbUsers.find(
+              (u) =>
+                u.id === currentPbRecord.id ||
+                (currentPbRecord.email && u.email.toLowerCase() === String(currentPbRecord.email).toLowerCase())
+            );
+            if (matchedFresh) {
+              setCurrentUser(matchedFresh);
+              cacheUserProfile(matchedFresh);
             }
           }
         }
-      } catch (sbErr) {
-        console.warn('Supabase secondary records load error:', sbErr);
+      } catch (pbErr) {
+        console.warn('PocketBase secondary records load notice:', pbErr);
       }
     }
 
     loadCentralDatabase();
-    return () => { isMounted = false; };
+    return () => {
+      isMounted = false;
+    };
   }, [isAuthenticated]);
 
-  // Real-time synchronization for employee profiles, roles, and branch assignments across tabs and sessions
+  // Real-time synchronization via PocketBase subscriptions & browser storage sync
   useEffect(() => {
     if (!isSupabaseConfigured || !isAuthenticated) return;
 
-    // 1. Listen for PostgreSQL changes on public.profiles table
-    const profileChannel = supabase
-      .channel('realtime-profiles-sync')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'profiles' },
-        (payload) => {
-          console.log('[Supabase Realtime] profiles change detected:', payload.eventType);
-          refreshStaffFromSupabase();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'firm_users' },
-        (payload) => {
-          console.log('[Supabase Realtime] firm_users change detected:', payload.eventType);
-          refreshStaffFromSupabase();
-        }
-      )
-      .subscribe();
+    let active = true;
+    try {
+      pb.collection('users')
+        .subscribe('*', () => {
+          if (active) refreshStaffFromSupabase();
+        })
+        .catch(() => {});
 
-    // 2. Auth change listener: re-sync profile whenever auth session or user updates
-    const { data: authSub } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'USER_UPDATED' || event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') {
+      pb.collection('cases')
+        .subscribe('*', () => {
+          if (active) fetchFreshDataFromSupabase();
+        })
+        .catch(() => {});
+    } catch {}
+
+    const unsubAuthStore = pb.authStore.onChange(() => {
+      if (active && pb.authStore.isValid) {
         refreshStaffFromSupabase();
       }
     });
 
-    // 3. Multi-tab synchronization: re-sync whenever localStorage user cache is updated in another tab
     const handleStorageChange = (e: StorageEvent) => {
       if (e.key === LOCAL_STORAGE_KEY_USER || e.key === LOCAL_STORAGE_KEY_USERS) {
         refreshStaffFromSupabase();
@@ -1584,8 +1208,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.addEventListener('storage', handleStorageChange);
 
     return () => {
-      supabase.removeChannel(profileChannel);
-      authSub.subscription.unsubscribe();
+      active = false;
+      try {
+        pb.collection('users').unsubscribe('*').catch(() => {});
+        pb.collection('cases').unsubscribe('*').catch(() => {});
+        unsubAuthStore?.();
+      } catch {}
       window.removeEventListener('storage', handleStorageChange);
     };
   }, [isSupabaseConfigured, isAuthenticated]);
@@ -1906,50 +1534,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Explicitly fetch user profile directly from Supabase 'profiles' table
+  // Fetch user profile directly from PocketBase `users` collection
   const fetchUserProfile = async (targetUserId?: string): Promise<User | null> => {
     try {
       const targetId = targetUserId || currentUser?.id;
       const targetEmail = currentUser?.email;
 
       let freshProfile: any = null;
-      if (targetId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', targetId)
-          .maybeSingle();
-        if (data && !error) freshProfile = data;
+      if (targetId && isValidPocketBaseId(targetId)) {
+        freshProfile = await pb.collection('users').getOne(targetId).catch(() => null);
       }
 
       if (!freshProfile && targetEmail) {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('email', targetEmail.trim().toLowerCase())
-          .maybeSingle();
-        if (data && !error) freshProfile = data;
+        freshProfile = await pb
+          .collection('users')
+          .getFirstListItem(`email="${escapePbFilterValue(targetEmail.trim().toLowerCase())}"`)
+          .catch(() => null);
       }
 
       if (freshProfile) {
-        const bMeta = resolveBranchMeta(freshProfile.branch_id, freshProfile.branch_name || freshProfile.branch);
-        const rMeta = resolveUserRoleMeta(freshProfile.role, freshProfile.role_id, Boolean(freshProfile.is_super_admin), freshProfile.email);
-
-        const updatedUser: User = {
-          id: freshProfile.id,
-          name: freshProfile.full_name || freshProfile.name || currentUser.name,
-          email: freshProfile.email || currentUser.email,
-          role: rMeta.role as any,
-          roleId: rMeta.roleId,
-          roleTitle: freshProfile.role_title || rMeta.roleTitle,
-          branchId: bMeta.id,
-          branchName: bMeta.name,
-          isSuperAdmin: rMeta.isSuperAdmin,
-          isBranchAdmin: rMeta.isBranchAdmin,
-          can_import_mortgages: Boolean(freshProfile.can_import_mortgages ?? freshProfile.canImportMortgages),
-          canImportMortgages: Boolean(freshProfile.can_import_mortgages ?? freshProfile.canImportMortgages),
-          advocateRollNo: freshProfile.advocate_roll_no,
-        };
+        const updatedUser = mapRowToUser(freshProfile);
 
         if (!targetUserId || targetUserId === currentUser.id) {
           setCurrentUser(updatedUser);
@@ -1958,12 +1562,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         await refreshStaffFromSupabase();
         return updatedUser;
-      } else {
-        await refreshStaffFromSupabase();
-        return currentUser;
       }
+
+      await refreshStaffFromSupabase();
+      return currentUser;
     } catch (err) {
-      console.warn('Error in fetchUserProfile from Supabase:', err);
+      console.warn('Error in fetchUserProfile from PocketBase:', err);
       await refreshStaffFromSupabase();
       return currentUser;
     }
@@ -1980,9 +1584,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const cleanEmail = userData.email.trim().toLowerCase();
-    const exists = availableUsers.some(
-      (u) => u.email.toLowerCase() === cleanEmail
-    );
+    const exists = availableUsers.some((u) => u.email.toLowerCase() === cleanEmail);
     if (exists) {
       return { success: false, error: 'A staff member with this email address already exists.' };
     }
@@ -2029,122 +1631,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       advocateRollNo: (userData.advocateRollNo || (userData as any).advocate_roll_no || '').trim() || undefined,
     };
 
-    // 1. Provision via backend API (/api/users/create) -> handles Auth user, Supabase profiles/firm_users, & server DB
-    let provisionedUser = newUser;
-    let backendSaved = false;
-    let authUserCreated = false;
-    let profileSynced = false;
-    let supabaseErrorReason: string | undefined;
-
-    try {
-      const session = (await supabase.auth.getSession())?.data?.session;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (session?.access_token) {
-        headers['Authorization'] = `Bearer ${session.access_token}`;
-      }
-
-      const apiRes = await fetch('/api/users/create', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          name: newUser.name,
-          email: cleanEmail,
-          password: initialPass,
-          roleId: newUser.roleId,
-          role: newUser.role,
-          roleTitle: newUser.roleTitle,
-          branchId: newUser.branchId,
-          branchName: newUser.branchName,
-          isSuperAdmin: newUser.isSuperAdmin,
-          isBranchAdmin: newUser.isBranchAdmin,
-          can_import_mortgages: newUser.can_import_mortgages,
-          canImportMortgages: newUser.canImportMortgages,
-          advocateRollNo: newUser.advocateRollNo,
-          mustChangePassword: newUser.mustChangePassword,
-        }),
-      });
-
-      const contentType = apiRes.headers.get('content-type') || '';
-      const json = contentType.includes('application/json') ? await apiRes.json().catch(() => null) : null;
-
-      if (apiRes.ok && json?.success && json.user) {
-        backendSaved = true;
-        authUserCreated = Boolean(json.authUserCreated);
-        profileSynced = Boolean(json.profileSynced || json.firmUserSynced);
-        if (!profileSynced && json.profileError) {
-          supabaseErrorReason = json.profileError;
-        } else if (!authUserCreated && json.authError) {
-          supabaseErrorReason = json.authError;
-        }
-        const apiBranchMeta = resolveBranchMeta(
-          json.user.branchId || json.user.branch_id || newUser.branchId,
-          json.user.branchName || json.user.branch_name || json.user.branch || newUser.branchName
-        );
-        provisionedUser = {
-          ...newUser,
-          ...json.user,
-          id: json.user.id || newUser.id,
-          branchId: apiBranchMeta.id,
-          branchName: apiBranchMeta.name,
-          password: initialPass,
-          temporaryPassword: initialPass,
-        };
-      } else if (apiRes.status === 400 || apiRes.status === 409) {
-        return { success: false, error: json?.error || 'Could not create staff user.' };
-      }
-    } catch (apiErr) {
-      console.warn('[addUser] Backend createUser notice:', apiErr);
+    const insertRes = await SupabaseService.insertStaff(newUser);
+    if (!insertRes.success) {
+      return {
+        success: false,
+        supabaseSynced: false,
+        error: insertRes.error || 'Failed to create staff user in PocketBase.',
+      };
     }
 
-    // 2. If Auth user was not created by server (e.g. Vercel static SPA), attempt non-persisting signUp
-    let authUserIdAssigned = false;
-    if (!authUserCreated && isSupabaseConfigured) {
-      const authFallback = await SupabaseService.provisionAuthUserNonPersisting({
-        name: provisionedUser.name,
-        email: cleanEmail,
-        password: initialPass,
-        role: provisionedUser.role,
-        roleId: provisionedUser.roleId,
-        roleTitle: provisionedUser.roleTitle,
-        branchId: provisionedUser.branchId,
-        branchName: provisionedUser.branchName,
-        isSuperAdmin: provisionedUser.isSuperAdmin,
-        isBranchAdmin: provisionedUser.isBranchAdmin,
-        canImportMortgages: provisionedUser.can_import_mortgages,
-        mustChangePassword: provisionedUser.mustChangePassword,
-        advocateRollNo: provisionedUser.advocateRollNo,
-      });
-      if (authFallback.authUserId) {
-        provisionedUser = { ...provisionedUser, id: authFallback.authUserId };
-        authUserCreated = authFallback.authCreated;
-        authUserIdAssigned = true;
-      } else if (authFallback.error && !supabaseErrorReason) {
-        supabaseErrorReason = authFallback.error;
-      }
-    }
+    const provisionedUser: User = {
+      ...newUser,
+      id: insertRes.data?.id ? String(insertRes.data.id) : newUser.id,
+    };
 
-    // 3. Ensure profiles & firm_users tables receive the record directly with authoritative branch_id
-    if (!profileSynced || authUserIdAssigned) {
-      try {
-        const directRes = await SupabaseService.insertStaff(provisionedUser);
-        if (directRes.success && (directRes.profileSaved || directRes.firmUsersSaved)) {
-          profileSynced = true;
-          supabaseErrorReason = undefined;
-          if (directRes.data?.id) {
-            provisionedUser = { ...provisionedUser, id: String(directRes.data.id) };
-          }
-        } else if (directRes.error || directRes.warning) {
-          supabaseErrorReason = directRes.error || directRes.warning || supabaseErrorReason;
-        }
-      } catch (err: any) {
-        console.warn('Direct Supabase insertStaff notice:', err);
-        supabaseErrorReason = err?.message || supabaseErrorReason;
-      }
-    }
-
-    const supabaseSynced = Boolean(authUserCreated || profileSynced);
-
-    // 4. Update local state & merge with live staff directory
     setAvailableUsers((prev) => {
       const filtered = prev.filter((u) => u.id !== provisionedUser.id && u.email.toLowerCase() !== cleanEmail);
       const updated = [provisionedUser, ...filtered];
@@ -2156,46 +1656,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     await refreshStaffFromSupabase();
 
-    // Guarantee newly provisioned user remains present with initial password & valid branch_id in browser directory
-    setAvailableUsers((prev) => {
-      const existingIdx = prev.findIndex((u) => u.email.toLowerCase() === cleanEmail);
-      let updated: User[];
-      if (existingIdx >= 0) {
-        updated = prev.map((u, i) =>
-          i === existingIdx
-            ? {
-                ...u,
-                branchId: u.branchId || provisionedUser.branchId,
-                branchName: u.branchName || provisionedUser.branchName,
-                password: u.password || initialPass,
-                temporaryPassword: u.temporaryPassword || initialPass,
-              }
-            : u
-        );
-      } else {
-        updated = [provisionedUser, ...prev];
-      }
-      try {
-        localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(updated));
-      } catch (e) {}
-      return updated;
-    });
-
-    if (!backendSaved && !supabaseSynced) {
-      return {
-        success: false,
-        supabaseSynced: false,
-        error:
-          supabaseErrorReason ||
-          'Could not save staff account to Supabase or central server. Please configure SUPABASE_SERVICE_ROLE_KEY or apply the Supabase RLS SQL migration.',
-      };
-    }
-
-    const warning = !supabaseSynced
-      ? `Saved in firm portal database (${provisionedUser.email} can sign in here), but Supabase cloud sync was blocked${supabaseErrorReason ? `: ${supabaseErrorReason}` : ''}. Configure SUPABASE_SERVICE_ROLE_KEY or run the updated Supabase RLS SQL in the RLS tab for cross-device Supabase persistence.`
-      : undefined;
-
-    return { success: true, supabaseSynced, warning, user: provisionedUser };
+    return {
+      success: true,
+      supabaseSynced: true,
+      warning: insertRes.warning,
+      user: provisionedUser,
+    };
   };
 
   // Super Admin can edit/change user details including name, email, password, role, branch
@@ -2600,26 +2066,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   });
 
-  // Push any locally cached cases (case-...) up to PostgreSQL via /api/cases/batch
+  // Push any locally cached cases (case-...) up to PocketBase
   const syncPendingCasesToCloud = async (): Promise<{ synced: number; failed: number; error?: string }> => {
     const pending = cases.filter((c) => c?.id && String(c.id).startsWith('case-'));
     if (pending.length === 0) {
       return { synced: 0, failed: 0 };
     }
     try {
-      const res = await fetch('/api/cases/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cases: pending }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.success) {
-        return { synced: 0, failed: pending.length, error: json?.error || 'PostgreSQL batch sync failed.' };
+      const res = await SupabaseService.bulkInsertCases(pending, 25);
+      if (!res.success && res.insertedCount === 0) {
+        return {
+          synced: 0,
+          failed: pending.length,
+          error: res.errors?.[0]?.message || 'Cloud sync failed.',
+        };
       }
       await fetchFreshDataFromSupabase();
-      return { synced: Number(json.count || pending.length), failed: 0 };
+      return { synced: res.insertedCount, failed: Math.max(0, pending.length - res.insertedCount) };
     } catch (err: any) {
-      return { synced: 0, failed: pending.length, error: err?.message || 'PostgreSQL sync failed.' };
+      return { synced: 0, failed: pending.length, error: err?.message || 'Cloud sync failed.' };
     }
   };
 
@@ -2789,39 +2254,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       progressiveNotes: caseData.progressiveNotes || initialNotes,
     };
 
-    // Persist directly to PostgreSQL backend via POST /api/cases
+    // Persist to PocketBase `cases` collection (with /api/cases fallback if needed)
     let savedCase: CaseItem = newCase;
     try {
       const { id: _tempId, ...casePayloadWithoutTempId } = newCase;
-      const apiRes = await fetch('/api/cases', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...casePayloadWithoutTempId,
-          ...(caseData.id && !String(caseData.id).startsWith('case-') ? { id: caseData.id } : {}),
-          _userId: currentUser?.id,
-          _userEmail: currentUser?.email,
-        }),
+      const inserted = await SupabaseService.insertCase({
+        ...casePayloadWithoutTempId,
+        ...(caseData.id && !String(caseData.id).startsWith('case-') ? { id: caseData.id } : {}),
       });
-      const contentType = apiRes.headers.get('content-type') || '';
-      const apiJson = contentType.includes('application/json') ? await apiRes.json().catch(() => null) : null;
-      if (!apiRes.ok || !apiJson?.success || !apiJson?.data) {
-        const errMsg = apiJson?.error || 'Failed to save case to PostgreSQL database.';
-        showCleanMessage(`Case save error: ${errMsg}`, 'error');
-        throw new Error(errMsg);
+      if (!inserted) {
+        throw new Error('Failed to save case to database.');
       }
 
-      const mapped = mapRowToCase(apiJson.data);
       savedCase = {
         ...newCase,
-        ...mapped,
-        progressiveNotes: mapped.progressiveNotes?.length ? mapped.progressiveNotes : newCase.progressiveNotes,
-        fileMovementHistory: mapped.fileMovementHistory?.length ? mapped.fileMovementHistory : newCase.fileMovementHistory,
-        transferHistory: mapped.transferHistory?.length ? mapped.transferHistory : newCase.transferHistory,
+        ...inserted,
+        progressiveNotes: inserted.progressiveNotes?.length ? inserted.progressiveNotes : newCase.progressiveNotes,
+        fileMovementHistory: inserted.fileMovementHistory?.length ? inserted.fileMovementHistory : newCase.fileMovementHistory,
+        transferHistory: inserted.transferHistory?.length ? inserted.transferHistory : newCase.transferHistory,
       };
       setIsServerConnected(true);
     } catch (err: any) {
-      const errMsg = err?.message || 'Failed to save case to PostgreSQL database.';
+      const errMsg = err?.message || 'Failed to save case to database.';
       showCleanMessage(`Case save error: ${errMsg}`, 'error');
       throw new Error(errMsg);
     }
@@ -3018,21 +2472,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSelectedCase((prev) => (prev ? buildMergedCase(prev) : null));
     }
 
-    // Persist update directly to PostgreSQL backend via PUT /api/cases/:id
+    // Persist update via PocketBase service
     if (updatedCaseObj) {
       try {
-        const apiRes = await fetch(`/api/cases/${encodeURIComponent(caseId)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(updatedCaseObj),
-        });
-        const apiJson = await apiRes.json().catch(() => null);
-        if (!apiRes.ok || !apiJson?.success) {
-          throw new Error(apiJson?.error || 'Failed to update case record in PostgreSQL.');
-        }
+        const persisted = await SupabaseService.updateCase(caseId, updatedCaseObj);
 
-        if (apiJson.data) {
-          const persisted = mapRowToCase(apiJson.data);
+        if (persisted) {
           const mergedPersisted: CaseItem = {
             ...(updatedCaseObj || ({} as CaseItem)),
             ...persisted,
@@ -3138,13 +2583,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSelectedCase(null);
     }
 
-    // 2. Permanently delete from PostgreSQL via /api/cases/:id
+    // 2. Permanently delete via PocketBase service
     try {
-      const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.success) {
-        throw new Error(json?.error || 'Failed to delete case from PostgreSQL.');
-      }
+      await SupabaseService.deleteCase(caseId);
       broadcastCasesSync();
 
       if (isSupabaseConfigured) {
@@ -3197,12 +2638,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const fetchFreshDataFromSupabase = async () => {
     try {
-      const res = await fetch('/api/cases', { cache: 'no-store' });
-      const json = await res.json().catch(() => null);
-      const liveCases: CaseItem[] | null =
-        res.ok && json?.success && Array.isArray(json.data)
-          ? json.data.map(mapRowToCase)
-          : null;
+      const liveCases = await SupabaseService.fetchCases();
 
       if (liveCases) {
         setCases((prev) => {
@@ -3234,7 +2670,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setLastGlobalSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       }
     } catch (err) {
-      console.warn('fetchFreshDataFromSupabase (/api/cases) error:', err);
+      console.warn('fetchFreshDataFromSupabase (PocketBase) error:', err);
     }
   };
 

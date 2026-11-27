@@ -5,19 +5,80 @@ import path from 'path';
 import fs from 'fs';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
-import { createClient } from '@supabase/supabase-js';
 import { createCasesRouter } from './src/server/postgresCases.ts';
 
-const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://kidaxoubrzbvnrtuinff.supabase.co';
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || process.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtpZGF4b3Vicnpidm5ydHVpbmZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTM1ODE0NjAsImV4cCI6MjEwOTE1NzQ2MH0.eDf8euIyXDj5CEzZbW3Dy8irKqGWC-0scvftzfwMS5g';
+const POCKETBASE_URL = (
+  process.env.VITE_POCKETBASE_URL ||
+  process.env.POCKETBASE_URL ||
+  'https://pb.mkadvocates.ug'
+).replace(/\/+$/, '');
 
-// Supabase Admin Client for user_metadata and server-side profile updates
-const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false,
-  },
-});
+function escapePbFilter(val: string): string {
+  return String(val || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function extractBearerToken(req?: Request): string {
+  const authHeader = String(req?.headers?.authorization || (req?.headers as any)?.['Authorization'] || '');
+  return authHeader.replace(/^Bearer\s+/i, '').trim();
+}
+
+async function pbRequest<T = any>(
+  apiPath: string,
+  options: { method?: string; token?: string; body?: any } = {}
+): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> {
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (options.token) {
+      headers.Authorization = options.token;
+    }
+    const res = await fetch(`${POCKETBASE_URL}${apiPath}`, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        data: json,
+        error: json?.message || `PocketBase HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, status: res.status, data: json };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: err?.message || 'PocketBase request error',
+    };
+  }
+}
+
+async function pbVerifyUserToken(token: string): Promise<any | null> {
+  if (!token) return null;
+  const res = await pbRequest<any>('/api/collections/users/auth-refresh', {
+    method: 'POST',
+    token,
+  });
+  return res.ok && res.data?.record ? res.data.record : null;
+}
+
+async function pbListCollection<T = any>(
+  collection: string,
+  token?: string,
+  queryParams: Record<string, string> = {}
+): Promise<T[]> {
+  const qs = new URLSearchParams({ perPage: '500', ...queryParams }).toString();
+  const res = await pbRequest<{ items?: T[] }>(
+    `/api/collections/${encodeURIComponent(collection)}/records?${qs}`,
+    { token }
+  );
+  return res.ok && Array.isArray(res.data?.items) ? res.data.items : [];
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1011,18 +1072,16 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
     const actor = resolveRequestActor(req, db);
     let isAuthorizedForImport = Boolean(actor.hasActor && (actor.isSuperAdmin || actor.canImportMortgages));
 
-    // Verify authoritative Supabase profile when an actor identity is provided
-    if (actor.hasActor && (actor.id || actor.email)) {
+    // Verify authoritative PocketBase user record when bearer token or actor identity is provided
+    const bearerToken = extractBearerToken(req);
+    if (actor.hasActor && (bearerToken || actor.id || actor.email)) {
       try {
-        const sbClient = getSupabaseClientForRequest(req);
-        let prof: any = null;
-        if (actor.id && /^[0-9a-f-]{36}$/i.test(actor.id)) {
-          const { data } = await sbClient.from('profiles').select('*').eq('id', actor.id).maybeSingle();
-          if (data) prof = data;
-        }
-        if (!prof && actor.email) {
-          const { data } = await sbClient.from('profiles').select('*').ilike('email', actor.email).maybeSingle();
-          if (data) prof = data;
+        let prof: any = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+        if (!prof && actor.email && bearerToken) {
+          const items = await pbListCollection<any>('users', bearerToken, {
+            filter: `email="${escapePbFilter(actor.email)}"`,
+          });
+          if (items[0]) prof = items[0];
         }
         if (prof) {
           const profRoleMeta = resolveCanonicalRole(
@@ -1048,7 +1107,7 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
           );
         }
       } catch (authCheckErr) {
-        console.warn('[POST /api/mortgages/batch] Profile RBAC verification notice:', authCheckErr);
+        console.warn('[POST /api/mortgages/batch] PocketBase RBAC verification notice:', authCheckErr);
       }
     }
 
@@ -1368,171 +1427,8 @@ function extractMissingColumn(errMsg?: string): string | null {
   return null;
 }
 
-function hasRealServiceRoleKey(): boolean {
-  try {
-    const parts = SUPABASE_SERVICE_ROLE_KEY.split('.');
-    if (parts.length !== 3) return false;
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf-8'));
-    return payload?.role === 'service_role';
-  } catch {
-    return false;
-  }
-}
-
-function getSupabaseClientForRequest(req?: Request) {
-  if (hasRealServiceRoleKey()) return supabaseAdmin;
-  const authHeader = String(req?.headers?.authorization || (req?.headers as any)?.['Authorization'] || '');
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-  if (!token) return supabaseAdmin;
-  return createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-    accessToken: async () => token,
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
-}
-
 function isUuidString(val?: string | null): boolean {
   return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val).trim()));
-}
-
-// Schema-resilient profiles update/upsert helper
-async function safeProfileMutation(
-  mode: 'update-id' | 'update-email' | 'upsert',
-  payload: Record<string, any>,
-  matchValue?: string,
-  sbClient: any = supabaseAdmin
-): Promise<{ data: any; error: any }> {
-  const workingPayload = { ...payload };
-  // Public profiles table uses full_name (never 'name')
-  delete workingPayload.name;
-  delete workingPayload.password;
-  delete workingPayload.temporaryPassword;
-  Object.keys(workingPayload).forEach((k) => {
-    if (workingPayload[k] === undefined) delete workingPayload[k];
-  });
-
-  if (mode === 'update-id' && (!matchValue || !isUuidString(matchValue))) {
-    return { data: null, error: null };
-  }
-
-  if (mode === 'upsert' && workingPayload.id && !isUuidString(workingPayload.id)) {
-    workingPayload.id = randomUUID();
-  }
-
-  let omitIdFallbackAttempted = false;
-  let lastError: any = null;
-
-  for (let attempt = 0; attempt < 25; attempt++) {
-    if (Object.keys(workingPayload).length === 0) break;
-    let res: any;
-    if (mode === 'update-id' && matchValue) {
-      res = await sbClient.from('profiles').update(workingPayload).eq('id', matchValue).select('*');
-    } else if (mode === 'update-email' && matchValue) {
-      res = await sbClient.from('profiles').update(workingPayload).ilike('email', matchValue).select('*');
-    } else {
-      const conflictCol = matchValue === 'id' && workingPayload.id ? 'id' : 'email';
-      res = await sbClient
-        .from('profiles')
-        .upsert([workingPayload], { onConflict: conflictCol })
-        .select('*');
-    }
-
-    if (!res.error) return res;
-    lastError = res.error;
-
-    const errCode = String(res.error?.code || '');
-    const errMsg = String(res.error?.message || res.error?.details || '');
-
-    // Handle invalid UUID syntax by assigning a valid UUID or omitting id
-    if (errCode === '22P02') {
-      if (mode === 'update-id') {
-        return { data: null, error: null };
-      }
-      if (workingPayload.id && !isUuidString(workingPayload.id)) {
-        workingPayload.id = randomUUID();
-        continue;
-      }
-    }
-
-    // Handle time-with-timezone column mismatch (e.g. updated_at defined as timetz in live schema)
-    if (errCode === '22007' && 'updated_at' in workingPayload) {
-      delete workingPayload.updated_at;
-      continue;
-    }
-
-    // Handle foreign-key violation (profiles.id references auth.users.id) on email upsert if id can be auto-generated
-    if (errCode === '23503' && mode === 'upsert' && workingPayload.id && !omitIdFallbackAttempted) {
-      omitIdFallbackAttempted = true;
-      delete workingPayload.id;
-      continue;
-    }
-
-    const missingCol = extractMissingColumn(errMsg);
-    if (missingCol && missingCol in workingPayload) {
-      delete workingPayload[missingCol];
-      continue;
-    }
-
-    const pgColMatch = errMsg.match(/column\s+(?:[a-z_]+\.)?([a-z0-9_]+)\s+does not exist/i);
-    if (pgColMatch?.[1] && pgColMatch[1] in workingPayload) {
-      delete workingPayload[pgColMatch[1]];
-      continue;
-    }
-
-    // If upsert onConflict:'email' fails because profiles.email has no unique constraint (42P10), fall back to update-by-email then insert
-    if (
-      mode === 'upsert' &&
-      (errCode === '42P10' || errMsg.toLowerCase().includes('no unique or exclusion constraint')) &&
-      workingPayload.email
-    ) {
-      const updateFields = { ...workingPayload };
-      delete updateFields.id;
-      const updRes = await sbClient
-        .from('profiles')
-        .update(updateFields)
-        .ilike('email', String(workingPayload.email))
-        .select('*');
-      if (!updRes.error && Array.isArray(updRes.data) && updRes.data.length > 0) {
-        return updRes;
-      }
-      const insRes = await sbClient.from('profiles').insert([workingPayload]).select('*');
-      if (!insRes.error) return insRes;
-      return insRes;
-    }
-
-    return res;
-  }
-  return { data: null, error: lastError || { message: 'Max schema retry attempts reached' } };
-}
-
-async function safeFirmUsersUpsert(
-  row: Record<string, any>,
-  sbClient: any = supabaseAdmin
-): Promise<{ data: any; error: any; tableMissing?: boolean }> {
-  const workingPayload = { ...row };
-  Object.keys(workingPayload).forEach((k) => {
-    if (workingPayload[k] === undefined) delete workingPayload[k];
-  });
-  if (workingPayload.id && !isUuidString(workingPayload.id)) {
-    workingPayload.id = randomUUID();
-  }
-
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const res = await sbClient.from('firm_users').upsert([workingPayload], { onConflict: 'email' }).select('*');
-    if (!res.error) return { data: res.data, error: null };
-    if (String(res.error?.code || '') === 'PGRST205') {
-      return { data: null, error: res.error, tableMissing: true };
-    }
-    const missingCol = extractMissingColumn(String(res.error?.message || ''));
-    if (missingCol && missingCol in workingPayload) {
-      delete workingPayload[missingCol];
-      continue;
-    }
-    return { data: null, error: res.error };
-  }
-  return { data: null, error: { message: 'Max firm_users retry attempts reached' } };
 }
 
 function extractPasswordFromRollNo(rawRollNo?: string): { rollNo: string; password?: string } {
@@ -1643,55 +1539,30 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       roleMeta.isBranchAdmin = isBranchInput;
     }
 
-    const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId);
-    const sbClient = getSupabaseClientForRequest(req);
+    const bearerToken = extractBearerToken(req);
 
-    // 1. Resolve Auth UUID and existing profile
-    let authUserId: string | null = isUUID ? targetId : null;
+    // 1. Resolve existing PocketBase user record when token is available
+    let authUserId: string | null = targetId && !targetId.startsWith('user-') ? targetId : null;
     let existingProfile: any = null;
 
-    try {
-      if (authUserId) {
-        const { data: pById } = await sbClient.from('profiles').select('*').eq('id', authUserId).maybeSingle();
-        if (pById) existingProfile = pById;
-      }
-      if (!existingProfile && effectiveEmail) {
-        const { data: pByEmail } = await sbClient.from('profiles').select('*').ilike('email', effectiveEmail).maybeSingle();
-        if (pByEmail) {
-          existingProfile = pByEmail;
-          if (pByEmail.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pByEmail.id)) {
-            authUserId = pByEmail.id;
-          }
-        }
-      }
-      if (!existingProfile && lookupPreviousEmail && lookupPreviousEmail !== effectiveEmail) {
-        const { data: pByPrevEmail } = await sbClient.from('profiles').select('*').ilike('email', lookupPreviousEmail).maybeSingle();
-        if (pByPrevEmail) {
-          existingProfile = pByPrevEmail;
-          if (pByPrevEmail.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pByPrevEmail.id)) {
-            authUserId = pByPrevEmail.id;
-          }
-        }
-      }
-    } catch (lookupErr) {
-      console.warn('[User Update] Profile lookup notice:', lookupErr);
-    }
-
-    if (!authUserId && (effectiveEmail || lookupPreviousEmail) && hasRealServiceRoleKey()) {
+    if (bearerToken) {
       try {
-        const { data: userList } = await supabaseAdmin.auth.admin.listUsers();
-        const matched = userList?.users?.find(
-          (u) =>
-            (effectiveEmail && u.email?.toLowerCase() === effectiveEmail) ||
-            (lookupPreviousEmail && u.email?.toLowerCase() === lookupPreviousEmail)
+        const usersList = await pbListCollection<any>('users', bearerToken);
+        existingProfile = usersList.find(
+          (u: any) =>
+            (authUserId && u.id === authUserId) ||
+            (effectiveEmail && String(u.email || '').trim().toLowerCase() === effectiveEmail) ||
+            (lookupPreviousEmail && String(u.email || '').trim().toLowerCase() === lookupPreviousEmail)
         );
-        if (matched) authUserId = matched.id;
-      } catch (authListErr) {
-        console.warn('[User Update] Auth user list notice:', authListErr);
+        if (existingProfile?.id) {
+          authUserId = existingProfile.id;
+        }
+      } catch (lookupErr) {
+        console.warn('[User Update] PocketBase user lookup notice:', lookupErr);
       }
     }
 
-    const finalFullName = resolvedName || existingProfile?.full_name || existingDbUser?.name || '';
+    const finalFullName = resolvedName || existingProfile?.full_name || existingProfile?.name || existingDbUser?.name || '';
     const finalEmail = effectiveEmail || existingProfile?.email || '';
     const trimmedPassword = password && String(password).trim() ? String(password).trim() : undefined;
     const finalMustChange =
@@ -1711,8 +1582,18 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       ? Boolean(existingProfile.can_import_mortgages)
       : Boolean(existingDbUser?.can_import_mortgages ?? existingDbUser?.canImportMortgages ?? false);
 
-    // 2. Prepare user_metadata for Supabase Auth
-    const userMetadata: Record<string, any> = {
+    // 2. Update PocketBase 'users' collection when a valid record ID and bearer token exist
+    const nowIso = new Date().toISOString();
+    const baseRollForProfile = (
+      advocateRollNo ||
+      advocate_roll_no ||
+      extractPasswordFromRollNo(existingDbUser?.advocateRollNo).rollNo ||
+      ''
+    )
+      .split(':::[PW]:')[0]
+      .trim();
+
+    const pbUserPayload: Record<string, any> = {
       role: roleMeta.role,
       role_id: roleMeta.roleId,
       role_title: roleMeta.roleTitle,
@@ -1724,201 +1605,41 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       can_import_mortgages: finalCanImportMortgages,
     };
     if (finalFullName) {
-      userMetadata.full_name = finalFullName;
-      userMetadata.name = finalFullName;
+      pbUserPayload.full_name = finalFullName;
+      pbUserPayload.name = finalFullName;
     }
-    if (advocateRollNo || advocate_roll_no) {
-      userMetadata.advocate_roll_no = advocateRollNo || advocate_roll_no;
-    }
-    if (finalMustChange !== undefined) {
-      userMetadata.must_change_password = finalMustChange;
-    }
-
-    // 3. Update Supabase Auth user_metadata (when real service role key is configured)
-    let authUpdated = false;
-    let authError: string | null = null;
-
-    if (authUserId && hasRealServiceRoleKey()) {
-      try {
-        const authPayload: any = { user_metadata: userMetadata };
-        if (finalEmail) authPayload.email = finalEmail;
-        if (trimmedPassword) authPayload.password = trimmedPassword;
-
-        const { data: updatedAuthUser, error: authErr } = await supabaseAdmin.auth.admin.updateUserById(
-          authUserId,
-          authPayload
-        );
-        if (!authErr && updatedAuthUser) {
-          authUpdated = true;
-        } else if (authErr) {
-          authError = authErr.message;
-        }
-      } catch (authEx: any) {
-        authError = authEx?.message || 'Auth admin update exception';
-      }
-    }
-
-    // 4. Update public 'profiles' table atomically & schema-resiliently
-    const nowIso = new Date().toISOString();
-    const baseRollForProfile = (
-      advocateRollNo ||
-      advocate_roll_no ||
-      extractPasswordFromRollNo(existingDbUser?.advocateRollNo).rollNo ||
-      ''
-    )
-      .split(':::[PW]:')[0]
-      .trim();
-    const effectivePwForProfile = trimmedPassword || existingDbUser?.password;
-
-    const profileRow: Record<string, any> = {
-      role: roleMeta.role,
-      role_id: roleMeta.roleId,
-      role_title: roleMeta.roleTitle,
-      branch_id: branchMeta.id,
-      branch_name: branchMeta.name,
-      branch: branchMeta.name,
-      is_super_admin: roleMeta.isSuperAdmin,
-      is_branch_admin: roleMeta.isBranchAdmin,
-      can_import_mortgages: finalCanImportMortgages,
-      updated_at: nowIso,
-    };
-    if (finalFullName) profileRow.full_name = finalFullName;
-    if (finalEmail) profileRow.email = finalEmail;
-    if (finalMustChange !== undefined) profileRow.must_change_password = finalMustChange;
+    if (finalMustChange !== undefined) pbUserPayload.must_change_password = finalMustChange;
     if (isSuspended !== undefined || is_suspended !== undefined) {
-      profileRow.is_suspended = Boolean(isSuspended ?? is_suspended);
+      pbUserPayload.is_suspended = Boolean(isSuspended ?? is_suspended);
     }
-    if (effectivePwForProfile) {
-      profileRow.advocate_roll_no = `${baseRollForProfile}:::[PW]:${effectivePwForProfile}`;
-    } else if (advocateRollNo !== undefined || advocate_roll_no !== undefined) {
-      profileRow.advocate_roll_no = baseRollForProfile;
+    if (advocateRollNo !== undefined || advocate_roll_no !== undefined) {
+      pbUserPayload.advocate_roll_no = baseRollForProfile;
+    }
+    if (trimmedPassword) {
+      pbUserPayload.password = trimmedPassword;
+      pbUserPayload.passwordConfirm = trimmedPassword;
     }
 
     let profileUpdated = false;
     let profileError: string | null = null;
     let completeProfile: any = null;
 
-    try {
-      const idForProfile = authUserId || targetId;
-      if (idForProfile && isUuidString(idForProfile)) {
-        const { data: pData, error: pErr } = await safeProfileMutation('update-id', profileRow, idForProfile, sbClient);
-        if (!pErr && pData && pData.length > 0) {
-          profileUpdated = true;
-          completeProfile = pData[0];
-        } else if (pErr) {
-          profileError = pErr.message;
-        }
+    if (bearerToken && authUserId) {
+      const pbRes = await pbRequest<any>(`/api/collections/users/records/${encodeURIComponent(authUserId)}`, {
+        method: 'PATCH',
+        token: bearerToken,
+        body: pbUserPayload,
+      });
+      if (pbRes.ok && pbRes.data) {
+        profileUpdated = true;
+        completeProfile = pbRes.data;
+      } else {
+        profileError = pbRes.error || 'PocketBase user update failed';
       }
-
-      if (!profileUpdated && finalEmail) {
-        const { data: pEmailData, error: peErr } = await safeProfileMutation('update-email', profileRow, finalEmail, sbClient);
-        if (!peErr && pEmailData && pEmailData.length > 0) {
-          profileUpdated = true;
-          profileError = null;
-          completeProfile = pEmailData[0];
-        } else if (peErr && !profileError) {
-          profileError = peErr.message;
-        }
-      }
-
-      if (!profileUpdated && lookupPreviousEmail && lookupPreviousEmail !== finalEmail) {
-        const { data: pPrevData, error: ppErr } = await safeProfileMutation('update-email', profileRow, lookupPreviousEmail, sbClient);
-        if (!ppErr && pPrevData && pPrevData.length > 0) {
-          profileUpdated = true;
-          profileError = null;
-          completeProfile = pPrevData[0];
-        } else if (ppErr && !profileError) {
-          profileError = ppErr.message;
-        }
-      }
-
-      if (!profileUpdated && (authUserId || targetId || finalEmail)) {
-        const validUpsertId = isUuidString(authUserId)
-          ? authUserId
-          : isUuidString(targetId)
-          ? targetId
-          : randomUUID();
-        const upsertRow: any = {
-          ...profileRow,
-          id: validUpsertId,
-          email: finalEmail || undefined,
-        };
-        const { data: insData, error: insErr } = await safeProfileMutation(
-          'upsert',
-          upsertRow,
-          authUserId ? 'id' : 'email',
-          sbClient
-        );
-        if (!insErr && insData && insData.length > 0) {
-          profileUpdated = true;
-          profileError = null;
-          completeProfile = insData[0];
-        } else if (insErr && !profileError) {
-          profileError = insErr.message;
-        }
-      }
-    } catch (profErr: any) {
-      profileError = profErr?.message || 'Profiles update exception';
-      console.warn('[User Update] Profiles update exception:', profErr);
     }
 
-    // 5. Keep public 'firm_users' table synchronized (including embedded password if updated)
-    try {
-      const baseRoll = baseRollForProfile;
-      const effectivePw = effectivePwForProfile;
-      const firmUserUpdates: any = {
-        role: roleMeta.role,
-        role_title: roleMeta.roleTitle,
-        branch_name: branchMeta.name,
-        branch_id: branchMeta.id,
-        is_super_admin: roleMeta.isSuperAdmin,
-        is_branch_admin: roleMeta.isBranchAdmin,
-      };
-      if (finalFullName) firmUserUpdates.name = finalFullName;
-      if (finalEmail) firmUserUpdates.email = finalEmail;
-      if (isSuspended !== undefined || is_suspended !== undefined) {
-        firmUserUpdates.is_suspended = Boolean(isSuspended ?? is_suspended);
-      }
-      if (effectivePw) {
-        firmUserUpdates.advocate_roll_no = `${baseRoll}:::[PW]:${effectivePw}`;
-      } else if (advocateRollNo !== undefined || advocate_roll_no !== undefined) {
-        firmUserUpdates.advocate_roll_no = baseRoll;
-      }
-
-      let fuUpdated = false;
-      if (authUserId) {
-        const r1 = await sbClient.from('firm_users').update(firmUserUpdates).eq('id', authUserId).select('id');
-        if (!r1.error && r1.data && r1.data.length > 0) fuUpdated = true;
-      }
-      if (!fuUpdated && targetId && targetId !== authUserId) {
-        const r2 = await sbClient.from('firm_users').update(firmUserUpdates).eq('id', targetId).select('id');
-        if (!r2.error && r2.data && r2.data.length > 0) fuUpdated = true;
-      }
-      if (!fuUpdated && finalEmail) {
-        const r3 = await sbClient.from('firm_users').update(firmUserUpdates).ilike('email', finalEmail).select('id');
-        if (!r3.error && r3.data && r3.data.length > 0) fuUpdated = true;
-      }
-      if (!fuUpdated && lookupPreviousEmail && lookupPreviousEmail !== finalEmail) {
-        const r4 = await sbClient.from('firm_users').update(firmUserUpdates).ilike('email', lookupPreviousEmail).select('id');
-        if (!r4.error && r4.data && r4.data.length > 0) fuUpdated = true;
-      }
-      if (!fuUpdated && finalEmail) {
-        await safeFirmUsersUpsert(
-          {
-            id: isUuidString(authUserId) ? authUserId : isUuidString(targetId) ? targetId : randomUUID(),
-            name: finalFullName || finalEmail.split('@')[0],
-            email: finalEmail,
-            ...firmUserUpdates,
-          },
-          sbClient
-        );
-      }
-    } catch (fuErr) {
-      console.warn('[User Update] firm_users update notice:', fuErr);
-    }
-
-    // 6. Update in-memory and server_data/firm_database.json
-    const finalRecordId = completeProfile?.id || authUserId || (isUuidString(targetId) ? targetId : existingDbUser?.id) || randomUUID();
+    // 3. Update in-memory and server_data/firm_database.json
+    const finalRecordId = completeProfile?.id || authUserId || existingDbUser?.id || randomUUID();
     let foundInDb = false;
     db.users = (db.users || []).map((u: any) => {
       if (
@@ -2016,10 +1737,10 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     return res.json({
       success: true,
       message: profileUpdated
-        ? 'Staff updated successfully across profiles, firm_users, and central database'
-        : 'Staff updated in central database (Supabase profiles RLS update was skipped or unauthorized)',
-      authUpdated,
-      authError,
+        ? 'Staff updated successfully across PocketBase and central database'
+        : 'Staff updated in central database',
+      authUpdated: profileUpdated,
+      authError: profileError,
       profileUpdated,
       profileError,
       profile: returnedProfile,
@@ -2032,8 +1753,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
 };
 
 // ==============================================================================
-// User Provisioning API Route: Provisions credentials in Supabase Auth (with
-// signUp fallback if service_role key is absent), public.profiles, firm_users & DB
+// User Provisioning API Route: Provisions credentials in PocketBase users & DB
 // ==============================================================================
 const handleUserCreate = async (req: Request, res: Response) => {
   try {
@@ -2077,8 +1797,8 @@ const handleUserCreate = async (req: Request, res: Response) => {
     if (!resolvedName) {
       return res.status(400).json({ success: false, error: 'Staff full name is required.' });
     }
-    if (rawPassword.length < 6) {
-      return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+    if (rawPassword.length < 8) {
+      return res.status(400).json({ success: false, error: 'Password must be at least 8 characters.' });
     }
 
     const branchMeta = resolveCanonicalBranch(resolvedBranchId, resolvedBranchName);
@@ -2101,101 +1821,17 @@ const handleUserCreate = async (req: Request, res: Response) => {
       canImportMortgages
     );
 
-    const userMetadata: Record<string, any> = {
-      full_name: resolvedName,
-      name: resolvedName,
-      role: roleMeta.role,
-      role_id: roleMeta.roleId,
-      role_title: roleMeta.roleTitle,
-      branch: branchMeta.name,
-      branch_name: branchMeta.name,
-      branch_id: branchMeta.id,
-      is_super_admin: roleMeta.isSuperAdmin,
-      is_branch_admin: roleMeta.isBranchAdmin,
-      can_import_mortgages: finalCanImportMortgages,
-      must_change_password: Boolean(mustChangePassword ?? true),
-      advocate_roll_no: advocateRollNo || advocate_roll_no || '',
-    };
-
-    // 1. Provision in Supabase Auth (use auth.admin if real service_role key exists, else attempt signUp)
-    let authUserId: string | null = null;
-    let authUserCreated = false;
-    let authError: string | null = null;
-
-    if (hasRealServiceRoleKey()) {
-      try {
-        const { data: userList } = await supabaseAdmin.auth.admin.listUsers();
-        const existingUser = userList?.users?.find(
-          (u) => u.email?.toLowerCase() === resolvedEmail
-        );
-
-        if (existingUser) {
-          authUserId = existingUser.id;
-          const { error: updErr } = await supabaseAdmin.auth.admin.updateUserById(existingUser.id, {
-            password: rawPassword,
-            user_metadata: userMetadata,
-            email_confirm: true,
-          });
-          if (updErr) {
-            authError = updErr.message;
-          } else {
-            authUserCreated = true;
-          }
-        } else {
-          const { data: createdAuth, error: createErr } = await supabaseAdmin.auth.admin.createUser({
-            email: resolvedEmail,
-            password: rawPassword,
-            email_confirm: true,
-            user_metadata: userMetadata,
-          });
-
-          if (createErr) {
-            authError = createErr.message;
-            console.warn('[handleUserCreate] createUser notice:', createErr.message);
-          } else if (createdAuth?.user) {
-            authUserId = createdAuth.user.id;
-            authUserCreated = true;
-          }
-        }
-      } catch (authEx: any) {
-        authError = authEx?.message || 'Supabase Auth admin createUser exception';
-        console.warn('[handleUserCreate] Auth exception:', authEx);
-      }
-    } else {
-      // Attempt standard non-persisting signUp so auth.users receives the user when signups are open
-      try {
-        const tempClient = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-          auth: { autoRefreshToken: false, persistSession: false },
-        });
-        const { data: signUpData, error: signUpErr } = await tempClient.auth.signUp({
-          email: resolvedEmail,
-          password: rawPassword,
-          options: { data: userMetadata },
-        });
-        if (!signUpErr && signUpData?.user?.id) {
-          authUserId = signUpData.user.id;
-          authUserCreated = Boolean(signUpData.session);
-          if (!signUpData.session) {
-            authError = 'Auth account awaiting confirmation; portal credential fallback active.';
-          }
-        } else if (signUpErr) {
-          authError = signUpErr.message;
-        }
-      } catch (suErr: any) {
-        authError = suErr?.message || 'Auth signUp fallback notice';
-      }
-    }
-
     const baseRoll = (advocateRollNo || advocate_roll_no || '').split(':::[PW]:')[0].trim();
-    const targetUserId = authUserId || randomUUID();
-    const sbClient = getSupabaseClientForRequest(req);
+    const bearerToken = extractBearerToken(req);
     const nowIso = new Date().toISOString();
 
-    // 2. Prepare profileRow (with valid UUID and embedded credential for cross-device sign-in)
-    const profileRow: Record<string, any> = {
-      id: targetUserId,
-      full_name: resolvedName,
+    const pbCreatePayload: Record<string, any> = {
       email: resolvedEmail,
+      emailVisibility: true,
+      password: rawPassword,
+      passwordConfirm: rawPassword,
+      name: resolvedName,
+      full_name: resolvedName,
       role: roleMeta.role,
       role_id: roleMeta.roleId,
       role_title: roleMeta.roleTitle,
@@ -2207,84 +1843,25 @@ const handleUserCreate = async (req: Request, res: Response) => {
       can_import_mortgages: finalCanImportMortgages,
       must_change_password: Boolean(mustChangePassword ?? true),
       is_suspended: false,
-      advocate_roll_no: `${baseRoll}:::[PW]:${rawPassword}`,
-      updated_at: nowIso,
+      advocate_roll_no: baseRoll,
     };
 
-    let profileData: any = null;
-    let profileSynced = false;
-    let profileError: string | null = null;
-    try {
-      const { data: pData, error: pErr } = await safeProfileMutation('upsert', profileRow, 'email', sbClient);
-      if (!pErr && pData && pData.length > 0) {
-        profileData = pData[0];
-        profileSynced = true;
-      } else if (pErr) {
-        profileError = pErr.message || String(pErr.code || 'Profiles table rejected write');
-        console.warn('[handleUserCreate] Profiles table upsert error:', pErr.message, pErr.code);
-      }
-    } catch (pe: any) {
-      profileError = pe?.message || 'Profiles table upsert exception';
-      console.warn('[handleUserCreate] Profiles table upsert notice:', pe);
+    let pbCreatedRecord: any = null;
+    let pbError: string | null = null;
+    const pbRes = await pbRequest<any>('/api/collections/users/records', {
+      method: 'POST',
+      token: bearerToken || undefined,
+      body: pbCreatePayload,
+    });
+    if (pbRes.ok && pbRes.data?.id) {
+      pbCreatedRecord = pbRes.data;
+    } else {
+      pbError = pbRes.error || 'PocketBase create error';
     }
 
-    // 2b. Optional RPC fallback if admin_upsert_staff_profile SQL helper was deployed
-    if (!profileSynced) {
-      try {
-        const { data: rpcData, error: rpcErr } = await sbClient.rpc('admin_upsert_staff_profile', {
-          p_id: targetUserId,
-          p_email: resolvedEmail,
-          p_full_name: resolvedName,
-          p_role: roleMeta.role,
-          p_role_id: roleMeta.roleId,
-          p_role_title: roleMeta.roleTitle,
-          p_branch_id: branchMeta.id,
-          p_branch_name: branchMeta.name,
-          p_is_super_admin: roleMeta.isSuperAdmin,
-          p_is_branch_admin: roleMeta.isBranchAdmin,
-          p_can_import_mortgages: finalCanImportMortgages,
-          p_must_change_password: Boolean(mustChangePassword ?? true),
-          p_advocate_roll_no: `${baseRoll}:::[PW]:${rawPassword}`,
-        });
-        if (!rpcErr && rpcData) {
-          profileData = Array.isArray(rpcData) ? rpcData[0] : rpcData;
-          profileSynced = true;
-          profileError = null;
-        }
-      } catch {}
-    }
+    const finalRecordId = String(pbCreatedRecord?.id || randomUUID());
+    const profileSynced = Boolean(pbCreatedRecord?.id);
 
-    // 3. Keep public.firm_users table synchronized if provisioned
-    let firmUserSynced = false;
-    let firmUserError: string | null = null;
-    try {
-      const firmUserRow: Record<string, any> = {
-        id: profileData?.id || targetUserId,
-        name: resolvedName,
-        email: resolvedEmail,
-        role: roleMeta.role,
-        role_title: roleMeta.roleTitle,
-        branch_id: branchMeta.id,
-        branch_name: branchMeta.name,
-        is_super_admin: roleMeta.isSuperAdmin,
-        is_branch_admin: roleMeta.isBranchAdmin,
-        is_suspended: false,
-        advocate_roll_no: `${baseRoll}:::[PW]:${rawPassword}`,
-      };
-      const fuRes = await safeFirmUsersUpsert(firmUserRow, sbClient);
-      if (!fuRes.error && fuRes.data && fuRes.data.length > 0) {
-        firmUserSynced = true;
-      } else if (fuRes.error && !fuRes.tableMissing) {
-        firmUserError = fuRes.error.message;
-      }
-    } catch (fe: any) {
-      firmUserError = fe?.message || null;
-    }
-
-    const finalRecordId = String(profileData?.id || targetUserId);
-    const supabaseSynced = Boolean(authUserCreated || profileSynced || firmUserSynced);
-
-    // 4. Update in-memory server database
     const db = readDatabase();
     const newUserRecord = {
       id: finalRecordId,
@@ -2318,22 +1895,20 @@ const handleUserCreate = async (req: Request, res: Response) => {
 
     return res.json({
       success: true,
-      message: supabaseSynced
-        ? 'Staff account provisioned successfully across Supabase and firm directory.'
-        : 'Staff account provisioned in central firm database (Supabase cloud sync pending configuration).',
+      message: profileSynced
+        ? 'Staff account provisioned successfully in PocketBase and firm directory.'
+        : 'Staff account provisioned in central firm database.',
       user: {
         ...newUserRecord,
         id: finalRecordId,
       },
-      authUserCreated,
-      authUserId,
-      authError,
+      authUserCreated: profileSynced,
+      authUserId: pbCreatedRecord?.id || null,
+      authError: pbError,
       profileSynced,
-      profileError,
-      firmUserSynced,
-      firmUserError,
-      supabaseSynced,
-      profile: profileData,
+      profileError: pbError,
+      supabaseSynced: profileSynced,
+      profile: pbCreatedRecord,
     });
   } catch (err: any) {
     console.error('Error in user create API route:', err);
@@ -2341,8 +1916,7 @@ const handleUserCreate = async (req: Request, res: Response) => {
   }
 };
 
-// Server-side credential verification endpoint for newly provisioned/updated users
-// when Supabase Auth email confirmation or missing service_role key blocks direct signInWithPassword
+// Server-side PocketBase authentication proxy + central directory fallback
 app.post('/api/auth/login', async (req: Request, res: Response) => {
   try {
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
@@ -2352,73 +1926,95 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Email and password are required.' });
     }
 
+    const pbAuth = await pbRequest<any>('/api/collections/users/auth-with-password', {
+      method: 'POST',
+      body: { identity: cleanEmail, password: cleanPass },
+    });
+
     const db = readDatabase();
     const dbUser = (db.users || []).find((u: any) => String(u.email || '').trim().toLowerCase() === cleanEmail);
 
-    let sbFirmUser: any = null;
-    try {
-      const { data } = await supabaseAdmin
-        .from('firm_users')
-        .select('*')
-        .ilike('email', cleanEmail)
-        .maybeSingle();
-      if (data) sbFirmUser = data;
-    } catch {}
+    if (pbAuth.ok && pbAuth.data?.record) {
+      const rec = pbAuth.data.record;
+      if (Boolean(rec.is_suspended ?? dbUser?.isSuspended)) {
+        return res.status(403).json({
+          success: false,
+          isSuspended: true,
+          error: `This account is SUSPENDED: ${rec.suspended_reason || dbUser?.suspendedReason || 'Access restricted by Super Admin.'}`,
+        });
+      }
+      const roleMeta = resolveCanonicalRole(
+        rec.role_id || rec.role || dbUser?.roleId || dbUser?.role,
+        rec.role_title || dbUser?.roleTitle,
+        Boolean(rec.is_super_admin ?? dbUser?.isSuperAdmin),
+        cleanEmail
+      );
+      const branchMeta = resolveCanonicalBranch(
+        rec.branch_id || dbUser?.branchId,
+        rec.branch_name || rec.branch || dbUser?.branchName
+      );
+      const resolvedName = String(rec.full_name || rec.name || dbUser?.name || cleanEmail.split('@')[0]);
+      const canImportMortgagesFlag = Boolean(
+        roleMeta.isSuperAdmin || isExplicitMortgageImportEmail(cleanEmail) || rec.can_import_mortgages || dbUser?.can_import_mortgages
+      );
+      const userPayload = {
+        id: String(rec.id),
+        email: cleanEmail,
+        name: resolvedName,
+        full_name: resolvedName,
+        role: roleMeta.role,
+        role_id: roleMeta.roleId,
+        roleId: roleMeta.roleId,
+        role_title: roleMeta.roleTitle,
+        roleTitle: roleMeta.roleTitle,
+        branch_id: branchMeta.id,
+        branchId: branchMeta.id,
+        branch_name: branchMeta.name,
+        branchName: branchMeta.name,
+        branch: branchMeta.name,
+        is_super_admin: roleMeta.isSuperAdmin,
+        isSuperAdmin: roleMeta.isSuperAdmin,
+        is_branch_admin: roleMeta.isBranchAdmin,
+        isBranchAdmin: roleMeta.isBranchAdmin,
+        can_import_mortgages: canImportMortgagesFlag,
+        canImportMortgages: canImportMortgagesFlag,
+        must_change_password: Boolean(rec.must_change_password ?? dbUser?.mustChangePassword ?? false),
+        mustChangePassword: Boolean(rec.must_change_password ?? dbUser?.mustChangePassword ?? false),
+      };
+      await recordLoginSessionEvent(req, {
+        userId: userPayload.id,
+        userName: userPayload.name,
+        userEmail: userPayload.email,
+        userRole: userPayload.roleTitle || userPayload.role,
+        branch: userPayload.branchName,
+      }).catch(() => {});
 
-    let sbProfile: any = null;
-    try {
-      const { data } = await supabaseAdmin
-        .from('profiles')
-        .select('*')
-        .ilike('email', cleanEmail)
-        .maybeSingle();
-      if (data) sbProfile = data;
-    } catch {}
+      return res.json({
+        success: true,
+        token: pbAuth.data.token,
+        user: userPayload,
+        profile: userPayload,
+      });
+    }
 
-    const sourceRecord = sbProfile || sbFirmUser || dbUser;
-    if (!sourceRecord) {
+    if (!dbUser) {
       return res.status(401).json({
         success: false,
         accountNotFound: true,
-        error: 'Invalid email or password. Account not found in firm directory.',
+        error: pbAuth.error || 'Invalid email or password.',
       });
     }
 
-    if (Boolean(sbProfile?.is_suspended ?? sbFirmUser?.is_suspended ?? dbUser?.isSuspended)) {
+    if (Boolean(dbUser?.isSuspended)) {
       return res.status(403).json({
         success: false,
         isSuspended: true,
-        error: `This account is SUSPENDED: ${sbProfile?.suspended_reason || dbUser?.suspendedReason || 'Access restricted by Super Admin. Contact Managing Partner.'}`,
+        error: `This account is SUSPENDED: ${dbUser?.suspendedReason || 'Access restricted by Super Admin.'}`,
       });
     }
 
-    const { password: profilePw } = extractPasswordFromRollNo(sbProfile?.advocate_roll_no);
-    const { password: firmPw } = extractPasswordFromRollNo(sbFirmUser?.advocate_roll_no);
-    const roleMeta = resolveCanonicalRole(
-      sbProfile?.role_id || sbProfile?.role || sbFirmUser?.role || dbUser?.roleId || dbUser?.role,
-      sbProfile?.role_title || sbFirmUser?.role_title || dbUser?.roleTitle,
-      Boolean(sbProfile?.is_super_admin ?? sbFirmUser?.is_super_admin ?? dbUser?.isSuperAdmin),
-      cleanEmail
-    );
-    const branchMeta = resolveCanonicalBranch(
-      sbProfile?.branch_id || sbFirmUser?.branch_id || dbUser?.branchId,
-      sbProfile?.branch_name || sbProfile?.branch || sbFirmUser?.branch_name || dbUser?.branchName
-    );
-
-    const expectedPasswords = [
-      dbUser?.password,
-      dbUser?.temporaryPassword,
-      profilePw,
-      firmPw,
-    ].filter((p): p is string => Boolean(p && String(p).trim()));
-
-    // Fallback default password ONLY if no explicit password has been stored for the user
-    if (expectedPasswords.length === 0) {
-      expectedPasswords.push(defaultRolePassword(roleMeta.roleId));
-    }
-
-    const passwordMatched = expectedPasswords.some((p) => p === cleanPass);
-    if (!passwordMatched) {
+    const expectedPasswords = [dbUser?.password, dbUser?.temporaryPassword].filter((p): p is string => Boolean(p && String(p).trim()));
+    if (!expectedPasswords.includes(cleanPass)) {
       return res.status(401).json({
         success: false,
         invalidCredentials: true,
@@ -2426,22 +2022,13 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       });
     }
 
-    const resolvedId = String(sbProfile?.id || sbFirmUser?.id || dbUser?.id || randomUUID());
-    const resolvedName = String(sbProfile?.full_name || sbFirmUser?.name || dbUser?.name || cleanEmail.split('@')[0]);
-
-    const canImportMortgagesFlag = Boolean(
-      roleMeta.isSuperAdmin ||
-        isExplicitMortgageImportEmail(cleanEmail) ||
-        sbProfile?.can_import_mortgages ||
-        dbUser?.can_import_mortgages ||
-        dbUser?.canImportMortgages
-    );
-
+    const roleMeta = resolveCanonicalRole(dbUser?.roleId || dbUser?.role, dbUser?.roleTitle, Boolean(dbUser?.isSuperAdmin), cleanEmail);
+    const branchMeta = resolveCanonicalBranch(dbUser?.branchId, dbUser?.branchName);
     const userPayload = {
-      id: resolvedId,
+      id: String(dbUser.id || randomUUID()),
       email: cleanEmail,
-      name: resolvedName,
-      full_name: resolvedName,
+      name: String(dbUser.name || cleanEmail.split('@')[0]),
+      full_name: String(dbUser.name || cleanEmail.split('@')[0]),
       role: roleMeta.role,
       role_id: roleMeta.roleId,
       roleId: roleMeta.roleId,
@@ -2456,10 +2043,10 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       isSuperAdmin: roleMeta.isSuperAdmin,
       is_branch_admin: roleMeta.isBranchAdmin,
       isBranchAdmin: roleMeta.isBranchAdmin,
-      can_import_mortgages: canImportMortgagesFlag,
-      canImportMortgages: canImportMortgagesFlag,
-      must_change_password: Boolean(sbProfile?.must_change_password ?? dbUser?.mustChangePassword ?? false),
-      mustChangePassword: Boolean(sbProfile?.must_change_password ?? dbUser?.mustChangePassword ?? false),
+      can_import_mortgages: Boolean(roleMeta.isSuperAdmin || isExplicitMortgageImportEmail(cleanEmail) || dbUser?.can_import_mortgages),
+      canImportMortgages: Boolean(roleMeta.isSuperAdmin || isExplicitMortgageImportEmail(cleanEmail) || dbUser?.can_import_mortgages),
+      must_change_password: Boolean(dbUser?.mustChangePassword ?? false),
+      mustChangePassword: Boolean(dbUser?.mustChangePassword ?? false),
     };
 
     await recordLoginSessionEvent(req, {
@@ -2468,9 +2055,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       userEmail: userPayload.email,
       userRole: userPayload.roleTitle || userPayload.role,
       branch: userPayload.branchName,
-    }).catch((sessionErr) => {
-      console.warn('[/api/auth/login] Non-blocking session log error:', sessionErr?.message || sessionErr);
-    });
+    }).catch(() => {});
 
     return res.json({
       success: true,
@@ -2483,7 +2068,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
   }
 });
 
-// Password update endpoint that synchronizes DB + firm_users + profiles + Supabase Auth
+// Password update endpoint synchronizing local central DB + PocketBase user record
 app.post('/api/auth/update-password', async (req: Request, res: Response) => {
   try {
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
@@ -2493,17 +2078,13 @@ app.post('/api/auth/update-password', async (req: Request, res: Response) => {
     if (!cleanEmail && !userId) {
       return res.status(400).json({ success: false, error: 'User identifier is required.' });
     }
-    if (newPassword.length < 6) {
-      return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+    if (newPassword.length < 8) {
+      return res.status(400).json({ success: false, error: 'Password must be at least 8 characters.' });
     }
 
     const db = readDatabase();
-    let targetEmail = cleanEmail;
-    let existingRoll = '';
     db.users = (db.users || []).map((u: any) => {
       if ((userId && u.id === userId) || (cleanEmail && u.email?.toLowerCase() === cleanEmail)) {
-        targetEmail = targetEmail || u.email?.toLowerCase();
-        existingRoll = extractPasswordFromRollNo(u.advocateRollNo).rollNo;
         return {
           ...u,
           password: newPassword,
@@ -2515,42 +2096,17 @@ app.post('/api/auth/update-password', async (req: Request, res: Response) => {
     });
     writeDatabase(db);
 
-    const sbClient = getSupabaseClientForRequest(req);
-    if (targetEmail) {
-      try {
-        const { data: fu } = await sbClient.from('firm_users').select('*').ilike('email', targetEmail).maybeSingle();
-        if (fu) {
-          const { rollNo } = extractPasswordFromRollNo(fu.advocate_roll_no);
-          await sbClient
-            .from('firm_users')
-            .update({ advocate_roll_no: `${rollNo || existingRoll}:::[PW]:${newPassword}` })
-            .ilike('email', targetEmail);
-        }
-      } catch {}
-
-      try {
-        const { data: prof } = await sbClient.from('profiles').select('advocate_roll_no').ilike('email', targetEmail).maybeSingle();
-        const { rollNo: profRoll } = extractPasswordFromRollNo(prof?.advocate_roll_no);
-        await safeProfileMutation(
-          'update-email',
-          {
-            must_change_password: false,
-            advocate_roll_no: `${profRoll || existingRoll}:::[PW]:${newPassword}`,
-            updated_at: new Date().toISOString(),
-          },
-          targetEmail,
-          sbClient
-        );
-      } catch {}
-    }
-
-    if (hasRealServiceRoleKey() && isUuidString(userId)) {
-      try {
-        await supabaseAdmin.auth.admin.updateUserById(userId, {
+    const bearerToken = extractBearerToken(req);
+    if (bearerToken && userId) {
+      await pbRequest(`/api/collections/users/records/${encodeURIComponent(userId)}`, {
+        method: 'PATCH',
+        token: bearerToken,
+        body: {
           password: newPassword,
-          user_metadata: { must_change_password: false },
-        });
-      } catch {}
+          passwordConfirm: newPassword,
+          must_change_password: false,
+        },
+      });
     }
 
     return res.json({ success: true, message: 'Password updated successfully.' });
@@ -2577,19 +2133,12 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
       return res.status(403).json({ success: false, error: 'Primary Firm Owner account cannot be deleted.' });
     }
 
-    const sbClient = getSupabaseClientForRequest(req);
-    try {
-      if (targetId) await sbClient.from('firm_users').delete().eq('id', targetId);
-      if (effectiveEmail) await sbClient.from('firm_users').delete().ilike('email', effectiveEmail);
-    } catch {}
-    try {
-      if (targetId) await sbClient.from('profiles').delete().eq('id', targetId);
-      if (effectiveEmail) await sbClient.from('profiles').delete().ilike('email', effectiveEmail);
-    } catch {}
-    if (hasRealServiceRoleKey() && targetId && /^[0-9a-f-]{36}$/i.test(targetId)) {
-      try {
-        await supabaseAdmin.auth.admin.deleteUser(targetId);
-      } catch {}
+    const bearerToken = extractBearerToken(req);
+    if (bearerToken && targetId) {
+      await pbRequest(`/api/collections/users/records/${encodeURIComponent(targetId)}`, {
+        method: 'DELETE',
+        token: bearerToken,
+      }).catch(() => {});
     }
 
     db.users = (db.users || []).filter(
@@ -2605,15 +2154,11 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
   }
 });
 
-// Fresh profiles endpoint: queries public profiles + firm_users + local DB and returns normalized merged list
+// Fresh profiles endpoint: queries PocketBase users collection + local DB and returns normalized merged list
 app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Response) => {
   try {
-    const clientToUse = getSupabaseClientForRequest(req);
-
-    const [{ data: profiles }, { data: firmUsers }] = await Promise.all([
-      clientToUse.from('profiles').select('*').order('created_at', { ascending: false }),
-      clientToUse.from('firm_users').select('*').order('created_at', { ascending: false }),
-    ]);
+    const bearerToken = extractBearerToken(req);
+    const pbUsers = await pbListCollection<any>('users', bearerToken || undefined, { sort: '-created' });
 
     const db = readDatabase();
     const mergedByEmail = new Map<string, any>();
@@ -2624,335 +2169,102 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       if (em) mergedByEmail.set(em, { ...u, full_name: u.name });
     });
 
-    // Overlay firm_users
-    if (Array.isArray(firmUsers)) {
-      firmUsers.forEach((f: any) => {
-        const em = String(f.email || '').trim().toLowerCase();
-        if (!em) return;
-        const prev = mergedByEmail.get(em) || {};
-        mergedByEmail.set(em, {
-          ...prev,
-          ...f,
-          full_name: f.name || prev.full_name || prev.name,
-        });
+    // Overlay PocketBase users records
+    pbUsers.forEach((p: any) => {
+      const em = String(p.email || '').trim().toLowerCase();
+      if (!em) return;
+      const prev = mergedByEmail.get(em) || {};
+      const rMeta = resolveCanonicalRole(p.role_id || p.role, p.role_title, p.is_super_admin, em);
+      const bMeta = resolveCanonicalBranch(p.branch_id, p.branch_name || p.branch);
+      mergedByEmail.set(em, {
+        ...prev,
+        ...p,
+        full_name: p.full_name || p.name || prev.full_name || prev.name,
+        name: p.full_name || p.name || prev.name || prev.full_name,
+        role: rMeta.role,
+        role_id: rMeta.roleId,
+        roleId: rMeta.roleId,
+        role_title: p.role_title || rMeta.roleTitle,
+        roleTitle: p.role_title || rMeta.roleTitle,
+        branch_id: bMeta.id,
+        branchId: bMeta.id,
+        branch_name: bMeta.name,
+        branchName: bMeta.name,
+        branch: bMeta.name,
+        is_super_admin: rMeta.isSuperAdmin,
+        isSuperAdmin: rMeta.isSuperAdmin,
+        is_branch_admin: rMeta.isBranchAdmin,
+        isBranchAdmin: rMeta.isBranchAdmin,
+        can_import_mortgages: Boolean(
+          rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em) || p.can_import_mortgages || prev.can_import_mortgages || prev.canImportMortgages
+        ),
+        canImportMortgages: Boolean(
+          rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em) || p.can_import_mortgages || prev.can_import_mortgages || prev.canImportMortgages
+        ),
+        is_suspended: p.is_suspended ?? prev.is_suspended ?? prev.isSuspended ?? false,
+        advocate_roll_no: p.advocate_roll_no || prev.advocate_roll_no || prev.advocateRollNo,
       });
-    }
-
-    // Overlay authoritative profiles table (respecting newer unsynced admin edits in db.users)
-    if (Array.isArray(profiles)) {
-      profiles.forEach((p: any) => {
-        const em = String(p.email || '').trim().toLowerCase();
-        if (!em) return;
-        const prev = mergedByEmail.get(em) || {};
-        const prevTime = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
-        const profTime = p.updated_at ? new Date(p.updated_at).getTime() : 0;
-        const prevIsNewerUnsynced =
-          prev.profileSynced === false && prevTime > 0 && (!profTime || prevTime >= profTime);
-
-        if (prevIsNewerUnsynced) {
-          const rMeta = resolveCanonicalRole(prev.roleId || prev.role, prev.roleTitle, prev.isSuperAdmin, em);
-          const bMeta = resolveCanonicalBranch(prev.branchId, prev.branchName);
-          mergedByEmail.set(em, {
-            ...p,
-            ...prev,
-            id: p.id || prev.id,
-            full_name: prev.name || prev.full_name || p.full_name,
-            name: prev.name || prev.full_name || p.full_name,
-            role: rMeta.role,
-            role_id: rMeta.roleId,
-            roleId: rMeta.roleId,
-            role_title: prev.roleTitle || rMeta.roleTitle,
-            roleTitle: prev.roleTitle || rMeta.roleTitle,
-            branch_id: bMeta.id,
-            branchId: bMeta.id,
-            branch_name: bMeta.name,
-            branchName: bMeta.name,
-            branch: bMeta.name,
-            is_super_admin: rMeta.isSuperAdmin,
-            isSuperAdmin: rMeta.isSuperAdmin,
-            is_branch_admin: rMeta.isBranchAdmin,
-            isBranchAdmin: rMeta.isBranchAdmin,
-            can_import_mortgages: Boolean(
-              rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em) || prev.can_import_mortgages || prev.canImportMortgages || p.can_import_mortgages
-            ),
-            canImportMortgages: Boolean(
-              rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em) || prev.can_import_mortgages || prev.canImportMortgages || p.can_import_mortgages
-            ),
-            is_suspended: prev.is_suspended ?? prev.isSuspended ?? false,
-            advocate_roll_no: p.advocate_roll_no || prev.advocate_roll_no || prev.advocateRollNo,
-          });
-        } else {
-          const rMeta = resolveCanonicalRole(p.role_id || p.role, p.role_title, p.is_super_admin, em);
-          const bMeta = resolveCanonicalBranch(p.branch_id, p.branch_name || p.branch);
-          mergedByEmail.set(em, {
-            ...prev,
-            ...p,
-            full_name: p.full_name || prev.full_name || prev.name,
-            name: p.full_name || prev.name || prev.full_name,
-            role: rMeta.role,
-            role_id: rMeta.roleId,
-            roleId: rMeta.roleId,
-            role_title: p.role_title || rMeta.roleTitle,
-            roleTitle: p.role_title || rMeta.roleTitle,
-            branch_id: bMeta.id,
-            branchId: bMeta.id,
-            branch_name: bMeta.name,
-            branchName: bMeta.name,
-            branch: bMeta.name,
-            is_super_admin: rMeta.isSuperAdmin,
-            isSuperAdmin: rMeta.isSuperAdmin,
-            is_branch_admin: rMeta.isBranchAdmin,
-            isBranchAdmin: rMeta.isBranchAdmin,
-            can_import_mortgages: Boolean(
-              rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em) || p.can_import_mortgages || prev.can_import_mortgages || prev.canImportMortgages
-            ),
-            canImportMortgages: Boolean(
-              rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em) || p.can_import_mortgages || prev.can_import_mortgages || prev.canImportMortgages
-            ),
-            is_suspended: prev.is_suspended ?? prev.isSuspended ?? false,
-            advocate_roll_no: p.advocate_roll_no || prev.advocate_roll_no || prev.advocateRollNo,
-          });
-        }
-      });
-    }
+    });
 
     return res.json({ success: true, data: Array.from(mergedByEmail.values()) });
-  } catch (e: any) {
+  } catch {
     const db = readDatabase();
     return res.json({ success: true, data: db.users || [] });
   }
 });
 
-// Sync all Supabase auth.users (enriched with public.profiles) into the HR module 'employees' table
+// Sync PocketBase firm users into the HR module 'employees' collection
 app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
   try {
-    const clientToUse = getSupabaseClientForRequest(req);
+    const bearerToken = extractBearerToken(req);
+    const db = readDatabase();
+    const pbUsers = await pbListCollection<any>('users', bearerToken || undefined);
+    const pbEmployees = await pbListCollection<any>('employees', bearerToken || undefined);
 
-    const splitUserName = (rawName?: string | null, email?: string | null) => {
-      const cleaned = String(rawName || '').trim();
-      if (cleaned) {
-        const spaceParts = cleaned.split(/\s+/).filter(Boolean);
-        if (spaceParts.length >= 2) {
-          return {
-            first_name: spaceParts[0],
-            last_name: spaceParts.slice(1).join(' '),
-          };
-        }
-        const dotParts = cleaned.split(/[._-]+/).filter(Boolean);
-        if (dotParts.length >= 2) {
-          const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-          return {
-            first_name: cap(dotParts[0]),
-            last_name: dotParts.slice(1).map(cap).join(' '),
-          };
-        }
-        return { first_name: cleaned, last_name: 'Staff' };
-      }
-      const emailPrefix = String(email || '').split('@')[0] || 'Firm';
-      const parts = emailPrefix.split(/[._-]+/).filter(Boolean);
-      const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-      return {
-        first_name: cap(parts[0] || 'Firm'),
-        last_name: parts.length > 1 ? parts.slice(1).map(cap).join(' ') : 'Member',
-      };
-    };
-
-    const formatRoleTitle = (role?: string | null, roleTitle?: string | null) => {
-      if (roleTitle && String(roleTitle).trim()) return String(roleTitle).trim();
-      const r = String(role || '').trim().toLowerCase();
-      if (r === 'partner' || r === 'managing_partner') return 'Managing Partner';
-      if (r === 'super_admin' || r === 'superadmin') return 'Super Administrator';
-      if (r === 'branch_admin') return 'Branch Administrator';
-      if (r === 'admin_finance_assistant') return 'Admin & Finance Assistant';
-      if (r === 'lawyer' || r === 'advocate') return 'Litigation Advocate';
-      if (r === 'clerk') return 'Legal Clerk';
-      return role ? String(role).charAt(0).toUpperCase() + String(role).slice(1) : 'Firm Staff';
-    };
-
-    // 1. Fetch all auth.users via Admin API when service_role key is available
-    let authUsers: any[] = [];
-    let source: 'auth.users' | 'profiles' = 'profiles';
-
-    if (hasRealServiceRoleKey()) {
-      let page = 1;
-      const perPage = 1000;
-      while (page <= 10) {
-        const { data: listData, error: listErr } = await supabaseAdmin.auth.admin.listUsers({
-          page,
-          perPage,
-        });
-        if (listErr) {
-          console.warn('[HR Sync] auth.admin.listUsers notice:', listErr.message);
-          break;
-        }
-        const batch = listData?.users || [];
-        authUsers.push(...batch);
-        if (batch.length < perPage) break;
-        page += 1;
-      }
-      if (authUsers.length > 0) {
-        source = 'auth.users';
-      }
-    }
-
-    // 2. Fetch public.profiles and existing HR employees for enrichment and preservation of HR-specific fields
-    const [{ data: profilesData }, { data: existingEmployeesData }] = await Promise.all([
-      clientToUse.from('profiles').select('*'),
-      clientToUse
-        .from('employees')
-        .select('id, first_name, last_name, email, phone_number, date_of_birth, job_title, department, status, created_at'),
-    ]);
-
-    const profileById = new Map<string, any>();
-    const profileByEmail = new Map<string, any>();
-    (profilesData || []).forEach((p: any) => {
-      if (p?.id) profileById.set(String(p.id), p);
-      if (p?.email) profileByEmail.set(String(p.email).trim().toLowerCase(), p);
+    const candidateUsers = pbUsers.length > 0 ? pbUsers : db.users || [];
+    const empByEmail = new Map<string, any>();
+    pbEmployees.forEach((e: any) => {
+      if (e?.email) empByEmail.set(String(e.email).trim().toLowerCase(), e);
     });
-
-    const existingById = new Map<string, any>();
-    const existingByEmail = new Map<string, any>();
-    (existingEmployeesData || []).forEach((e: any) => {
-      if (e?.id) existingById.set(String(e.id), e);
-      if (e?.email) existingByEmail.set(String(e.email).trim().toLowerCase(), e);
-    });
-
-    // 3. Build unified list of firm user records (auth.users first, then any remaining public.profiles)
-    const candidateUsers: Array<{
-      id: string;
-      email: string | null;
-      full_name: string | null;
-      phone: string | null;
-      role: string | null;
-      role_title: string | null;
-      department: string | null;
-      is_suspended: boolean;
-    }> = [];
-    const seenIds = new Set<string>();
-    const seenEmails = new Set<string>();
-
-    authUsers.forEach((au: any) => {
-      const id = String(au?.id || '').trim();
-      const email = au?.email ? String(au.email).trim() : null;
-      const emailKey = email ? email.toLowerCase() : '';
-      const prof = (id ? profileById.get(id) : null) || (emailKey ? profileByEmail.get(emailKey) : null);
-      const meta = au?.user_metadata || {};
-
-      if (id) seenIds.add(id);
-      if (emailKey) seenEmails.add(emailKey);
-
-      candidateUsers.push({
-        id,
-        email,
-        full_name: prof?.full_name || meta.full_name || meta.name || null,
-        phone: prof?.phone || au?.phone || meta.phone || null,
-        role: prof?.role || meta.role || null,
-        role_title: prof?.role_title || meta.role_title || null,
-        department: prof?.branch_name || prof?.branch || meta.branch_name || meta.branch || 'Kampala Central (Head Office)',
-        is_suspended: Boolean(prof?.is_suspended || au?.banned_until),
-      });
-    });
-
-    (profilesData || []).forEach((prof: any) => {
-      const id = String(prof?.id || '').trim();
-      const email = prof?.email ? String(prof.email).trim() : null;
-      const emailKey = email ? email.toLowerCase() : '';
-      if ((id && seenIds.has(id)) || (emailKey && seenEmails.has(emailKey))) return;
-      if (id) seenIds.add(id);
-      if (emailKey) seenEmails.add(emailKey);
-
-      candidateUsers.push({
-        id,
-        email,
-        full_name: prof?.full_name || null,
-        phone: prof?.phone || null,
-        role: prof?.role || null,
-        role_title: prof?.role_title || null,
-        department: prof?.branch_name || prof?.branch || 'Kampala Central (Head Office)',
-        is_suspended: Boolean(prof?.is_suspended),
-      });
-    });
-
-    // 4. Prepare upsert payload for 'employees' table (preserving existing HR overrides like date_of_birth)
-    const upsertRows = candidateUsers
-      .filter((u) => isUuidString(u.id) || Boolean(u.email))
-      .map((u) => {
-        const emailKey = u.email ? u.email.toLowerCase() : '';
-        const existing = existingById.get(u.id) || (emailKey ? existingByEmail.get(emailKey) : null);
-        const { first_name, last_name } = splitUserName(u.full_name, u.email);
-
-        const row: Record<string, any> = {
-          first_name: existing?.first_name || first_name,
-          last_name: existing?.last_name || last_name,
-          email: u.email || existing?.email || null,
-          phone_number: existing?.phone_number || u.phone || null,
-          date_of_birth: existing?.date_of_birth || null,
-          job_title: existing?.job_title || formatRoleTitle(u.role, u.role_title),
-          department: existing?.department || u.department || 'Kampala Central (Head Office)',
-          status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
-        };
-
-        if (isUuidString(existing?.id || u.id)) {
-          row.id = existing?.id || u.id;
-        }
-        return row;
-      });
 
     let upsertedCount = 0;
-    let upsertError: string | null = null;
-
-    if (upsertRows.length > 0) {
-      const withId = upsertRows.filter((r) => Boolean(r.id));
-      const withoutId = upsertRows.filter((r) => !r.id);
-
-      if (withId.length > 0) {
-        const { data: upsertedData, error: err } = await clientToUse
-          .from('employees')
-          .upsert(withId, { onConflict: 'id' })
-          .select('id, first_name, last_name, email, phone_number, date_of_birth, job_title, department, status, created_at');
-        if (err) {
-          upsertError = err.message;
-        } else {
-          upsertedCount += Array.isArray(upsertedData) ? upsertedData.length : withId.length;
-        }
-      }
-
-      if (withoutId.length > 0) {
-        const { data: insertedData, error: insErr } = await clientToUse
-          .from('employees')
-          .insert(withoutId)
-          .select('id, first_name, last_name, email, phone_number, date_of_birth, job_title, department, status, created_at');
-        if (insErr && !upsertError) {
-          upsertError = insErr.message;
-        } else if (Array.isArray(insertedData)) {
-          upsertedCount += insertedData.length;
-        }
-      }
+    for (const u of candidateUsers) {
+      const email = String(u?.email || '').trim().toLowerCase();
+      if (!email || empByEmail.has(email)) continue;
+      const parts = String(u?.full_name || u?.name || email.split('@')[0]).trim().split(/\s+/);
+      const created = await pbRequest('/api/collections/employees/records', {
+        method: 'POST',
+        token: bearerToken || undefined,
+        body: {
+          first_name: parts[0] || 'Firm',
+          last_name: parts.slice(1).join(' ') || 'Staff',
+          email,
+          job_title: u?.role_title || u?.roleTitle || u?.role || 'Firm Staff',
+          department: u?.branch_name || u?.branchName || u?.branch || 'Kampala Central (Head Office)',
+          status: u?.is_suspended || u?.isSuspended ? 'Inactive' : 'Active',
+        },
+      });
+      if (created.ok) upsertedCount += 1;
     }
 
-    // 5. Return freshly synced HR employees list
-    const { data: refreshedEmployees } = await clientToUse
-      .from('employees')
-      .select('id, first_name, last_name, email, phone_number, date_of_birth, job_title, department, status, created_at')
-      .order('first_name', { ascending: true });
-
+    const refreshed = await pbListCollection<any>('employees', bearerToken || undefined, { sort: 'first_name' });
     return res.json({
-      success: !upsertError || (Array.isArray(refreshedEmployees) && refreshedEmployees.length > 0),
-      source,
+      success: true,
+      source: pbUsers.length > 0 ? 'pocketbase' : 'central_db',
       totalFetched: candidateUsers.length,
       upsertedCount,
-      employees: Array.isArray(refreshedEmployees) && refreshedEmployees.length > 0 ? refreshedEmployees : upsertRows,
-      error: upsertError,
+      employees: refreshed,
+      error: null,
     });
   } catch (err: any) {
-    console.error('[HR Sync] Error syncing firm users to employees:', err);
+    console.error('[HR Sync] Error syncing firm users:', err);
     return res.status(500).json({
       success: false,
-      source: 'profiles',
+      source: 'pocketbase',
       totalFetched: 0,
       upsertedCount: 0,
       employees: [],
-      error: err?.message || 'Failed to sync firm users to HR employees table.',
+      error: err?.message || 'Failed to sync firm users.',
     });
   }
 });
@@ -3079,31 +2391,26 @@ interface VerifiedSessionCaller {
 }
 
 async function resolveVerifiedSessionCaller(req: Request): Promise<VerifiedSessionCaller | null> {
-  const sb = getSupabaseClientForRequest(req);
-  const authHeader = String(req.headers.authorization || (req.headers as any)['Authorization'] || '');
-  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const bearerToken = extractBearerToken(req);
 
   let verifiedEmail = '';
   let verifiedUserId = '';
-  let tokenDisplayName = '';
+  let pbUser: any = null;
 
-  // 1. Prefer cryptographically verified Supabase JWT when provided
+  // 1. Prefer verified PocketBase auth token when provided
   if (bearerToken) {
     try {
-      const { data: userRes, error: userErr } = await supabaseAdmin.auth.getUser(bearerToken);
-      if (!userErr && userRes?.user) {
-        verifiedUserId = String(userRes.user.id || '').trim();
-        verifiedEmail = String(userRes.user.email || '').trim().toLowerCase();
-        tokenDisplayName = String(
-          userRes.user.user_metadata?.full_name || userRes.user.user_metadata?.name || ''
-        ).trim();
+      pbUser = await pbVerifyUserToken(bearerToken);
+      if (pbUser) {
+        verifiedUserId = String(pbUser.id || '').trim();
+        verifiedEmail = String(pbUser.email || '').trim().toLowerCase();
       }
     } catch {
-      // Fall through to directory lookup if token validation fails on anon-key environments
+      // Fall through to directory lookup
     }
   }
 
-  // 2. Fallback identity lookup for backend-authenticated portal accounts (/api/auth/login)
+  // 2. Identity lookup from central firm database directory
   const headerEmail = String(req.headers['x-user-email'] || '').trim().toLowerCase();
   const headerUserId = String(req.headers['x-user-id'] || '').trim();
   const lookupEmail = verifiedEmail || headerEmail;
@@ -3120,66 +2427,32 @@ async function resolveVerifiedSessionCaller(req: Request): Promise<VerifiedSessi
       (lookupId && String(u?.id || '').trim() === lookupId)
   );
 
-  let sbProfile: any = null;
-  let sbFirmUser: any = null;
-
-  try {
-    if (lookupEmail) {
-      const [profRes, firmRes] = await Promise.all([
-        sb
-          .from('profiles')
-          .select('id, email, full_name, role, role_id, role_title, branch_id, branch_name, branch, is_super_admin, is_branch_admin, is_suspended')
-          .ilike('email', lookupEmail)
-          .maybeSingle(),
-        sb
-          .from('firm_users')
-          .select('id, email, name, full_name, role, role_id, role_title, branch_id, branch_name, is_super_admin, is_branch_admin, is_suspended')
-          .ilike('email', lookupEmail)
-          .maybeSingle(),
-      ]);
-      if (!profRes.error && profRes.data) sbProfile = profRes.data;
-      if (!firmRes.error && firmRes.data) sbFirmUser = firmRes.data;
-    } else if (lookupId && isUuidString(lookupId)) {
-      const { data, error } = await sb
-        .from('profiles')
-        .select('id, email, full_name, role, role_id, role_title, branch_id, branch_name, branch, is_super_admin, is_branch_admin, is_suspended')
-        .eq('id', lookupId)
-        .maybeSingle();
-      if (!error && data) sbProfile = data;
-    }
-  } catch {
-    // Non-blocking fallback to central database directory
-  }
-
-  const hasAuthoritativeRecord = Boolean(verifiedEmail || verifiedUserId || sbProfile || sbFirmUser || dbUser);
+  const hasAuthoritativeRecord = Boolean(verifiedEmail || verifiedUserId || pbUser || dbUser);
   if (!hasAuthoritativeRecord) {
     return null;
   }
 
-  const isSuspended = Boolean(
-    sbProfile?.is_suspended || sbFirmUser?.is_suspended || dbUser?.isSuspended || dbUser?.is_suspended
-  );
+  const isSuspended = Boolean(pbUser?.is_suspended || dbUser?.isSuspended || dbUser?.is_suspended);
   if (isSuspended) {
     return null;
   }
 
-  const canonicalEmail = String(
-    verifiedEmail || sbProfile?.email || sbFirmUser?.email || dbUser?.email || ''
-  )
+  const canonicalEmail = String(verifiedEmail || pbUser?.email || dbUser?.email || '')
     .trim()
     .toLowerCase();
-  const canonicalId = String(
-    verifiedUserId || sbProfile?.id || sbFirmUser?.id || dbUser?.id || canonicalEmail
-  ).trim();
+  const canonicalId = String(verifiedUserId || pbUser?.id || dbUser?.id || canonicalEmail).trim();
   const canonicalName = String(
-    sbProfile?.full_name ||
-      sbFirmUser?.full_name ||
-      sbFirmUser?.name ||
+    pbUser?.full_name ||
+      pbUser?.name ||
       dbUser?.name ||
-      tokenDisplayName ||
       canonicalEmail.split('@')[0] ||
       'Firm Staff'
   ).trim();
+
+  // Derive roles strictly from authoritative database/directory records — never from client-supplied headers
+  const sbProfile = pbUser;
+  const sbFirmUser: any = null;
+  const tokenDisplayName = '';
 
   // Derive roles strictly from authoritative database/directory records — never from client-supplied headers
   const canonicalRole = String(
@@ -3325,69 +2598,6 @@ async function recordLoginSessionEvent(req: Request, input: LoginSessionRecordIn
   db.loginSessions = existingSessions.slice(0, 500);
   writeDatabase(db);
 
-  // Also persist into Supabase audit_logs (USER_LOGIN) and best-effort user_sessions table
-  const sb = getSupabaseClientForRequest(req);
-  try {
-    const metadataChanges = {
-      session_id: sessionRecord.id,
-      ip_address: sessionRecord.ipAddress,
-      device_type: sessionRecord.deviceType,
-      browser: sessionRecord.browser,
-      os: sessionRecord.os,
-      device_label: sessionRecord.deviceLabel,
-      user_agent: sessionRecord.userAgent,
-      status: sessionRecord.status,
-      login_at: sessionRecord.loginAt,
-      last_active_at: sessionRecord.lastActiveAt,
-    };
-
-    if (existingIndex < 0) {
-      await sb.from('audit_logs').insert([
-        {
-          case_id: null,
-          case_number: null,
-          action: 'USER_LOGIN',
-          performed_by: cleanUserName,
-          user_id: isUuidString(cleanUserId) ? cleanUserId : null,
-          user_email: cleanUserEmail || null,
-          user_role: cleanUserRole,
-          branch: cleanBranch,
-          changes: metadataChanges,
-          created_at: nowIso,
-        },
-      ]);
-    }
-  } catch {
-    // Non-blocking if Supabase audit_logs is unavailable
-  }
-
-  try {
-    await sb.from('user_sessions').upsert(
-      [
-        {
-          id: sessionRecord.id,
-          user_id: isUuidString(cleanUserId) ? cleanUserId : null,
-          user_name: cleanUserName,
-          user_email: cleanUserEmail,
-          user_role: cleanUserRole,
-          branch: cleanBranch,
-          ip_address: sessionRecord.ipAddress,
-          device_type: sessionRecord.deviceType,
-          browser: sessionRecord.browser,
-          os: sessionRecord.os,
-          device_label: sessionRecord.deviceLabel,
-          user_agent: sessionRecord.userAgent,
-          login_at: sessionRecord.loginAt,
-          last_active_at: sessionRecord.lastActiveAt,
-          status: sessionRecord.status,
-        },
-      ],
-      { onConflict: 'id' }
-    );
-  } catch {
-    // Best-effort: user_sessions table may not be provisioned in all Supabase instances
-  }
-
   return sessionRecord;
 }
 
@@ -3442,7 +2652,6 @@ app.get('/api/security/sessions', async (req: Request, res: Response) => {
       });
     }
 
-    const sb = getSupabaseClientForRequest(req);
     const sourcesChecked: string[] = [];
     const sessionMap = new Map<string, any>();
     const revokedIds = new Set<string>();
@@ -3477,7 +2686,7 @@ app.get('/api/security/sessions', async (req: Request, res: Response) => {
       });
     };
 
-    // 1. Central database loginSessions
+    // Central database loginSessions
     const db = readDatabase();
     sourcesChecked.push('firm_database.loginSessions');
     if (Array.isArray(db.loginSessions)) {
@@ -3503,134 +2712,6 @@ app.get('/api/security/sessions', async (req: Request, res: Response) => {
           source: 'Central Database',
         });
       });
-    }
-
-    // 2. Supabase `user_sessions` table (if provisioned)
-    try {
-      const { data: userSessionsRows, error: userSessionsErr } = await sb
-        .from('user_sessions')
-        .select('*')
-        .order('login_at', { ascending: false })
-        .limit(250);
-
-      if (!userSessionsErr && Array.isArray(userSessionsRows)) {
-        sourcesChecked.push('supabase.user_sessions');
-        userSessionsRows.forEach((row: any) => {
-          const parsedUa = parseUserAgentDeviceInfo(String(row.user_agent || ''));
-          const id = String(row.id || '');
-          if (!id) return;
-          if (row.status === 'Revoked') revokedIds.add(id);
-          upsertMerged({
-            id,
-            userId: String(row.user_id || ''),
-            userName: String(row.user_name || row.user_email || 'Firm Staff'),
-            userEmail: String(row.user_email || ''),
-            userRole: String(row.user_role || 'Staff'),
-            branch: String(row.branch || 'Kampala Central (Head Office)'),
-            ipAddress: String(row.ip_address || 'Unknown IP'),
-            deviceType: row.device_type || parsedUa.deviceType,
-            browser: String(row.browser || parsedUa.browser),
-            os: String(row.os || parsedUa.os),
-            deviceLabel: String(row.device_label || parsedUa.deviceLabel),
-            userAgent: String(row.user_agent || ''),
-            loginAt: String(row.login_at || row.created_at || new Date().toISOString()),
-            lastActiveAt: String(row.last_active_at || row.login_at || row.created_at || new Date().toISOString()),
-            status: row.status === 'Revoked' ? 'Revoked' : row.status === 'Ended' ? 'Ended' : 'Active',
-            source: 'Supabase Sessions',
-          });
-        });
-      }
-    } catch {
-      // Optional table
-    }
-
-    // 3. Supabase `audit_logs` (`USER_LOGIN` & `SESSION_REVOKED`)
-    try {
-      const { data: auditRows, error: auditErr } = await sb
-        .from('audit_logs')
-        .select('id, action, performed_by, user_id, user_email, user_role, branch, changes, created_at')
-        .in('action', ['USER_LOGIN', 'SESSION_REVOKED'])
-        .order('created_at', { ascending: false })
-        .limit(300);
-
-      if (!auditErr && Array.isArray(auditRows)) {
-        sourcesChecked.push('supabase.audit_logs');
-        auditRows.forEach((row: any) => {
-          const meta = row?.changes && typeof row.changes === 'object' ? row.changes : {};
-          if (row.action === 'SESSION_REVOKED') {
-            if (meta.session_id) revokedIds.add(String(meta.session_id));
-            return;
-          }
-          const id = String(meta.session_id || `audit_${row.id}`);
-          const parsedUa = parseUserAgentDeviceInfo(String(meta.user_agent || ''));
-          upsertMerged({
-            id,
-            userId: String(row.user_id || ''),
-            userName: String(row.performed_by || row.user_email || 'Firm Staff'),
-            userEmail: String(row.user_email || ''),
-            userRole: String(row.user_role || 'Staff'),
-            branch: String(row.branch || 'Kampala Central (Head Office)'),
-            ipAddress: String(meta.ip_address || 'Unknown IP'),
-            deviceType: meta.device_type || parsedUa.deviceType,
-            browser: String(meta.browser || parsedUa.browser),
-            os: String(meta.os || parsedUa.os),
-            deviceLabel: String(meta.device_label || parsedUa.deviceLabel),
-            userAgent: String(meta.user_agent || ''),
-            loginAt: String(meta.login_at || row.created_at || new Date().toISOString()),
-            lastActiveAt: String(meta.last_active_at || row.created_at || new Date().toISOString()),
-            status: meta.status === 'Revoked' ? 'Revoked' : 'Active',
-            source: 'Audit Log',
-          });
-        });
-      }
-    } catch {
-      // Non-blocking fallback
-    }
-
-    // 4. Best-effort Supabase Auth directory (`last_sign_in_at`) for accounts without detailed session rows yet
-    if (hasRealServiceRoleKey()) {
-      try {
-        const { data: authList, error: authListErr } = await supabaseAdmin.auth.admin.listUsers({
-          page: 1,
-          perPage: 200,
-        });
-        if (!authListErr && Array.isArray(authList?.users)) {
-          sourcesChecked.push('supabase.auth.users');
-          const emailsAlreadyTracked = new Set(
-            Array.from(sessionMap.values())
-              .map((s) => String(s.userEmail || '').toLowerCase())
-              .filter(Boolean)
-          );
-          authList.users.forEach((au: any) => {
-            if (!au?.last_sign_in_at) return;
-            const email = String(au.email || '').trim().toLowerCase();
-            if (email && emailsAlreadyTracked.has(email)) return;
-            const syntheticId = `auth_${au.id}`;
-            upsertMerged({
-              id: syntheticId,
-              userId: String(au.id || ''),
-              userName: String(
-                au.user_metadata?.full_name || au.user_metadata?.name || email.split('@')[0] || 'Firm Staff'
-              ),
-              userEmail: email,
-              userRole: String(au.user_metadata?.role_title || au.user_metadata?.role || 'Staff'),
-              branch: String(au.user_metadata?.branch_name || 'Kampala Central (Head Office)'),
-              ipAddress: 'Recorded via Auth',
-              deviceType: 'Unknown',
-              browser: 'Supabase Auth',
-              os: 'Directory Sign-In',
-              deviceLabel: 'Supabase Auth Sign-In',
-              userAgent: '',
-              loginAt: String(au.last_sign_in_at),
-              lastActiveAt: String(au.last_sign_in_at),
-              status: 'Active',
-              source: 'Auth Directory',
-            });
-          });
-        }
-      } catch {
-        // Non-blocking if Admin Auth API unavailable
-      }
     }
 
     const sessions = Array.from(sessionMap.values())
@@ -3694,24 +2775,17 @@ app.post('/api/security/sessions/:id/revoke', async (req: Request, res: Response
       writeDatabase(db);
     }
 
-    const sb = getSupabaseClientForRequest(req);
-    try {
-      await sb
-        .from('user_sessions')
-        .update({ status: 'Revoked', last_active_at: nowIso })
-        .eq('id', targetSessionId);
-    } catch {
-      // Best-effort
-    }
-
-    try {
-      await sb.from('audit_logs').insert([
-        {
+    const bearerToken = extractBearerToken(req);
+    if (bearerToken) {
+      await pbRequest('/api/collections/audit_logs/records', {
+        method: 'POST',
+        token: bearerToken,
+        body: {
           case_id: null,
           case_number: null,
           action: 'SESSION_REVOKED',
           performed_by: caller.name,
-          user_id: isUuidString(caller.userId) ? caller.userId : null,
+          user_id: caller.userId || null,
           user_email: caller.email || null,
           user_role: caller.roleTitle || caller.role,
           branch: caller.branch,
@@ -3721,11 +2795,8 @@ app.post('/api/security/sessions/:id/revoke', async (req: Request, res: Response
             revoked_by: caller.email || caller.name,
             actor_ip: extractClientIp(req),
           },
-          created_at: nowIso,
         },
-      ]);
-    } catch {
-      // Non-blocking audit insert
+      }).catch(() => {});
     }
 
     return res.json({

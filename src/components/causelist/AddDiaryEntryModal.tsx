@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { StaffDiaryEntryType } from '../../types';
-import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { isMissingCollectionError, isPocketBaseConfigured, safePbCreate } from '../../lib/pocketbase';
 import { showCleanMessage } from '../../utils/notification';
 import { X, Calendar, Clock, AlertCircle, Users, FileCheck2 } from 'lucide-react';
 
@@ -127,10 +127,9 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
         }
       }
 
-      // Opportunistically sync dashboard notification metadata to Supabase if table exists
-      if (isSupabaseConfigured) {
-
-        const { error: notifErr } = await supabase.from('dashboard_notifications').insert({
+      // Opportunistically sync dashboard notification metadata to PocketBase if collection exists
+      if (isPocketBaseConfigured) {
+        const { error: notifErr } = await safePbCreate('dashboard_notifications', {
           title: selectedMeta.label,
           message: `${title.trim()}${matchedCase ? ` (${matchedCase.case_number || matchedCase.title})` : ''} — Scheduled for ${date}`,
           category: selectedMeta.viewCategory,
@@ -139,8 +138,8 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
           branch_id: branchId,
         });
 
-        if (notifErr && notifErr.code !== 'PGRST205' && notifErr.code !== '42P01') {
-          console.warn('Optional dashboard notification insert skipped:', notifErr.message);
+        if (notifErr && !isMissingCollectionError(notifErr)) {
+          console.warn('Optional dashboard notification insert skipped:', notifErr?.message || notifErr);
         }
       }
 
