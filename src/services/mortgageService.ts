@@ -68,7 +68,6 @@ function buildMortgageBranchFilter(branchId?: string, branchName?: string): stri
   if (cityToken && cityToken.length >= 3) {
     const safeCity = escapePbFilterValue(cityToken);
     clauses.push(
-      `firm_branch_station~"${safeCity}"`,
       `branch_name~"${safeCity}"`,
       `bank_branch_station~"${safeCity}"`,
       `branch~"${safeCity}"`
@@ -1274,7 +1273,7 @@ export const MortgageService = {
             const mcRes = await safePbGetFullList<any>('mortgage_cases', {
               sort: '-created',
               pageSize: 150,
-              fields: 'id,bank_name,client_bank_name,loan_amount,record_year,branch_id,branch_name,firm_branch_station,bank_branch_station',
+              fields: 'id,bank_name,client_bank_name,loan_amount,record_year,branch_id,branch_name,bank_branch_station',
               ...(branchFilter ? { filter: branchFilter } : {}),
               skipCache: options?.forceRefresh,
             });
