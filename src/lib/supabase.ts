@@ -1515,6 +1515,7 @@ export const PocketBaseService = {
       userPayload.passwordConfirm = cleanPass;
 
       const created = await pb.collection('users').create(userPayload);
+      invalidatePbCache('pb:list:users');
       return {
         success: true,
         profileSaved: true,
