@@ -509,10 +509,11 @@ function normalizePersonsArray(val: any, leadFallback?: any, assistingFallback?:
  */
 export function mapRowToCase(row: any): CaseItem {
   if (!row) return {} as CaseItem;
-  const resolvedBranchName = row.branch_name || row.branch || 'Kampala Central (Head Office)';
+  const resolvedBranchName =
+    row.assigned_branch || row.branch_name || row.branch || 'Kampala Central (Head Office)';
   const resolvedBranchId = resolveBranchId(row.branch_id || row.branchId, resolvedBranchName);
   const personsArr = normalizePersonsArray(
-    row.persons_in_conduct || row.person_in_conduct,
+    row.lead_advocates || row.persons_in_conduct || row.person_in_conduct,
     row.lead_advocate || row.leadAdvocate,
     row.assisting_advocates || row.assistingAdvocates
   );
@@ -520,23 +521,28 @@ export function mapRowToCase(row: any): CaseItem {
   const assisting = Array.isArray(row.assisting_advocates) && row.assisting_advocates.length > 0
     ? row.assisting_advocates
     : personsArr.slice(1);
-  const personConductStr = row.person_in_conduct || personsArr.join(', ') || lead;
+  const personConductStr = row.lead_advocates || row.person_in_conduct || personsArr.join(', ') || lead;
   const resolvedClient = row.client_name || row.client || row.clientName || '';
   const resolvedSummary = row.subject_matter || row.brief_summary || row.briefSummary || '';
   const resolvedDistrict = row.district || row.court_station || row.courtStation || '';
   const resolvedInstructionsDate = row.date_of_instructions || row.filing_date || row.filingDate || '';
   const resolvedHearingDate = row.hearing_date || row.next_hearing_date || row.nextHearingDate || '';
+  const resolvedCaseNo = row.mk_case_no || row.case_number || row.suit_number || row.suitNumber || '';
+  const resolvedTitle = row.case_title || row.title || '';
+  const resolvedCaseType = row.nature_of_case || row.case_type || row.division || 'Civil';
+  const resolvedLocation =
+    row.physical_file_location || row.file_location || 'Central Registry Safe';
 
   return {
     ...row,
-    id: row.id,
-    suitNumber: row.suit_number || row.case_number || row.suitNumber || '',
-    case_number: row.case_number || row.suit_number || row.suitNumber || '',
+    id: row.id !== undefined && row.id !== null ? String(row.id) : '',
+    suitNumber: resolvedCaseNo,
+    case_number: resolvedCaseNo,
     suit_no: row.suit_no || '',
     firmRefNumber: row.firm_ref_number || row.firmRefNumber || '',
-    title: row.title || '',
+    title: resolvedTitle,
     court: row.court || '',
-    division: row.division || (row.case_type ? `${row.case_type} Division` : 'High Court (Civil Division)'),
+    division: row.division || (resolvedCaseType ? `${resolvedCaseType} Division` : 'High Court (Civil Division)'),
     presidingJudge: row.presiding_judge || row.presidingJudge || '',
     courtStation: row.court_station || resolvedDistrict,
     district: resolvedDistrict,
@@ -562,10 +568,10 @@ export function mapRowToCase(row: any): CaseItem {
     nextHearingPurpose: row.next_hearing_purpose || row.nextHearingPurpose || '',
     syncedAcrossBranches: true,
     documentsCount: Number(row.documents_count ?? row.documentsCount) || 0,
-    lastUpdated: row.updated_at || row.lastUpdated || new Date().toISOString(),
+    lastUpdated: row.updated_at || row.lastUpdated || row.created_at || new Date().toISOString(),
     status: row.status || 'Active',
     year_of_closure: row.year_of_closure ?? null,
-    case_type: row.case_type || row.division || 'Civil',
+    case_type: resolvedCaseType,
     billing_status: row.billing_status || '',
     payment_status: row.payment_status || '',
     briefSummary: row.brief_summary || resolvedSummary,
@@ -573,7 +579,7 @@ export function mapRowToCase(row: any): CaseItem {
     notes: row.notes || '',
     target: row.target || '',
     verdict: row.verdict || '',
-    file_location: row.file_location || 'Central Registry Safe',
+    file_location: resolvedLocation,
     progressiveNotes: Array.isArray(row.progressive_notes)
       ? row.progressive_notes
       : Array.isArray(row.progressiveNotes)

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { mapRowToCase, canUserModifyCase } from '../../lib/supabase';
+import { mapRowToCase, canUserModifyCase, resolveBranchId } from '../../lib/supabase';
 import { useApp } from '../../context/AppContext';
 import { Lock, CheckCircle2, Search, Eye, Edit3 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
@@ -42,18 +42,22 @@ export default function CasesPage({ userSession }: CasesPageProps) {
       const data = Array.isArray(json.data) ? json.data : [];
 
       // Normalize row fields for table display
-      const normalized = data.map((c: any) => ({
-        ...c,
-        case_number: c.case_number || c.suit_number || 'Suit Pending',
-        suit_no: c.suit_no || '',
-        case_title: c.case_title || c.title || 'Litigation Matter',
-        client_name: c.client_name || c.client || 'Client',
-        lawyer: c.lawyer || c.lead_advocate || c.person_in_conduct || 'Counsel Assigned',
-        branch: c.branch || c.branch_name || 'Fort Portal Office',
-        branch_name: c.branch_name || c.branch || 'Fort Portal Office',
-        branch_id: c.branch_id || c.branchId,
-        status: c.status || 'Active',
-      }));
+      const normalized = data.map((c: any) => {
+        const branchName = c.assigned_branch || c.branch || c.branch_name || 'Kampala Central (Head Office)';
+        return {
+          ...c,
+          id: c.id !== undefined && c.id !== null ? String(c.id) : '',
+          case_number: c.mk_case_no || c.case_number || c.suit_number || 'Suit Pending',
+          suit_no: c.suit_no || '',
+          case_title: c.case_title || c.title || 'Litigation Matter',
+          client_name: c.client_name || c.client || 'Client',
+          lawyer: c.lead_advocates || c.lawyer || c.lead_advocate || c.person_in_conduct || 'Counsel Assigned',
+          branch: branchName,
+          branch_name: branchName,
+          branch_id: c.branch_id || c.branchId || resolveBranchId(undefined, branchName),
+          status: c.status || 'Active',
+        };
+      });
 
       setCases(normalized);
     } catch (error: any) {

@@ -1,6 +1,5 @@
 import express from 'express';
 import type { Request, Response, Router } from 'express';
-import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
 
 export interface CanonicalBranch {
@@ -16,8 +15,56 @@ export interface CasesRouterDeps {
 
 let cachedPool: Pool | null = null;
 let cachedConnString: string | null = null;
-let ensureTablePromise: Promise<void> | null = null;
 let warnedMissingDbUrl = false;
+
+const CREATE_CASES_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS cases (
+    id SERIAL PRIMARY KEY,
+    assigned_branch TEXT,
+    mk_case_no TEXT,
+    suit_no TEXT,
+    client_name TEXT,
+    case_title TEXT,
+    nature_of_case TEXT,
+    status TEXT,
+    date_of_instructions TEXT,
+    court TEXT,
+    district TEXT,
+    lead_advocates TEXT,
+    physical_file_location TEXT,
+    target TEXT,
+    subject_matter TEXT,
+    notes TEXT,
+    billing_status TEXT,
+    payment_status TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  );
+`;
+
+const INSERT_CASE_SQL = `
+  INSERT INTO cases (
+    assigned_branch,
+    mk_case_no,
+    suit_no,
+    client_name,
+    case_title,
+    nature_of_case,
+    status,
+    date_of_instructions,
+    court,
+    district,
+    lead_advocates,
+    physical_file_location,
+    target,
+    subject_matter,
+    notes,
+    billing_status,
+    payment_status
+  ) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+  )
+  RETURNING *;
+`;
 
 function isPrivateOrLocalHostname(hostname: string): boolean {
   const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -100,7 +147,6 @@ export function getPostgresPool(): Pool | null {
     connectionTimeoutMillis: 10000,
   });
   cachedConnString = connectionString;
-  ensureTablePromise = null;
 
   cachedPool.on('error', (err) => {
     console.error('[PostgreSQL Pool Error]', err?.message || 'Unexpected pool error');
@@ -110,577 +156,239 @@ export function getPostgresPool(): Pool | null {
 }
 
 async function ensureCasesTable(pool: Pool): Promise<void> {
-  if (!ensureTablePromise) {
-    ensureTablePromise = (async () => {
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS cases (
-          id TEXT PRIMARY KEY,
-          case_number TEXT NOT NULL DEFAULT '',
-          suit_number TEXT NOT NULL DEFAULT '',
-          suit_no TEXT NOT NULL DEFAULT '',
-          firm_ref_number TEXT NOT NULL DEFAULT '',
-          title TEXT NOT NULL DEFAULT '',
-          client_name TEXT NOT NULL DEFAULT '',
-          client TEXT NOT NULL DEFAULT '',
-          court TEXT NOT NULL DEFAULT 'High Court of Uganda',
-          division TEXT NOT NULL DEFAULT 'High Court (Civil Division)',
-          presiding_judge TEXT NOT NULL DEFAULT '',
-          court_station TEXT NOT NULL DEFAULT '',
-          district TEXT NOT NULL DEFAULT '',
-          stage TEXT NOT NULL DEFAULT 'Pleadings & Defense',
-          priority TEXT NOT NULL DEFAULT 'Standard',
-          branch_id TEXT NOT NULL DEFAULT 'kla-hq',
-          branch_name TEXT NOT NULL DEFAULT 'Kampala Central (Head Office)',
-          branch TEXT NOT NULL DEFAULT 'Kampala Central (Head Office)',
-          lead_advocate TEXT NOT NULL DEFAULT '',
-          person_in_conduct TEXT NOT NULL DEFAULT '',
-          persons_in_conduct JSONB NOT NULL DEFAULT '[]'::jsonb,
-          assisting_advocates JSONB NOT NULL DEFAULT '[]'::jsonb,
-          parties JSONB NOT NULL DEFAULT '[]'::jsonb,
-          opposing_firm TEXT NOT NULL DEFAULT '',
-          opposing_counsel TEXT NOT NULL DEFAULT '',
-          claim_value_ugx NUMERIC NOT NULL DEFAULT 0,
-          claim_value_usd NUMERIC NOT NULL DEFAULT 0,
-          filing_date TEXT,
-          date_of_instructions TEXT,
-          hearing_date TEXT,
-          next_hearing_date TEXT,
-          next_hearing_purpose TEXT NOT NULL DEFAULT '',
-          next_hearing_judge TEXT NOT NULL DEFAULT '',
-          status TEXT NOT NULL DEFAULT 'Active',
-          year_of_closure INTEGER,
-          case_type TEXT NOT NULL DEFAULT 'Civil',
-          billing_status TEXT NOT NULL DEFAULT '',
-          payment_status TEXT NOT NULL DEFAULT '',
-          brief_summary TEXT NOT NULL DEFAULT '',
-          subject_matter TEXT NOT NULL DEFAULT '',
-          notes TEXT NOT NULL DEFAULT '',
-          target TEXT NOT NULL DEFAULT '',
-          verdict TEXT NOT NULL DEFAULT '',
-          file_location TEXT NOT NULL DEFAULT 'Central Registry Safe',
-          documents_count INTEGER NOT NULL DEFAULT 0,
-          progressive_notes JSONB NOT NULL DEFAULT '[]'::jsonb,
-          file_movement_history JSONB NOT NULL DEFAULT '[]'::jsonb,
-          transfer_history JSONB NOT NULL DEFAULT '[]'::jsonb,
-          reminder_at TIMESTAMPTZ,
-          view_category TEXT,
-          color_tag TEXT,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-      `);
+  await pool.query(CREATE_CASES_TABLE_SQL);
+}
 
-      // Idempotently ensure optional columns exist on pre-existing cases tables
-      await pool.query(`
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS suit_no TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS firm_ref_number TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS client TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS district TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS branch TEXT NOT NULL DEFAULT 'Kampala Central (Head Office)';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS person_in_conduct TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS persons_in_conduct JSONB NOT NULL DEFAULT '[]'::jsonb;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS claim_value_usd NUMERIC NOT NULL DEFAULT 0;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS date_of_instructions TEXT;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS hearing_date TEXT;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS next_hearing_judge TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS year_of_closure INTEGER;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS case_type TEXT NOT NULL DEFAULT 'Civil';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS billing_status TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS subject_matter TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS target TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS verdict TEXT NOT NULL DEFAULT '';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS file_location TEXT NOT NULL DEFAULT 'Central Registry Safe';
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS documents_count INTEGER NOT NULL DEFAULT 0;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS progressive_notes JSONB NOT NULL DEFAULT '[]'::jsonb;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS file_movement_history JSONB NOT NULL DEFAULT '[]'::jsonb;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS transfer_history JSONB NOT NULL DEFAULT '[]'::jsonb;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS reminder_at TIMESTAMPTZ;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS view_category TEXT;
-        ALTER TABLE cases ADD COLUMN IF NOT EXISTS color_tag TEXT;
-      `);
-
-      await pool.query(`
-        CREATE INDEX IF NOT EXISTS idx_cases_created_at ON cases (created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_cases_branch_id ON cases (branch_id);
-        CREATE INDEX IF NOT EXISTS idx_cases_case_number ON cases (case_number);
-        CREATE INDEX IF NOT EXISTS idx_cases_suit_number ON cases (suit_number);
-      `);
-    })().catch((err) => {
-      ensureTablePromise = null;
-      throw err;
-    });
+function normalizeLeadAdvocatesText(rawBody: Record<string, any>): string {
+  const explicit = rawBody.lead_advocates ?? rawBody.leadAdvocates;
+  if (Array.isArray(explicit)) {
+    return explicit.map((v) => String(v || '').trim()).filter(Boolean).join(', ');
   }
-  await ensureTablePromise;
-}
-
-function normalizeDateText(val: any): string | null {
-  if (val === undefined || val === null || val === '') return null;
-  const s = String(val).trim();
-  return s || null;
-}
-
-function normalizeIsoTimestamp(val: any): string | null {
-  if (val === undefined || val === null || val === '') return null;
-  const d = new Date(val);
-  return isNaN(d.getTime()) ? null : d.toISOString();
-}
-
-function normalizeIntOrNull(val: any): number | null {
-  if (val === undefined || val === null || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.trunc(n) : null;
-}
-
-function normalizeJsonArray(val: any): any[] {
-  if (Array.isArray(val)) return val;
-  if (typeof val === 'string' && val.trim()) {
-    try {
-      const parsed = JSON.parse(val);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return val.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
-    }
+  if (typeof explicit === 'string' && explicit.trim()) {
+    return explicit.trim();
   }
-  return [];
-}
 
-function normalizePersonsList(val: any, leadFallback?: any, assistingFallback?: any): string[] {
-  const primary = normalizeJsonArray(val).map((p) => String(p || '').trim()).filter(Boolean);
-  if (primary.length > 0) return primary;
+  const personsArr = rawBody.persons_in_conduct ?? rawBody.personsInConduct;
+  if (Array.isArray(personsArr) && personsArr.length > 0) {
+    const cleaned = personsArr.map((v) => String(v || '').trim()).filter(Boolean);
+    if (cleaned.length > 0) return cleaned.join(', ');
+  }
+
+  const personInConduct = rawBody.person_in_conduct ?? rawBody.personInConduct;
+  if (typeof personInConduct === 'string' && personInConduct.trim()) {
+    return personInConduct.trim();
+  }
+
   const combined: string[] = [];
-  if (leadFallback && String(leadFallback).trim()) {
-    combined.push(...String(leadFallback).split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean));
+  const lead = rawBody.leadAdvocate ?? rawBody.lead_advocate;
+  if (lead && String(lead).trim()) {
+    combined.push(...String(lead).split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean));
   }
-  if (Array.isArray(assistingFallback)) {
-    assistingFallback.forEach((a) => {
+  const assisting = rawBody.assistingAdvocates ?? rawBody.assisting_advocates;
+  if (Array.isArray(assisting)) {
+    assisting.forEach((a) => {
       const clean = String(a || '').trim();
       if (clean && !combined.includes(clean)) combined.push(clean);
     });
   }
-  return combined;
+  return combined.join(', ');
 }
 
-function buildDbRowFromBody(rawBody: Record<string, any>, resolveCanonicalBranch: CasesRouterDeps['resolveCanonicalBranch'], forceId?: string) {
-  const nowIso = new Date().toISOString();
-  const id = String(forceId || rawBody.id || '').trim() || randomUUID();
+function hasAnyKey(obj: Record<string, any>, keys: string[]): boolean {
+  return keys.some((k) => obj[k] !== undefined);
+}
+
+function mapBodyToCaseColumns(
+  rawBody: Record<string, any>,
+  resolveCanonicalBranch: CasesRouterDeps['resolveCanonicalBranch']
+) {
+  const rawBranchName =
+    rawBody.assigned_branch ??
+    rawBody.assignedBranch ??
+    rawBody.branch_name ??
+    rawBody.branchName ??
+    rawBody.branch ??
+    '';
+  const rawBranchId = rawBody.branch_id ?? rawBody.branchId ?? '';
   const branchMeta = resolveCanonicalBranch(
-    rawBody.branchId || rawBody.branch_id,
-    rawBody.branchName || rawBody.branch_name || rawBody.branch
+    typeof rawBranchId === 'string' ? rawBranchId : '',
+    typeof rawBranchName === 'string' ? rawBranchName : ''
   );
 
-  const rawCaseNo = String(rawBody.case_number || rawBody.suitNumber || rawBody.suit_number || '').trim();
-  const clientVal = String(rawBody.clientName || rawBody.client || rawBody.client_name || '').trim();
-  const summaryVal = String(rawBody.subject_matter || rawBody.briefSummary || rawBody.brief_summary || '').trim();
-  const districtVal = String(rawBody.district || rawBody.courtStation || rawBody.court_station || '').trim();
-  const instDate = normalizeDateText(rawBody.date_of_instructions || rawBody.filingDate || rawBody.filing_date) || nowIso.slice(0, 10);
-  const hearDate = normalizeDateText(rawBody.hearing_date || rawBody.nextHearingDate || rawBody.next_hearing_date);
-
-  const personsArr = normalizePersonsList(
-    rawBody.persons_in_conduct ?? rawBody.person_in_conduct,
-    rawBody.leadAdvocate ?? rawBody.lead_advocate,
-    rawBody.assistingAdvocates ?? rawBody.assisting_advocates
-  );
-  const leadAdvocate = String(rawBody.leadAdvocate || rawBody.lead_advocate || personsArr[0] || '').trim();
-  const assistingArr = Array.isArray(rawBody.assistingAdvocates)
-    ? rawBody.assistingAdvocates
-    : Array.isArray(rawBody.assisting_advocates)
-    ? rawBody.assisting_advocates
-    : personsArr.slice(1);
-  const personInConduct = String(
-    rawBody.person_in_conduct || (personsArr.length ? personsArr.join(', ') : leadAdvocate)
+  const assigned_branch = String(rawBranchName || branchMeta.name || '').trim();
+  const mk_case_no = String(
+    rawBody.mk_case_no ??
+      rawBody.mkCaseNo ??
+      rawBody.case_number ??
+      rawBody.caseNumber ??
+      rawBody.suitNumber ??
+      rawBody.suit_number ??
+      ''
   ).trim();
-
-  const progressiveNotes = normalizeJsonArray(rawBody.progressiveNotes ?? rawBody.progressive_notes);
-  const fileMovementHistory = normalizeJsonArray(rawBody.fileMovementHistory ?? rawBody.file_movement_history);
-  const transferHistory = normalizeJsonArray(rawBody.transferHistory ?? rawBody.transfer_history);
-  const parties = normalizeJsonArray(rawBody.parties);
+  const suit_no = String(rawBody.suit_no ?? rawBody.suitNo ?? '').trim();
+  const client_name = String(
+    rawBody.client_name ?? rawBody.clientName ?? rawBody.client ?? ''
+  ).trim();
+  const case_title = String(
+    rawBody.case_title ?? rawBody.caseTitle ?? rawBody.title ?? ''
+  ).trim();
+  const nature_of_case = String(
+    rawBody.nature_of_case ??
+      rawBody.natureOfCase ??
+      rawBody.case_type ??
+      rawBody.caseType ??
+      rawBody.division ??
+      'Civil'
+  ).trim();
+  const status = String(rawBody.status ?? 'Active').trim() || 'Active';
+  const rawDate =
+    rawBody.date_of_instructions ??
+    rawBody.dateOfInstructions ??
+    rawBody.filingDate ??
+    rawBody.filing_date;
+  const date_of_instructions =
+    rawDate !== undefined && rawDate !== null && String(rawDate).trim() !== ''
+      ? String(rawDate).trim()
+      : null;
+  const court = String(rawBody.court ?? 'High Court of Uganda').trim();
+  const district = String(
+    rawBody.district ?? rawBody.courtStation ?? rawBody.court_station ?? ''
+  ).trim();
+  const lead_advocates = normalizeLeadAdvocatesText(rawBody);
+  const physical_file_location = String(
+    rawBody.physical_file_location ??
+      rawBody.physicalFileLocation ??
+      rawBody.file_location ??
+      rawBody.fileLocation ??
+      ''
+  ).trim();
+  const target = String(rawBody.target ?? '').trim();
+  const subject_matter = String(
+    rawBody.subject_matter ??
+      rawBody.subjectMatter ??
+      rawBody.briefSummary ??
+      rawBody.brief_summary ??
+      ''
+  ).trim();
+  const notes = String(rawBody.notes ?? '').trim();
+  const billing_status = String(rawBody.billing_status ?? rawBody.billingStatus ?? '').trim();
+  const payment_status = String(rawBody.payment_status ?? rawBody.paymentStatus ?? '').trim();
 
   return {
-    id,
-    case_number: rawCaseNo,
-    suit_number: rawCaseNo,
-    suit_no: String(rawBody.suit_no || '').trim(),
-    firm_ref_number: String(rawBody.firmRefNumber || rawBody.firm_ref_number || '').trim(),
-    title: String(rawBody.title || rawBody.case_title || '').trim(),
-    client_name: clientVal,
-    client: clientVal,
-    court: String(rawBody.court || 'High Court of Uganda').trim(),
-    division: String(
-      rawBody.division || (rawBody.case_type ? `${rawBody.case_type} Division` : 'High Court (Civil Division)')
-    ).trim(),
-    presiding_judge: String(rawBody.presidingJudge || rawBody.presiding_judge || '').trim(),
-    court_station: String(rawBody.courtStation || rawBody.court_station || districtVal).trim(),
-    district: districtVal,
-    stage: String(rawBody.stage || 'Pleadings & Defense').trim(),
-    priority: String(rawBody.priority || 'Standard').trim(),
-    branch_id: branchMeta.id,
-    branch_name: branchMeta.name,
-    branch: branchMeta.name,
-    lead_advocate: leadAdvocate,
-    person_in_conduct: personInConduct,
-    persons_in_conduct: personsArr,
-    assisting_advocates: assistingArr,
-    parties,
-    opposing_firm: String(rawBody.opposingFirm || rawBody.opposing_firm || '').trim(),
-    opposing_counsel: String(rawBody.opposingCounsel || rawBody.opposing_counsel || '').trim(),
-    claim_value_ugx: Number(rawBody.claimValueUGX ?? rawBody.claim_value_ugx) || 0,
-    claim_value_usd: Number(rawBody.claimValueUSD ?? rawBody.claim_value_usd) || 0,
-    filing_date: instDate,
-    date_of_instructions: instDate,
-    hearing_date: hearDate,
-    next_hearing_date: hearDate,
-    next_hearing_purpose: String(rawBody.nextHearingPurpose || rawBody.next_hearing_purpose || '').trim(),
-    next_hearing_judge: String(rawBody.nextHearingJudge || rawBody.next_hearing_judge || '').trim(),
-    status: String(rawBody.status || 'Active').trim(),
-    year_of_closure: normalizeIntOrNull(rawBody.year_of_closure),
-    case_type: String(rawBody.case_type || 'Civil').trim(),
-    billing_status: String(rawBody.billing_status || '').trim(),
-    payment_status: String(rawBody.payment_status || '').trim(),
-    brief_summary: summaryVal,
-    subject_matter: summaryVal,
-    notes: String(rawBody.notes || '').trim(),
-    target: String(rawBody.target || '').trim(),
-    verdict: String(rawBody.verdict || '').trim(),
-    file_location: String(rawBody.file_location || rawBody.fileLocation || 'Central Registry Safe').trim(),
-    documents_count: normalizeIntOrNull(rawBody.documentsCount ?? rawBody.documents_count) ?? 0,
-    progressive_notes: progressiveNotes,
-    file_movement_history: fileMovementHistory,
-    transfer_history: transferHistory,
-    reminder_at: normalizeIsoTimestamp(rawBody.reminder_at ?? rawBody.reminderAt),
-    view_category: rawBody.view_category ?? rawBody.viewCategory ?? null,
-    color_tag: rawBody.color_tag ?? rawBody.colorTag ?? null,
-    created_at: normalizeIsoTimestamp(rawBody.created_at) || nowIso,
-    updated_at: nowIso,
+    assigned_branch,
+    mk_case_no,
+    suit_no,
+    client_name,
+    case_title,
+    nature_of_case,
+    status,
+    date_of_instructions,
+    court,
+    district,
+    lead_advocates,
+    physical_file_location,
+    target,
+    subject_matter,
+    notes,
+    billing_status,
+    payment_status,
   };
 }
 
-const UPSERT_CASE_SQL = `
-  INSERT INTO cases (
-    id, case_number, suit_number, suit_no, firm_ref_number, title,
-    client_name, client, court, division, presiding_judge, court_station, district,
-    stage, priority, branch_id, branch_name, branch,
-    lead_advocate, person_in_conduct, persons_in_conduct, assisting_advocates, parties,
-    opposing_firm, opposing_counsel, claim_value_ugx, claim_value_usd,
-    filing_date, date_of_instructions, hearing_date, next_hearing_date,
-    next_hearing_purpose, next_hearing_judge, status, year_of_closure, case_type,
-    billing_status, payment_status, brief_summary, subject_matter, notes, target, verdict,
-    file_location, documents_count, progressive_notes, file_movement_history, transfer_history,
-    reminder_at, view_category, color_tag, created_at, updated_at
-  ) VALUES (
-    $1, $2, $3, $4, $5, $6,
-    $7, $8, $9, $10, $11, $12, $13,
-    $14, $15, $16, $17, $18,
-    $19, $20, $21::jsonb, $22::jsonb, $23::jsonb,
-    $24, $25, $26, $27,
-    $28, $29, $30, $31,
-    $32, $33, $34, $35, $36,
-    $37, $38, $39, $40, $41, $42, $43,
-    $44, $45, $46::jsonb, $47::jsonb, $48::jsonb,
-    $49, $50, $51, $52, $53
-  )
-  ON CONFLICT (id) DO UPDATE SET
-    case_number = EXCLUDED.case_number,
-    suit_number = EXCLUDED.suit_number,
-    suit_no = EXCLUDED.suit_no,
-    firm_ref_number = EXCLUDED.firm_ref_number,
-    title = EXCLUDED.title,
-    client_name = EXCLUDED.client_name,
-    client = EXCLUDED.client,
-    court = EXCLUDED.court,
-    division = EXCLUDED.division,
-    presiding_judge = EXCLUDED.presiding_judge,
-    court_station = EXCLUDED.court_station,
-    district = EXCLUDED.district,
-    stage = EXCLUDED.stage,
-    priority = EXCLUDED.priority,
-    branch_id = EXCLUDED.branch_id,
-    branch_name = EXCLUDED.branch_name,
-    branch = EXCLUDED.branch,
-    lead_advocate = EXCLUDED.lead_advocate,
-    person_in_conduct = EXCLUDED.person_in_conduct,
-    persons_in_conduct = EXCLUDED.persons_in_conduct,
-    assisting_advocates = EXCLUDED.assisting_advocates,
-    parties = EXCLUDED.parties,
-    opposing_firm = EXCLUDED.opposing_firm,
-    opposing_counsel = EXCLUDED.opposing_counsel,
-    claim_value_ugx = EXCLUDED.claim_value_ugx,
-    claim_value_usd = EXCLUDED.claim_value_usd,
-    filing_date = EXCLUDED.filing_date,
-    date_of_instructions = EXCLUDED.date_of_instructions,
-    hearing_date = EXCLUDED.hearing_date,
-    next_hearing_date = EXCLUDED.next_hearing_date,
-    next_hearing_purpose = EXCLUDED.next_hearing_purpose,
-    next_hearing_judge = EXCLUDED.next_hearing_judge,
-    status = EXCLUDED.status,
-    year_of_closure = EXCLUDED.year_of_closure,
-    case_type = EXCLUDED.case_type,
-    billing_status = EXCLUDED.billing_status,
-    payment_status = EXCLUDED.payment_status,
-    brief_summary = EXCLUDED.brief_summary,
-    subject_matter = EXCLUDED.subject_matter,
-    notes = EXCLUDED.notes,
-    target = EXCLUDED.target,
-    verdict = EXCLUDED.verdict,
-    file_location = EXCLUDED.file_location,
-    documents_count = EXCLUDED.documents_count,
-    progressive_notes = EXCLUDED.progressive_notes,
-    file_movement_history = EXCLUDED.file_movement_history,
-    transfer_history = EXCLUDED.transfer_history,
-    reminder_at = COALESCE(EXCLUDED.reminder_at, cases.reminder_at),
-    view_category = COALESCE(EXCLUDED.view_category, cases.view_category),
-    color_tag = COALESCE(EXCLUDED.color_tag, cases.color_tag),
-    updated_at = EXCLUDED.updated_at
-  RETURNING *;
-`;
-
-function rowToParams(row: ReturnType<typeof buildDbRowFromBody>): any[] {
+function caseColumnsToInsertParams(cols: ReturnType<typeof mapBodyToCaseColumns>): any[] {
   return [
-    row.id,
-    row.case_number,
-    row.suit_number,
-    row.suit_no,
-    row.firm_ref_number,
-    row.title,
-    row.client_name,
-    row.client,
-    row.court,
-    row.division,
-    row.presiding_judge,
-    row.court_station,
-    row.district,
-    row.stage,
-    row.priority,
-    row.branch_id,
-    row.branch_name,
-    row.branch,
-    row.lead_advocate,
-    row.person_in_conduct,
-    JSON.stringify(row.persons_in_conduct),
-    JSON.stringify(row.assisting_advocates),
-    JSON.stringify(row.parties),
-    row.opposing_firm,
-    row.opposing_counsel,
-    row.claim_value_ugx,
-    row.claim_value_usd,
-    row.filing_date,
-    row.date_of_instructions,
-    row.hearing_date,
-    row.next_hearing_date,
-    row.next_hearing_purpose,
-    row.next_hearing_judge,
-    row.status,
-    row.year_of_closure,
-    row.case_type,
-    row.billing_status,
-    row.payment_status,
-    row.brief_summary,
-    row.subject_matter,
-    row.notes,
-    row.target,
-    row.verdict,
-    row.file_location,
-    row.documents_count,
-    JSON.stringify(row.progressive_notes),
-    JSON.stringify(row.file_movement_history),
-    JSON.stringify(row.transfer_history),
-    row.reminder_at,
-    row.view_category,
-    row.color_tag,
-    row.created_at,
-    row.updated_at,
+    cols.assigned_branch,
+    cols.mk_case_no,
+    cols.suit_no,
+    cols.client_name,
+    cols.case_title,
+    cols.nature_of_case,
+    cols.status,
+    cols.date_of_instructions,
+    cols.court,
+    cols.district,
+    cols.lead_advocates,
+    cols.physical_file_location,
+    cols.target,
+    cols.subject_matter,
+    cols.notes,
+    cols.billing_status,
+    cols.payment_status,
   ];
 }
 
 function buildPartialUpdateEntries(
   rawUpdates: Record<string, any>,
   resolveCanonicalBranch: CasesRouterDeps['resolveCanonicalBranch']
-): Array<{ col: string; val: any; isJson?: boolean }> {
-  const entries: Array<{ col: string; val: any; isJson?: boolean }> = [];
-  const push = (col: string, val: any, isJson = false) => {
-    const existingIdx = entries.findIndex((e) => e.col === col);
-    if (existingIdx >= 0) {
-      entries[existingIdx] = { col, val, isJson };
-    } else {
-      entries.push({ col, val, isJson });
-    }
-  };
+): Array<{ col: string; val: any }> {
+  const mapped = mapBodyToCaseColumns(rawUpdates, resolveCanonicalBranch);
+  const entries: Array<{ col: string; val: any }> = [];
 
-  if (rawUpdates.case_number !== undefined || rawUpdates.suitNumber !== undefined || rawUpdates.suit_number !== undefined) {
-    const val = String(rawUpdates.case_number ?? rawUpdates.suitNumber ?? rawUpdates.suit_number ?? '').trim();
-    push('case_number', val);
-    push('suit_number', val);
+  if (hasAnyKey(rawUpdates, ['assigned_branch', 'assignedBranch', 'branch_name', 'branchName', 'branch', 'branch_id', 'branchId'])) {
+    entries.push({ col: 'assigned_branch', val: mapped.assigned_branch });
   }
-  if (rawUpdates.suit_no !== undefined) {
-    push('suit_no', String(rawUpdates.suit_no || '').trim());
+  if (hasAnyKey(rawUpdates, ['mk_case_no', 'mkCaseNo', 'case_number', 'caseNumber', 'suitNumber', 'suit_number'])) {
+    entries.push({ col: 'mk_case_no', val: mapped.mk_case_no });
   }
-  if (rawUpdates.firmRefNumber !== undefined || rawUpdates.firm_ref_number !== undefined) {
-    push('firm_ref_number', String(rawUpdates.firmRefNumber ?? rawUpdates.firm_ref_number ?? '').trim());
+  if (hasAnyKey(rawUpdates, ['suit_no', 'suitNo'])) {
+    entries.push({ col: 'suit_no', val: mapped.suit_no });
   }
-  if (rawUpdates.title !== undefined || rawUpdates.case_title !== undefined) {
-    push('title', String(rawUpdates.title ?? rawUpdates.case_title ?? '').trim());
+  if (hasAnyKey(rawUpdates, ['client_name', 'clientName', 'client'])) {
+    entries.push({ col: 'client_name', val: mapped.client_name });
   }
-  if (rawUpdates.clientName !== undefined || rawUpdates.client !== undefined || rawUpdates.client_name !== undefined) {
-    const clientVal = String(rawUpdates.clientName ?? rawUpdates.client ?? rawUpdates.client_name ?? '').trim();
-    push('client_name', clientVal);
-    push('client', clientVal);
+  if (hasAnyKey(rawUpdates, ['case_title', 'caseTitle', 'title'])) {
+    entries.push({ col: 'case_title', val: mapped.case_title });
   }
-  if (rawUpdates.court !== undefined) {
-    push('court', String(rawUpdates.court || '').trim());
+  if (hasAnyKey(rawUpdates, ['nature_of_case', 'natureOfCase', 'case_type', 'caseType', 'division'])) {
+    entries.push({ col: 'nature_of_case', val: mapped.nature_of_case });
   }
-  if (rawUpdates.division !== undefined || rawUpdates.case_type !== undefined) {
-    if (rawUpdates.division !== undefined) {
-      push('division', String(rawUpdates.division || '').trim());
-    }
-    if (rawUpdates.case_type !== undefined) {
-      push('case_type', String(rawUpdates.case_type || '').trim());
-    }
+  if (hasAnyKey(rawUpdates, ['status'])) {
+    entries.push({ col: 'status', val: mapped.status });
   }
-  if (rawUpdates.presidingJudge !== undefined || rawUpdates.presiding_judge !== undefined) {
-    push('presiding_judge', String(rawUpdates.presidingJudge ?? rawUpdates.presiding_judge ?? '').trim());
+  if (hasAnyKey(rawUpdates, ['date_of_instructions', 'dateOfInstructions', 'filingDate', 'filing_date'])) {
+    entries.push({ col: 'date_of_instructions', val: mapped.date_of_instructions });
   }
-  if (rawUpdates.courtStation !== undefined || rawUpdates.court_station !== undefined || rawUpdates.district !== undefined) {
-    const dist = String(rawUpdates.district ?? rawUpdates.courtStation ?? rawUpdates.court_station ?? '').trim();
-    const station = String(rawUpdates.courtStation ?? rawUpdates.court_station ?? dist).trim();
-    push('court_station', station);
-    push('district', dist);
+  if (hasAnyKey(rawUpdates, ['court'])) {
+    entries.push({ col: 'court', val: mapped.court });
   }
-  if (rawUpdates.stage !== undefined) {
-    push('stage', String(rawUpdates.stage || '').trim());
-  }
-  if (rawUpdates.priority !== undefined) {
-    push('priority', String(rawUpdates.priority || '').trim());
+  if (hasAnyKey(rawUpdates, ['district', 'courtStation', 'court_station'])) {
+    entries.push({ col: 'district', val: mapped.district });
   }
   if (
-    rawUpdates.branchId !== undefined ||
-    rawUpdates.branch_id !== undefined ||
-    rawUpdates.branchName !== undefined ||
-    rawUpdates.branch_name !== undefined ||
-    rawUpdates.branch !== undefined
+    hasAnyKey(rawUpdates, [
+      'lead_advocates',
+      'leadAdvocates',
+      'persons_in_conduct',
+      'personsInConduct',
+      'person_in_conduct',
+      'personInConduct',
+      'leadAdvocate',
+      'lead_advocate',
+      'assistingAdvocates',
+      'assisting_advocates',
+    ])
   ) {
-    const meta = resolveCanonicalBranch(
-      rawUpdates.branchId ?? rawUpdates.branch_id,
-      rawUpdates.branchName ?? rawUpdates.branch_name ?? rawUpdates.branch
-    );
-    push('branch_id', meta.id);
-    push('branch_name', meta.name);
-    push('branch', meta.name);
+    entries.push({ col: 'lead_advocates', val: mapped.lead_advocates });
   }
-  if (
-    rawUpdates.leadAdvocate !== undefined ||
-    rawUpdates.lead_advocate !== undefined ||
-    rawUpdates.person_in_conduct !== undefined ||
-    rawUpdates.persons_in_conduct !== undefined ||
-    rawUpdates.assistingAdvocates !== undefined ||
-    rawUpdates.assisting_advocates !== undefined
-  ) {
-    const personsArr = normalizePersonsList(
-      rawUpdates.persons_in_conduct ?? rawUpdates.person_in_conduct,
-      rawUpdates.leadAdvocate ?? rawUpdates.lead_advocate,
-      rawUpdates.assistingAdvocates ?? rawUpdates.assisting_advocates
-    );
-    const leadVal = String(rawUpdates.leadAdvocate ?? rawUpdates.lead_advocate ?? personsArr[0] ?? '').trim();
-    if (rawUpdates.leadAdvocate !== undefined || rawUpdates.lead_advocate !== undefined || personsArr.length > 0) {
-      push('lead_advocate', leadVal);
-    }
-    if (rawUpdates.person_in_conduct !== undefined || personsArr.length > 0) {
-      push('person_in_conduct', String(rawUpdates.person_in_conduct ?? personsArr.join(', ') ?? leadVal).trim());
-    }
-    if (rawUpdates.persons_in_conduct !== undefined) {
-      push('persons_in_conduct', JSON.stringify(personsArr), true);
-    }
-    if (rawUpdates.assistingAdvocates !== undefined || rawUpdates.assisting_advocates !== undefined) {
-      push(
-        'assisting_advocates',
-        JSON.stringify(normalizeJsonArray(rawUpdates.assistingAdvocates ?? rawUpdates.assisting_advocates)),
-        true
-      );
-    }
+  if (hasAnyKey(rawUpdates, ['physical_file_location', 'physicalFileLocation', 'file_location', 'fileLocation'])) {
+    entries.push({ col: 'physical_file_location', val: mapped.physical_file_location });
   }
-  if (rawUpdates.parties !== undefined) {
-    push('parties', JSON.stringify(normalizeJsonArray(rawUpdates.parties)), true);
+  if (hasAnyKey(rawUpdates, ['target'])) {
+    entries.push({ col: 'target', val: mapped.target });
   }
-  if (rawUpdates.opposingFirm !== undefined || rawUpdates.opposing_firm !== undefined) {
-    push('opposing_firm', String(rawUpdates.opposingFirm ?? rawUpdates.opposing_firm ?? '').trim());
+  if (hasAnyKey(rawUpdates, ['subject_matter', 'subjectMatter', 'briefSummary', 'brief_summary'])) {
+    entries.push({ col: 'subject_matter', val: mapped.subject_matter });
   }
-  if (rawUpdates.opposingCounsel !== undefined || rawUpdates.opposing_counsel !== undefined) {
-    push('opposing_counsel', String(rawUpdates.opposingCounsel ?? rawUpdates.opposing_counsel ?? '').trim());
+  if (hasAnyKey(rawUpdates, ['notes'])) {
+    entries.push({ col: 'notes', val: mapped.notes });
   }
-  if (rawUpdates.claimValueUGX !== undefined || rawUpdates.claim_value_ugx !== undefined) {
-    push('claim_value_ugx', Number(rawUpdates.claimValueUGX ?? rawUpdates.claim_value_ugx) || 0);
+  if (hasAnyKey(rawUpdates, ['billing_status', 'billingStatus'])) {
+    entries.push({ col: 'billing_status', val: mapped.billing_status });
   }
-  if (rawUpdates.claimValueUSD !== undefined || rawUpdates.claim_value_usd !== undefined) {
-    push('claim_value_usd', Number(rawUpdates.claimValueUSD ?? rawUpdates.claim_value_usd) || 0);
-  }
-  if (rawUpdates.filingDate !== undefined || rawUpdates.filing_date !== undefined || rawUpdates.date_of_instructions !== undefined) {
-    const fd = normalizeDateText(rawUpdates.date_of_instructions ?? rawUpdates.filingDate ?? rawUpdates.filing_date);
-    push('filing_date', fd);
-    push('date_of_instructions', fd);
-  }
-  if (rawUpdates.hearing_date !== undefined || rawUpdates.nextHearingDate !== undefined || rawUpdates.next_hearing_date !== undefined) {
-    const hd = normalizeDateText(rawUpdates.hearing_date ?? rawUpdates.nextHearingDate ?? rawUpdates.next_hearing_date);
-    push('hearing_date', hd);
-    push('next_hearing_date', hd);
-  }
-  if (rawUpdates.nextHearingPurpose !== undefined || rawUpdates.next_hearing_purpose !== undefined) {
-    push('next_hearing_purpose', String(rawUpdates.nextHearingPurpose ?? rawUpdates.next_hearing_purpose ?? '').trim());
-  }
-  if (rawUpdates.nextHearingJudge !== undefined || rawUpdates.next_hearing_judge !== undefined) {
-    push('next_hearing_judge', String(rawUpdates.nextHearingJudge ?? rawUpdates.next_hearing_judge ?? '').trim());
-  }
-  if (rawUpdates.status !== undefined) {
-    push('status', String(rawUpdates.status || 'Active').trim());
-  }
-  if (rawUpdates.year_of_closure !== undefined) {
-    push('year_of_closure', normalizeIntOrNull(rawUpdates.year_of_closure));
-  }
-  if (rawUpdates.billing_status !== undefined) {
-    push('billing_status', String(rawUpdates.billing_status || '').trim());
-  }
-  if (rawUpdates.payment_status !== undefined) {
-    push('payment_status', String(rawUpdates.payment_status || '').trim());
-  }
-  if (rawUpdates.briefSummary !== undefined || rawUpdates.brief_summary !== undefined || rawUpdates.subject_matter !== undefined) {
-    const summaryVal = String(rawUpdates.subject_matter ?? rawUpdates.briefSummary ?? rawUpdates.brief_summary ?? '').trim();
-    push('brief_summary', summaryVal);
-    push('subject_matter', summaryVal);
-  }
-  if (rawUpdates.notes !== undefined) {
-    push('notes', String(rawUpdates.notes || '').trim());
-  }
-  if (rawUpdates.target !== undefined) {
-    push('target', String(rawUpdates.target || '').trim());
-  }
-  if (rawUpdates.verdict !== undefined) {
-    push('verdict', String(rawUpdates.verdict || '').trim());
-  }
-  if (rawUpdates.file_location !== undefined || rawUpdates.fileLocation !== undefined) {
-    push('file_location', String(rawUpdates.file_location ?? rawUpdates.fileLocation ?? '').trim());
-  }
-  if (rawUpdates.documentsCount !== undefined || rawUpdates.documents_count !== undefined) {
-    push('documents_count', normalizeIntOrNull(rawUpdates.documentsCount ?? rawUpdates.documents_count) ?? 0);
-  }
-  if (rawUpdates.progressiveNotes !== undefined || rawUpdates.progressive_notes !== undefined) {
-    push('progressive_notes', JSON.stringify(normalizeJsonArray(rawUpdates.progressiveNotes ?? rawUpdates.progressive_notes)), true);
-  }
-  if (rawUpdates.fileMovementHistory !== undefined || rawUpdates.file_movement_history !== undefined) {
-    push('file_movement_history', JSON.stringify(normalizeJsonArray(rawUpdates.fileMovementHistory ?? rawUpdates.file_movement_history)), true);
-  }
-  if (rawUpdates.transferHistory !== undefined || rawUpdates.transfer_history !== undefined) {
-    push('transfer_history', JSON.stringify(normalizeJsonArray(rawUpdates.transferHistory ?? rawUpdates.transfer_history)), true);
-  }
-  if (rawUpdates.reminder_at !== undefined || rawUpdates.reminderAt !== undefined) {
-    push('reminder_at', normalizeIsoTimestamp(rawUpdates.reminder_at ?? rawUpdates.reminderAt));
-  }
-  if (rawUpdates.view_category !== undefined || rawUpdates.viewCategory !== undefined) {
-    push('view_category', rawUpdates.view_category ?? rawUpdates.viewCategory ?? null);
-  }
-  if (rawUpdates.color_tag !== undefined || rawUpdates.colorTag !== undefined) {
-    push('color_tag', rawUpdates.color_tag ?? rawUpdates.colorTag ?? null);
+  if (hasAnyKey(rawUpdates, ['payment_status', 'paymentStatus'])) {
+    entries.push({ col: 'payment_status', val: mapped.payment_status });
   }
 
-  push('updated_at', new Date().toISOString());
   return entries;
 }
 
@@ -723,23 +431,23 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
           params.push(`%${q}%`);
           const p = `$${params.length}`;
           conditions.push(
-            `(case_number ILIKE ${p} OR suit_number ILIKE ${p} OR suit_no ILIKE ${p} OR title ILIKE ${p} OR client_name ILIKE ${p} OR client ILIKE ${p} OR lead_advocate ILIKE ${p} OR person_in_conduct ILIKE ${p} OR branch_name ILIKE ${p} OR status ILIKE ${p})`
+            `(COALESCE(mk_case_no, '') ILIKE ${p} OR COALESCE(suit_no, '') ILIKE ${p} OR COALESCE(case_title, '') ILIKE ${p} OR COALESCE(client_name, '') ILIKE ${p} OR COALESCE(lead_advocates, '') ILIKE ${p} OR COALESCE(assigned_branch, '') ILIKE ${p} OR COALESCE(status, '') ILIKE ${p})`
           );
         }
 
         if (branchId && branchId !== 'all') {
-          params.push(branchId);
-          conditions.push(`branch_id = $${params.length}`);
-        }
-
-        if (hasReminder) {
-          conditions.push(`reminder_at IS NOT NULL`);
+          const branchName = resolveCanonicalBranch(branchId).name;
+          params.push(branchName, branchId);
+          conditions.push(`(assigned_branch = $${params.length - 1} OR assigned_branch = $${params.length})`);
         }
 
         const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
         const sql = `SELECT * FROM cases ${whereClause} ORDER BY created_at DESC;`;
         const result = await pool.query(sql, params);
-        return res.json({ success: true, data: result.rows, source: 'postgresql' });
+        const rows = hasReminder
+          ? result.rows.filter((r: any) => Boolean(r?.reminder_at || r?.reminderAt))
+          : result.rows;
+        return res.json({ success: true, data: rows, source: 'postgresql' });
       }
 
       // Fallback when DATABASE_URL is not configured
@@ -749,17 +457,21 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
         const lower = q.toLowerCase();
         list = list.filter((c: any) =>
           [
+            c?.mk_case_no,
             c?.case_number,
             c?.suit_number,
             c?.suitNumber,
             c?.suit_no,
+            c?.case_title,
             c?.title,
             c?.client_name,
             c?.client,
             c?.clientName,
+            c?.lead_advocates,
             c?.lead_advocate,
             c?.leadAdvocate,
             c?.person_in_conduct,
+            c?.assigned_branch,
             c?.branch_name,
             c?.branchName,
             c?.status,
@@ -767,19 +479,27 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
         );
       }
       if (branchId && branchId !== 'all') {
-        list = list.filter((c: any) => String(c?.branch_id || c?.branchId || '') === branchId);
+        const branchName = resolveCanonicalBranch(branchId).name;
+        list = list.filter(
+          (c: any) =>
+            String(c?.branch_id || c?.branchId || '') === branchId ||
+            String(c?.assigned_branch || c?.branch_name || c?.branchName || '') === branchName
+        );
       }
       if (hasReminder) {
         list = list.filter((c: any) => Boolean(c?.reminder_at || c?.reminderAt));
       }
       return res.json({ success: true, data: list, source: 'local_database' });
-    } catch (err: any) {
-      console.error('[PostgreSQL GET /api/cases Error]', err?.message || err);
-      return res.status(500).json({ success: false, error: 'Failed to load cases from PostgreSQL database.' });
+    } catch (err) {
+      console.error(err);
+      return res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to load cases from PostgreSQL database.',
+      });
     }
   });
 
-  // GET /api/cases/:id - Fetch single case by id, case_number, or suit_number
+  // GET /api/cases/:id - Fetch single case by id, mk_case_no, or suit_no
   router.get('/cases/:id', async (req: Request, res: Response) => {
     const idOrRef = String(req.params.id || '').trim();
     if (!idOrRef) {
@@ -791,7 +511,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       if (pool) {
         await ensureCasesTable(pool);
         const result = await pool.query(
-          `SELECT * FROM cases WHERE id = $1 OR case_number = $1 OR suit_number = $1 LIMIT 1;`,
+          `SELECT * FROM cases WHERE id::text = $1 OR mk_case_no = $1 OR suit_no = $1 LIMIT 1;`,
           [idOrRef]
         );
         if (result.rows.length === 0) {
@@ -805,20 +525,23 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       const found = list.find(
         (c: any) =>
           String(c?.id || '') === idOrRef ||
-          String(c?.case_number || '') === idOrRef ||
-          String(c?.suit_number || c?.suitNumber || '') === idOrRef
+          String(c?.mk_case_no || c?.case_number || '') === idOrRef ||
+          String(c?.suit_no || c?.suit_number || c?.suitNumber || '') === idOrRef
       );
       if (!found) {
         return res.status(404).json({ success: false, error: 'Case not found.' });
       }
       return res.json({ success: true, data: found, source: 'local_database' });
-    } catch (err: any) {
-      console.error('[PostgreSQL GET /api/cases/:id Error]', err?.message || err);
-      return res.status(500).json({ success: false, error: 'Failed to fetch case details from PostgreSQL database.' });
+    } catch (err) {
+      console.error(err);
+      return res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to fetch case details from PostgreSQL database.',
+      });
     }
   });
 
-  // POST /api/cases - Create or upsert a case in PostgreSQL
+  // POST /api/cases - Ensure cases table exists, map camelCase/snake_case fields, and insert into PostgreSQL
   router.post('/cases', async (req: Request, res: Response) => {
     try {
       const rawBody = { ...(req.body || {}) };
@@ -826,26 +549,33 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       delete rawBody._userId;
       delete rawBody._userEmail;
 
-      const row = buildDbRowFromBody(rawBody, resolveCanonicalBranch);
+      const cols = mapBodyToCaseColumns(rawBody, resolveCanonicalBranch);
 
       const pool = getPostgresPool();
       if (pool) {
-        await ensureCasesTable(pool);
-        const result = await pool.query(UPSERT_CASE_SQL, rowToParams(row));
-        const saved = result.rows[0] || row;
+        await pool.query(CREATE_CASES_TABLE_SQL);
+        const result = await pool.query(INSERT_CASE_SQL, caseColumnsToInsertParams(cols));
+        const saved = result.rows[0];
         mirrorUpsertToJson(saved);
         return res.status(201).json({ success: true, data: saved, source: 'postgresql' });
       }
 
-      mirrorUpsertToJson(row);
-      return res.status(201).json({ success: true, data: row, source: 'local_database' });
-    } catch (err: any) {
-      console.error('[PostgreSQL POST /api/cases Error]', err?.message || err);
-      return res.status(500).json({ success: false, error: 'Failed to save case to PostgreSQL database.' });
+      const fallbackRecord = {
+        id: rawBody.id || `case-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ...cols,
+        created_at: new Date().toISOString(),
+      };
+      mirrorUpsertToJson(fallbackRecord);
+      return res.status(201).json({ success: true, data: fallbackRecord, source: 'local_database' });
+    } catch (err) {
+      console.error(err);
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save case to PostgreSQL database.',
+      });
     }
   });
 
-  // POST /api/cases/batch - Transactional bulk upsert into PostgreSQL
+  // POST /api/cases/batch - Transactional bulk insert into PostgreSQL
   router.post('/cases/batch', async (req: Request, res: Response) => {
     const incoming = Array.isArray(req.body?.cases)
       ? req.body.cases
@@ -857,8 +587,8 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       return res.status(400).json({ success: false, error: 'Cases array is required.' });
     }
 
-    const rows: Array<ReturnType<typeof buildDbRowFromBody>> = incoming.map((item: any) =>
-      buildDbRowFromBody(item || {}, resolveCanonicalBranch)
+    const mappedRows = incoming.map((item: any) =>
+      mapBodyToCaseColumns(item || {}, resolveCanonicalBranch)
     );
 
     try {
@@ -869,8 +599,8 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
         const savedRows: any[] = [];
         try {
           await client.query('BEGIN');
-          for (const row of rows) {
-            const result = await client.query(UPSERT_CASE_SQL, rowToParams(row));
+          for (const cols of mappedRows) {
+            const result = await client.query(INSERT_CASE_SQL, caseColumnsToInsertParams(cols));
             if (result.rows[0]) {
               savedRows.push(result.rows[0]);
             }
@@ -887,7 +617,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
         const existing: any[] = Array.isArray(db.cases) ? db.cases : [];
         const byId = new Map<string, number>();
         existing.forEach((c: any, idx: number) => {
-          if (c?.id) byId.set(String(c.id), idx);
+          if (c?.id !== undefined && c?.id !== null) byId.set(String(c.id), idx);
         });
         const newItems: any[] = [];
         savedRows.forEach((sr) => {
@@ -906,29 +636,24 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
 
       const db = readDatabase();
       const existing: any[] = Array.isArray(db.cases) ? db.cases : [];
-      const byId = new Map<string, number>();
-      existing.forEach((c: any, idx: number) => {
-        if (c?.id) byId.set(String(c.id), idx);
-      });
-      const newItems: any[] = [];
-      rows.forEach((r) => {
-        const existingIdx = byId.get(String(r.id));
-        if (existingIdx !== undefined) {
-          existing[existingIdx] = { ...existing[existingIdx], ...r };
-        } else {
-          newItems.push(r);
-        }
-      });
-      db.cases = [...newItems, ...existing];
+      const fallbackRows = mappedRows.map((cols: ReturnType<typeof mapBodyToCaseColumns>, idx: number) => ({
+        id: `case-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        ...cols,
+        created_at: new Date().toISOString(),
+      }));
+      db.cases = [...fallbackRows, ...existing];
       writeDatabase(db);
-      return res.json({ success: true, count: rows.length, data: rows, source: 'local_database' });
-    } catch (err: any) {
-      console.error('[PostgreSQL POST /api/cases/batch Error]', err?.message || err);
-      return res.status(500).json({ success: false, error: 'Failed to batch save cases to PostgreSQL database.' });
+      return res.json({ success: true, count: fallbackRows.length, data: fallbackRows, source: 'local_database' });
+    } catch (err) {
+      console.error(err);
+      return res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to batch save cases to PostgreSQL database.',
+      });
     }
   });
 
-  // PUT /api/cases/:id - Partial or full parameterized update
+  // PUT /api/cases/:id - Parameterized update on mapped columns
   router.put('/cases/:id', async (req: Request, res: Response) => {
     const id = String(req.params.id || '').trim();
     if (!id) {
@@ -943,23 +668,31 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       if (pool) {
         await ensureCasesTable(pool);
         const entries = buildPartialUpdateEntries(rawUpdates, resolveCanonicalBranch);
-        const setClauses = entries.map(
-          (entry, idx) => `"${entry.col}" = $${idx + 2}${entry.isJson ? '::jsonb' : ''}`
-        );
-        const params = [id, ...entries.map((e) => e.val)];
-        const updateSql = `UPDATE cases SET ${setClauses.join(', ')} WHERE id = $1 RETURNING *;`;
-        const result = await pool.query(updateSql, params);
 
-        if (result.rows.length > 0) {
-          const saved = result.rows[0];
-          mirrorUpsertToJson(saved);
-          return res.json({ success: true, data: saved, source: 'postgresql' });
+        if (entries.length > 0) {
+          const setClauses = entries.map((entry, idx) => `"${entry.col}" = $${idx + 2}`);
+          const params = [id, ...entries.map((e) => e.val)];
+          const updateSql = `UPDATE cases SET ${setClauses.join(', ')} WHERE id::text = $1 RETURNING *;`;
+          const result = await pool.query(updateSql, params);
+
+          if (result.rows.length > 0) {
+            const saved = { ...rawUpdates, ...result.rows[0] };
+            mirrorUpsertToJson(saved);
+            return res.json({ success: true, data: saved, source: 'postgresql' });
+          }
+        } else {
+          const existingRes = await pool.query(`SELECT * FROM cases WHERE id::text = $1 LIMIT 1;`, [id]);
+          if (existingRes.rows.length > 0) {
+            const saved = { ...existingRes.rows[0], ...rawUpdates, id: existingRes.rows[0].id };
+            mirrorUpsertToJson(saved);
+            return res.json({ success: true, data: saved, source: 'postgresql' });
+          }
         }
 
-        // If record did not exist in Postgres yet (e.g. migrating from local JSON), upsert safely
-        const fullRow = buildDbRowFromBody(rawUpdates, resolveCanonicalBranch, id);
-        const inserted = await pool.query(UPSERT_CASE_SQL, rowToParams(fullRow));
-        const saved = inserted.rows[0] || fullRow;
+        // If record did not exist in PostgreSQL yet, insert it
+        const cols = mapBodyToCaseColumns(rawUpdates, resolveCanonicalBranch);
+        const inserted = await pool.query(INSERT_CASE_SQL, caseColumnsToInsertParams(cols));
+        const saved = inserted.rows[0];
         mirrorUpsertToJson(saved);
         return res.json({ success: true, data: saved, source: 'postgresql' });
       }
@@ -967,10 +700,11 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       const db = readDatabase();
       const list: any[] = Array.isArray(db.cases) ? db.cases : [];
       const idx = list.findIndex((c: any) => String(c.id) === id);
+      const cols = mapBodyToCaseColumns(rawUpdates, resolveCanonicalBranch);
       const updatedRecord =
         idx >= 0
           ? { ...list[idx], ...rawUpdates, id, updated_at: new Date().toISOString() }
-          : buildDbRowFromBody(rawUpdates, resolveCanonicalBranch, id);
+          : { id, ...cols, created_at: new Date().toISOString() };
       if (idx >= 0) {
         list[idx] = updatedRecord;
       } else {
@@ -979,9 +713,12 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       db.cases = list;
       writeDatabase(db);
       return res.json({ success: true, data: updatedRecord, source: 'local_database' });
-    } catch (err: any) {
-      console.error('[PostgreSQL PUT /api/cases/:id Error]', err?.message || err);
-      return res.status(500).json({ success: false, error: 'Failed to update case in PostgreSQL database.' });
+    } catch (err) {
+      console.error(err);
+      return res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to update case in PostgreSQL database.',
+      });
     }
   });
 
@@ -996,16 +733,19 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       const pool = getPostgresPool();
       if (pool) {
         await ensureCasesTable(pool);
-        await pool.query(`DELETE FROM cases WHERE id = $1;`, [id]);
+        await pool.query(`DELETE FROM cases WHERE id::text = $1;`, [id]);
       }
 
       const db = readDatabase();
       db.cases = (db.cases || []).filter((c: any) => String(c.id) !== id);
       writeDatabase(db);
       return res.json({ success: true, deletedId: id, source: pool ? 'postgresql' : 'local_database' });
-    } catch (err: any) {
-      console.error('[PostgreSQL DELETE /api/cases/:id Error]', err?.message || err);
-      return res.status(500).json({ success: false, error: 'Failed to delete case from PostgreSQL database.' });
+    } catch (err) {
+      console.error(err);
+      return res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to delete case from PostgreSQL database.',
+      });
     }
   });
 

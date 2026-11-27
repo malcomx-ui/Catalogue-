@@ -2792,12 +2792,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Persist directly to PostgreSQL backend via POST /api/cases
     let savedCase: CaseItem = newCase;
     try {
+      const { id: _tempId, ...casePayloadWithoutTempId } = newCase;
       const apiRes = await fetch('/api/cases', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...newCase,
-          id: caseData.id || generateUuid(),
+          ...casePayloadWithoutTempId,
+          ...(caseData.id && !String(caseData.id).startsWith('case-') ? { id: caseData.id } : {}),
           _userId: currentUser?.id,
           _userEmail: currentUser?.email,
         }),
