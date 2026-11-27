@@ -1,4 +1,11 @@
-import { pb, isPocketBaseConfigured, isMissingCollectionError, isValidPocketBaseId } from './pocketbase';
+import {
+  isPocketBaseConfigured,
+  isCollectionKnownMissing,
+  isValidPocketBaseId,
+  safePbGetPage,
+  safePbCreate,
+  safePbUpdate,
+} from './pocketbase';
 
 export type RequisitionStage =
   | 'Pending Review'
@@ -304,21 +311,18 @@ export function applyRequisitionDecision(
   return { updated, notification };
 }
 
-// Track whether remote collection exists in PocketBase so we never spam 404 requests
-let remoteTableAvailable: boolean | null = null;
-
 /**
  * Best-effort read of cash requisitions using PocketBase.
  * Gracefully falls back to local state if the optional `cash_requisitions` collection
  * has not been created in PocketBase yet.
  */
 export async function fetchCashRequisitionsFromSupabase(): Promise<CashRequisitionItem[] | null> {
-  if (!isPocketBaseConfigured || remoteTableAvailable === false) return null;
+  if (!isPocketBaseConfigured || isCollectionKnownMissing('cash_requisitions')) return null;
   try {
-    const res = await pb.collection('cash_requisitions').getList(1, 100, { sort: '-created' });
-    remoteTableAvailable = true;
-    const data = res?.items || [];
-    if (!Array.isArray(data) || data.length === 0) return null;
+    const { items: data, error, missingCollection } = await safePbGetPage<any>('cash_requisitions', 1, 100, {
+      sort: '-created',
+    });
+    if (missingCollection || error || !Array.isArray(data) || data.length === 0) return null;
 
     return data.map((row: any): CashRequisitionItem => ({
       id: String(row.id),
@@ -335,10 +339,7 @@ export async function fetchCashRequisitionsFromSupabase(): Promise<CashRequisiti
       createdAt: String(row.created_at_label || row.created_at || row.created || formatTimestampNow()),
       logs: Array.isArray(row.logs) ? row.logs : [],
     }));
-  } catch (err: any) {
-    if (isMissingCollectionError(err)) {
-      remoteTableAvailable = false;
-    }
+  } catch {
     return null;
   }
 }
@@ -348,7 +349,7 @@ export async function fetchCashRequisitionsFromSupabase(): Promise<CashRequisiti
  * Silently no-ops if the optional collection does not exist in PocketBase yet.
  */
 export async function syncCashRequisitionToSupabase(item: CashRequisitionItem): Promise<void> {
-  if (!isPocketBaseConfigured || remoteTableAvailable === false) return;
+  if (!isPocketBaseConfigured || isCollectionKnownMissing('cash_requisitions')) return;
   const payload = {
     reference_code: item.referenceCode,
     requester_name: item.requesterName,
@@ -363,16 +364,9 @@ export async function syncCashRequisitionToSupabase(item: CashRequisitionItem): 
     created_at_label: item.createdAt,
     logs: item.logs,
   };
-  try {
-    if (isValidPocketBaseId(item.id)) {
-      await pb.collection('cash_requisitions').update(item.id, payload);
-    } else {
-      await pb.collection('cash_requisitions').create(payload);
-    }
-    remoteTableAvailable = true;
-  } catch (err: any) {
-    if (isMissingCollectionError(err)) {
-      remoteTableAvailable = false;
-    }
+  if (isValidPocketBaseId(item.id)) {
+    await safePbUpdate('cash_requisitions', item.id, payload);
+  } else {
+    await safePbCreate('cash_requisitions', payload);
   }
 }

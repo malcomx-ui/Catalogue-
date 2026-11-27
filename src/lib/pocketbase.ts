@@ -90,7 +90,13 @@ export function escapePbFilterValue(val: string): string {
 
 const inFlightRequests = new Map<string, Promise<any>>();
 const responseCache = new Map<string, { value: any; expiresAt: number }>();
-const knownMissingCollections = new Set<string>();
+export const OPTIONAL_MISSING_COLLECTIONS = [
+  'firm_announcements',
+  'cash_requisitions',
+  'audit_logs',
+  'mortgages',
+] as const;
+const knownMissingCollections = new Set<string>(OPTIONAL_MISSING_COLLECTIONS);
 
 export function markCollectionMissing(collection: string): void {
   if (collection) knownMissingCollections.add(collection);
@@ -257,6 +263,10 @@ export async function safePbGetPage<T = any>(
       options?.skipCache
     );
   } catch (err: any) {
+    if (isMissingCollectionError(err)) {
+      knownMissingCollections.add(collection);
+      return { items: [], totalItems: 0, totalPages: 0, error: null, missingCollection: true };
+    }
     return { items: [], totalItems: 0, totalPages: 0, error: err };
   }
 }
@@ -341,6 +351,10 @@ export async function safePbGetFullList<T = any>(
                 });
                 return { data: bareRecords, error: null };
               } catch (bareErr: any) {
+                if (isMissingCollectionError(bareErr)) {
+                  knownMissingCollections.add(collection);
+                  return { data: [], error: null, missingCollection: true };
+                }
                 return { data: [], error: bareErr };
               }
             }
@@ -358,12 +372,19 @@ export async function safePbGetFullList<T = any>(
 export async function safePbCreate<T = any>(
   collection: string,
   payload: Record<string, any>
-): Promise<{ data: T | null; error: any | null }> {
+): Promise<{ data: T | null; error: any | null; missingCollection?: boolean }> {
+  if (knownMissingCollections.has(collection)) {
+    return { data: null, error: null, missingCollection: true };
+  }
   try {
     const record = await pb.collection(collection).create(payload);
     invalidatePbCache(`pb:`);
     return { data: record as unknown as T, error: null };
   } catch (err: any) {
+    if (isMissingCollectionError(err)) {
+      knownMissingCollections.add(collection);
+      return { data: null, error: null, missingCollection: true };
+    }
     return { data: null, error: err };
   }
 }
@@ -372,12 +393,19 @@ export async function safePbUpdate<T = any>(
   collection: string,
   id: string,
   payload: Record<string, any>
-): Promise<{ data: T | null; error: any | null }> {
+): Promise<{ data: T | null; error: any | null; missingCollection?: boolean }> {
+  if (knownMissingCollections.has(collection)) {
+    return { data: null, error: null, missingCollection: true };
+  }
   try {
     const record = await pb.collection(collection).update(id, payload);
     invalidatePbCache(`pb:`);
     return { data: record as unknown as T, error: null };
   } catch (err: any) {
+    if (isMissingCollectionError(err)) {
+      knownMissingCollections.add(collection);
+      return { data: null, error: null, missingCollection: true };
+    }
     return { data: null, error: err };
   }
 }
@@ -385,12 +413,19 @@ export async function safePbUpdate<T = any>(
 export async function safePbDelete(
   collection: string,
   id: string
-): Promise<{ success: boolean; error: any | null }> {
+): Promise<{ success: boolean; error: any | null; missingCollection?: boolean }> {
+  if (knownMissingCollections.has(collection)) {
+    return { success: false, error: null, missingCollection: true };
+  }
   try {
     await pb.collection(collection).delete(id);
     invalidatePbCache(`pb:`);
     return { success: true, error: null };
   } catch (err: any) {
+    if (isMissingCollectionError(err)) {
+      knownMissingCollections.add(collection);
+      return { success: false, error: null, missingCollection: true };
+    }
     return { success: false, error: err };
   }
 }

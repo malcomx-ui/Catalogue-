@@ -8,6 +8,9 @@ import {
   escapePbFilterValue,
   isValidPocketBaseId,
   safePbGetFullList,
+  safePbGetPage,
+  safePbCreate,
+  isCollectionKnownMissing,
   invalidatePbCache,
 } from './pocketbase';
 
@@ -1045,51 +1048,50 @@ export const PocketBaseService = {
     branch?: string;
     changes?: Record<string, any>;
   }): Promise<{ success: boolean; data?: any; error?: any }> {
-    try {
-      const payload: any = {
-        action: logData.action,
-        case_id: logData.case_id || null,
-        case_number: logData.case_number || null,
-        performed_by: logData.performed_by || null,
-        user_email: logData.user_email || null,
-        user_role: logData.user_role || null,
-        branch: logData.branch || null,
-        changes: logData.changes || null,
-      };
-      const created = await pb.collection('audit_logs').create(payload);
-      return { success: true, data: created };
-    } catch (e: any) {
-      return { success: false, error: e };
+    if (isCollectionKnownMissing('audit_logs')) {
+      return { success: false, data: null };
     }
+    const payload: any = {
+      action: logData.action,
+      case_id: logData.case_id || null,
+      case_number: logData.case_number || null,
+      performed_by: logData.performed_by || null,
+      user_email: logData.user_email || null,
+      user_role: logData.user_role || null,
+      branch: logData.branch || null,
+      changes: logData.changes || null,
+    };
+    const { data, error, missingCollection } = await safePbCreate<any>('audit_logs', payload);
+    if (missingCollection || error) {
+      return { success: false, error: missingCollection ? null : error };
+    }
+    return { success: true, data };
   },
 
   async fetchAuditLogs(): Promise<AuditLog[]> {
-    try {
-      const data = await pb.collection('audit_logs').getList(1, 100, { sort: '-created', requestKey: null });
-      return (data?.items || []).map((row: any) => ({
-        ...row,
-        created_at: row.created_at || row.created,
-      })) as AuditLog[];
-    } catch {
-      return [];
-    }
+    if (isCollectionKnownMissing('audit_logs')) return [];
+    const { items, error, missingCollection } = await safePbGetPage<any>('audit_logs', 1, 100, {
+      sort: '-created',
+    });
+    if (missingCollection || error) return [];
+    return (items || []).map((row: any) => ({
+      ...row,
+      created_at: row.created_at || row.created,
+    })) as AuditLog[];
   },
 
   async fetchCaseAuditLogs(caseId?: string): Promise<CaseAuditLog[]> {
-    try {
-      const filter = caseId ? `case_id="${escapePbFilterValue(caseId)}"` : undefined;
-      const data = await pb.collection('case_audit_logs').getList(1, 100, {
-        sort: '-created',
-        requestKey: null,
-        ...(filter ? { filter } : {}),
-      });
-      return (data?.items || []).map((row: any) => ({
-        ...row,
-        timestamp: row.timestamp || row.created,
-      })) as CaseAuditLog[];
-    } catch {
-      return [];
-    }
+    if (isCollectionKnownMissing('case_audit_logs')) return [];
+    const filter = caseId ? `case_id="${escapePbFilterValue(caseId)}"` : undefined;
+    const { items, error, missingCollection } = await safePbGetPage<any>('case_audit_logs', 1, 100, {
+      sort: '-created',
+      ...(filter ? { filter } : {}),
+    });
+    if (missingCollection || error) return [];
+    return (items || []).map((row: any) => ({
+      ...row,
+      timestamp: row.timestamp || row.created,
+    })) as CaseAuditLog[];
   },
 
   async fetchBranches(): Promise<Branch[] | null> {

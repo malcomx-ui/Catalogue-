@@ -1,4 +1,11 @@
-import { pb, isMissingCollectionError, isValidPocketBaseId } from './pocketbase';
+import {
+  isCollectionKnownMissing,
+  isValidPocketBaseId,
+  safePbGetPage,
+  safePbCreate,
+  safePbUpdate,
+  safePbDelete,
+} from './pocketbase';
 
 export type FirmAnnouncementCategory =
   | 'Practice Directive'
@@ -205,8 +212,6 @@ export function subscribeToAnnouncements(
   };
 }
 
-let remoteCollectionAvailable: boolean | null = null;
-
 function mapPocketBaseRow(row: Record<string, any>): FirmAnnouncement {
   const createdAtIso = String(row.created_at || row.created || row.createdAtIso || new Date().toISOString());
   const categoryRaw = String(row.category || 'General');
@@ -235,18 +240,17 @@ function mapPocketBaseRow(row: Record<string, any>): FirmAnnouncement {
 
 export async function fetchAnnouncementsFromSupabase(): Promise<FirmAnnouncement[]> {
   const local = loadLocalAnnouncements();
-  if (remoteCollectionAvailable === false) return local;
+  if (isCollectionKnownMissing('firm_announcements')) return local;
 
   try {
-    const res = await pb.collection('firm_announcements').getList(1, 100, { sort: '-created' });
-    remoteCollectionAvailable = true;
-    const data = res?.items || [];
-
-    if (!Array.isArray(data) || data.length === 0) {
+    const { items, error, missingCollection } = await safePbGetPage<any>('firm_announcements', 1, 100, {
+      sort: '-created',
+    });
+    if (missingCollection || error || !Array.isArray(items) || items.length === 0) {
       return local;
     }
 
-    const remoteMapped = data.map(mapPocketBaseRow);
+    const remoteMapped = items.map(mapPocketBaseRow);
     const byId = new Map<string, FirmAnnouncement>();
 
     local.forEach((item) => {
@@ -262,10 +266,7 @@ export async function fetchAnnouncementsFromSupabase(): Promise<FirmAnnouncement
     }
 
     return saveLocalAnnouncements(merged);
-  } catch (err: any) {
-    if (isMissingCollectionError(err)) {
-      remoteCollectionAvailable = false;
-    }
+  } catch {
     return local;
   }
 }
@@ -295,9 +296,9 @@ export async function publishAnnouncement(
   const current = loadLocalAnnouncements();
   saveLocalAnnouncements([announcement, ...current]);
 
-  if (remoteCollectionAvailable !== false) {
+  if (!isCollectionKnownMissing('firm_announcements')) {
     try {
-      const created = await pb.collection('firm_announcements').create({
+      const { data: created } = await safePbCreate<any>('firm_announcements', {
         title: announcement.title,
         body: announcement.body,
         category: announcement.category,
@@ -317,10 +318,8 @@ export async function publishAnnouncement(
         saveLocalAnnouncements(updatedList);
         return synced;
       }
-    } catch (err: any) {
-      if (isMissingCollectionError(err)) {
-        remoteCollectionAvailable = false;
-      }
+    } catch {
+      // Optional collection unavailable; keep local announcement
     }
   }
 
@@ -340,14 +339,8 @@ export async function togglePinAnnouncement(id: string): Promise<FirmAnnouncemen
 
   const saved = saveLocalAnnouncements(updated);
 
-  if (remoteCollectionAvailable !== false && isValidPocketBaseId(id)) {
-    try {
-      await pb.collection('firm_announcements').update(id, { pinned: nextPinned });
-    } catch (err: any) {
-      if (isMissingCollectionError(err)) {
-        remoteCollectionAvailable = false;
-      }
-    }
+  if (!isCollectionKnownMissing('firm_announcements') && isValidPocketBaseId(id)) {
+    await safePbUpdate('firm_announcements', id, { pinned: nextPinned });
   }
 
   return saved;
@@ -358,14 +351,8 @@ export async function deleteAnnouncement(id: string): Promise<FirmAnnouncement[]
   const updated = current.filter((item) => item.id !== id);
   const saved = saveLocalAnnouncements(updated.length > 0 ? updated : SEED_ANNOUNCEMENTS);
 
-  if (remoteCollectionAvailable !== false && isValidPocketBaseId(id)) {
-    try {
-      await pb.collection('firm_announcements').delete(id);
-    } catch (err: any) {
-      if (isMissingCollectionError(err)) {
-        remoteCollectionAvailable = false;
-      }
-    }
+  if (!isCollectionKnownMissing('firm_announcements') && isValidPocketBaseId(id)) {
+    await safePbDelete('firm_announcements', id);
   }
 
   return saved;

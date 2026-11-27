@@ -3,11 +3,10 @@ import { useApp } from '../../context/AppContext';
 import { CaseItem, CourtHearing, StaffDiaryEntry } from '../../types';
 import { getEffectiveUser } from '../../lib/supabase';
 import {
-  pb,
   isPocketBaseConfigured,
-  isMissingCollectionError,
   isValidPocketBaseId,
   escapePbFilterValue,
+  safePbGetPage,
   safePbUpdate,
 } from '../../lib/pocketbase';
 import { HearingOutcomeModal } from './HearingOutcomeModal';
@@ -260,36 +259,24 @@ export const CauseListCalendar: React.FC = () => {
 
       // 2. Query PocketBase `dashboard_notifications` (gracefully handle missing collection or fields)
       if (isPocketBaseConfigured) {
-        let notifItems: any[] = [];
         const branchFilter =
           effectiveBranch && effectiveBranch !== 'all'
             ? `branch_id="${escapePbFilterValue(effectiveBranch)}" || branch_id=""`
             : undefined;
-
-        try {
-          const page = await pb.collection('dashboard_notifications').getList(1, 16, {
+        const { items: notifItems, error: notifErr, missingCollection } = await safePbGetPage<any>(
+          'dashboard_notifications',
+          1,
+          16,
+          {
             sort: '-created',
-            requestKey: null,
             ...(branchFilter ? { filter: branchFilter } : {}),
-          });
-          notifItems = page?.items || [];
-        } catch (notifErr: any) {
-          if (!isMissingCollectionError(notifErr)) {
-            try {
-              const fallback = await pb.collection('dashboard_notifications').getList(1, 20, {
-                sort: '-created',
-                requestKey: null,
-              });
-              notifItems = fallback?.items || [];
-            } catch (fallbackErr: any) {
-              if (!isMissingCollectionError(fallbackErr)) {
-                console.warn(
-                  'CauseListCalendar notifications query notice:',
-                  fallbackErr?.message || fallbackErr
-                );
-              }
-            }
           }
+        );
+        if (notifErr && !missingCollection) {
+          console.warn(
+            'CauseListCalendar notifications query notice:',
+            notifErr?.message || notifErr
+          );
         }
 
         const filteredNotifs = notifItems

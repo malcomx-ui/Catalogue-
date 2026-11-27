@@ -22,6 +22,13 @@ function extractBearerToken(req?: Request): string {
   return authHeader.replace(/^Bearer\s+/i, '').trim();
 }
 
+const knownMissingPbCollections = new Set<string>([
+  'firm_announcements',
+  'cash_requisitions',
+  'audit_logs',
+  'mortgages',
+]);
+
 async function pbRequest<T = any>(
   apiPath: string,
   options: { method?: string; token?: string; body?: any } = {}
@@ -72,6 +79,7 @@ async function pbListCollection<T = any>(
   token?: string,
   queryParams: Record<string, string> = {}
 ): Promise<T[]> {
+  if (knownMissingPbCollections.has(collection)) return [];
   const perPage = Math.min(150, Math.max(1, Number(queryParams.perPage || 150) || 150));
   const items: T[] = [];
   let page = 1;
@@ -86,7 +94,13 @@ async function pbListCollection<T = any>(
       `/api/collections/${encodeURIComponent(collection)}/records?${qs}`,
       { token }
     );
-    if (!res.ok || !Array.isArray(res.data?.items)) break;
+    if (!res.ok) {
+      if (res.status === 404 || String(res.error || '').toLowerCase().includes('missing collection context')) {
+        knownMissingPbCollections.add(collection);
+      }
+      break;
+    }
+    if (!Array.isArray(res.data?.items)) break;
     items.push(...res.data.items);
     totalPages = Number(res.data?.totalPages) || 1;
     if (res.data.items.length < perPage) break;
@@ -2791,8 +2805,8 @@ app.post('/api/security/sessions/:id/revoke', async (req: Request, res: Response
     }
 
     const bearerToken = extractBearerToken(req);
-    if (bearerToken) {
-      await pbRequest('/api/collections/audit_logs/records', {
+    if (bearerToken && !knownMissingPbCollections.has('audit_logs')) {
+      const auditRes = await pbRequest('/api/collections/audit_logs/records', {
         method: 'POST',
         token: bearerToken,
         body: {
@@ -2811,7 +2825,10 @@ app.post('/api/security/sessions/:id/revoke', async (req: Request, res: Response
             actor_ip: extractClientIp(req),
           },
         },
-      }).catch(() => {});
+      }).catch(() => null);
+      if (auditRes && (auditRes.status === 404 || String(auditRes.error || '').toLowerCase().includes('missing collection context'))) {
+        knownMissingPbCollections.add('audit_logs');
+      }
     }
 
     return res.json({
