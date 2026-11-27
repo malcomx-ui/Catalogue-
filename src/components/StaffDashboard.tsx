@@ -11,7 +11,7 @@ import {
 } from '../lib/pocketbase';
 import { LockedBirthdayWidget } from './LockedHrComponents';
 import { StaffOnLeaveCard } from './StaffOnLeaveCard';
-import { MortgageService, getVisibleBanksForUser } from '../services/mortgageService';
+import { MortgageService } from '../services/mortgageService';
 import { calculateUgandaLeaveBreakdown } from '../utils/ugandaHolidays';
 import { showCleanMessage } from '../utils/notification';
 import {
@@ -454,20 +454,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    let mounted = true;
-    const banks = getVisibleBanksForUser(effectiveUser);
-    Promise.all(
-      banks.map((bank) => MortgageService.fetchMortgages(bank, effectiveUser).catch(() => []))
-    ).then((batches) => {
-      if (!mounted) return;
-      setMortgages(batches.flat().filter(Boolean));
-    });
-    return () => {
-      mounted = false;
-    };
-  }, [effectiveUser]);
-
   const resolvedBranchOptions = useMemo(() => {
     if (controlledBranchOptions && controlledBranchOptions.length > 0) return controlledBranchOptions;
     if (Array.isArray(branches) && branches.length > 0) {
@@ -486,6 +472,31 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     if (found && found.id !== 'all') return found.name;
     return effectiveUser?.branchName || 'All Firm Branches';
   }, [controlledBranchLabel, resolvedBranchOptions, activeBranchId, effectiveUser?.branchName]);
+
+  useEffect(() => {
+    let mounted = true;
+    MortgageService.fetchAllMortgages(effectiveUser, {
+      branchId: activeBranchId,
+      branchName: activeBranchLabel,
+    })
+      .then((records) => {
+        if (!mounted) return;
+        setMortgages((records || []).filter(Boolean));
+      })
+      .catch(() => {
+        if (mounted) setMortgages([]);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [
+    effectiveUser?.id,
+    effectiveUser?.email,
+    effectiveUser?.roleId,
+    effectiveUser?.isSuperAdmin,
+    activeBranchId,
+    activeBranchLabel,
+  ]);
 
   const handleBranchSelect = (branchId: string) => {
     if (onBranchChange) onBranchChange(branchId);
@@ -744,10 +755,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     try {
       const currentYear = new Date().getFullYear();
       const [empRes, wishesRes] = await Promise.all([
-        safePbGetFullList<any>('employees', { filter: 'status!="Terminated"' }),
+        safePbGetFullList<any>('employees', { pageSize: 150 }),
         safePbGetFullList<any>('birthday_wishes', {
-          filter: `wish_year=${currentYear}`,
           sort: '-created',
+          pageSize: 100,
         }),
       ]);
 
@@ -758,14 +769,20 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       >();
       if (!wishesRes.error && Array.isArray(wishesRes.data)) {
         wishesRes.data.forEach((w: any) => {
+          const wishYear = w.wish_year
+            ? Number(w.wish_year)
+            : w.created_at || w.created
+            ? new Date(w.created_at || w.created).getFullYear()
+            : currentYear;
+          if (wishYear !== currentYear) return;
           const list = dbWishesByCelebrant.get(w.celebrant_id) || [];
           const matchedSender = availableUsers.find((u) => u.id === w.sender_id);
           list.push({
             id: w.id,
             sender: matchedSender?.name || 'Colleague',
             message: w.message,
-            createdAt: w.created_at
-              ? new Date(w.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            createdAt: w.created_at || w.created
+              ? new Date(w.created_at || w.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
               : 'Just now',
           });
           dbWishesByCelebrant.set(w.celebrant_id, list);
@@ -787,6 +804,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
       if (!empRes.error && Array.isArray(empRes.data)) {
         empRes.data.forEach((e: any) => {
+          if (String(e.status || '').trim().toLowerCase() === 'terminated') return;
           const ov = localOverrides[String(e.id || '').toLowerCase()] || {};
           const dob = ov.date_of_birth || e.date_of_birth || null;
           if (dob) {

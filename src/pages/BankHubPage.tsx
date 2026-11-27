@@ -13,7 +13,7 @@ export const BankHubPage: React.FC<{
   externalAction?: MortgageViewAction;
   externalActionNonce?: number;
 }> = ({ onSelectBank, externalAction, externalActionNonce }) => {
-  const { currentUser, userPermissions } = useApp();
+  const { currentUser, userPermissions, selectedBranchFilter, branches } = useApp();
   const effectiveUser = getEffectiveUser(currentUser);
   const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
   const canBulkImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
@@ -32,9 +32,14 @@ export const BankHubPage: React.FC<{
   const [cloudRlsNotice, setCloudRlsNotice] = useState<string | null>(null);
   const [copiedSql, setCopiedSql] = useState(false);
 
+  const activeBranchId = userPermissions?.canViewAllBranches
+    ? selectedBranchFilter
+    : effectiveUser?.branchId || 'all';
+  const activeBranchName = branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
+
   useEffect(() => {
     fetchPortfolios();
-  }, [selectedYear, effectiveUser?.id, effectiveUser?.roleId, canSeeRestrictedBanks]);
+  }, [selectedYear, effectiveUser?.id, effectiveUser?.roleId, canSeeRestrictedBanks, activeBranchId]);
 
   useEffect(() => {
     if (!externalActionNonce) return;
@@ -58,10 +63,14 @@ export const BankHubPage: React.FC<{
     }
   }, [externalAction, externalActionNonce, canBulkImportMortgages]);
 
-  const fetchPortfolios = async () => {
+  const fetchPortfolios = async (forceRefresh = false) => {
     setLoading(true);
     try {
-      const result = await MortgageService.fetchBankSummaries(selectedYear, currentUser);
+      const result = await MortgageService.fetchBankSummaries(selectedYear, currentUser, {
+        branchId: activeBranchId,
+        branchName: activeBranchName,
+        forceRefresh,
+      });
       if (result.summaries && result.summaries.length > 0) {
         setBanksSummary(
           result.summaries.filter((b) => canSeeRestrictedBanks || !isSuperAdminOnlyBank(b.bank_name))
@@ -242,7 +251,7 @@ export const BankHubPage: React.FC<{
             } else if (meta?.cloudSaved) {
               setCloudRlsNotice(null);
             }
-            fetchPortfolios();
+            fetchPortfolios(true);
           }}
         />
       )}
@@ -261,7 +270,7 @@ export const BankHubPage: React.FC<{
             } else if (meta?.cloudSaved) {
               setCloudRlsNotice(null);
             }
-            fetchPortfolios();
+            fetchPortfolios(true);
           }}
         />
       )}

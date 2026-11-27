@@ -88,32 +88,271 @@ export function escapePbFilterValue(val: string): string {
   return String(val || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+const inFlightRequests = new Map<string, Promise<any>>();
+const responseCache = new Map<string, { value: any; expiresAt: number }>();
+const knownMissingCollections = new Set<string>();
+
+export function markCollectionMissing(collection: string): void {
+  if (collection) knownMissingCollections.add(collection);
+}
+
+export function isCollectionKnownMissing(collection: string): boolean {
+  return Boolean(collection && knownMissingCollections.has(collection));
+}
+
+export function invalidatePbCache(prefix?: string): void {
+  if (!prefix) {
+    responseCache.clear();
+    return;
+  }
+  const clean = String(prefix).trim();
+  for (const key of Array.from(responseCache.keys())) {
+    if (key.includes(clean)) {
+      responseCache.delete(key);
+    }
+  }
+}
+
+export async function cachedPbRequest<T>(
+  cacheKey: string,
+  fetcher: () => Promise<T>,
+  ttlMs: number = 12000,
+  skipCache: boolean = false
+): Promise<T> {
+  if (!skipCache && ttlMs > 0) {
+    const cached = responseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value as T;
+    }
+  }
+
+  const existingInFlight = inFlightRequests.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight as Promise<T>;
+  }
+
+  const promise = (async () => {
+    const result = await fetcher();
+    if (ttlMs > 0) {
+      responseCache.set(cacheKey, {
+        value: result,
+        expiresAt: Date.now() + ttlMs,
+      });
+    }
+    return result;
+  })();
+
+  inFlightRequests.set(cacheKey, promise);
+  try {
+    return await promise;
+  } finally {
+    inFlightRequests.delete(cacheKey);
+  }
+}
+
+export interface SafePbListOptions {
+  sort?: string;
+  filter?: string;
+  fields?: string;
+  pageSize?: number;
+  maxPages?: number;
+  cacheKey?: string;
+  cacheTtlMs?: number;
+  skipCache?: boolean;
+}
+
+async function fetchAllPagesWithList<T = any>(
+  collection: string,
+  options?: { sort?: string; filter?: string; fields?: string; pageSize?: number; maxPages?: number }
+): Promise<T[]> {
+  const pageSize = Math.max(1, Math.min(200, Math.floor(options?.pageSize ?? 150)));
+  const maxPages = Math.max(1, Math.floor(options?.maxPages ?? 40));
+  const collected: T[] = [];
+
+  for (let page = 1; page <= maxPages; page++) {
+    const queryOpts: Record<string, any> = { requestKey: null };
+    if (options?.sort) queryOpts.sort = options.sort;
+    if (options?.filter) queryOpts.filter = options.filter;
+    if (options?.fields) queryOpts.fields = options.fields;
+
+    const res = await pb.collection(collection).getList(page, pageSize, queryOpts);
+    const items = (res?.items as unknown as T[]) || [];
+    collected.push(...items);
+
+    const totalPages = Number(res?.totalPages || 1);
+    if (page >= totalPages || items.length < pageSize) {
+      break;
+    }
+  }
+
+  return collected;
+}
+
+export async function safePbGetPage<T = any>(
+  collection: string,
+  page: number = 1,
+  pageSize: number = 50,
+  options?: { sort?: string; filter?: string; fields?: string; skipCache?: boolean; cacheTtlMs?: number }
+): Promise<{
+  items: T[];
+  totalItems: number;
+  totalPages: number;
+  error: any | null;
+  missingCollection?: boolean;
+}> {
+  if (knownMissingCollections.has(collection)) {
+    return { items: [], totalItems: 0, totalPages: 0, error: null, missingCollection: true };
+  }
+
+  const safePage = Math.max(1, Math.floor(page));
+  const safeSize = Math.max(1, Math.min(200, Math.floor(pageSize)));
+  const cacheKey = `pb:page:${collection}:${safePage}:${safeSize}:${options?.sort || ''}:${options?.filter || ''}:${options?.fields || ''}`;
+
+  try {
+    return await cachedPbRequest(
+      cacheKey,
+      async () => {
+        try {
+          const queryOpts: Record<string, any> = { requestKey: null };
+          if (options?.sort) queryOpts.sort = options.sort;
+          if (options?.filter) queryOpts.filter = options.filter;
+          if (options?.fields) queryOpts.fields = options.fields;
+
+          const res = await pb.collection(collection).getList(safePage, safeSize, queryOpts);
+          return {
+            items: (res?.items as unknown as T[]) || [],
+            totalItems: Number(res?.totalItems || 0),
+            totalPages: Number(res?.totalPages || 0),
+            error: null,
+          };
+        } catch (err: any) {
+          if (isMissingCollectionError(err)) {
+            knownMissingCollections.add(collection);
+            return { items: [], totalItems: 0, totalPages: 0, error: null, missingCollection: true };
+          }
+          const status = Number(err?.status ?? err?.response?.code ?? 0);
+          if (status === 400 && (options?.sort || options?.filter)) {
+            try {
+              const retryOpts: Record<string, any> = { requestKey: null };
+              if (options?.fields) retryOpts.fields = options.fields;
+              const res = await pb.collection(collection).getList(safePage, safeSize, retryOpts);
+              return {
+                items: (res?.items as unknown as T[]) || [],
+                totalItems: Number(res?.totalItems || 0),
+                totalPages: Number(res?.totalPages || 0),
+                error: null,
+              };
+            } catch (retryErr: any) {
+              if (isMissingCollectionError(retryErr)) {
+                knownMissingCollections.add(collection);
+                return { items: [], totalItems: 0, totalPages: 0, error: null, missingCollection: true };
+              }
+              return { items: [], totalItems: 0, totalPages: 0, error: retryErr };
+            }
+          }
+          return { items: [], totalItems: 0, totalPages: 0, error: err };
+        }
+      },
+      options?.cacheTtlMs ?? 10000,
+      options?.skipCache
+    );
+  } catch (err: any) {
+    return { items: [], totalItems: 0, totalPages: 0, error: err };
+  }
+}
+
+export async function safePbCount(
+  collection: string,
+  filter?: string
+): Promise<{ count: number; error: any | null; missingCollection?: boolean }> {
+  const res = await safePbGetPage(collection, 1, 1, {
+    filter,
+    fields: 'id',
+    cacheTtlMs: 12000,
+  });
+  return {
+    count: res.totalItems,
+    error: res.error,
+    missingCollection: res.missingCollection,
+  };
+}
+
 export async function safePbGetFullList<T = any>(
   collection: string,
-  options?: { sort?: string; filter?: string }
+  options?: SafePbListOptions
 ): Promise<{ data: T[]; error: any | null; missingCollection?: boolean }> {
-  try {
-    const records = await pb.collection(collection).getFullList(options);
-    return { data: (records as unknown as T[]) || [], error: null };
-  } catch (err: any) {
-    if (isMissingCollectionError(err)) {
-      return { data: [], error: null, missingCollection: true };
-    }
-    const status = Number(err?.status ?? err?.response?.code ?? 0);
-    if (status === 400 && options?.sort) {
+  if (knownMissingCollections.has(collection)) {
+    return { data: [], error: null, missingCollection: true };
+  }
+
+  const pageSize = Math.max(1, Math.min(200, Math.floor(options?.pageSize ?? 150)));
+  const cacheKey =
+    options?.cacheKey ||
+    `pb:list:${collection}:${pageSize}:${options?.sort || ''}:${options?.filter || ''}:${options?.fields || ''}`;
+
+  return cachedPbRequest(
+    cacheKey,
+    async () => {
       try {
-        const retryOptions = options.filter ? { filter: options.filter } : undefined;
-        const records = await pb.collection(collection).getFullList(retryOptions);
-        return { data: (records as unknown as T[]) || [], error: null };
-      } catch (retryErr: any) {
-        if (isMissingCollectionError(retryErr)) {
+        const records = await fetchAllPagesWithList<T>(collection, {
+          sort: options?.sort,
+          filter: options?.filter,
+          fields: options?.fields,
+          pageSize,
+          maxPages: options?.maxPages,
+        });
+        return { data: records, error: null };
+      } catch (err: any) {
+        if (isMissingCollectionError(err)) {
+          knownMissingCollections.add(collection);
           return { data: [], error: null, missingCollection: true };
         }
-        return { data: [], error: retryErr };
+        const status = Number(err?.status ?? err?.response?.code ?? 0);
+        if (status === 400 && (options?.sort || options?.filter)) {
+          try {
+            // First try keeping filter without sort if both were supplied
+            const retryWithoutSort =
+              options?.sort && options?.filter
+                ? {
+                    filter: options.filter,
+                    fields: options.fields,
+                    pageSize,
+                    maxPages: options.maxPages,
+                  }
+                : {
+                    fields: options?.fields,
+                    pageSize,
+                    maxPages: options?.maxPages,
+                  };
+            const records = await fetchAllPagesWithList<T>(collection, retryWithoutSort);
+            return { data: records, error: null };
+          } catch (retryErr: any) {
+            if (isMissingCollectionError(retryErr)) {
+              knownMissingCollections.add(collection);
+              return { data: [], error: null, missingCollection: true };
+            }
+            // If filter also caused 400, retry once with bare pagination
+            if (Number(retryErr?.status ?? retryErr?.response?.code ?? 0) === 400 && options?.filter) {
+              try {
+                const bareRecords = await fetchAllPagesWithList<T>(collection, {
+                  fields: options?.fields,
+                  pageSize,
+                  maxPages: options?.maxPages,
+                });
+                return { data: bareRecords, error: null };
+              } catch (bareErr: any) {
+                return { data: [], error: bareErr };
+              }
+            }
+            return { data: [], error: retryErr };
+          }
+        }
+        return { data: [], error: err };
       }
-    }
-    return { data: [], error: err };
-  }
+    },
+    options?.cacheTtlMs ?? 10000,
+    options?.skipCache
+  );
 }
 
 export async function safePbCreate<T = any>(
@@ -122,6 +361,7 @@ export async function safePbCreate<T = any>(
 ): Promise<{ data: T | null; error: any | null }> {
   try {
     const record = await pb.collection(collection).create(payload);
+    invalidatePbCache(`pb:`);
     return { data: record as unknown as T, error: null };
   } catch (err: any) {
     return { data: null, error: err };
@@ -135,6 +375,7 @@ export async function safePbUpdate<T = any>(
 ): Promise<{ data: T | null; error: any | null }> {
   try {
     const record = await pb.collection(collection).update(id, payload);
+    invalidatePbCache(`pb:`);
     return { data: record as unknown as T, error: null };
   } catch (err: any) {
     return { data: null, error: err };
@@ -147,6 +388,7 @@ export async function safePbDelete(
 ): Promise<{ success: boolean; error: any | null }> {
   try {
     await pb.collection(collection).delete(id);
+    invalidatePbCache(`pb:`);
     return { success: true, error: null };
   } catch (err: any) {
     return { success: false, error: err };

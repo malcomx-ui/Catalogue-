@@ -7,6 +7,9 @@ import {
   isMissingCollectionError,
   formatPocketBaseError,
   safePbGetFullList,
+  cachedPbRequest,
+  invalidatePbCache,
+  markCollectionMissing,
 } from '../lib/pocketbase';
 import {
   getEffectiveUser,
@@ -32,7 +35,47 @@ async function buildMortgageAuthHeaders(userProfile?: any): Promise<Record<strin
   return headers;
 }
 
-const missingPbMortgageCollections = new Set<string>();
+const missingPbMortgageCollections = new Set<string>(['mortgages']);
+markCollectionMissing('mortgages');
+
+function invalidateMortgageCache(): void {
+  invalidatePbCache('mortgage');
+  invalidatePbCache('pb:list:mortgage_cases');
+  invalidatePbCache('pb:page:mortgage_cases');
+  invalidatePbCache('pb:list:centenary_mortgage_cases');
+  invalidatePbCache('pb:page:centenary_mortgage_cases');
+}
+
+function buildMortgageBranchFilter(branchId?: string, branchName?: string): string {
+  const cleanId = String(branchId || '').trim();
+  const lowerId = cleanId.toLowerCase();
+  if (!cleanId || lowerId === 'all' || lowerId === 'all firm branches' || lowerId === '(all firm branches)') {
+    return '';
+  }
+  const meta = resolveBranchMeta(cleanId, branchName);
+  const resolvedId = meta.id || cleanId;
+  const cityToken = String(meta.name || branchName || '')
+    .replace(/regional office/gi, '')
+    .replace(/\(head office\)/gi, '')
+    .replace(/central/gi, '')
+    .replace(/branch/gi, '')
+    .trim();
+
+  const clauses = [`branch_id="${escapePbFilterValue(resolvedId)}"`];
+  if (cleanId !== resolvedId) {
+    clauses.push(`branch_id="${escapePbFilterValue(cleanId)}"`);
+  }
+  if (cityToken && cityToken.length >= 3) {
+    const safeCity = escapePbFilterValue(cityToken);
+    clauses.push(
+      `firm_branch_station~"${safeCity}"`,
+      `branch_name~"${safeCity}"`,
+      `bank_branch_station~"${safeCity}"`,
+      `branch~"${safeCity}"`
+    );
+  }
+  return `(${clauses.join(' || ')})`;
+}
 
 export interface BankSummary {
   bank_name: string;
@@ -777,6 +820,7 @@ async function safeMortgageTableMutation(
   }
 
   if (results.length > 0) {
+    invalidateMortgageCache();
     return { data: results, error: lastError, strippedColumns: [] };
   }
   return { data: null, error: lastError, strippedColumns: [] };
@@ -1128,6 +1172,7 @@ export const MortgageService = {
 
       // Mirror additively to browser localStorage so records survive server restarts / static mode
       upsertLocalMortgagesBatch(persistedRecords);
+      invalidateMortgageCache();
 
       return {
         success: true,
@@ -1193,11 +1238,12 @@ export const MortgageService = {
   },
   /**
    * Fetches bank portfolio summaries for a specific financial year.
-   * Guarantees designated lending institutions visible to the current user are returned.
+   * Deduplicated + short-lived cached, using compact field projections.
    */
   async fetchBankSummaries(
     year: number = 2026,
-    userProfile?: any
+    userProfile?: any,
+    options?: { branchId?: string; branchName?: string; forceRefresh?: boolean }
   ): Promise<{
     summaries: BankSummary[];
     hasCloudTable: boolean;
@@ -1207,199 +1253,287 @@ export const MortgageService = {
     const visibleBanks = canSeeRestrictedBanks
       ? DEFAULT_BANKS
       : DEFAULT_BANKS.filter((b) => !isSuperAdminOnlyBank(b));
+    const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
+    const cacheKey = `mortgage:summaries:${year}:${canSeeRestrictedBanks}:${branchFilter || 'all'}`;
 
-    const grouped: { [key: string]: { count: number; totalLoan: number } } = {};
-    visibleBanks.forEach((b) => {
-      grouped[b] = { count: 0, totalLoan: 0 };
-    });
-
-    let hasCloudTable = true;
-    let errorNotice: string | undefined = undefined;
-    const seenIds = new Set<string>();
-
-    // 1. Query PocketBase `mortgage_cases` and optional `mortgages`
-    try {
-      if (!missingPbMortgageCollections.has('mortgages')) {
-        const mRes = await safePbGetFullList<any>('mortgages', {
-          filter: `record_year=${Number(year)}`,
+    return cachedPbRequest(
+      cacheKey,
+      async () => {
+        const grouped: { [key: string]: { count: number; totalLoan: number } } = {};
+        visibleBanks.forEach((b) => {
+          grouped[b] = { count: 0, totalLoan: 0 };
         });
-        if (mRes.missingCollection) missingPbMortgageCollections.add('mortgages');
-        if (Array.isArray(mRes.data)) {
-          mRes.data.forEach((item) => {
-            const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
-            if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
-            if (item.id) seenIds.add(String(item.id));
-            if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
-            grouped[bank].count += 1;
-            grouped[bank].totalLoan += Number(item.loan_amount || 0);
-          });
-        }
-      }
 
-      if (!missingPbMortgageCollections.has('mortgage_cases')) {
-        const mcRes = await safePbGetFullList<any>('mortgage_cases', {
-          sort: '-created',
+        const hasCloudTable = true;
+        const errorNotice: string | undefined = undefined;
+        const seenIds = new Set<string>();
+
+        // 1. Query PocketBase `mortgage_cases` (with compact field projection & paginated batches)
+        try {
+          if (!missingPbMortgageCollections.has('mortgage_cases')) {
+            const mcRes = await safePbGetFullList<any>('mortgage_cases', {
+              sort: '-created',
+              pageSize: 150,
+              fields: 'id,bank_name,client_bank_name,loan_amount,record_year,branch_id,branch_name,firm_branch_station,bank_branch_station',
+              ...(branchFilter ? { filter: branchFilter } : {}),
+              skipCache: options?.forceRefresh,
+            });
+            if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
+            if (Array.isArray(mcRes.data) && mcRes.data.length > 0) {
+              mcRes.data.forEach((item) => {
+                if (item.record_year && Number(item.record_year) !== year) return;
+                const bank = item.bank_name || item.client_bank_name || 'Centenary Bank';
+                if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
+                if (item.id && seenIds.has(String(item.id))) return;
+                if (item.id) seenIds.add(String(item.id));
+                if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
+                grouped[bank].count += 1;
+                grouped[bank].totalLoan += Number(item.loan_amount || 0);
+              });
+            }
+          }
+        } catch (e: any) {
+          console.info('[MortgageService] PocketBase summary notice:', e?.message);
+        }
+
+        // 2. Merge local server API (/api/mortgages) deduplicating by id
+        try {
+          const authHeaders = await buildMortgageAuthHeaders(userProfile);
+          const res = await fetch(`/api/mortgages?record_year=${year}`, { headers: authHeaders });
+          const contentType = res.headers.get('content-type') || '';
+          if (res.ok && contentType.includes('application/json')) {
+            const json = await res.json();
+            if (json.data && Array.isArray(json.data)) {
+              json.data.forEach((item: any) => {
+                const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
+                if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
+                if (item.id && seenIds.has(String(item.id))) return;
+                if (item.id) seenIds.add(String(item.id));
+                if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
+                grouped[bank].count += 1;
+                grouped[bank].totalLoan += Number(item.loan_amount || 0);
+              });
+            }
+          }
+        } catch {
+          // Optional local backend unavailable in static deployments
+        }
+
+        // 3. Also merge browser localStorage mirror deduplicating by id
+        readLocalMortgages().forEach((item: any) => {
+          if (item.record_year && Number(item.record_year) !== year) return;
+          const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
+          if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
+          if (item.id && seenIds.has(String(item.id))) return;
+          if (item.id) seenIds.add(String(item.id));
+          if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
+          grouped[bank].count += 1;
+          grouped[bank].totalLoan += Number(item.loan_amount || 0);
         });
-        if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
-        if (Array.isArray(mcRes.data) && mcRes.data.length > 0) {
-          mcRes.data.forEach((item) => {
-            if (item.record_year && Number(item.record_year) !== year) return;
-            const bank = item.bank_name || item.client_bank_name || 'Centenary Bank';
-            if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
-            if (item.id && seenIds.has(String(item.id))) return;
-            if (item.id) seenIds.add(String(item.id));
-            if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
-            grouped[bank].count += 1;
-            grouped[bank].totalLoan += Number(item.loan_amount || 0);
-          });
-        }
-      }
-    } catch (e: any) {
-      console.info('[MortgageService] PocketBase summary notice:', e?.message);
-    }
 
-    // 2. Always merge local server API (/api/mortgages) deduplicating by id
-    try {
-      const authHeaders = await buildMortgageAuthHeaders(userProfile);
-      const res = await fetch(`/api/mortgages?record_year=${year}`, { headers: authHeaders });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const json = await res.json();
-        if (json.data && Array.isArray(json.data)) {
-          json.data.forEach((item: any) => {
-            const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
-            if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
-            if (item.id && seenIds.has(String(item.id))) return;
-            if (item.id) seenIds.add(String(item.id));
-            if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
-            grouped[bank].count += 1;
-            grouped[bank].totalLoan += Number(item.loan_amount || 0);
-          });
-        }
-      }
-    } catch (apiErr) {
-      console.warn('[MortgageService] Local backend notice:', apiErr);
-    }
-
-    // 3. Also merge browser localStorage mirror deduplicating by id
-    readLocalMortgages().forEach((item: any) => {
-      if (item.record_year && Number(item.record_year) !== year) return;
-      const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
-      if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
-      if (item.id && seenIds.has(String(item.id))) return;
-      if (item.id) seenIds.add(String(item.id));
-      if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
-      grouped[bank].count += 1;
-      grouped[bank].totalLoan += Number(item.loan_amount || 0);
-    });
-
-    return {
-      summaries: Object.keys(grouped).map((bank) => ({
-        bank_name: bank,
-        file_count: grouped[bank].count,
-        total_loan: grouped[bank].totalLoan,
-      })),
-      hasCloudTable,
-      errorNotice,
-    };
+        return {
+          summaries: Object.keys(grouped).map((bank) => ({
+            bank_name: bank,
+            file_count: grouped[bank].count,
+            total_loan: grouped[bank].totalLoan,
+          })),
+          hasCloudTable,
+          errorNotice,
+        };
+      },
+      15000,
+      options?.forceRefresh
+    );
   },
 
   /**
-   * Fetches mortgage registers for a specific bank from PocketBase, local API, and localStorage.
+   * Fetches all visible mortgage records in a single deduplicated, branch-scoped request
+   * instead of firing parallel per-bank requests across all 7 lending institutions.
    */
-  async fetchMortgages(bankName: string, userProfile?: any): Promise<any[]> {
+  async fetchAllMortgages(
+    userProfile?: any,
+    options?: { branchId?: string; branchName?: string; forceRefresh?: boolean }
+  ): Promise<any[]> {
+    const canSeeRestrictedBanks = isStrictSuperAdmin(getEffectiveUser(userProfile));
+    const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
+    const cacheKey = `mortgage:all:${canSeeRestrictedBanks}:${branchFilter || 'all'}`;
+
+    return cachedPbRequest(
+      cacheKey,
+      async () => {
+        const combined: any[] = [];
+        const indexById = new Map<string, number>();
+
+        const mergeRecord = (normalized: any, preferNewerLocal = false) => {
+          const recBank = normalized.client_bank_name || normalized.bank_name || '';
+          if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(recBank)) return;
+          const id = String(normalized.id);
+          const existingIdx = indexById.get(id);
+          if (existingIdx === undefined) {
+            indexById.set(id, combined.length);
+            combined.push(normalized);
+            return;
+          }
+          const existing = combined[existingIdx];
+          if (!preferNewerLocal) {
+            combined[existingIdx] = normalizeMortgageRecord({ ...normalized, ...existing }, recBank);
+            return;
+          }
+          const existingTime = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
+          const incomingTime = normalized.updated_at ? new Date(normalized.updated_at).getTime() : 0;
+          if (incomingTime > 0 && incomingTime >= existingTime) {
+            combined[existingIdx] = normalizeMortgageRecord({ ...existing, ...normalized }, recBank);
+          } else {
+            combined[existingIdx] = normalizeMortgageRecord({ ...normalized, ...existing }, recBank);
+          }
+        };
+
+        if (!missingPbMortgageCollections.has('mortgage_cases')) {
+          const mcRes = await safePbGetFullList<any>('mortgage_cases', {
+            sort: '-created',
+            pageSize: 150,
+            ...(branchFilter ? { filter: branchFilter } : {}),
+            skipCache: options?.forceRefresh,
+          });
+          if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
+          if (Array.isArray(mcRes.data) && mcRes.data.length > 0) {
+            mcRes.data.forEach((row) => {
+              const bank = row.bank_name || row.client_bank_name || 'Centenary Bank';
+              if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
+              mergeRecord(normalizeMortgageRecord(row, bank), false);
+            });
+          }
+        }
+
+        try {
+          const authHeaders = await buildMortgageAuthHeaders(userProfile);
+          const res = await fetch('/api/mortgages', { headers: authHeaders });
+          const contentType = res.headers.get('content-type') || '';
+          if (res.ok && contentType.includes('application/json')) {
+            const json = await res.json();
+            if (json.data && Array.isArray(json.data)) {
+              json.data.forEach((row: any) => {
+                const bank = row.client_bank_name || row.bank_name || 'Centenary Bank';
+                mergeRecord(normalizeMortgageRecord(row, bank), true);
+              });
+            }
+          }
+        } catch {
+          // Optional local backend unavailable in static deployments
+        }
+
+        readLocalMortgages().forEach((row: any) => {
+          const bank = row.client_bank_name || row.bank_name || 'Centenary Bank';
+          mergeRecord(normalizeMortgageRecord(row, bank), true);
+        });
+
+        return combined;
+      },
+      15000,
+      options?.forceRefresh
+    );
+  },
+
+  /**
+   * Fetches mortgage registers for a specific bank from PocketBase `mortgage_cases`, local API, and localStorage.
+   */
+  async fetchMortgages(
+    bankName: string,
+    userProfile?: any,
+    options?: { branchId?: string; branchName?: string; forceRefresh?: boolean }
+  ): Promise<any[]> {
     const canSeeRestrictedBanks = isStrictSuperAdmin(getEffectiveUser(userProfile));
     if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bankName)) {
       return [];
     }
 
-    const combined: any[] = [];
-    const indexById = new Map<string, number>();
     const safeBank = escapePbFilterValue(bankName.replace(/[,()]/g, '').trim());
+    const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
+    const cacheKey = `mortgage:bank:${safeBank.toLowerCase()}:${canSeeRestrictedBanks}:${branchFilter || 'all'}`;
 
-    const mergeRecord = (normalized: any, preferNewerLocal = false) => {
-      const id = String(normalized.id);
-      const existingIdx = indexById.get(id);
-      if (existingIdx === undefined) {
-        indexById.set(id, combined.length);
-        combined.push(normalized);
-        return;
-      }
-      const existing = combined[existingIdx];
-      if (!preferNewerLocal) {
-        combined[existingIdx] = normalizeMortgageRecord({ ...normalized, ...existing }, bankName);
-        return;
-      }
-      const existingTime = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
-      const incomingTime = normalized.updated_at ? new Date(normalized.updated_at).getTime() : 0;
-      if (incomingTime > 0 && incomingTime >= existingTime) {
-        combined[existingIdx] = normalizeMortgageRecord({ ...existing, ...normalized }, bankName);
-      } else {
-        combined[existingIdx] = normalizeMortgageRecord({ ...normalized, ...existing }, bankName);
-      }
-    };
+    return cachedPbRequest(
+      cacheKey,
+      async () => {
+        const combined: any[] = [];
+        const indexById = new Map<string, number>();
 
-    // 1. Query PocketBase `mortgage_cases`
-    if (!missingPbMortgageCollections.has('mortgage_cases')) {
-      const mcRes = await safePbGetFullList<any>('mortgage_cases', {
-        filter: `bank_name~"${safeBank}" || client_bank_name~"${safeBank}"`,
-        sort: '-created',
-      });
-      if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
-      if (Array.isArray(mcRes.data) && mcRes.data.length > 0) {
-        mcRes.data.forEach((row) => {
-          mergeRecord(normalizeMortgageRecord(row, bankName), false);
-        });
-      }
-    }
+        const mergeRecord = (normalized: any, preferNewerLocal = false) => {
+          const id = String(normalized.id);
+          const existingIdx = indexById.get(id);
+          if (existingIdx === undefined) {
+            indexById.set(id, combined.length);
+            combined.push(normalized);
+            return;
+          }
+          const existing = combined[existingIdx];
+          if (!preferNewerLocal) {
+            combined[existingIdx] = normalizeMortgageRecord({ ...normalized, ...existing }, bankName);
+            return;
+          }
+          const existingTime = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
+          const incomingTime = normalized.updated_at ? new Date(normalized.updated_at).getTime() : 0;
+          if (incomingTime > 0 && incomingTime >= existingTime) {
+            combined[existingIdx] = normalizeMortgageRecord({ ...existing, ...normalized }, bankName);
+          } else {
+            combined[existingIdx] = normalizeMortgageRecord({ ...normalized, ...existing }, bankName);
+          }
+        };
 
-    // 2. Also fetch from PocketBase `mortgages` if collection exists
-    if (!missingPbMortgageCollections.has('mortgages')) {
-      const mRes = await safePbGetFullList<any>('mortgages', {
-        filter: `client_bank_name~"${safeBank}"`,
-        sort: '-created',
-      });
-      if (mRes.missingCollection) missingPbMortgageCollections.add('mortgages');
-      if (Array.isArray(mRes.data)) {
-        mRes.data.forEach((row) => {
-          mergeRecord(normalizeMortgageRecord(row, bankName), false);
-        });
-      }
-    }
-
-    // 3. Fallback / dual-sync merge from local workstation backend (/api/mortgages)
-    try {
-      const authHeaders = await buildMortgageAuthHeaders(userProfile);
-      const res = await fetch(`/api/mortgages?client_bank_name=${encodeURIComponent(bankName)}`, {
-        headers: authHeaders,
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const json = await res.json();
-        if (json.data && Array.isArray(json.data)) {
-          json.data.forEach((row: any) => {
-            mergeRecord(normalizeMortgageRecord(row, bankName), true);
+        // 1. Query PocketBase `mortgage_cases` (with paginated pageSize, no nonexistent `mortgages` 404s)
+        if (!missingPbMortgageCollections.has('mortgage_cases')) {
+          const bankClause = `(bank_name~"${safeBank}" || client_bank_name~"${safeBank}")`;
+          const combinedFilter = branchFilter ? `${bankClause} && ${branchFilter}` : bankClause;
+          const mcRes = await safePbGetFullList<any>('mortgage_cases', {
+            filter: combinedFilter,
+            sort: '-created',
+            pageSize: 150,
+            skipCache: options?.forceRefresh,
           });
+          if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
+          if (Array.isArray(mcRes.data) && mcRes.data.length > 0) {
+            mcRes.data.forEach((row) => {
+              mergeRecord(normalizeMortgageRecord(row, bankName), false);
+            });
+          }
         }
-      }
-    } catch {}
 
-    // 4. Merge browser localStorage mirror filtered by bankName
-    const targetBankLower = bankName.trim().toLowerCase();
-    readLocalMortgages().forEach((row: any) => {
-      const cb = String(row.client_bank_name || '').trim().toLowerCase();
-      const bn = String(row.bank_name || '').trim().toLowerCase();
-      if (
-        cb === targetBankLower ||
-        bn === targetBankLower ||
-        cb.includes(targetBankLower) ||
-        bn.includes(targetBankLower)
-      ) {
-        mergeRecord(normalizeMortgageRecord(row, bankName), true);
-      }
-    });
+        // 2. Fallback / dual-sync merge from local workstation backend (/api/mortgages)
+        try {
+          const authHeaders = await buildMortgageAuthHeaders(userProfile);
+          const res = await fetch(`/api/mortgages?client_bank_name=${encodeURIComponent(bankName)}`, {
+            headers: authHeaders,
+          });
+          const contentType = res.headers.get('content-type') || '';
+          if (res.ok && contentType.includes('application/json')) {
+            const json = await res.json();
+            if (json.data && Array.isArray(json.data)) {
+              json.data.forEach((row: any) => {
+                mergeRecord(normalizeMortgageRecord(row, bankName), true);
+              });
+            }
+          }
+        } catch {}
 
-    return combined;
+        // 3. Merge browser localStorage mirror filtered by bankName
+        const targetBankLower = bankName.trim().toLowerCase();
+        readLocalMortgages().forEach((row: any) => {
+          const cb = String(row.client_bank_name || '').trim().toLowerCase();
+          const bn = String(row.bank_name || '').trim().toLowerCase();
+          if (
+            cb === targetBankLower ||
+            bn === targetBankLower ||
+            cb.includes(targetBankLower) ||
+            bn.includes(targetBankLower)
+          ) {
+            mergeRecord(normalizeMortgageRecord(row, bankName), true);
+          }
+        });
+
+        return combined;
+      },
+      12000,
+      options?.forceRefresh
+    );
   },
 
   /**
@@ -1422,7 +1556,7 @@ export const MortgageService = {
     source: 'mortgage_cases' | 'centenary_mortgage_cases' | 'local';
   }> {
     const safePage = Math.max(1, Math.floor(Number(page) || 1));
-    const safePageSize = Math.max(1, Math.min(200, Math.floor(Number(pageSize) || 25)));
+    const safePageSize = Math.max(1, Math.min(100, Math.floor(Number(pageSize) || 25)));
     const from = (safePage - 1) * safePageSize;
     const to = from + safePageSize - 1;
 
@@ -1469,12 +1603,15 @@ export const MortgageService = {
       return clauses.join(' && ');
     };
 
+    const pageCacheKey = `mortgage:centenary:page:${safePage}:${safePageSize}:${searchQ}:${monthQ}:${branchQ}:${statusQ}`;
+    return cachedPbRequest(pageCacheKey, async () => {
     if (!missingPbMortgageCollections.has('mortgage_cases')) {
       try {
         const filterStr = buildPbFilter('mortgage_cases');
         const listRes = await pb.collection('mortgage_cases').getList(safePage, safePageSize, {
           filter: filterStr || undefined,
           sort: '-date_of_receipt,-created',
+          requestKey: null,
         });
         if (listRes.totalItems > 0 || searchQ || monthQ || (branchQ && branchQ !== 'ALL') || (statusQ && statusQ !== 'ALL')) {
           const normalized = (listRes.items || []).map((row: any) => ({
@@ -1500,6 +1637,7 @@ export const MortgageService = {
         const listRes = await pb.collection('centenary_mortgage_cases').getList(safePage, safePageSize, {
           filter: filterStr || undefined,
           sort: '-date_of_receipt,-created',
+          requestKey: null,
         });
         if (listRes.totalItems > 0) {
           const normalized = (listRes.items || []).map((row: any) => ({
@@ -1550,6 +1688,7 @@ export const MortgageService = {
       pageSize: safePageSize,
       source: 'local',
     };
+    }, 8000);
   },
 
   /**
@@ -1581,53 +1720,61 @@ export const MortgageService = {
 
     if (missingPbMortgageCollections.has('mortgage_cases')) return empty;
 
-    try {
-      const clauses: string[] = ['(bank_name~"Centenary" || client_bank_name~"Centenary")'];
-      const searchQ = escapePbFilterValue((filters?.search || '').trim().replace(/[,()]/g, ''));
-      const monthQ = escapePbFilterValue((filters?.month || '').trim().replace(/[,()]/g, ''));
-      const branchQ = escapePbFilterValue((filters?.branch || '').trim().replace(/[,()]/g, ''));
-      const statusQ = escapePbFilterValue((filters?.status || '').trim());
+    const searchQ = escapePbFilterValue((filters?.search || '').trim().replace(/[,()]/g, ''));
+    const monthQ = escapePbFilterValue((filters?.month || '').trim().replace(/[,()]/g, ''));
+    const branchQ = escapePbFilterValue((filters?.branch || '').trim().replace(/[,()]/g, ''));
+    const statusQ = escapePbFilterValue((filters?.status || '').trim());
+    const summaryCacheKey = `mortgage:centenary:summary:${searchQ}:${monthQ}:${branchQ}:${statusQ}`;
 
-      if (searchQ) {
-        clauses.push(
-          `(client_name~"${searchQ}" || mortgagor_name~"${searchQ}" || rim_no~"${searchQ}" || branch~"${searchQ}" || client_branch_location~"${searchQ}")`
+    return cachedPbRequest(summaryCacheKey, async () => {
+      try {
+        const clauses: string[] = ['(bank_name~"Centenary" || client_bank_name~"Centenary")'];
+
+        if (searchQ) {
+          clauses.push(
+            `(client_name~"${searchQ}" || mortgagor_name~"${searchQ}" || rim_no~"${searchQ}" || branch~"${searchQ}" || client_branch_location~"${searchQ}")`
+          );
+        }
+        if (monthQ) {
+          const shortMonth = escapePbFilterValue(monthQ.slice(0, 3));
+          clauses.push(`(month_sheet~"${monthQ}" || month_sheet~"${shortMonth}" || source_sheet~"${monthQ}")`);
+        }
+        if (branchQ && branchQ !== 'ALL') {
+          clauses.push(`(branch~"${branchQ}" || client_branch_location~"${branchQ}")`);
+        }
+        if (statusQ && statusQ !== 'ALL') {
+          clauses.push(`status~"${statusQ}"`);
+        }
+
+        const res = await safePbGetFullList<any>('mortgage_cases', {
+          filter: clauses.join(' && '),
+          fields: 'id,loan_amount,total_disbursements,legal_fees,vat_18,grand_total,client_branch_location,branch',
+          pageSize: 150,
+        });
+        if (res.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
+        if (res.error || !Array.isArray(res.data)) return empty;
+
+        const branchSet = new Set<string>();
+        const summary = res.data.reduce(
+          (acc, row: any) => {
+            acc.totalCount += 1;
+            acc.totalLoan += Number(row.loan_amount || 0);
+            acc.totalDisbursements += Number(row.total_disbursements || 0);
+            acc.totalLegalFees += Number(row.legal_fees || 0);
+            acc.totalVat += Number(row.vat_18 || 0);
+            acc.totalGrandTotal += Number(row.grand_total || 0);
+            const br = String(row.client_branch_location || row.branch || '').trim();
+            if (br && br !== '-') branchSet.add(br);
+            return acc;
+          },
+          { ...empty }
         );
+        summary.branches = Array.from(branchSet).sort((a, b) => a.localeCompare(b));
+        return summary;
+      } catch {
+        return empty;
       }
-      if (monthQ) {
-        const shortMonth = escapePbFilterValue(monthQ.slice(0, 3));
-        clauses.push(`(month_sheet~"${monthQ}" || month_sheet~"${shortMonth}" || source_sheet~"${monthQ}")`);
-      }
-      if (branchQ && branchQ !== 'ALL') {
-        clauses.push(`(branch~"${branchQ}" || client_branch_location~"${branchQ}")`);
-      }
-      if (statusQ && statusQ !== 'ALL') {
-        clauses.push(`status~"${statusQ}"`);
-      }
-
-      const res = await safePbGetFullList<any>('mortgage_cases', { filter: clauses.join(' && ') });
-      if (res.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
-      if (res.error || !Array.isArray(res.data)) return empty;
-
-      const branchSet = new Set<string>();
-      const summary = res.data.reduce(
-        (acc, row: any) => {
-          acc.totalCount += 1;
-          acc.totalLoan += Number(row.loan_amount || 0);
-          acc.totalDisbursements += Number(row.total_disbursements || 0);
-          acc.totalLegalFees += Number(row.legal_fees || 0);
-          acc.totalVat += Number(row.vat_18 || 0);
-          acc.totalGrandTotal += Number(row.grand_total || 0);
-          const br = String(row.client_branch_location || row.branch || '').trim();
-          if (br && br !== '-') branchSet.add(br);
-          return acc;
-        },
-        { ...empty }
-      );
-      summary.branches = Array.from(branchSet).sort((a, b) => a.localeCompare(b));
-      return summary;
-    } catch {
-      return empty;
-    }
+    }, 12000);
   },
 
   /**
@@ -1637,7 +1784,7 @@ export const MortgageService = {
     if (!id) return null;
 
     if (isValidRecordId(id)) {
-      for (const table of ['mortgage_cases', 'centenary_mortgage_cases', 'mortgages'] as const) {
+      for (const table of ['mortgage_cases', 'centenary_mortgage_cases'] as const) {
         if (missingPbMortgageCollections.has(table)) continue;
         try {
           const data = await pb.collection(table).getOne(id);
@@ -1737,7 +1884,7 @@ export const MortgageService = {
     let localSaved = false;
     let lastError: string | undefined;
 
-    // 1. Insert into PocketBase `mortgage_cases` (falling back to `mortgages` only if collection absent)
+    // 1. Insert into PocketBase `mortgage_cases` (centenary fallback only if mortgage_cases is absent)
     try {
       const mcRow = buildMortgageCasesRow(effectivePayload, { includeId: false });
       const { data: mcData, error: mcError } = await safeMortgageTableMutation(
@@ -1755,32 +1902,6 @@ export const MortgageService = {
       }
     } catch (err: any) {
       lastError = err?.message;
-    }
-
-    if (!cloudSaved && !missingPbMortgageCollections.has('mortgages')) {
-      try {
-        const { id: _ignoredPayloadId, ...cleanPayload } = effectivePayload || {};
-        const mRow = buildMortgagesRow({
-          ...cleanPayload,
-          id: savedRecord?.id && isValidRecordId(String(savedRecord.id)) ? savedRecord.id : undefined,
-        });
-        const { data: mData, error: mError } = await safeMortgageTableMutation(
-          'mortgages',
-          'insert',
-          mRow
-        );
-
-        if (mData && mData.length > 0) {
-          if (!savedRecord) {
-            savedRecord = normalizeMortgageRecord({ ...effectivePayload, ...mData[0] }, mRow.client_bank_name);
-          }
-          cloudSaved = true;
-        } else if (mError) {
-          lastError = lastError || mError.message;
-        }
-      } catch (err: any) {
-        lastError = lastError || err?.message;
-      }
     }
 
     const stableId =
@@ -2034,93 +2155,6 @@ export const MortgageService = {
         cloudError = e?.message;
         console.warn('[MortgageService] mortgage_cases update exception:', e);
       }
-
-      // 2. Update Supabase `mortgages` (schema-safe)
-      try {
-        const mPayload: Record<string, any> = {};
-        if (updates.record_year !== undefined) mPayload.record_year = parseInt(String(updates.record_year), 10);
-        if (updates.month_sheet !== undefined) mPayload.month_sheet = updates.month_sheet;
-        if (updates.client_bank_name || updates.bank_name) {
-          mPayload.client_bank_name = updates.client_bank_name || updates.bank_name;
-        }
-        if (
-          updates.bank_branch_station !== undefined ||
-          updates.bankBranchStation !== undefined ||
-          updates.bank_branch !== undefined ||
-          updates.client_branch_location !== undefined ||
-          updates.branch !== undefined
-        ) {
-          const bankBr =
-            updates.bank_branch_station ??
-            updates.bankBranchStation ??
-            updates.bank_branch ??
-            updates.client_branch_location ??
-            updates.branch ??
-            '';
-          mPayload.bank_branch_station = bankBr;
-        }
-        if (
-          updates.firm_branch_station !== undefined ||
-          updates.firmBranchStation !== undefined ||
-          updates.branch_name !== undefined ||
-          updates.branchName !== undefined ||
-          updates.branch_id !== undefined ||
-          updates.branchId !== undefined
-        ) {
-          const rawFirmName =
-            updates.firm_branch_station ?? updates.firmBranchStation ?? updates.branch_name ?? updates.branchName;
-          const rawFirmId = updates.branch_id ?? updates.branchId;
-          const firmMeta = resolveBranchMeta(rawFirmId || undefined, rawFirmName || undefined);
-          mPayload.firm_branch_station = rawFirmName || firmMeta.name;
-          mPayload.branch_name = rawFirmName || firmMeta.name;
-          mPayload.branch_id = firmMeta.id;
-        }
-        if (updates.mortgagor_name || updates.client_name || updates.borrower_name) {
-          mPayload.mortgagor_name = updates.mortgagor_name || updates.client_name || updates.borrower_name;
-        }
-        if (updates.rim_no !== undefined) mPayload.rim_no = updates.rim_no;
-        if (updates.property_description !== undefined) mPayload.property_description = updates.property_description;
-        if (updates.loan_amount !== undefined) mPayload.loan_amount = Number(updates.loan_amount);
-        if (updates.stamp_duty !== undefined) mPayload.stamp_duty = Number(updates.stamp_duty);
-        if (updates.extra_copies !== undefined) mPayload.extra_copies = Number(updates.extra_copies);
-        if (updates.registration_fee !== undefined || updates.registration !== undefined) {
-          mPayload.registration_fee = Number(updates.registration_fee ?? updates.registration ?? 0);
-        }
-        if (updates.bank_charges !== undefined) mPayload.bank_charges = Number(updates.bank_charges);
-        if (updates.transport !== undefined) mPayload.transport = Number(updates.transport);
-        if (updates.other_disbursements !== undefined || updates.other !== undefined || updates.other_fees !== undefined) {
-          mPayload.other_disbursements = Number(updates.other_disbursements ?? updates.other_fees ?? updates.other ?? 0);
-        }
-        if (updates.total_disbursements !== undefined) mPayload.total_disbursements = Number(updates.total_disbursements);
-        if (updates.legal_fees !== undefined) mPayload.legal_fees = Number(updates.legal_fees);
-        if (updates.vat_18 !== undefined || updates.vat !== undefined) {
-          mPayload.vat_18 = Number(updates.vat_18 ?? updates.vat ?? 0);
-        }
-        if (updates.grand_total !== undefined) mPayload.grand_total = Number(updates.grand_total);
-        if (updates.date_of_receipt !== undefined) mPayload.date_of_receipt = updates.date_of_receipt || null;
-        if (updates.date_of_payment !== undefined) mPayload.date_of_payment = updates.date_of_payment || null;
-        if (updates.date_of_return !== undefined) mPayload.date_of_return = updates.date_of_return || null;
-        if (updates.comments !== undefined) mPayload.comments = updates.comments;
-        if (updates.status !== undefined) mPayload.status = updates.status;
-        if (updates.department !== undefined) mPayload.department = updates.department;
-        if (updates.assigned_lawyer_id !== undefined) mPayload.assigned_lawyer_id = updates.assigned_lawyer_id || null;
-
-        const { data, error } = await safeMortgageTableMutation(
-          'mortgages',
-          'update',
-          mPayload,
-          id
-        );
-
-        if (!error && data && data.length > 0) {
-          updatedRecord = updatedRecord || data[0];
-          cloudSaved = true;
-        } else if (error && !cloudError) {
-          cloudError = error.message;
-        }
-      } catch (err: any) {
-        if (!cloudError) cloudError = err?.message;
-      }
     }
 
     // 3. Update local workstation backend (and upsert via POST if PUT returns 404 for cloud-originating row)
@@ -2214,7 +2248,7 @@ export const MortgageService = {
       }
     }
     if (isValidRecordId(String(id))) {
-      for (const table of ['mortgage_cases', 'mortgages'] as const) {
+      for (const table of ['mortgage_cases'] as const) {
         if (missingPbMortgageCollections.has(table)) continue;
         try {
           await pb.collection(table).delete(id);
@@ -2226,6 +2260,7 @@ export const MortgageService = {
       }
     }
 
+    invalidateMortgageCache();
     deleteLocalMortgage(id);
 
     try {

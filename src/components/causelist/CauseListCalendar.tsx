@@ -8,7 +8,6 @@ import {
   isMissingCollectionError,
   isValidPocketBaseId,
   escapePbFilterValue,
-  safePbGetFullList,
   safePbUpdate,
 } from '../../lib/pocketbase';
 import { HearingOutcomeModal } from './HearingOutcomeModal';
@@ -226,30 +225,7 @@ export const CauseListCalendar: React.FC = () => {
       const effectiveBranch = canViewAllBranches ? selectedBranch : userAssignedBranchId;
       const reminderRowsById = new Map<string, any>();
 
-      // 1a. Query PocketBase `cases` with reminder_at if field exists on collection
-      if (isPocketBaseConfigured) {
-        try {
-          const { data: pbCaseRows } = await safePbGetFullList<any>('cases', {
-            filter: 'reminder_at!=""',
-          });
-          (pbCaseRows || []).forEach((row: any) => {
-            if (!row?.reminder_at) return;
-            if (
-              effectiveBranch &&
-              effectiveBranch !== 'all' &&
-              row.branch_id &&
-              row.branch_id !== effectiveBranch
-            ) {
-              return;
-            }
-            reminderRowsById.set(String(row.id), row);
-          });
-        } catch {
-          // Gracefully ignore if `reminder_at` field is not yet added to PocketBase `cases`
-        }
-      }
-
-      // 1b. Merge optional Express/PostgreSQL /api/cases?hasReminder=true if available
+      // 1a. Optional Express/PostgreSQL /api/cases?hasReminder=true if available
       try {
         const params = new URLSearchParams({ hasReminder: 'true' });
         if (effectiveBranch && effectiveBranch !== 'all') {
@@ -293,15 +269,25 @@ export const CauseListCalendar: React.FC = () => {
         try {
           const page = await pb.collection('dashboard_notifications').getList(1, 16, {
             sort: '-created',
+            requestKey: null,
             ...(branchFilter ? { filter: branchFilter } : {}),
           });
           notifItems = page?.items || [];
         } catch (notifErr: any) {
           if (!isMissingCollectionError(notifErr)) {
-            const fallback = await safePbGetFullList<any>('dashboard_notifications', { sort: '-created' });
-            notifItems = fallback.data || [];
-            if (fallback.error && !isMissingCollectionError(fallback.error)) {
-              console.warn('CauseListCalendar notifications query notice:', fallback.error?.message || fallback.error);
+            try {
+              const fallback = await pb.collection('dashboard_notifications').getList(1, 20, {
+                sort: '-created',
+                requestKey: null,
+              });
+              notifItems = fallback?.items || [];
+            } catch (fallbackErr: any) {
+              if (!isMissingCollectionError(fallbackErr)) {
+                console.warn(
+                  'CauseListCalendar notifications query notice:',
+                  fallbackErr?.message || fallbackErr
+                );
+              }
             }
           }
         }

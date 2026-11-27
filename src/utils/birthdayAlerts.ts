@@ -212,10 +212,11 @@ export async function checkAndTriggerUpcomingBirthdayToasts(params: {
   }
 
   try {
-    const empRes = await safePbGetFullList<any>('employees', { filter: 'status!="Terminated"' });
+    const empRes = await safePbGetFullList<any>('employees', { pageSize: 150 });
 
     if (!empRes.error && Array.isArray(empRes.data)) {
       empRes.data.forEach((e: any) => {
+        if (String(e?.status || '').trim().toLowerCase() === 'terminated') return;
         const idKey = String(e.id || '').trim().toLowerCase();
         const emailKey = String(e.email || '').trim().toLowerCase();
         const ov = localOverrides[idKey] || (emailKey ? localOverrides[emailKey] : undefined) || {};

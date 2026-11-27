@@ -8,6 +8,7 @@ import {
   escapePbFilterValue,
   isValidPocketBaseId,
   safePbGetFullList,
+  invalidatePbCache,
 } from './pocketbase';
 
 export { pb, pocketbaseUrl, isPocketBaseConfigured };
@@ -781,19 +782,65 @@ async function fetchJsonFallback(url: string, init?: RequestInit): Promise<any |
   }
 }
 
+function buildCasesBranchFilter(branchId?: string, branchName?: string): string {
+  const cleanId = String(branchId || '').trim();
+  const lowerId = cleanId.toLowerCase();
+  if (!cleanId || lowerId === 'all' || lowerId === 'all firm branches' || lowerId === '(all firm branches)') {
+    return '';
+  }
+  const meta = resolveBranchMeta(cleanId, branchName);
+  const resolvedId = meta.id || cleanId;
+  const cityToken = String(meta.name || branchName || '')
+    .replace(/regional office/gi, '')
+    .replace(/\(head office\)/gi, '')
+    .replace(/central/gi, '')
+    .replace(/branch/gi, '')
+    .trim();
+
+  const clauses = [`branch_id="${escapePbFilterValue(resolvedId)}"`];
+  if (cleanId !== resolvedId) {
+    clauses.push(`branch_id="${escapePbFilterValue(cleanId)}"`);
+  }
+  if (cityToken && cityToken.length >= 3) {
+    const safeCity = escapePbFilterValue(cityToken);
+    clauses.push(
+      `assigned_branch~"${safeCity}"`,
+      `branch_name~"${safeCity}"`,
+      `branch~"${safeCity}"`
+    );
+  }
+  return `(${clauses.join(' || ')})`;
+}
+
 export const PocketBaseService = {
-  async fetchCases(): Promise<CaseItem[] | null> {
+  async fetchCases(options?: {
+    branchId?: string;
+    branchName?: string;
+    forceRefresh?: boolean;
+  }): Promise<CaseItem[] | null> {
+    const branchFilter = buildCasesBranchFilter(options?.branchId, options?.branchName);
     try {
-      const records = await pb.collection('cases').getFullList({ sort: '-created' });
-      return (records || []).map(mapRowToCase);
+      const { data: records, error, missingCollection } = await safePbGetFullList<any>('cases', {
+        sort: '-created',
+        pageSize: 150,
+        ...(branchFilter ? { filter: branchFilter } : {}),
+        cacheTtlMs: 8000,
+        skipCache: options?.forceRefresh,
+      });
+      if (!missingCollection && !error) {
+        return (records || []).map(mapRowToCase);
+      }
+      if (error && !missingCollection) {
+        console.warn('[PocketBase] cases fetch notice:', formatPocketBaseError(error));
+      }
     } catch (pbErr: any) {
       if (!isMissingCollectionError(pbErr)) {
         console.warn('[PocketBase] cases fetch notice:', formatPocketBaseError(pbErr));
       }
-      const apiRes = await fetchJsonFallback('/api/cases', { cache: 'no-store' });
-      if (apiRes?.ok && Array.isArray(apiRes.json?.data)) {
-        return apiRes.json.data.map(mapRowToCase);
-      }
+    }
+    const apiRes = await fetchJsonFallback('/api/cases', { cache: 'no-store' });
+    if (apiRes?.ok && Array.isArray(apiRes.json?.data)) {
+      return apiRes.json.data.map(mapRowToCase);
     }
     return null;
   },
@@ -802,6 +849,8 @@ export const PocketBaseService = {
     const payload = mapCaseToRow(caseItem, true);
     try {
       const created = await pb.collection('cases').create(payload);
+      invalidatePbCache('pb:list:cases');
+      invalidatePbCache('pb:page:cases');
       const mapped = mapRowToCase(created);
       return {
         ...caseItem,
@@ -881,6 +930,9 @@ export const PocketBaseService = {
       }
     }
 
+    invalidatePbCache('pb:list:cases');
+    invalidatePbCache('pb:page:cases');
+
     return {
       success: insertedRows.length > 0 || errors.length === 0,
       insertedCount: insertedRows.length,
@@ -893,6 +945,8 @@ export const PocketBaseService = {
     if (!id) return null;
     try {
       const updated = await pb.collection('cases').update(id, mapPartialCaseToRow(updates));
+      invalidatePbCache('pb:list:cases');
+      invalidatePbCache('pb:page:cases');
       return mapRowToCase(updated);
     } catch (pbErr: any) {
       if (isMissingCollectionError(pbErr)) {
@@ -902,6 +956,7 @@ export const PocketBaseService = {
           body: JSON.stringify(updates),
         });
         if (apiRes?.ok && apiRes.json?.success && apiRes.json?.data) {
+          invalidatePbCache('pb:list:cases');
           return mapRowToCase(apiRes.json.data);
         }
       }
@@ -913,13 +968,18 @@ export const PocketBaseService = {
     if (!id) return true;
     try {
       await pb.collection('cases').delete(id);
+      invalidatePbCache('pb:list:cases');
+      invalidatePbCache('pb:page:cases');
       return true;
     } catch (pbErr: any) {
       if (isMissingCollectionError(pbErr)) {
         const apiRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {
           method: 'DELETE',
         });
-        if (apiRes?.ok && apiRes.json?.success) return true;
+        if (apiRes?.ok && apiRes.json?.success) {
+          invalidatePbCache('pb:list:cases');
+          return true;
+        }
       }
       throw new Error(formatPocketBaseError(pbErr, 'Failed to delete case from PocketBase.'));
     }
@@ -938,7 +998,16 @@ export const PocketBaseService = {
 
   async fetchHearings(): Promise<CourtHearing[] | null> {
     try {
-      const data = await pb.collection('court_hearings').getFullList({ sort: '-hearing_date' });
+      const { data, error, missingCollection } = await safePbGetFullList<any>('court_hearings', {
+        sort: '-hearing_date',
+        pageSize: 100,
+        cacheTtlMs: 12000,
+      });
+      if (missingCollection) return null;
+      if (error) {
+        console.warn('[PocketBase] court_hearings fetch notice:', formatPocketBaseError(error));
+        return null;
+      }
       return (data || []).map(mapRowToHearing);
     } catch (err: any) {
       if (!isMissingCollectionError(err)) {
@@ -953,9 +1022,13 @@ export const PocketBaseService = {
     try {
       if (hearing.id && isValidPocketBaseId(hearing.id)) {
         const updated = await pb.collection('court_hearings').update(hearing.id, row).catch(() => null);
-        if (updated) return [updated];
+        if (updated) {
+          invalidatePbCache('pb:list:court_hearings');
+          return [updated];
+        }
       }
       const created = await pb.collection('court_hearings').create(row);
+      invalidatePbCache('pb:list:court_hearings');
       return [created];
     } catch (err: any) {
       if (isMissingCollectionError(err)) return null;
@@ -993,7 +1066,7 @@ export const PocketBaseService = {
 
   async fetchAuditLogs(): Promise<AuditLog[]> {
     try {
-      const data = await pb.collection('audit_logs').getList(1, 200, { sort: '-created' });
+      const data = await pb.collection('audit_logs').getList(1, 100, { sort: '-created', requestKey: null });
       return (data?.items || []).map((row: any) => ({
         ...row,
         created_at: row.created_at || row.created,
@@ -1006,8 +1079,9 @@ export const PocketBaseService = {
   async fetchCaseAuditLogs(caseId?: string): Promise<CaseAuditLog[]> {
     try {
       const filter = caseId ? `case_id="${escapePbFilterValue(caseId)}"` : undefined;
-      const data = await pb.collection('case_audit_logs').getList(1, 200, {
+      const data = await pb.collection('case_audit_logs').getList(1, 100, {
         sort: '-created',
+        requestKey: null,
         ...(filter ? { filter } : {}),
       });
       return (data?.items || []).map((row: any) => ({
@@ -1068,7 +1142,9 @@ export const PocketBaseService = {
         .getFirstListItem(`branch_id="${escapePbFilterValue(branch.id)}"`)
         .catch(() => null);
       if (existingBySlug?.id) {
-        return [await pb.collection('branches').update(existingBySlug.id, payload)];
+        const res = [await pb.collection('branches').update(existingBySlug.id, payload)];
+        invalidatePbCache('pb:list:branches');
+        return res;
       }
       if (isValidPocketBaseId(branch.id)) {
         const updatedDirect = await pb
@@ -1076,10 +1152,13 @@ export const PocketBaseService = {
           .update(branch.id, payload)
           .catch(() => null);
         if (updatedDirect) {
+          invalidatePbCache('pb:list:branches');
           return [updatedDirect];
         }
       }
-      return [await pb.collection('branches').create(payload)];
+      const created = [await pb.collection('branches').create(payload)];
+      invalidatePbCache('pb:list:branches');
+      return created;
     } catch (err: any) {
       if (isMissingCollectionError(err)) return null;
       console.warn('[PocketBase] upsertBranch notice:', formatPocketBaseError(err));
@@ -1096,10 +1175,12 @@ export const PocketBaseService = {
         .catch(() => null);
       if (existingBySlug?.id) {
         await pb.collection('branches').delete(existingBySlug.id);
+        invalidatePbCache('pb:list:branches');
         return true;
       }
       if (isValidPocketBaseId(branchId)) {
         await pb.collection('branches').delete(branchId);
+        invalidatePbCache('pb:list:branches');
         return true;
       }
       return false;
@@ -1227,6 +1308,7 @@ export const PocketBaseService = {
       }
 
       const updated = await pb.collection('users').update(targetId, payload);
+      invalidatePbCache('pb:list:users');
       if (pb.authStore.record?.id === updated.id) {
         await pb.collection('users').authRefresh().catch(() => {});
       }
@@ -1257,6 +1339,7 @@ export const PocketBaseService = {
       }
       if (!targetId) return false;
       await pb.collection('users').delete(targetId);
+      invalidatePbCache('pb:list:users');
       return true;
     } catch {
       return false;

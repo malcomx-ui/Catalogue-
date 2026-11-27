@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import {
   User,
   Branch,
@@ -290,8 +290,8 @@ interface AppContextType {
   
   // Actions
   triggerManualSync: (branchId?: string) => Promise<void>;
-  refreshCasesFromSupabase: () => Promise<void>;
-  fetchFreshDataFromSupabase: () => Promise<void>;
+  refreshCasesFromSupabase: (options?: { forceRefresh?: boolean }) => Promise<void>;
+  fetchFreshDataFromSupabase: (options?: { forceRefresh?: boolean }) => Promise<void>;
   syncPendingCasesToCloud: () => Promise<{ synced: number; failed: number; error?: string }>;
   addCase: (caseData: any) => Promise<CaseItem | null>;
   updateCase: (caseId: string, updatedData: Partial<CaseItem>) => Promise<CaseItem | null>;
@@ -493,6 +493,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('all');
   const [selectedLawyerFilter, setSelectedLawyerFilter] = useState<string>('all');
+  const casesFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const lastCasesFetchAtRef = useRef<number>(0);
+  const lastCasesScopeRef = useRef<string>('');
+  const staffFetchInFlightRef = useRef<Promise<void> | null>(null);
   const initialRoute = React.useMemo(() => {
     if (typeof window === 'undefined') {
       return { tab: 'dashboard' as NavigationTab, staffKey: null as string | null, mortgageAction: 'workspace' as MortgageViewAction };
@@ -1117,15 +1121,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let isMounted = true;
 
     async function loadCentralDatabase() {
+      const scopeBranchId = canUserViewAllBranches(currentUser)
+        ? selectedBranchFilter
+        : currentUser.branchId || 'kla-hq';
+      const scopeBranchObj =
+        scopeBranchId && scopeBranchId !== 'all'
+          ? branches.find((b) => b.id === scopeBranchId)
+          : undefined;
+      lastCasesScopeRef.current = scopeBranchId || 'all';
+
       try {
-        const liveCases = await SupabaseService.fetchCases();
+        const liveCases = await SupabaseService.fetchCases({
+          branchId: scopeBranchId,
+          branchName: scopeBranchObj?.name || currentUser.branchName,
+        });
         if (liveCases && isMounted) {
+          lastCasesFetchAtRef.current = Date.now();
           setCases((prev) => {
             const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
             const unsyncedLocal = prev.filter(
               (c) => c?.id && String(c.id).startsWith('case-') && !remoteIds.has(String(c.id))
             );
-            const combined = [...unsyncedLocal, ...liveCases];
+            const preservedOtherBranches =
+              scopeBranchId && scopeBranchId !== 'all'
+                ? prev.filter((c) => {
+                    if (!c?.id || String(c.id).startsWith('case-') || remoteIds.has(String(c.id))) return false;
+                    return resolveBranchId(c.branchId, c.branchName || c.branch) !== scopeBranchId;
+                  })
+                : [];
+            const combined = [...unsyncedLocal, ...liveCases, ...preservedOtherBranches];
             try {
               localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(combined));
             } catch (e) {}
@@ -1178,11 +1202,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [isAuthenticated]);
 
+  // Refresh cases when active branch scope changes
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const scopeBranchId = canUserViewAllBranches(currentUser)
+      ? selectedBranchFilter
+      : currentUser.branchId || 'kla-hq';
+    if (lastCasesScopeRef.current && lastCasesScopeRef.current !== (scopeBranchId || 'all')) {
+      fetchFreshDataFromSupabase({ forceRefresh: false });
+    }
+  }, [isAuthenticated, selectedBranchFilter, currentUser?.branchId]);
+
   // Real-time synchronization via PocketBase subscriptions & browser storage sync
   useEffect(() => {
     if (!isSupabaseConfigured || !isAuthenticated) return;
 
     let active = true;
+    let lastAuthToken = pb.authStore.token || '';
     try {
       pb.collection('users')
         .subscribe('*', () => {
@@ -1192,13 +1228,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       pb.collection('cases')
         .subscribe('*', () => {
-          if (active) fetchFreshDataFromSupabase();
+          if (active) fetchFreshDataFromSupabase({ forceRefresh: true });
         })
         .catch(() => {});
     } catch {}
 
-    const unsubAuthStore = pb.authStore.onChange(() => {
-      if (active && pb.authStore.isValid) {
+    const unsubAuthStore = pb.authStore.onChange((token) => {
+      if (active && pb.authStore.isValid && token && token !== lastAuthToken) {
+        lastAuthToken = token;
         refreshStaffFromSupabase();
       }
     });
@@ -1231,7 +1268,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   };
 
-  // Live Data Sync via PostgreSQL /api/cases polling, focus refresh, and cross-tab BroadcastChannel
+  // Live Data Sync via PocketBase polling (with deduplication & cooldown), focus refresh, and cross-tab BroadcastChannel
   useEffect(() => {
     if (!isAuthenticated) return;
 
@@ -1240,7 +1277,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       fetchFreshDataFromSupabase();
     };
 
-    const intervalId = window.setInterval(refreshFromBackend, 15000);
+    const intervalId = window.setInterval(refreshFromBackend, 30000);
     const handleFocus = () => refreshFromBackend();
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -1276,7 +1313,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch {}
       }
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, selectedBranchFilter, currentUser?.branchId]);
 
   // Sync state
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>(INITIAL_SYNC_LOGS);
@@ -1493,48 +1530,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  // Refresh Staff directly from Supabase profiles database table & server endpoint
+  // Refresh Staff directly from PocketBase users collection (deduplicated)
   const refreshStaffFromSupabase = async () => {
-    try {
-      const liveStaff = await SupabaseService.fetchStaff();
-      if (Array.isArray(liveStaff) && liveStaff.length > 0) {
-        setAvailableUsers((prev) => {
-          const merged = liveStaff.map((u) => {
-            const existing = prev.find((p) => p.email.toLowerCase() === u.email.toLowerCase());
-            if (existing && !u.password && (existing.password || existing.temporaryPassword)) {
-              return {
-                ...u,
-                password: existing.password || existing.temporaryPassword,
-                temporaryPassword: existing.temporaryPassword,
-              };
-            }
-            return u;
-          });
-          try {
-            localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(merged));
-          } catch (e) {}
-          return merged;
-        });
-
-        // Keep current logged-in user in sync with fresh database profile
-        setCurrentUser((current) => {
-          if (!current || !current.email) return current;
-          const fresh = liveStaff.find(
-            (u) => (current.id && u.id === current.id) || (current.email && u.email.toLowerCase() === current.email.toLowerCase())
-          );
-          if (fresh) {
-            cacheUserProfile(fresh);
-            if (!canUserViewAllBranches(fresh)) {
-              setSelectedBranchFilter(fresh.branchId);
-            }
-            return fresh;
-          }
-          return current;
-        });
-      }
-    } catch (err) {
-      console.warn('Error refreshing staff from Supabase profiles:', err);
+    if (staffFetchInFlightRef.current) {
+      return staffFetchInFlightRef.current;
     }
+    const run = (async () => {
+      try {
+        const liveStaff = await SupabaseService.fetchStaff();
+        if (Array.isArray(liveStaff) && liveStaff.length > 0) {
+          setAvailableUsers((prev) => {
+            const merged = liveStaff.map((u) => {
+              const existing = prev.find((p) => p.email.toLowerCase() === u.email.toLowerCase());
+              if (existing && !u.password && (existing.password || existing.temporaryPassword)) {
+                return {
+                  ...u,
+                  password: existing.password || existing.temporaryPassword,
+                  temporaryPassword: existing.temporaryPassword,
+                };
+              }
+              return u;
+            });
+            try {
+              localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(merged));
+            } catch (e) {}
+            return merged;
+          });
+
+          // Keep current logged-in user in sync with fresh database profile
+          setCurrentUser((current) => {
+            if (!current || !current.email) return current;
+            const fresh = liveStaff.find(
+              (u) => (current.id && u.id === current.id) || (current.email && u.email.toLowerCase() === current.email.toLowerCase())
+            );
+            if (fresh) {
+              cacheUserProfile(fresh);
+              if (!canUserViewAllBranches(fresh)) {
+                setSelectedBranchFilter(fresh.branchId);
+              }
+              return fresh;
+            }
+            return current;
+          });
+        }
+      } catch (err) {
+        console.warn('Error refreshing staff from PocketBase users:', err);
+      } finally {
+        staffFetchInFlightRef.current = null;
+      }
+    })();
+    staffFetchInFlightRef.current = run;
+    return run;
   };
 
   // Fetch user profile directly from PocketBase `users` collection
@@ -2699,42 +2745,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const fetchFreshDataFromSupabase = async () => {
-    try {
-      const liveCases = await SupabaseService.fetchCases();
+  const fetchFreshDataFromSupabase = async (options?: { forceRefresh?: boolean }) => {
+    const scopeBranchId = canUserViewAllBranches(currentUser)
+      ? selectedBranchFilter
+      : currentUser.branchId || 'kla-hq';
+    const normalizedScope = scopeBranchId || 'all';
+    const scopeChanged = lastCasesScopeRef.current !== normalizedScope;
 
-      if (liveCases) {
-        setCases((prev) => {
-          const prevById = new Map(prev.map((p) => [p.id, p]));
-          const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
-          const unsyncedLocal = prev.filter(
-            (c) => c?.id && String(c.id).startsWith('case-') && !remoteIds.has(String(c.id))
-          );
-          const mergedRemote = liveCases.map((lc) => {
-            const old = prevById.get(lc.id);
-            if (!old) return lc;
-            return {
-              ...lc,
-              progressiveNotes: lc.progressiveNotes?.length ? lc.progressiveNotes : (old.progressiveNotes || []),
-              fileMovementHistory: lc.fileMovementHistory?.length ? lc.fileMovementHistory : (old.fileMovementHistory || []),
-              transferHistory: lc.transferHistory?.length ? lc.transferHistory : (old.transferHistory || []),
-              suit_no: lc.suit_no || old.suit_no || '',
-              target: lc.target || old.target || '',
-              verdict: lc.verdict || old.verdict || '',
-            };
-          });
-          const merged = [...unsyncedLocal, ...mergedRemote];
-          try {
-            localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(merged));
-          } catch (e) {}
-          return merged;
-        });
-        setIsServerConnected(true);
-        setLastGlobalSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-      }
-    } catch (err) {
-      console.warn('fetchFreshDataFromSupabase (PocketBase) error:', err);
+    if (
+      !options?.forceRefresh &&
+      !scopeChanged &&
+      Date.now() - lastCasesFetchAtRef.current < 5000
+    ) {
+      return;
     }
+
+    if (casesFetchInFlightRef.current) {
+      return casesFetchInFlightRef.current;
+    }
+
+    const scopeBranchObj =
+      normalizedScope !== 'all'
+        ? branches.find((b) => b.id === normalizedScope)
+        : undefined;
+
+    const run = (async () => {
+      try {
+        lastCasesScopeRef.current = normalizedScope;
+        const liveCases = await SupabaseService.fetchCases({
+          branchId: normalizedScope,
+          branchName: scopeBranchObj?.name || currentUser.branchName,
+          forceRefresh: options?.forceRefresh || scopeChanged,
+        });
+
+        if (liveCases) {
+          lastCasesFetchAtRef.current = Date.now();
+          setCases((prev) => {
+            const prevById = new Map(prev.map((p) => [p.id, p]));
+            const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
+            const unsyncedLocal = prev.filter(
+              (c) => c?.id && String(c.id).startsWith('case-') && !remoteIds.has(String(c.id))
+            );
+            const mergedRemote = liveCases.map((lc) => {
+              const old = prevById.get(lc.id);
+              if (!old) return lc;
+              return {
+                ...lc,
+                progressiveNotes: lc.progressiveNotes?.length ? lc.progressiveNotes : (old.progressiveNotes || []),
+                fileMovementHistory: lc.fileMovementHistory?.length ? lc.fileMovementHistory : (old.fileMovementHistory || []),
+                transferHistory: lc.transferHistory?.length ? lc.transferHistory : (old.transferHistory || []),
+                suit_no: lc.suit_no || old.suit_no || '',
+                target: lc.target || old.target || '',
+                verdict: lc.verdict || old.verdict || '',
+              };
+            });
+            const preservedOtherBranches =
+              normalizedScope !== 'all'
+                ? prev.filter((c) => {
+                    if (!c?.id || String(c.id).startsWith('case-') || remoteIds.has(String(c.id))) return false;
+                    return resolveBranchId(c.branchId, c.branchName || c.branch) !== normalizedScope;
+                  })
+                : [];
+            const merged = [...unsyncedLocal, ...mergedRemote, ...preservedOtherBranches];
+            try {
+              localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(merged));
+            } catch (e) {}
+            return merged;
+          });
+          setIsServerConnected(true);
+          setLastGlobalSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        }
+      } catch (err) {
+        console.warn('fetchFreshDataFromSupabase (PocketBase) error:', err);
+      } finally {
+        casesFetchInFlightRef.current = null;
+      }
+    })();
+
+    casesFetchInFlightRef.current = run;
+    return run;
   };
 
   const refreshCasesFromSupabase = fetchFreshDataFromSupabase;

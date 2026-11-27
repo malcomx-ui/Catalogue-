@@ -308,7 +308,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   useEffect(() => {
     async function loadLawyers() {
       try {
-        const { data } = await safePbGetFullList<any>('users', { sort: 'full_name' });
+        const { data } = await safePbGetFullList<any>('users', { sort: 'full_name', pageSize: 150 });
         if (Array.isArray(data) && data.length > 0) {
           setLawyersList(
             data.map((u: any) => ({

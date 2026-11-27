@@ -457,10 +457,10 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
     setErrorMsg(null);
     try {
       const [empRes, wishRes] = await Promise.all([
-        safePbGetFullList<any>('employees', { filter: 'date_of_birth!=""' }),
+        safePbGetFullList<any>('employees', { pageSize: 150 }),
         safePbGetFullList<any>('birthday_wishes', {
-          filter: `wish_year=${currentYear}`,
           sort: '-created',
+          pageSize: 100,
         }),
       ]);
 
@@ -505,8 +505,16 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
       setCelebrants(sorted);
 
       if (!wishRes.error && Array.isArray(wishRes.data)) {
+        const yearFiltered = wishRes.data.filter((w: any) => {
+          const wy = w.wish_year
+            ? Number(w.wish_year)
+            : w.created_at || w.created
+            ? new Date(w.created_at || w.created).getFullYear()
+            : currentYear;
+          return wy === currentYear;
+        });
         setWishes(
-          wishRes.data.map((w: any) => ({
+          yearFiltered.map((w: any) => ({
             ...w,
             created_at: w.created_at || w.created,
           })) as HrBirthdayWish[]

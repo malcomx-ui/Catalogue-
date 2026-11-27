@@ -97,9 +97,9 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
       const todayIso = getTodayIso();
 
       const [leavesRes, employeesRes, profilesRes] = await Promise.all([
-        safePbGetFullList<any>('leave_requests', { sort: 'start_date' }),
-        safePbGetFullList<any>('employees'),
-        safePbGetFullList<any>('users', { sort: 'full_name' }),
+        safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100 }),
+        safePbGetFullList<any>('employees', { pageSize: 150 }),
+        safePbGetFullList<any>('users', { sort: 'full_name', pageSize: 150 }),
       ]);
 
       // Build unified lookup maps for staff metadata (firm-wide across all branches)

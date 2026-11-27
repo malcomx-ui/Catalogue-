@@ -102,8 +102,8 @@ export async function syncFirmUsersToHrModule(options?: {
 }): Promise<SyncFirmUsersResult> {
   try {
     const [usersRes, existingRes] = await Promise.all([
-      safePbGetFullList('users', { sort: 'full_name' }),
-      safePbGetFullList<HrSyncedEmployee>('employees', { sort: 'first_name' }),
+      safePbGetFullList('users', { sort: 'full_name', pageSize: 150 }),
+      safePbGetFullList<HrSyncedEmployee>('employees', { sort: 'first_name', pageSize: 150 }),
     ]);
 
     const byEmail = new Map<string, any>();
@@ -510,10 +510,17 @@ export async function getStaffLeaveBalances(
         : undefined;
 
     const [allowancesRes, leavesRes, employeesRes, usersRes] = await Promise.all([
-      safePbGetFullList<EmployeeAllowanceRecord>('employee_allowances', idFilterExpr ? { filter: idFilterExpr } : undefined),
-      safePbGetFullList<any>('leave_requests', idFilterExpr ? { filter: idFilterExpr } : undefined),
-      safePbGetFullList<any>('employees', { sort: 'first_name' }),
-      safePbGetFullList<any>('users', { sort: 'full_name' }),
+      safePbGetFullList<EmployeeAllowanceRecord>('employee_allowances', {
+        ...(idFilterExpr ? { filter: idFilterExpr } : {}),
+        pageSize: 150,
+      }),
+      safePbGetFullList<any>('leave_requests', {
+        ...(idFilterExpr ? { filter: idFilterExpr } : {}),
+        sort: '-created',
+        pageSize: 100,
+      }),
+      safePbGetFullList<any>('employees', { sort: 'first_name', pageSize: 150 }),
+      safePbGetFullList<any>('users', { sort: 'full_name', pageSize: 150 }),
     ]);
 
     const profilesRes = { data: usersRes.data, error: usersRes.error };
