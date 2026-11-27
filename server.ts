@@ -5,6 +5,7 @@ import fs from 'fs';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import { createClient } from '@supabase/supabase-js';
+import { createCasesRouter } from './src/server/postgresCases.ts';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://kidaxoubrzbvnrtuinff.supabase.co';
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || process.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtpZGF4b3Vicnpidm5ydHVpbmZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTM1ODE0NjAsImV4cCI6MjEwOTE1NzQ2MH0.eDf8euIyXDj5CEzZbW3Dy8irKqGWC-0scvftzfwMS5g';
@@ -603,298 +604,15 @@ app.post('/api/database', (req: Request, res: Response) => {
   }
 });
 
-// Proxy endpoint for live cases fetching to bridge browser restrictions/CORS if any
-app.get('/api/cases', async (req: Request, res: Response) => {
-  try {
-    const db = readDatabase();
-    const localCases: any[] = Array.isArray(db.cases) ? db.cases : [];
-
-    // 1. Try querying remote Supabase directly via server-side client
-    const { data, error } = await supabaseAdmin
-      .from('cases')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (!error && Array.isArray(data)) {
-      const localById = new Map<string, any>();
-      localCases.forEach((lc: any) => {
-        if (lc?.id) localById.set(String(lc.id), lc);
-      });
-
-      const remoteIds = new Set<string>(data.map((r: any) => String(r?.id || '')).filter(Boolean));
-
-      // Preserve newer local progressiveNotes / fileMovementHistory / transferHistory if DB lacks those columns
-      const mergedRemote = data.map((row: any) => {
-        const local = row?.id ? localById.get(String(row.id)) : null;
-        if (!local) return row;
-        return {
-          ...row,
-          progressiveNotes: Array.isArray(row.progressive_notes) && row.progressive_notes.length > 0
-            ? row.progressive_notes
-            : (local.progressiveNotes || []),
-          fileMovementHistory: Array.isArray(row.file_movement_history) && row.file_movement_history.length > 0
-            ? row.file_movement_history
-            : (local.fileMovementHistory || []),
-          transferHistory: Array.isArray(row.transfer_history) && row.transfer_history.length > 0
-            ? row.transfer_history
-            : (local.transferHistory || []),
-        };
-      });
-
-      // Retain unsynced workstation-only cases (e.g. saved locally when remote Supabase trigger blocked direct insert)
-      const unsyncedLocal = localCases.filter(
-        (lc: any) => lc?.id && String(lc.id).startsWith('case-') && !remoteIds.has(String(lc.id))
-      );
-      const merged = [...unsyncedLocal, ...mergedRemote];
-
-      if (merged.length > 0) {
-        (db as any).cases = merged;
-        writeDatabase(db);
-      }
-      return res.json({ success: true, data: merged, source: 'supabase' });
-    }
-
-    // 2. Fallback to local workstation database
-    res.json({ success: true, data: localCases, source: 'local_database' });
-  } catch (err: any) {
-    const db = readDatabase();
-    res.json({ success: true, data: db.cases || [], source: 'local_database', warning: err.message });
-  }
-});
-
-app.post('/api/cases', async (req: Request, res: Response) => {
-  try {
-    const db = readDatabase();
-    const rawBody = { ...(req.body || {}) };
-    const skipSupabaseSync = Boolean(rawBody._skipSupabaseSync);
-    const callerUserId = String(rawBody._userId || '').trim();
-    const callerEmail = String(rawBody._userEmail || '').trim().toLowerCase();
-    delete rawBody._skipSupabaseSync;
-    delete rawBody._userId;
-    delete rawBody._userEmail;
-
-    const id = rawBody.id || `case-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const nowIso = new Date().toISOString();
-    const branchMeta = resolveCanonicalBranch(
-      rawBody.branchId || rawBody.branch_id,
-      rawBody.branchName || rawBody.branch_name || rawBody.branch
-    );
-    let record: any = {
-      ...rawBody,
-      id,
-      branchId: branchMeta.id,
-      branch_id: branchMeta.id,
-      branchName: branchMeta.name,
-      branch_name: branchMeta.name,
-      branch: branchMeta.name,
-      lastUpdated: rawBody.lastUpdated || nowIso,
-    };
-
-    let supabaseSynced = !skipSupabaseSync ? false : true;
-    let supabaseError: string | null = null;
-
-    if (!skipSupabaseSync) {
-      try {
-        const sbClient = getSupabaseClientForRequest(req);
-        // Proactively ensure caller's profile branch_id is populated when possible
-        if (callerUserId && isUuidString(callerUserId)) {
-          await safeProfileMutation(
-            'update-id',
-            { branch_id: branchMeta.id, branch_name: branchMeta.name, branch: branchMeta.name, updated_at: nowIso },
-            callerUserId,
-            sbClient
-          ).catch(() => {});
-        } else if (callerEmail) {
-          await safeProfileMutation(
-            'update-email',
-            { branch_id: branchMeta.id, branch_name: branchMeta.name, branch: branchMeta.name, updated_at: nowIso },
-            callerEmail,
-            sbClient
-          ).catch(() => {});
-        }
-
-        const rawCaseNo = String(record.suitNumber || record.case_number || '').trim();
-        const clientVal = String(record.clientName || record.client || record.client_name || '').trim();
-        const summaryVal = String(record.subject_matter || record.briefSummary || '').trim();
-        const instDate = record.date_of_instructions || record.filingDate || nowIso.split('T')[0];
-        const hearDate = record.hearing_date || record.nextHearingDate || null;
-
-        const sbRow: Record<string, any> = {
-          case_number: rawCaseNo,
-          suit_number: rawCaseNo,
-          suit_no: record.suit_no || '',
-          firm_ref_number: record.firmRefNumber || '',
-          title: record.title || '',
-          client_name: clientVal,
-          client: clientVal,
-          court: record.court || 'High Court of Uganda',
-          division: record.division || (record.case_type ? `${record.case_type} Division` : 'High Court (Civil Division)'),
-          presiding_judge: record.presidingJudge || '',
-          court_station: record.courtStation || record.district || '',
-          district: record.district || record.courtStation || '',
-          stage: record.stage || 'Pleadings & Defense',
-          priority: record.priority || 'Standard',
-          branch_id: branchMeta.id,
-          branch_name: branchMeta.name,
-          branch: branchMeta.name,
-          lead_advocate: record.leadAdvocate || record.person_in_conduct || '',
-          person_in_conduct: record.person_in_conduct || record.leadAdvocate || '',
-          persons_in_conduct: Array.isArray(record.persons_in_conduct) ? record.persons_in_conduct : [],
-          assisting_advocates: Array.isArray(record.assistingAdvocates) ? record.assistingAdvocates : [],
-          parties: Array.isArray(record.parties) ? record.parties : [],
-          opposing_firm: record.opposingFirm || '',
-          opposing_counsel: record.opposingCounsel || '',
-          claim_value_ugx: Number(record.claimValueUGX) || 0,
-          filing_date: instDate,
-          date_of_instructions: instDate,
-          hearing_date: hearDate || null,
-          next_hearing_date: hearDate || null,
-          next_hearing_purpose: record.nextHearingPurpose || '',
-          status: record.status || 'Active',
-          year_of_closure: record.year_of_closure || null,
-          case_type: record.case_type || 'Civil',
-          billing_status: record.billing_status || '',
-          payment_status: record.payment_status || '',
-          brief_summary: summaryVal,
-          subject_matter: summaryVal,
-          notes: record.notes || '',
-          target: record.target || '',
-          verdict: record.verdict || '',
-          file_location: record.file_location || 'Central Registry Safe',
-          progressive_notes: Array.isArray(record.progressiveNotes) ? record.progressiveNotes : [],
-          file_movement_history: Array.isArray(record.fileMovementHistory) ? record.fileMovementHistory : [],
-          transfer_history: Array.isArray(record.transferHistory) ? record.transferHistory : [],
-          updated_at: nowIso,
-        };
-
-        for (let attempt = 0; attempt < 25; attempt++) {
-          if (Object.keys(sbRow).length === 0) break;
-          const { data: sbData, error: sbErr } = await sbClient.from('cases').insert([sbRow]).select('*');
-          if (!sbErr && sbData && sbData.length > 0) {
-            supabaseSynced = true;
-            record = {
-              ...record,
-              ...sbData[0],
-              id: sbData[0].id || record.id,
-              progressiveNotes: record.progressiveNotes,
-              fileMovementHistory: record.fileMovementHistory,
-              transferHistory: record.transferHistory,
-            };
-            break;
-          }
-          const missingColMatch = String(sbErr?.message || sbErr?.details || '').match(
-            /Could not find the '([^']+)' column|column "([^"]+)" of relation "[^"]+" does not exist/i
-          );
-          const missingCol = missingColMatch?.[1] || missingColMatch?.[2];
-          if (missingCol && missingCol in sbRow) {
-            delete sbRow[missingCol];
-            continue;
-          }
-          if (sbErr) {
-            supabaseError = sbErr.message || String(sbErr.code || 'Supabase insert error');
-          }
-          break;
-        }
-      } catch (sbEx: any) {
-        supabaseError = sbEx?.message || 'Supabase cloud write exception';
-      }
-    }
-
-    const list: any[] = Array.isArray(db.cases) ? db.cases : [];
-    const idx = list.findIndex((c: any) => String(c.id) === String(record.id) || String(c.id) === String(id));
-    if (idx >= 0) {
-      list[idx] = { ...list[idx], ...record };
-    } else {
-      list.unshift(record);
-    }
-    (db as any).cases = list;
-    writeDatabase(db);
-    return res.json({ success: true, data: record, supabaseSynced, supabaseError });
-  } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || 'Failed to save case in workstation DB.' });
-  }
-});
-
-app.post('/api/cases/batch', (req: Request, res: Response) => {
-  try {
-    const incoming = Array.isArray(req.body?.cases) ? req.body.cases : Array.isArray(req.body) ? req.body : [];
-    if (incoming.length === 0) {
-      return res.status(400).json({ success: false, error: 'Cases array is required.' });
-    }
-    const db = readDatabase();
-    const existing: any[] = Array.isArray(db.cases) ? db.cases : [];
-    const byId = new Map<string, number>();
-    existing.forEach((c: any, idx: number) => {
-      if (c?.id) byId.set(String(c.id), idx);
-    });
-    const nowIso = new Date().toISOString();
-    const saved: any[] = [];
-    const newItems: any[] = [];
-
-    incoming.forEach((item: any, idx: number) => {
-      const id = item?.id || `case-imp-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
-      const branchMeta = resolveCanonicalBranch(
-        item?.branchId || item?.branch_id,
-        item?.branchName || item?.branch_name || item?.branch
-      );
-      const normalized = {
-        ...item,
-        id,
-        branchId: branchMeta.id,
-        branch_id: branchMeta.id,
-        branchName: branchMeta.name,
-        branch_name: branchMeta.name,
-        branch: branchMeta.name,
-        lastUpdated: item?.lastUpdated || nowIso,
-      };
-      saved.push(normalized);
-      const existingIdx = byId.get(String(id));
-      if (existingIdx !== undefined) {
-        existing[existingIdx] = { ...existing[existingIdx], ...normalized };
-      } else {
-        newItems.push(normalized);
-      }
-    });
-
-    (db as any).cases = [...newItems, ...existing];
-    writeDatabase(db);
-    return res.json({ success: true, count: saved.length, data: saved });
-  } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || 'Failed to batch save cases.' });
-  }
-});
-
-app.put('/api/cases/:id', (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const updates = { ...(req.body || {}), lastUpdated: new Date().toISOString() };
-    const db = readDatabase();
-    const list: any[] = Array.isArray(db.cases) ? db.cases : [];
-    const idx = list.findIndex((c: any) => String(c.id) === String(id));
-    if (idx >= 0) {
-      list[idx] = { ...list[idx], ...updates, id };
-    } else {
-      list.unshift({ ...updates, id });
-    }
-    (db as any).cases = list;
-    writeDatabase(db);
-    return res.json({ success: true, data: list[idx >= 0 ? idx : 0] });
-  } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || 'Failed to update case in workstation DB.' });
-  }
-});
-
-app.delete('/api/cases/:id', (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const db = readDatabase();
-    db.cases = (db.cases || []).filter((c: any) => String(c.id) !== String(id));
-    writeDatabase(db);
-    return res.json({ success: true, deletedId: id });
-  } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || 'Failed to delete case from workstation DB.' });
-  }
-});
+// PostgreSQL-backed Case Management API Router (/api/cases, /api/cases/batch, /api/cases/:id)
+app.use(
+  '/api',
+  createCasesRouter({
+    readDatabase,
+    writeDatabase,
+    resolveCanonicalBranch,
+  })
+);
 
 // ==============================================================================
 // Mortgages Register API Endpoints (Local Workstation & Cloud Dual-Sync)
@@ -4132,6 +3850,11 @@ app.get('/robots.txt', (_req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   res.send(robotsTxt);
+});
+
+// Ensure any unmatched /api/* request returns JSON 404 before static/Vite SPA fallback
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({ success: false, error: 'API endpoint not found.' });
 });
 
 // Dev vs Prod Vite Integration

@@ -211,53 +211,49 @@ export const CauseListCalendar: React.FC = () => {
   const [loadingCloud, setLoadingCloud] = useState<boolean>(false);
 
   const fetchCloudScheduleAndAlerts = useCallback(async () => {
-    if (!isSupabaseConfigured) return;
     setLoadingCloud(true);
 
     try {
-      // 1. Query cases with reminder_at (gracefully handle if columns aren't migrated yet)
-      let caseQuery = supabase
-        .from('cases')
-        .select(
-          'id, title, case_number, suit_no, branch_id, branch, hearing_date, reminder_at, view_category, color_tag, court, status'
-        )
-        .not('reminder_at', 'is', null);
-
       const effectiveBranch = canViewAllBranches ? selectedBranch : userAssignedBranchId;
-      if (effectiveBranch && effectiveBranch !== 'all') {
-        caseQuery = caseQuery.eq('branch_id', effectiveBranch);
-      }
 
-      const { data: caseRows, error: caseErr } = await caseQuery;
-      if (caseErr) {
-        // Ignore missing column errors cleanly (42703 / PGRST204) until migration is executed
-        if (caseErr.code !== '42703' && caseErr.code !== 'PGRST204') {
-          console.warn('CauseListCalendar schedule query notice:', caseErr.message);
+      // 1. Query cases with reminder_at from PostgreSQL /api/cases
+      try {
+        const params = new URLSearchParams({ hasReminder: 'true' });
+        if (effectiveBranch && effectiveBranch !== 'all') {
+          params.set('branchId', effectiveBranch);
         }
+        const caseRes = await fetch(`/api/cases?${params.toString()}`, { cache: 'no-store' });
+        const caseJson = await caseRes.json().catch(() => null);
+        if (caseRes.ok && caseJson?.success && Array.isArray(caseJson.data)) {
+          setSupabaseReminderCases(caseJson.data);
+        } else {
+          setSupabaseReminderCases([]);
+        }
+      } catch {
         setSupabaseReminderCases([]);
-      } else {
-        setSupabaseReminderCases(caseRows || []);
       }
 
       // 2. Query dashboard_notifications (gracefully handle if table isn't created yet)
-      let notifQuery = supabase
-        .from('dashboard_notifications')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(8);
+      if (isSupabaseConfigured) {
+        let notifQuery = supabase
+          .from('dashboard_notifications')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(8);
 
-      if (effectiveBranch && effectiveBranch !== 'all') {
-        notifQuery = notifQuery.or(`branch_id.eq.${effectiveBranch},branch_id.is.null`);
-      }
-
-      const { data: notifRows, error: notifErr } = await notifQuery;
-      if (notifErr) {
-        if (notifErr.code !== 'PGRST205' && notifErr.code !== '42P01') {
-          console.warn('CauseListCalendar notifications query notice:', notifErr.message);
+        if (effectiveBranch && effectiveBranch !== 'all') {
+          notifQuery = notifQuery.or(`branch_id.eq.${effectiveBranch},branch_id.is.null`);
         }
-        setDbNotifications([]);
-      } else {
-        setDbNotifications((notifRows || []).filter((n: any) => !n.is_read));
+
+        const { data: notifRows, error: notifErr } = await notifQuery;
+        if (notifErr) {
+          if (notifErr.code !== 'PGRST205' && notifErr.code !== '42P01') {
+            console.warn('CauseListCalendar notifications query notice:', notifErr.message);
+          }
+          setDbNotifications([]);
+        } else {
+          setDbNotifications((notifRows || []).filter((n: any) => !n.is_read));
+        }
       }
     } catch {
       // Fail safely to AppContext records

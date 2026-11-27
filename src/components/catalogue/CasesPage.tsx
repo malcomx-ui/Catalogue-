@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { supabase, mapRowToCase, canUserModifyCase } from '../../lib/supabase';
+import { mapRowToCase, canUserModifyCase } from '../../lib/supabase';
 import { useApp } from '../../context/AppContext';
 import { Lock, CheckCircle2, Search, Eye, Edit3 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
@@ -32,41 +32,17 @@ export default function CasesPage({ userSession }: CasesPageProps) {
   const fetchCases = async () => {
     setLoading(true);
     try {
-      let query = supabase.from('cases').select('*');
-
-      // Comprehensive search across all key case identifiers and fields
-      if (searchQuery.trim() !== '') {
-        const term = `%${searchQuery.trim()}%`;
-        // Search across standard fields
-        query = query.or(
-          `case_number.ilike.${term},` +
-          `suit_number.ilike.${term},` +
-          `title.ilike.${term},` +
-          `client_name.ilike.${term},` +
-          `lead_advocate.ilike.${term},` +
-          `branch_name.ilike.${term},` +
-          `status.ilike.${term}`
-        );
+      const trimmed = searchQuery.trim();
+      const url = trimmed ? `/api/cases?q=${encodeURIComponent(trimmed)}` : '/api/cases';
+      const res = await fetch(url, { cache: 'no-store' });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'Failed to fetch cases from PostgreSQL.');
       }
-
-      // NOTE: Rule 1 enforces cross-branch transparency on SELECT:
-      // All authenticated staff are permitted to view cases from any branch.
-      // Modification operations (INSERT, UPDATE, DELETE) remain strictly branch-isolated.
-      let { data, error } = await query.order('created_at', { ascending: false });
-
-      if (error) {
-        console.warn('Initial search query fallback to generic select:', error.message);
-        const fallbackRes = await supabase.from('cases').select('*').order('created_at', { ascending: false });
-        if (!fallbackRes.error && fallbackRes.data) {
-          data = fallbackRes.data;
-          error = null;
-        }
-      }
-
-      if (error) throw error;
+      const data = Array.isArray(json.data) ? json.data : [];
 
       // Normalize row fields for table display
-      const normalized = (data || []).map((c: any) => ({
+      const normalized = data.map((c: any) => ({
         ...c,
         case_number: c.case_number || c.suit_number || 'Suit Pending',
         suit_no: c.suit_no || '',

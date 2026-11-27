@@ -291,7 +291,7 @@ export const NewCaseModal: React.FC = () => {
         branchId: resolvedBranchId,
         client: form.client.trim(),
         clientName: form.client.trim(),
-        case_type: form.case_type, // <--- Explicitly included to resolve Supabase cache error
+        case_type: form.case_type,
         status: (form.status || 'Active') as any,
         date_of_instructions: form.date_of_instructions || undefined,
         filingDate: form.date_of_instructions || new Date().toISOString().slice(0, 10),
@@ -755,7 +755,7 @@ export const NewCaseModal: React.FC = () => {
                     : !canCreateForSelectedBranch
                     ? 'Restricted to Assigned Branch'
                     : saving
-                    ? 'Saving to Supabase...'
+                    ? 'Saving case...'
                     : 'Create case'}
                 </span>
               </button>

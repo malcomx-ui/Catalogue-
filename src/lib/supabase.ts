@@ -812,63 +812,7 @@ export function mapPartialCaseToRow(c: Partial<CaseItem>): any {
   return row;
 }
 
-/**
- * Runs insert/update/upsert on public.cases with iterative column-stripping fallback
- * whenever PostgREST returns PGRST204 / 42703 for optional fields absent from live schema.
- */
-async function safeCasesMutation(
-  operation: 'insert' | 'update' | 'upsert',
-  payload: Record<string, any>,
-  matchId?: string
-): Promise<{ data: any[] | null; error: any; strippedColumns: string[] }> {
-  if (!supabase) return { data: null, error: new Error('Supabase client not initialized'), strippedColumns: [] };
-
-  const cleanPayload: Record<string, any> = { ...payload };
-  Object.keys(cleanPayload).forEach((k) => {
-    if (cleanPayload[k] === undefined) delete cleanPayload[k];
-  });
-  const strippedColumns: string[] = [];
-  let branchHealRetried = false;
-
-  for (let attempt = 0; attempt < 30; attempt++) {
-    if (Object.keys(cleanPayload).length === 0) break;
-
-    let res: { data: any[] | null; error: any };
-    if (operation === 'insert') {
-      res = await supabase.from('cases').insert([cleanPayload]).select('*');
-    } else if (operation === 'upsert') {
-      res = await supabase.from('cases').upsert([cleanPayload]).select('*');
-    } else {
-      res = await supabase.from('cases').update(cleanPayload).eq('id', matchId as string).select('*');
-    }
-
-    if (!res.error) {
-      return { data: res.data, error: null, strippedColumns };
-    }
-
-    if (isMissingBranchTriggerError(res.error) && !branchHealRetried) {
-      branchHealRetried = true;
-      const healed = await ensureAuthUserProfileBranch(
-        cleanPayload.branch_id,
-        cleanPayload.branch_name || cleanPayload.branch
-      );
-      if (healed) {
-        continue;
-      }
-    }
-
-    const missingCol = extractMissingColumnFromError(res.error);
-    if (missingCol && missingCol in cleanPayload) {
-      delete cleanPayload[missingCol];
-      strippedColumns.push(missingCol);
-      continue;
-    }
-
-    return { data: null, error: res.error, strippedColumns };
-  }
-
-  return { data: null, error: null, strippedColumns };
-}
+// Case mutations are now handled exclusively via PostgreSQL Express routes (/api/cases).
 
 /**
  * Maps database row to frontend CourtHearing
@@ -923,57 +867,40 @@ export function mapHearingToRow(h: Partial<CourtHearing>): any {
  */
 export const SupabaseService = {
   /**
-   * Fetches all cases permanently stored in Supabase 'cases' table.
-   * Resilient against browser sandbox fetch failures by falling back to /api/cases.
+   * Fetches all cases stored in PostgreSQL via /api/cases.
    */
   async fetchCases(): Promise<CaseItem[] | null> {
-    // 1. Try browser client fetch
-    if (supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('cases')
-          .select('*')
-          .order('created_at', { ascending: false });
-
-        if (!error && Array.isArray(data)) {
-          return data.map(mapRowToCase);
-        }
-      } catch (err) {
-        console.info('[SupabaseService] Browser direct fetch unavailable, routing to backend proxy...');
-      }
-    }
-
-    // 2. Fallback to /api/cases proxy
     try {
-      const res = await fetch('/api/cases');
+      const res = await fetch('/api/cases', { cache: 'no-store' });
       if (res.ok) {
         const json = await res.json();
-        if (json.data && Array.isArray(json.data)) {
+        if (json?.data && Array.isArray(json.data)) {
           return json.data.map(mapRowToCase);
         }
       }
     } catch (apiErr) {
-      console.warn('[SupabaseService] /api/cases proxy notice:', apiErr);
+      console.warn('[PostgreSQL] /api/cases fetch error:', apiErr);
     }
 
     return null;
   },
 
   /**
-   * Permanently inserts a new case using supabase.from('cases').insert(...) with schema-safe retry
+   * Inserts a new case in PostgreSQL via POST /api/cases
    */
   async insertCase(caseItem: Partial<CaseItem>): Promise<CaseItem | null> {
-    const row = mapCaseToRow(caseItem, true);
-    const { data, error } = await safeCasesMutation('insert', row);
-
-    if (error) {
-      console.error('Supabase insertCase error:', error);
-      throw error;
+    const res = await fetch('/api/cases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(caseItem),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to save case to PostgreSQL.');
     }
 
-    const mapped = data && data.length > 0 ? mapRowToCase(data[0]) : null;
+    const mapped = json.data ? mapRowToCase(json.data) : null;
     if (mapped) {
-      // Preserve frontend-only/optional schema fields that may have been stripped on insert
       return {
         ...caseItem,
         ...mapped,
@@ -986,91 +913,36 @@ export const SupabaseService = {
   },
 
   /**
-   * Bulk inserts parsed cases into Supabase 'cases' table in batches.
-   * Handles optional schema column differences reliably with iterative PGRST204 stripping.
+   * Bulk inserts parsed cases into PostgreSQL via POST /api/cases/batch
    */
   async bulkInsertCases(
     casesToInsert: Partial<CaseItem>[],
     batchSize: number = 50,
     onProgress?: (inserted: number, total: number) => void
   ): Promise<{ success: boolean; insertedCount: number; data: CaseItem[]; errors: any[] }> {
-    if (!supabase) {
-      throw new Error('Supabase client not initialized');
-    }
-
     if (!casesToInsert || casesToInsert.length === 0) {
       return { success: true, insertedCount: 0, data: [], errors: [] };
     }
 
-    let rows = casesToInsert.map((c) => mapCaseToRow(c, true));
-    const total = rows.length;
+    const total = casesToInsert.length;
     const insertedRows: any[] = [];
     const errors: any[] = [];
-    const knownMissingCols = new Set<string>();
 
-    // Loop through batches of rows
     for (let i = 0; i < total; i += batchSize) {
-      let batch = rows.slice(i, i + batchSize).map((r) => {
-        if (knownMissingCols.size === 0) return r;
-        const copy = { ...r };
-        knownMissingCols.forEach((col) => delete copy[col]);
-        return copy;
-      });
-
+      const batch = casesToInsert.slice(i, i + batchSize);
       try {
-        let batchInserted = false;
-        let lastBatchErr: any = null;
-        let batchBranchHealRetried = false;
-
-        for (let attempt = 0; attempt < 16; attempt++) {
-          const { data, error } = await supabase.from('cases').insert(batch).select('*');
-          if (!error) {
-            if (data) insertedRows.push(...data);
-            batchInserted = true;
-            break;
-          }
-          lastBatchErr = error;
-          if (isMissingBranchTriggerError(error) && !batchBranchHealRetried) {
-            batchBranchHealRetried = true;
-            const healed = await ensureAuthUserProfileBranch(
-              batch[0]?.branch_id,
-              batch[0]?.branch_name || batch[0]?.branch
-            );
-            if (healed) continue;
-          }
-          const missingCol = extractMissingColumnFromError(error);
-          if (missingCol && batch.some((r) => missingCol in r)) {
-            knownMissingCols.add(missingCol);
-            batch = batch.map((r) => {
-              const copy = { ...r };
-              delete copy[missingCol];
-              return copy;
-            });
-            continue;
-          }
-          break;
-        }
-
-        if (!batchInserted && lastBatchErr) {
-          console.error(`Supabase bulkInsertCases batch ${Math.floor(i / batchSize) + 1} error:`, lastBatchErr);
-          errors.push(lastBatchErr);
-
-          // Fallback: Attempt individual row inserts with schema-safe retry so valid rows still persist
-          for (const singleRow of batch) {
-            try {
-              const singleRes = await safeCasesMutation('insert', singleRow);
-              if (singleRes.data && singleRes.data.length > 0) {
-                insertedRows.push(singleRes.data[0]);
-              } else if (singleRes.error) {
-                console.warn('Single row insert error in fallback:', singleRes.error);
-              }
-            } catch (singleErr) {
-              console.warn('Single row insert exception:', singleErr);
-            }
-          }
+        const res = await fetch('/api/cases/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cases: batch }),
+        });
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.success && Array.isArray(json.data)) {
+          insertedRows.push(...json.data);
+        } else {
+          errors.push(new Error(json?.error || `Batch ${Math.floor(i / batchSize) + 1} failed`));
         }
       } catch (batchErr) {
-        console.error('Batch insert exception:', batchErr);
         errors.push(batchErr);
       }
 
@@ -1089,62 +961,42 @@ export const SupabaseService = {
   },
 
   /**
-   * Permanently updates an existing case using supabase.from('cases').update(...) with schema-safe retry
+   * Updates an existing case in PostgreSQL via PUT /api/cases/:id
    */
   async updateCase(id: string, updates: Partial<CaseItem>): Promise<CaseItem | null> {
-    if (!id || String(id).startsWith('case-')) {
-      return null;
+    if (!id) return null;
+    const res = await fetch(`/api/cases/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to update case in PostgreSQL.');
     }
-    const row = mapPartialCaseToRow(updates);
-    delete row.id;
-
-    const { data, error } = await safeCasesMutation('update', row, id);
-
-    if (error) {
-      console.error('Supabase updateCase error:', error);
-      throw error;
-    }
-    if (data && data.length > 0) {
-      return mapRowToCase(data[0]);
-    }
-    return null;
+    return json.data ? mapRowToCase(json.data) : null;
   },
 
   /**
-   * Permanently deletes a case using supabase.from('cases').delete(...)
+   * Deletes a case from PostgreSQL via DELETE /api/cases/:id
    */
   async deleteCase(id: string): Promise<boolean> {
-    if (!id || String(id).startsWith('case-')) {
-      return true;
-    }
-    const { error } = await supabase
-      .from('cases')
-      .delete()
-      .eq('id', id);
-
-    if (error) {
-      console.error('Supabase deleteCase error:', error);
-      throw error;
+    if (!id) return true;
+    const res = await fetch(`/api/cases/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to delete case from PostgreSQL.');
     }
     return true;
   },
 
   /**
-   * Upsert a case with schema-safe retry
+   * Upsert a case in PostgreSQL via POST /api/cases
    */
   async upsertCase(caseItem: CaseItem): Promise<CaseItem | null> {
-    if (!supabase) return null;
-    const row = mapCaseToRow(caseItem, false);
-    const { data, error } = await safeCasesMutation('upsert', row);
-
-    if (error) {
-      console.error('Supabase upsertCase error:', error);
-      throw error;
-    }
-    if (data && data.length > 0) {
-      return mapRowToCase(data[0]);
-    }
-    return null;
+    return this.insertCase(caseItem);
   },
 
   async fetchHearings(): Promise<CourtHearing[] | null> {

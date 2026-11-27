@@ -109,24 +109,26 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
         completed: false,
       });
 
-      // 2. Opportunistically sync reminder metadata to Supabase if schema columns/table exist
-      if (isSupabaseConfigured) {
-        const reminderIso = new Date(`${date}T${time || '09:00'}:00`).toISOString();
-
-        if (matchedCase?.id) {
-          const { error: caseUpdateErr } = await supabase
-            .from('cases')
-            .update({
+      // 2. Persist case reminder metadata to PostgreSQL via /api/cases/:id
+      const reminderIso = new Date(`${date}T${time || '09:00'}:00`).toISOString();
+      if (matchedCase?.id) {
+        try {
+          await fetch(`/api/cases/${encodeURIComponent(matchedCase.id)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
               reminder_at: reminderIso,
               view_category: selectedMeta.viewCategory,
               color_tag: selectedMeta.colorTag,
-            })
-            .eq('id', matchedCase.id);
-
-          if (caseUpdateErr && caseUpdateErr.code !== '42703' && caseUpdateErr.code !== 'PGRST204') {
-            console.warn('Optional case reminder update skipped:', caseUpdateErr.message);
-          }
+            }),
+          });
+        } catch (caseUpdateErr) {
+          console.warn('Optional case reminder update skipped:', caseUpdateErr);
         }
+      }
+
+      // Opportunistically sync dashboard notification metadata to Supabase if table exists
+      if (isSupabaseConfigured) {
 
         const { error: notifErr } = await supabase.from('dashboard_notifications').insert({
           title: selectedMeta.label,

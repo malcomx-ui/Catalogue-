@@ -159,7 +159,7 @@ export const CaseDetailModal: React.FC = () => {
   const [docType, setDocType] = useState<any>('Affidavit');
   const [docSummary, setDocSummary] = useState('');
 
-  // Fetch fresh case from Supabase on mount / rawSelectedCase change (by id or file_no/case_number)
+  // Fetch fresh case from PostgreSQL via /api/cases on mount / rawSelectedCase change (by id or file_no/case_number)
   useEffect(() => {
     if (!rawSelectedCase) {
       setFetchedRecord(null);
@@ -173,33 +173,30 @@ export const CaseDetailModal: React.FC = () => {
     async function fetchCaseDetail() {
       setIsLoadingRecord(true);
       try {
-        let data: any[] | null = null;
-        const isUuidId =
-          caseId &&
-          !String(caseId).startsWith('case-') &&
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(caseId));
-        if (isUuidId) {
-          const res = await supabase.from('cases').select('*').eq('id', caseId).limit(1);
-          if (!res.error && res.data && res.data.length > 0) {
-            data = res.data;
-          }
-        }
-        if ((!data || data.length === 0) && fileNo) {
-          const res1 = await supabase.from('cases').select('*').eq('case_number', fileNo).limit(1);
-          if (!res1.error && res1.data && res1.data.length > 0) {
-            data = res1.data;
-          } else {
-            const res2 = await supabase.from('cases').select('*').eq('suit_number', fileNo).limit(1);
-            if (!res2.error && res2.data && res2.data.length > 0) {
-              data = res2.data;
+        let fetchedRow: any = null;
+        if (caseId) {
+          const res = await fetch(`/api/cases/${encodeURIComponent(String(caseId))}`, { cache: 'no-store' });
+          if (res.ok) {
+            const json = await res.json().catch(() => null);
+            if (json?.success && json.data) {
+              fetchedRow = json.data;
             }
           }
         }
-        if (data && data.length > 0 && isMounted) {
-          setFetchedRecord(mapRowToCase(data[0]));
+        if (!fetchedRow && fileNo) {
+          const res = await fetch(`/api/cases/${encodeURIComponent(String(fileNo))}`, { cache: 'no-store' });
+          if (res.ok) {
+            const json = await res.json().catch(() => null);
+            if (json?.success && json.data) {
+              fetchedRow = json.data;
+            }
+          }
+        }
+        if (fetchedRow && isMounted) {
+          setFetchedRecord(mapRowToCase(fetchedRow));
         }
       } catch (err) {
-        console.warn('Error fetching case detail from Supabase:', err);
+        console.warn('Error fetching case detail from /api/cases:', err);
       } finally {
         if (isMounted) setIsLoadingRecord(false);
       }

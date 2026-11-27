@@ -53,7 +53,6 @@ import {
   clearCachedUserProfile,
   getCachedUserProfile,
   getEffectiveUser,
-  isMissingBranchTriggerError,
   ensureAuthUserProfileBranch,
 } from '../lib/supabase';
 import { showCleanMessage } from '../utils/notification';
@@ -1425,31 +1424,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      // 3. Force an immediate fetch of live data from Supabase (with resilient fallback to /api/cases)
+      // 3. Fetch live case records directly from PostgreSQL backend (/api/cases)
       try {
-        let liveCases: CaseItem[] | null = null;
-        try {
-          const { data, error } = await supabase.from('cases').select('*').order('created_at', { ascending: false });
-          if (!error && Array.isArray(data)) {
-            liveCases = data.map(mapRowToCase);
-          } else if (error) {
-            console.info('[Supabase Sync] Direct query note:', error.message);
-          }
-        } catch (e) {
-          // Direct fetch failed (e.g. cross-origin/sandbox network block), will use SupabaseService fallback
-        }
-
-        if (!liveCases || liveCases.length === 0) {
-          liveCases = await SupabaseService.fetchCases();
-        }
+        const res = await fetch('/api/cases', { cache: 'no-store' });
+        const json = await res.json().catch(() => null);
+        const liveCases: CaseItem[] | null =
+          res.ok && json?.success && Array.isArray(json.data)
+            ? json.data.map(mapRowToCase)
+            : null;
 
         if (liveCases && isMounted) {
           setCases((prev) => {
-            const remoteIds = new Set(liveCases!.map((lc) => String(lc.id)));
+            const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
             const unsyncedLocal = prev.filter(
               (c) => c?.id && String(c.id).startsWith('case-') && !remoteIds.has(String(c.id))
             );
-            const combined = [...unsyncedLocal, ...liveCases!];
+            const combined = [...unsyncedLocal, ...liveCases];
             try {
               localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(combined));
             } catch (e) {}
@@ -1459,7 +1449,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setLastGlobalSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
         }
       } catch (err) {
-        console.warn('Initial case fetch notice:', err);
+        console.warn('Initial /api/cases fetch notice:', err);
       }
 
       // 2. Fetch supporting hearings, branches, and staff accounts from Supabase
@@ -1599,6 +1589,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('storage', handleStorageChange);
     };
   }, [isSupabaseConfigured, isAuthenticated]);
+
+  const broadcastCasesSync = () => {
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const ch = new BroadcastChannel('mk-cases-sync');
+        ch.postMessage({ type: 'cases-updated', timestamp: Date.now() });
+        ch.close();
+      }
+    } catch {}
+  };
+
+  // Live Data Sync via PostgreSQL /api/cases polling, focus refresh, and cross-tab BroadcastChannel
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    const refreshFromBackend = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      fetchFreshDataFromSupabase();
+    };
+
+    const intervalId = window.setInterval(refreshFromBackend, 15000);
+    const handleFocus = () => refreshFromBackend();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshFromBackend();
+      }
+    };
+    const handleCasesStorage = (e: StorageEvent) => {
+      if (e.key === LOCAL_STORAGE_KEY_CASES) {
+        refreshFromBackend();
+      }
+    };
+
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        channel = new BroadcastChannel('mk-cases-sync');
+        channel.onmessage = () => refreshFromBackend();
+      }
+    } catch {}
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('storage', handleCasesStorage);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('storage', handleCasesStorage);
+      if (channel) {
+        try {
+          channel.close();
+        } catch {}
+      }
+    };
+  }, [isAuthenticated]);
 
   // Sync state
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>(INITIAL_SYNC_LOGS);
@@ -2553,46 +2600,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   });
 
-  // Push any locally cached cases (case-...) up to Supabase once RLS/trigger migration is active
+  // Push any locally cached cases (case-...) up to PostgreSQL via /api/cases/batch
   const syncPendingCasesToCloud = async (): Promise<{ synced: number; failed: number; error?: string }> => {
     const pending = cases.filter((c) => c?.id && String(c.id).startsWith('case-'));
     if (pending.length === 0) {
       return { synced: 0, failed: 0 };
     }
-    if (!isSupabaseConfigured) {
-      return { synced: 0, failed: pending.length, error: 'Supabase is not configured.' };
-    }
-    let synced = 0;
-    let failed = 0;
-    let lastError: string | undefined;
-    const idReplacements = new Map<string, CaseItem>();
-
-    for (const item of pending) {
-      try {
-        const persisted = await SupabaseService.insertCase(item);
-        if (persisted?.id && !String(persisted.id).startsWith('case-')) {
-          synced++;
-          idReplacements.set(String(item.id), { ...item, ...persisted });
-        } else {
-          failed++;
-        }
-      } catch (err: any) {
-        failed++;
-        lastError = err?.message || 'Cloud sync failed';
-      }
-    }
-
-    if (idReplacements.size > 0) {
-      setCases((prev) => {
-        const updated = prev.map((c) => idReplacements.get(String(c.id)) || c);
-        try {
-          localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(updated));
-        } catch {}
-        return updated;
+    try {
+      const res = await fetch('/api/cases/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cases: pending }),
       });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        return { synced: 0, failed: pending.length, error: json?.error || 'PostgreSQL batch sync failed.' };
+      }
+      await fetchFreshDataFromSupabase();
+      return { synced: Number(json.count || pending.length), failed: 0 };
+    } catch (err: any) {
+      return { synced: 0, failed: pending.length, error: err?.message || 'PostgreSQL sync failed.' };
     }
-
-    return { synced, failed, error: lastError };
   };
 
   // Manual Trigger Sync Simulation
@@ -2761,88 +2789,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       progressiveNotes: caseData.progressiveNotes || initialNotes,
     };
 
-    // 1. Permanently write to Supabase table 'cases' using insert (if not already persisted)
+    // Persist directly to PostgreSQL backend via POST /api/cases
     let savedCase: CaseItem = newCase;
-    let cloudInsertError: any = null;
-    if (caseData.id && !String(caseData.id).startsWith('case-')) {
-      savedCase = { ...newCase, id: caseData.id };
-    } else if (isSupabaseConfigured) {
-      try {
-        const persisted = await SupabaseService.insertCase(newCase);
-        if (persisted) {
-          savedCase = {
-            ...newCase,
-            ...persisted,
-            progressiveNotes: persisted.progressiveNotes?.length ? persisted.progressiveNotes : newCase.progressiveNotes,
-            fileMovementHistory: persisted.fileMovementHistory?.length ? persisted.fileMovementHistory : newCase.fileMovementHistory,
-            transferHistory: persisted.transferHistory?.length ? persisted.transferHistory : newCase.transferHistory,
-          };
-        }
-      } catch (err: any) {
-        cloudInsertError = err;
-        console.error('Supabase insertCase permanent write failed:', err);
-        const msg = String(err?.message || '').toLowerCase();
-        if (
-          err?.code === '42501' ||
-          msg.includes('row-level security') ||
-          msg.includes('rls') ||
-          msg.includes('permission denied')
-        ) {
-          showCleanMessage('Permission Denied: You do not have authorization to save cases for this branch.', 'error');
-          throw new Error('Permission Denied: You do not have authorization to save cases for this branch.');
-        }
-      }
-    }
-
-    // Also mirror to workstation server API (/api/cases) with auth Bearer token so server can assist cloud sync
-    let serverSaved = false;
     try {
-      const { data: sessData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } } as any));
-      const accessToken = sessData?.session?.access_token;
-      const apiHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (accessToken) {
-        apiHeaders['Authorization'] = `Bearer ${accessToken}`;
-      }
-      const alreadySyncedToCloud = Boolean(!cloudInsertError && savedCase.id && !String(savedCase.id).startsWith('case-'));
       const apiRes = await fetch('/api/cases', {
         method: 'POST',
-        headers: apiHeaders,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...savedCase,
-          _skipSupabaseSync: alreadySyncedToCloud,
+          ...newCase,
+          id: caseData.id || generateUuid(),
           _userId: currentUser?.id,
           _userEmail: currentUser?.email,
         }),
       });
       const contentType = apiRes.headers.get('content-type') || '';
       const apiJson = contentType.includes('application/json') ? await apiRes.json().catch(() => null) : null;
-      if (apiRes.ok && apiJson?.success) {
-        serverSaved = true;
-        if (apiJson?.supabaseSynced && apiJson?.data?.id) {
-          cloudInsertError = null;
-          savedCase = {
-            ...savedCase,
-            id: String(apiJson.data.id),
-          };
-        }
-      }
-    } catch {}
-
-    if (cloudInsertError && !serverSaved) {
-      if (isMissingBranchTriggerError(cloudInsertError)) {
-        console.warn('[addCase] Remote Supabase trigger P0001 bypassed to local storage until SQL trigger migration is applied:', cloudInsertError);
-        (savedCase as any)._cloudSyncPending = true;
-        showCleanMessage(
-          'Case saved locally. Copy the SQL from Super Admin → Supabase RLS and run it in Supabase Dashboard → SQL Editor to enable cloud sync.',
-          'warning'
-        );
-      } else {
-        const errMsg = cloudInsertError?.message || 'Failed to save case to database.';
+      if (!apiRes.ok || !apiJson?.success || !apiJson?.data) {
+        const errMsg = apiJson?.error || 'Failed to save case to PostgreSQL database.';
         showCleanMessage(`Case save error: ${errMsg}`, 'error');
         throw new Error(errMsg);
       }
-    } else if (cloudInsertError && serverSaved && isMissingBranchTriggerError(cloudInsertError)) {
-      console.warn('[addCase] Saved to workstation DB; remote Supabase trigger P0001 pending SQL update:', cloudInsertError);
+
+      const mapped = mapRowToCase(apiJson.data);
+      savedCase = {
+        ...newCase,
+        ...mapped,
+        progressiveNotes: mapped.progressiveNotes?.length ? mapped.progressiveNotes : newCase.progressiveNotes,
+        fileMovementHistory: mapped.fileMovementHistory?.length ? mapped.fileMovementHistory : newCase.fileMovementHistory,
+        transferHistory: mapped.transferHistory?.length ? mapped.transferHistory : newCase.transferHistory,
+      };
+      setIsServerConnected(true);
+    } catch (err: any) {
+      const errMsg = err?.message || 'Failed to save case to PostgreSQL database.';
+      showCleanMessage(`Case save error: ${errMsg}`, 'error');
+      throw new Error(errMsg);
     }
 
     setCases((prev) => {
@@ -2852,6 +2832,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch (e) {}
       return nextList;
     });
+    broadcastCasesSync();
 
     // If hearing date was provided, auto-create hearing in diary
     if (hearingDate) {
@@ -3036,13 +3017,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSelectedCase((prev) => (prev ? buildMergedCase(prev) : null));
     }
 
-    // Permanently write update to Supabase cases table & workstation server API
-    let cloudError: any = null;
-    if (isSupabaseConfigured) {
+    // Persist update directly to PostgreSQL backend via PUT /api/cases/:id
+    if (updatedCaseObj) {
       try {
-        const persisted = await SupabaseService.updateCase(caseId, updatedData);
-        if (persisted) {
-          // Merge persisted DB row while retaining any optimistic/extended fields omitted by remote table columns
+        const apiRes = await fetch(`/api/cases/${encodeURIComponent(caseId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updatedCaseObj),
+        });
+        const apiJson = await apiRes.json().catch(() => null);
+        if (!apiRes.ok || !apiJson?.success) {
+          throw new Error(apiJson?.error || 'Failed to update case record in PostgreSQL.');
+        }
+
+        if (apiJson.data) {
+          const persisted = mapRowToCase(apiJson.data);
           const mergedPersisted: CaseItem = {
             ...(updatedCaseObj || ({} as CaseItem)),
             ...persisted,
@@ -3083,75 +3072,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setSelectedCase(mergedPersisted);
           }
         }
-      } catch (err: any) {
-        cloudError = err;
-        console.error('Supabase updateCase permanent write failed:', err);
-        const msg = String(err?.message || '').toLowerCase();
-        if (
-          err?.code === '42501' ||
-          msg.includes('row-level security') ||
-          msg.includes('rls') ||
-          msg.includes('permission denied')
-        ) {
-          // Revert optimistic state back to previous DB record on RLS violation
-          if (existing) {
-            setCases((prev) => {
-              const reverted = prev.map((c) => (c.id === caseId ? existing : c));
-              try {
-                localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(reverted));
-              } catch (e) {}
-              return reverted;
-            });
-            if (selectedCase && selectedCase.id === caseId) {
-              setSelectedCase(existing);
-            }
-          }
-          showCleanMessage('Permission Denied: You do not have authorization to modify this case.', 'error');
-          throw new Error('Permission Denied: You do not have authorization to modify this case.');
+        broadcastCasesSync();
+
+        if (isSupabaseConfigured && updatedCaseObj) {
+          SupabaseService.logAudit({
+            case_id: updatedCaseObj.id,
+            case_number: updatedCaseObj.suitNumber,
+            action: 'UPDATE',
+            performed_by: currentUser.id,
+            user_email: currentUser.email,
+            user_role: currentUser.role,
+            branch: updatedCaseObj.branchName || currentUser.branchName,
+            changes: {
+              updatedFields: Object.keys(updatedData),
+              updates: updatedData,
+            },
+          }).then(() => refreshAuditLogs()).catch(() => {});
         }
+      } catch (err: any) {
+        if (existing) {
+          setCases((prev) => {
+            const reverted = prev.map((c) => (c.id === caseId ? existing : c));
+            try {
+              localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(reverted));
+            } catch (e) {}
+            return reverted;
+          });
+          if (selectedCase && selectedCase.id === caseId) {
+            setSelectedCase(existing);
+          }
+        }
+        const errMsg = err?.message || 'Failed to update case record in database.';
+        showCleanMessage(`Case update failed: ${errMsg}`, 'error');
+        throw new Error(errMsg);
       }
-
-      // Record UPDATE in dedicated 'audit_logs' table in Supabase
-      if (updatedCaseObj) {
-        SupabaseService.logAudit({
-          case_id: updatedCaseObj.id,
-          case_number: updatedCaseObj.suitNumber,
-          action: 'UPDATE',
-          performed_by: currentUser.id,
-          user_email: currentUser.email,
-          user_role: currentUser.role,
-          branch: updatedCaseObj.branchName || currentUser.branchName,
-          changes: {
-            updatedFields: Object.keys(updatedData),
-            updates: updatedData,
-          },
-        }).then(() => refreshAuditLogs()).catch(() => {});
-      }
-    }
-
-    // Mirror update to workstation backend API (/api/cases/:id)
-    let serverSaved = false;
-    if (updatedCaseObj) {
-      try {
-        const apiRes = await fetch(`/api/cases/${encodeURIComponent(caseId)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(updatedCaseObj),
-        });
-        if (apiRes.ok) serverSaved = true;
-      } catch {}
-    }
-
-    if (cloudError && !serverSaved) {
-      const errMsg = cloudError?.message || 'Failed to update case record in database.';
-      showCleanMessage(`Case update failed: ${errMsg}`, 'error');
-      throw new Error(errMsg);
     }
 
     return updatedCaseObj;
   };
 
-  // Permanently delete case from Supabase
+  // Permanently delete case from PostgreSQL via DELETE /api/cases/:id
   const deleteCase = async (caseId: string): Promise<boolean> => {
     const effectiveUser = getEffectiveUser(currentUser);
     const existing = cases.find((c) => c.id === caseId);
@@ -3177,13 +3137,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSelectedCase(null);
     }
 
-    // 2. Permanently delete from Supabase table 'cases' and workstation DB
-    if (isSupabaseConfigured) {
-      try {
-        await SupabaseService.deleteCase(caseId);
-        fetch(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }).catch(() => {});
+    // 2. Permanently delete from PostgreSQL via /api/cases/:id
+    try {
+      const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'Failed to delete case from PostgreSQL.');
+      }
+      broadcastCasesSync();
 
-        // Record DELETE in dedicated 'audit_logs' table in Supabase
+      if (isSupabaseConfigured) {
         SupabaseService.logAudit({
           case_id: caseId,
           case_number: existing?.suitNumber || caseId,
@@ -3198,24 +3161,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             deletedAt: new Date().toISOString(),
           },
         }).then(() => refreshAuditLogs()).catch(() => {});
-      } catch (err) {
-        console.error('Supabase permanent deleteCase failed:', err);
-        if (existing) {
-          setCases((prev) => {
-            const restored = [existing, ...prev];
-            try {
-              localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(restored));
-            } catch (e) {}
-            return restored;
-          });
-        }
-        return false;
       }
+      return true;
+    } catch (err) {
+      console.error('PostgreSQL deleteCase failed:', err);
+      if (existing) {
+        setCases((prev) => {
+          const restored = [existing, ...prev];
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(restored));
+          } catch (e) {}
+          return restored;
+        });
+      }
+      return false;
     }
-    return true;
   };
 
-  // Update Case Stage - Permanently persists stage to Supabase
+  // Update Case Stage - Permanently persists stage to PostgreSQL
   const updateCaseStage = async (caseId: string, newStage: any): Promise<boolean> => {
     try {
       const res = await updateCase(caseId, { stage: newStage });
@@ -3233,31 +3196,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const fetchFreshDataFromSupabase = async () => {
     try {
-      console.log('[Supabase Sync] Fetching fresh live case records from Supabase...');
-      let liveCases: CaseItem[] | null = null;
-      try {
-        const { data, error } = await supabase.from('cases').select('*').order('created_at', { ascending: false });
-        if (!error && Array.isArray(data)) {
-          liveCases = data.map(mapRowToCase);
-        } else if (error) {
-          console.info('[Supabase Sync] Direct fetch note:', error.message);
-        }
-      } catch (e) {
-        // Direct browser network error
-      }
-
-      if (!liveCases || liveCases.length === 0) {
-        liveCases = await SupabaseService.fetchCases();
-      }
+      const res = await fetch('/api/cases', { cache: 'no-store' });
+      const json = await res.json().catch(() => null);
+      const liveCases: CaseItem[] | null =
+        res.ok && json?.success && Array.isArray(json.data)
+          ? json.data.map(mapRowToCase)
+          : null;
 
       if (liveCases) {
         setCases((prev) => {
           const prevById = new Map(prev.map((p) => [p.id, p]));
-          const remoteIds = new Set(liveCases!.map((lc) => String(lc.id)));
+          const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
           const unsyncedLocal = prev.filter(
             (c) => c?.id && String(c.id).startsWith('case-') && !remoteIds.has(String(c.id))
           );
-          const mergedRemote = liveCases!.map((lc) => {
+          const mergedRemote = liveCases.map((lc) => {
             const old = prevById.get(lc.id);
             if (!old) return lc;
             return {
@@ -3276,11 +3229,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } catch (e) {}
           return merged;
         });
+        setIsServerConnected(true);
         setLastGlobalSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-        console.log(`[Supabase Sync] Successfully loaded ${liveCases.length} fresh case records.`);
       }
     } catch (err) {
-      console.warn('fetchFreshDataFromSupabase error:', err);
+      console.warn('fetchFreshDataFromSupabase (/api/cases) error:', err);
     }
   };
 
@@ -3423,19 +3376,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
     }
 
-    // Persist to Supabase if available
+    // Persist hearing to Supabase if available, and sync case hearing date via /api/cases/:id
     if (isSupabaseConfigured) {
       SupabaseService.upsertHearing(newHearing).catch((err) => {
         console.warn('Supabase upsertHearing non-fatal error:', err);
       });
-      if (hearingData.caseId) {
-        SupabaseService.updateCase(hearingData.caseId, {
-          hearing_date: hearingData.hearingDate,
-          nextHearingDate: hearingData.hearingDate,
-          nextHearingPurpose: hearingData.hearingPurpose,
-          nextHearingJudge: hearingData.presidingJudge,
-        }).catch((err) => console.warn('Supabase case sync hearing_date non-fatal error:', err));
-      }
+    }
+    if (hearingData.caseId) {
+      SupabaseService.updateCase(hearingData.caseId, {
+        hearing_date: hearingData.hearingDate,
+        nextHearingDate: hearingData.hearingDate,
+        nextHearingPurpose: hearingData.hearingPurpose,
+        nextHearingJudge: hearingData.presidingJudge,
+      }).catch((err) => console.warn('PostgreSQL case sync hearing_date non-fatal error:', err));
     }
     showCleanMessage('Court hearing scheduled and synchronized.', 'success');
   };
@@ -3493,12 +3446,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       });
 
-      if (isSupabaseConfigured && currentHearing.caseId) {
+      if (currentHearing.caseId) {
         SupabaseService.updateCase(currentHearing.caseId, {
           hearing_date: outcome.nextHearingDate,
           nextHearingDate: outcome.nextHearingDate,
           nextHearingPurpose: outcome.nextDirections || 'Further Hearing',
-        }).catch((err) => console.warn('Supabase case sync outcome error:', err));
+        }).catch((err) => console.warn('PostgreSQL case sync outcome error:', err));
       }
     }
     showCleanMessage('Hearing outcome updated.', 'success');
@@ -3802,67 +3755,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
 
-    // Permanently insert into Supabase cases table in batches (Safe append, preserving existing cases)
+    // Permanently insert into PostgreSQL cases table via /api/cases/batch (Safe append, preserving existing cases)
     let insertedCount = 0;
     try {
-      const result = await SupabaseService.bulkInsertCases(formattedCases, 50, onProgress);
+      const batchCases = formattedCases.map((fc) => ({
+        ...fc,
+        id: fc.id && !String(fc.id).startsWith('case-') ? fc.id : generateUuid(),
+      }));
+      const result = await SupabaseService.bulkInsertCases(batchCases, 50, onProgress);
       insertedCount = result.insertedCount;
 
       if (!result.success && insertedCount === 0 && result.errors.length > 0) {
         const firstErr = result.errors[0];
-        if (isMissingBranchTriggerError(firstErr)) {
-          let batchSavedCount = 0;
-          try {
-            const apiRes = await fetch('/api/cases/batch', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ cases: formattedCases }),
-            });
-            if (apiRes.ok) {
-              const apiJson = await apiRes.json().catch(() => null);
-              batchSavedCount = Number(apiJson?.count || formattedCases.length);
-            }
-          } catch {}
-
-          setCases((prev) => {
-            const nextList = [...formattedCases, ...prev];
-            try {
-              localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(nextList));
-            } catch {}
-            return nextList;
-          });
-          insertedCount = batchSavedCount || formattedCases.length;
-        } else {
-          const errorMsg = firstErr?.message || 'Failed to insert cases into Supabase';
-          return { success: false, count: 0, error: errorMsg };
-        }
+        const errorMsg = firstErr?.message || 'Failed to insert cases into PostgreSQL.';
+        return { success: false, count: 0, error: errorMsg };
       }
     } catch (err: any) {
-      if (isMissingBranchTriggerError(err)) {
-        try {
-          await fetch('/api/cases/batch', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ cases: formattedCases }),
-          });
-        } catch {}
-        setCases((prev) => {
-          const nextList = [...formattedCases, ...prev];
-          try {
-            localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(nextList));
-          } catch {}
-          return nextList;
-        });
-        insertedCount = formattedCases.length;
-      } else {
-        console.error('Error during bulkInsertCases to Supabase:', err);
-        return { success: false, count: 0, error: err.message || 'Supabase insertion failed' };
-      }
+      console.error('Error during bulkInsertCases to PostgreSQL:', err);
+      return { success: false, count: 0, error: err?.message || 'PostgreSQL batch insertion failed.' };
     }
 
-    // 3. Immediately trigger a fresh database fetch from Supabase
-    // ensuring the imported records persist permanently across page refreshes
+    // Immediately refresh from PostgreSQL /api/cases and notify sibling tabs
     await refreshCasesFromSupabase();
+    broadcastCasesSync();
 
     // Log the sync event
     const syncLog: SyncLog = {
@@ -3874,7 +3789,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       recordsSynced: insertedCount,
       status: 'SUCCESS',
       latencyMs: 38,
-      details: `Permanently wrote ${insertedCount} imported case records to Supabase 'cases' table.`,
+      details: `Permanently wrote ${insertedCount} imported case records to PostgreSQL cases table via /api/cases/batch.`,
     };
     setSyncLogs((prev) => [syncLog, ...prev]);
 

@@ -1,12 +1,9 @@
-import { supabase } from './supabaseClient';
 import {
   getEffectiveUser,
   isUserAdmin,
   canUserModifyCase,
   resolveBranchId,
   resolveBranchMeta,
-  isMissingBranchTriggerError,
-  ensureAuthUserProfileBranch,
 } from '../lib/supabase';
 import { showCleanMessage } from '../utils/notification';
 
@@ -82,8 +79,7 @@ export function resolveCaseBranchForSave(caseData: any, userProfile?: any): {
 }
 
 /**
- * Inserts a new case record securely into Supabase with Super Admin/Admin bypass
- * and RLS error handling.
+ * Inserts a new case record into PostgreSQL via POST /api/cases.
  */
 export async function handleSecureInsert(newCaseData: any, userProfile?: any): Promise<boolean> {
   try {
@@ -105,75 +101,22 @@ export async function handleSecureInsert(newCaseData: any, userProfile?: any): P
         return false;
       }
     }
-    const payload: any = {
-      ...newCaseData,
-      branch_id: branchId,
-      branch_name: newCaseData?.branch_name || newCaseData?.branchName || branchName,
-    };
-    delete payload.branch;
-    delete payload.branchId;
-    delete payload.branchName;
 
-    let { error } = await supabase
-      .from('cases')
-      .insert([payload])
-      .select('*');
+    const res = await fetch('/api/cases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...newCaseData,
+        branchId,
+        branchName: newCaseData?.branch_name || newCaseData?.branchName || branchName,
+        branch_id: branchId,
+        branch_name: newCaseData?.branch_name || newCaseData?.branchName || branchName,
+      }),
+    });
 
-    if (error && isMissingBranchTriggerError(error)) {
-      const healed = await ensureAuthUserProfileBranch(branchId, payload.branch_name);
-      if (healed) {
-        const retry = await supabase
-          .from('cases')
-          .insert([payload])
-          .select('*');
-        error = retry.error;
-      }
-    }
-
-    if (error && error.message?.includes('suit_no')) {
-      const retryPayload = { ...payload };
-      delete retryPayload.suit_no;
-      const retry = await supabase
-        .from('cases')
-        .insert([retryPayload])
-        .select('*');
-      error = retry.error;
-    }
-
-    if (error && isMissingBranchTriggerError(error)) {
-      try {
-        const apiRes = await fetch('/api/cases', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...newCaseData,
-            branchId,
-            branchName: payload.branch_name,
-            branch_id: branchId,
-            branch_name: payload.branch_name,
-          }),
-        });
-        if (apiRes.ok) {
-          showCleanMessage('Case saved in workstation database (run Supabase RLS SQL update to restore cloud sync).', 'warning');
-          return true;
-        }
-      } catch {}
-    }
-
-    if (error) {
-      console.error('Supabase Error Object:', error);
-
-      if (
-        error.code === '42501' ||
-        error.message?.toLowerCase().includes('row-level security') ||
-        error.message?.toLowerCase().includes('rls') ||
-        error.message?.toLowerCase().includes('permission denied') ||
-        error.message?.toLowerCase().includes('violates row-level security policy')
-      ) {
-        showCleanMessage('Permission Denied: You do not have authorization to modify cases for this branch.', 'error');
-      } else {
-        showCleanMessage(`An error occurred: ${error.message}`, 'error');
-      }
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      showCleanMessage(`An error occurred: ${json?.error || 'Failed to save case.'}`, 'error');
       return false;
     }
 
@@ -187,7 +130,7 @@ export async function handleSecureInsert(newCaseData: any, userProfile?: any): P
 }
 
 /**
- * Updates an existing case record securely into Supabase with Super Admin/Admin bypass.
+ * Updates an existing case record in PostgreSQL via PUT /api/cases/:id.
  */
 export async function handleSecureUpdate(caseId: string, updates: any, userProfile?: any, existingCase?: any): Promise<boolean> {
   try {
@@ -209,6 +152,7 @@ export async function handleSecureUpdate(caseId: string, updates: any, userProfi
         return false;
       }
     }
+
     const payload: any = {
       ...updates,
       updated_at: new Date().toISOString(),
@@ -216,44 +160,20 @@ export async function handleSecureUpdate(caseId: string, updates: any, userProfi
     if (updates?.branch_id || updates?.branchId || updates?.branch_name || updates?.branchName || updates?.branch) {
       payload.branch_id = branchId;
       payload.branch_name = branchName;
+      payload.branchId = branchId;
+      payload.branchName = branchName;
     }
     delete payload.id;
-    delete payload.branch;
-    delete payload.branchId;
-    delete payload.branchName;
 
-    let { error } = await supabase
-      .from('cases')
-      .update(payload)
-      .eq('id', caseId)
-      .select('*');
+    const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
 
-    if (error && isMissingBranchTriggerError(error)) {
-      const healed = await ensureAuthUserProfileBranch(branchId, branchName);
-      if (healed) {
-        const retry = await supabase
-          .from('cases')
-          .update(payload)
-          .eq('id', caseId)
-          .select('*');
-        error = retry.error;
-      }
-    }
-
-    if (error && error.message?.includes('suit_no')) {
-      const retryPayload = { ...payload };
-      delete retryPayload.suit_no;
-      const retry = await supabase
-        .from('cases')
-        .update(retryPayload)
-        .eq('id', caseId)
-        .select('*');
-      error = retry.error;
-    }
-
-    if (error) {
-      console.error('Supabase update error:', error);
-      showCleanMessage(`An error occurred: ${error.message}`, 'error');
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      showCleanMessage(`An error occurred: ${json?.error || 'Failed to update case.'}`, 'error');
       return false;
     }
 
