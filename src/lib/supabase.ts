@@ -1426,7 +1426,6 @@ export const PocketBaseService = {
         must_change_password: u.mustChangePassword !== false,
         is_suspended: false,
         advocate_roll_no: baseRoll,
-        verified: true,
       });
 
       return {
@@ -1488,7 +1487,6 @@ export const PocketBaseService = {
         must_change_password: Boolean(u.mustChangePassword),
         is_suspended: Boolean(u.isSuspended),
         advocate_roll_no: baseRoll,
-        verified: true,
       };
 
       if (existing?.id) {
