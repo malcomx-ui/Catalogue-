@@ -1,7 +1,16 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CaseItem, CourtHearing, StaffDiaryEntry } from '../../types';
-import { isSupabaseConfigured, supabase, getEffectiveUser } from '../../lib/supabase';
+import { getEffectiveUser } from '../../lib/supabase';
+import {
+  pb,
+  isPocketBaseConfigured,
+  isMissingCollectionError,
+  isValidPocketBaseId,
+  escapePbFilterValue,
+  safePbGetFullList,
+  safePbUpdate,
+} from '../../lib/pocketbase';
 import { HearingOutcomeModal } from './HearingOutcomeModal';
 import { ScheduleHearingModal } from './ScheduleHearingModal';
 import { WeeklyMattersNotificationModal } from './WeeklyMattersNotificationModal';
@@ -55,7 +64,7 @@ export interface UnifiedCalendarEvent {
 
 interface SmartAlertItem {
   id: string;
-  source: 'supabase' | 'derived';
+  source: 'pocketbase' | 'derived';
   title: string;
   message: string;
   timestampLabel: string;
@@ -215,52 +224,104 @@ export const CauseListCalendar: React.FC = () => {
 
     try {
       const effectiveBranch = canViewAllBranches ? selectedBranch : userAssignedBranchId;
+      const reminderRowsById = new Map<string, any>();
 
-      // 1. Query cases with reminder_at from PostgreSQL /api/cases
+      // 1a. Query PocketBase `cases` with reminder_at if field exists on collection
+      if (isPocketBaseConfigured) {
+        try {
+          const { data: pbCaseRows } = await safePbGetFullList<any>('cases', {
+            filter: 'reminder_at!=""',
+          });
+          (pbCaseRows || []).forEach((row: any) => {
+            if (!row?.reminder_at) return;
+            if (
+              effectiveBranch &&
+              effectiveBranch !== 'all' &&
+              row.branch_id &&
+              row.branch_id !== effectiveBranch
+            ) {
+              return;
+            }
+            reminderRowsById.set(String(row.id), row);
+          });
+        } catch {
+          // Gracefully ignore if `reminder_at` field is not yet added to PocketBase `cases`
+        }
+      }
+
+      // 1b. Merge optional Express/PostgreSQL /api/cases?hasReminder=true if available
       try {
         const params = new URLSearchParams({ hasReminder: 'true' });
         if (effectiveBranch && effectiveBranch !== 'all') {
           params.set('branchId', effectiveBranch);
         }
         const caseRes = await fetch(`/api/cases?${params.toString()}`, { cache: 'no-store' });
-        const caseJson = await caseRes.json().catch(() => null);
+        const contentType = caseRes.headers.get('content-type') || '';
+        const caseJson = contentType.includes('application/json') ? await caseRes.json().catch(() => null) : null;
         if (caseRes.ok && caseJson?.success && Array.isArray(caseJson.data)) {
-          setSupabaseReminderCases(caseJson.data);
-        } else {
-          setSupabaseReminderCases([]);
+          caseJson.data.forEach((row: any) => {
+            if (row?.id && row?.reminder_at && !reminderRowsById.has(String(row.id))) {
+              reminderRowsById.set(String(row.id), row);
+            }
+          });
         }
       } catch {
-        setSupabaseReminderCases([]);
+        // Optional local/server API unavailable in static deployments
       }
 
-      // 2. Query dashboard_notifications (gracefully handle if table isn't created yet)
-      if (isSupabaseConfigured) {
-        let notifQuery = supabase
-          .from('dashboard_notifications')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(8);
-
-        if (effectiveBranch && effectiveBranch !== 'all') {
-          notifQuery = notifQuery.or(`branch_id.eq.${effectiveBranch},branch_id.is.null`);
+      // 1c. Also include any in-memory AppContext cases carrying `reminder_at`
+      cases.forEach((c: any) => {
+        if (!c?.reminder_at) return;
+        if (effectiveBranch && effectiveBranch !== 'all' && c.branchId && c.branchId !== effectiveBranch) {
+          return;
         }
+        if (!reminderRowsById.has(String(c.id))) {
+          reminderRowsById.set(String(c.id), c);
+        }
+      });
 
-        const { data: notifRows, error: notifErr } = await notifQuery;
-        if (notifErr) {
-          if (notifErr.code !== 'PGRST205' && notifErr.code !== '42P01') {
-            console.warn('CauseListCalendar notifications query notice:', notifErr.message);
+      setSupabaseReminderCases(Array.from(reminderRowsById.values()));
+
+      // 2. Query PocketBase `dashboard_notifications` (gracefully handle missing collection or fields)
+      if (isPocketBaseConfigured) {
+        let notifItems: any[] = [];
+        const branchFilter =
+          effectiveBranch && effectiveBranch !== 'all'
+            ? `branch_id="${escapePbFilterValue(effectiveBranch)}" || branch_id=""`
+            : undefined;
+
+        try {
+          const page = await pb.collection('dashboard_notifications').getList(1, 16, {
+            sort: '-created',
+            ...(branchFilter ? { filter: branchFilter } : {}),
+          });
+          notifItems = page?.items || [];
+        } catch (notifErr: any) {
+          if (!isMissingCollectionError(notifErr)) {
+            const fallback = await safePbGetFullList<any>('dashboard_notifications', { sort: '-created' });
+            notifItems = fallback.data || [];
+            if (fallback.error && !isMissingCollectionError(fallback.error)) {
+              console.warn('CauseListCalendar notifications query notice:', fallback.error?.message || fallback.error);
+            }
           }
-          setDbNotifications([]);
-        } else {
-          setDbNotifications((notifRows || []).filter((n: any) => !n.is_read));
         }
+
+        const filteredNotifs = notifItems
+          .filter((n: any) => !n.is_read)
+          .filter((n: any) => {
+            if (!effectiveBranch || effectiveBranch === 'all') return true;
+            return !n.branch_id || n.branch_id === effectiveBranch;
+          })
+          .slice(0, 8);
+
+        setDbNotifications(filteredNotifs);
       }
     } catch {
       // Fail safely to AppContext records
     } finally {
       setLoadingCloud(false);
     }
-  }, [canViewAllBranches, selectedBranch, userAssignedBranchId]);
+  }, [canViewAllBranches, selectedBranch, userAssignedBranchId, cases]);
 
   useEffect(() => {
     fetchCloudScheduleAndAlerts();
@@ -500,18 +561,19 @@ export const CauseListCalendar: React.FC = () => {
   const smartAlerts = useMemo<SmartAlertItem[]>(() => {
     const alerts: SmartAlertItem[] = [];
 
-    // 1. Live Supabase dashboard_notifications
+    // 1. Live PocketBase `dashboard_notifications`
     dbNotifications.forEach((note: any) => {
       const id = `db-note-${note.id}`;
       if (dismissedAlertIds.has(id)) return;
       const cat = classifyCategory(note.category, note.color_tag, note.title);
+      const rawTimestamp = note.created_at || note.created;
       alerts.push({
         id,
-        source: 'supabase',
+        source: 'pocketbase',
         title: note.title || 'Docket Alert',
         message: note.message || '',
-        timestampLabel: note.created_at
-          ? new Date(note.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        timestampLabel: rawTimestamp
+          ? new Date(rawTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           : 'Just now',
         colorTag: note.color_tag || CATEGORY_CONFIG[cat].colorTag,
         categoryLabel: note.category || CATEGORY_CONFIG[cat].shortLabel,
@@ -551,12 +613,11 @@ export const CauseListCalendar: React.FC = () => {
       return next;
     });
 
-    if (alert.source === 'supabase' && isSupabaseConfigured) {
+    if (alert.source === 'pocketbase' && isPocketBaseConfigured) {
       const rawId = alert.id.replace('db-note-', '');
-      await supabase
-        .from('dashboard_notifications')
-        .update({ is_read: true })
-        .eq('id', rawId);
+      if (isValidPocketBaseId(rawId)) {
+        await safePbUpdate('dashboard_notifications', rawId, { is_read: true });
+      }
     }
   };
 

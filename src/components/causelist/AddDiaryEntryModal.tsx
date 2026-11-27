@@ -1,7 +1,13 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { StaffDiaryEntryType } from '../../types';
-import { isMissingCollectionError, isPocketBaseConfigured, safePbCreate } from '../../lib/pocketbase';
+import {
+  isMissingCollectionError,
+  isPocketBaseConfigured,
+  isValidPocketBaseId,
+  safePbCreate,
+  safePbUpdate,
+} from '../../lib/pocketbase';
 import { showCleanMessage } from '../../utils/notification';
 import { X, Calendar, Clock, AlertCircle, Users, FileCheck2 } from 'lucide-react';
 
@@ -109,9 +115,20 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
         completed: false,
       });
 
-      // 2. Persist case reminder metadata to PostgreSQL via /api/cases/:id
+      // 2. Persist case reminder metadata to PocketBase (and optional /api/cases/:id fallback)
       const reminderIso = new Date(`${date}T${time || '09:00'}:00`).toISOString();
       if (matchedCase?.id) {
+        if (isPocketBaseConfigured && isValidPocketBaseId(matchedCase.id)) {
+          const { error: pbCaseErr } = await safePbUpdate('cases', matchedCase.id, {
+            reminder_at: reminderIso,
+            view_category: selectedMeta.viewCategory,
+            color_tag: selectedMeta.colorTag,
+          });
+          if (pbCaseErr && !isMissingCollectionError(pbCaseErr)) {
+            console.warn('Optional PocketBase case reminder update skipped:', pbCaseErr?.message || pbCaseErr);
+          }
+        }
+
         try {
           await fetch(`/api/cases/${encodeURIComponent(matchedCase.id)}`, {
             method: 'PUT',
@@ -122,21 +139,36 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
               color_tag: selectedMeta.colorTag,
             }),
           });
-        } catch (caseUpdateErr) {
-          console.warn('Optional case reminder update skipped:', caseUpdateErr);
+        } catch {
+          // Optional server fallback skipped on static/PocketBase-only deployments
         }
       }
 
-      // Opportunistically sync dashboard notification metadata to PocketBase if collection exists
+      // 3. Persist dashboard notification metadata to PocketBase `dashboard_notifications`
       if (isPocketBaseConfigured) {
-        const { error: notifErr } = await safePbCreate('dashboard_notifications', {
+        const baseNotifPayload = {
           title: selectedMeta.label,
           message: `${title.trim()}${matchedCase ? ` (${matchedCase.case_number || matchedCase.title})` : ''} — Scheduled for ${date}`,
           category: selectedMeta.viewCategory,
           color_tag: selectedMeta.colorTag,
-          case_id: matchedCase?.id || null,
           branch_id: branchId,
+          is_read: false,
+          created_at: new Date().toISOString(),
+        };
+
+        let { error: notifErr } = await safePbCreate('dashboard_notifications', {
+          ...baseNotifPayload,
+          case_id: matchedCase?.id || null,
         });
+
+        // If `case_id` is configured as a strict relation and matchedCase.id is a synthetic local ID, retry with null
+        if (notifErr && !isMissingCollectionError(notifErr) && matchedCase?.id && !isValidPocketBaseId(matchedCase.id)) {
+          const retry = await safePbCreate('dashboard_notifications', {
+            ...baseNotifPayload,
+            case_id: null,
+          });
+          notifErr = retry.error;
+        }
 
         if (notifErr && !isMissingCollectionError(notifErr)) {
           console.warn('Optional dashboard notification insert skipped:', notifErr?.message || notifErr);

@@ -104,9 +104,12 @@ export interface User {
   email: string;
   role: UserRole;
   roleId?: string;
+  role_id?: string;
   roleTitle: string;
   branchId: string;
+  branch_id?: string;
   branchName: string;
+  branch?: string;
   avatarUrl?: string;
   advocateRollNo?: string; // e.g. ULS / Bar Council ID
   isSuperAdmin?: boolean;

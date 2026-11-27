@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { supabase } from '../../services/supabaseClient';
+import { safePbGetFullList } from '../../lib/pocketbase';
 import { MortgageService, DEFAULT_BANKS } from '../../services/mortgageService';
 import {
   getEffectiveUser,
@@ -185,17 +185,21 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Load advocates from profiles
+  // Load advocates from PocketBase `users`
   useEffect(() => {
     async function loadLawyers() {
       try {
-        const { data, error: staffErr } = await supabase
-          .from('profiles')
-          .select('id, full_name, name, role, email')
-          .order('full_name', { ascending: true });
-
-        if (!staffErr && data) {
-          setLawyersList(data);
+        const { data, error: staffErr } = await safePbGetFullList<any>('users', { sort: 'full_name' });
+        if (!staffErr && Array.isArray(data)) {
+          setLawyersList(
+            data.map((u: any) => ({
+              id: u.id,
+              full_name: u.full_name || u.name || u.email || 'Firm Advocate',
+              name: u.name || u.full_name || u.email || 'Firm Advocate',
+              role: u.role,
+              email: u.email,
+            }))
+          );
         }
       } catch (e) {
         console.warn('Lawyers list load notice:', e);

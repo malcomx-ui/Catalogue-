@@ -7,6 +7,7 @@ import {
   formatPocketBaseError,
   escapePbFilterValue,
   isValidPocketBaseId,
+  safePbGetFullList,
 } from './pocketbase';
 
 export { pb, pocketbaseUrl, isPocketBaseConfigured };
@@ -88,7 +89,7 @@ export function resolveBranchId(branchId?: string, branchName?: string): string 
   ) {
     return cleanId;
   }
-  const clean = (branchName || branchId || '').toLowerCase();
+  const clean = `${branchName || ''} ${branchId || ''}`.toLowerCase();
   if (clean.includes('fort') || clean.includes('portal')) return 'ftp-reg';
   if (clean.includes('gulu')) return 'glu-reg';
   if (clean.includes('jinja')) return 'jnj-reg';
@@ -130,7 +131,15 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
   const cached = getCachedUserProfile() || (pbRecord ? mapRowToUser(pbRecord) : null);
   const hasExplicitUser = Boolean(
     user &&
-      (user.email || user.id || user.role || user.roleId || user.branchId || user.branchName)
+      (user.email ||
+        user.id ||
+        user.role ||
+        user.roleId ||
+        (user as any).role_id ||
+        user.branchId ||
+        (user as any).branch_id ||
+        user.branchName ||
+        (user as any).branch)
   );
 
   if (hasExplicitUser && user) {
@@ -141,10 +150,11 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
         (
           (userEmail && cachedEmail && userEmail === cachedEmail) ||
           (user.id && cached.id && String(user.id) === String(cached.id)) ||
-          (!userEmail && !user.id && !user.role && !user.roleId)
+          (!userEmail && !user.id && !user.role && !user.roleId && !(user as any).role_id)
         )
     );
     const source = isSameIdentity ? cached : null;
+    const effectiveEmail = userEmail || (isSameIdentity ? cachedEmail : '');
     const rawBranchId = String(
       user.branchId || (user as any).branch_id || source?.branchId || (source as any)?.branch_id || ''
     ).trim();
@@ -159,35 +169,43 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
     ).trim();
     const branchMeta = resolveBranchMeta(rawBranchId, rawBranchName);
 
-    const role = user.role || source?.role;
-    const roleId = user.roleId || (user as any).role_id || source?.roleId;
-    const isSuperAdmin =
+    const rawRole = user.role || source?.role;
+    const rawRoleId = user.roleId || (user as any).role_id || source?.roleId || (source as any)?.role_id;
+    const rawIsSuperAdmin =
       user.isSuperAdmin !== undefined
         ? Boolean(user.isSuperAdmin)
         : (user as any).is_super_admin !== undefined
         ? Boolean((user as any).is_super_admin)
         : Boolean(source?.isSuperAdmin);
+    const roleMeta = resolveUserRoleMeta(rawRole, rawRoleId, rawIsSuperAdmin, effectiveEmail);
     const isBranchAdmin =
       user.isBranchAdmin !== undefined
         ? Boolean(user.isBranchAdmin)
         : (user as any).is_branch_admin !== undefined
         ? Boolean((user as any).is_branch_admin)
-        : Boolean(source?.isBranchAdmin);
-    const canImportMortgagesFlag =
-      user.can_import_mortgages !== undefined
-        ? Boolean(user.can_import_mortgages)
-        : user.canImportMortgages !== undefined
-        ? Boolean(user.canImportMortgages)
-        : Boolean(source?.can_import_mortgages ?? source?.canImportMortgages);
+        : Boolean(source?.isBranchAdmin ?? roleMeta.isBranchAdmin);
+    const isSuperAdmin = Boolean(roleMeta.isSuperAdmin || rawIsSuperAdmin);
+    const canImportMortgagesFlag = Boolean(
+      isSuperAdmin ||
+      isExplicitMortgageImportEmail(effectiveEmail) ||
+      user.can_import_mortgages ||
+      user.canImportMortgages ||
+      source?.can_import_mortgages ||
+      source?.canImportMortgages
+    );
 
     return {
       ...(source || {}),
       ...user,
-      role,
-      roleId,
-      roleTitle: user.roleTitle || source?.roleTitle || (role ? String(role) : undefined),
+      email: effectiveEmail || user.email,
+      role: (roleMeta.role || rawRole) as any,
+      roleId: roleMeta.roleId || rawRoleId,
+      role_id: roleMeta.roleId || rawRoleId,
+      roleTitle: user.roleTitle || (user as any).role_title || source?.roleTitle || roleMeta.roleTitle,
       branchId: branchMeta.id || 'kla-hq',
+      branch_id: branchMeta.id || 'kla-hq',
       branchName: rawBranchName || branchMeta.name || 'Kampala Central (Head Office)',
+      branch: rawBranchName || branchMeta.name || 'Kampala Central (Head Office)',
       isSuperAdmin,
       isBranchAdmin,
       can_import_mortgages: canImportMortgagesFlag,
@@ -200,17 +218,42 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
       cached.branchId || (cached as any).branch_id,
       cached.branchName || (cached as any).branch_name || (cached as any).branch
     );
+    const cachedEmail = String(cached.email || '').trim().toLowerCase();
+    const roleMeta = resolveUserRoleMeta(
+      cached.role,
+      cached.roleId || (cached as any).role_id,
+      Boolean(cached.isSuperAdmin ?? (cached as any).is_super_admin),
+      cachedEmail
+    );
+    const canImportMortgagesFlag = Boolean(
+      roleMeta.isSuperAdmin ||
+      isExplicitMortgageImportEmail(cachedEmail) ||
+      cached.can_import_mortgages ||
+      cached.canImportMortgages
+    );
     return {
       ...cached,
+      role: (roleMeta.role || cached.role) as any,
+      roleId: roleMeta.roleId || cached.roleId,
+      role_id: roleMeta.roleId || cached.roleId,
+      roleTitle: cached.roleTitle || roleMeta.roleTitle,
       branchId: cachedMeta.id || 'kla-hq',
+      branch_id: cachedMeta.id || 'kla-hq',
       branchName: cached.branchName || cachedMeta.name || 'Kampala Central (Head Office)',
+      branch: cached.branchName || cachedMeta.name || 'Kampala Central (Head Office)',
+      isSuperAdmin: roleMeta.isSuperAdmin,
+      isBranchAdmin: roleMeta.isBranchAdmin,
+      can_import_mortgages: canImportMortgagesFlag,
+      canImportMortgages: canImportMortgagesFlag,
     };
   }
 
   return {
     role: 'branch_staff',
     branchId: 'kla-hq',
+    branch_id: 'kla-hq',
     branchName: 'Kampala Central (Head Office)',
+    branch: 'Kampala Central (Head Office)',
     isSuperAdmin: false,
     isBranchAdmin: false,
   };
@@ -466,6 +509,9 @@ export function mapRowToCase(row: any): CaseItem {
       : Array.isArray(row.transferHistory)
       ? row.transferHistory
       : [],
+    reminder_at: row.reminder_at || undefined,
+    view_category: row.view_category || undefined,
+    color_tag: row.color_tag || undefined,
   };
 }
 
@@ -554,6 +600,9 @@ export function mapCaseToRow(c: Partial<CaseItem>, isInsert = false): any {
       : Array.isArray((c as any).transfer_history)
       ? (c as any).transfer_history
       : [],
+    reminder_at: (c as any).reminder_at || null,
+    view_category: (c as any).view_category || '',
+    color_tag: (c as any).color_tag || '',
     updated_at: new Date().toISOString(),
   };
 
@@ -666,6 +715,9 @@ export function mapPartialCaseToRow(c: Partial<CaseItem>): any {
   if ((c as any).transferHistory !== undefined || (c as any).transfer_history !== undefined) {
     row.transfer_history = (c as any).transferHistory ?? (c as any).transfer_history ?? [];
   }
+  if ((c as any).reminder_at !== undefined) row.reminder_at = (c as any).reminder_at || null;
+  if ((c as any).view_category !== undefined) row.view_category = (c as any).view_category || '';
+  if ((c as any).color_tag !== undefined) row.color_tag = (c as any).color_tag || '';
 
   row.updated_at = new Date().toISOString();
   return row;
@@ -969,7 +1021,8 @@ export const PocketBaseService = {
 
   async fetchBranches(): Promise<Branch[] | null> {
     try {
-      const data = await pb.collection('branches').getFullList({ sort: 'name' });
+      const { data, error, missingCollection } = await safePbGetFullList<any>('branches', { sort: 'name' });
+      if (missingCollection || error) return null;
       return (data || []).map((b: any) => ({
         id: b.branch_id || b.id,
         name: b.name,
@@ -1000,23 +1053,61 @@ export const PocketBaseService = {
         name: branch.name,
         city: branch.city,
         address: branch.address,
-        is_headquarters: branch.isHeadquarters,
-        team_lead: branch.teamLead,
-        phone: branch.phone,
-        case_count: branch.caseCount,
-        sync_status: branch.syncStatus,
+        is_headquarters: Boolean(branch.isHeadquarters),
+        team_lead: branch.teamLead || '',
+        office_admin: branch.officeAdmin || '',
+        clerk: branch.clerk || '',
+        phone: branch.phone || '',
+        case_count: Number(branch.caseCount) || 0,
+        lawyers_count: Number(branch.lawyersCount) || 0,
+        active_advocates: Number(branch.activeAdvocates) || 0,
+        sync_status: branch.syncStatus || 'synced',
       };
-      const existing = await pb
+      const existingBySlug = await pb
         .collection('branches')
         .getFirstListItem(`branch_id="${escapePbFilterValue(branch.id)}"`)
         .catch(() => null);
-      if (existing?.id) {
-        return [await pb.collection('branches').update(existing.id, payload)];
+      if (existingBySlug?.id) {
+        return [await pb.collection('branches').update(existingBySlug.id, payload)];
+      }
+      if (isValidPocketBaseId(branch.id)) {
+        const updatedDirect = await pb
+          .collection('branches')
+          .update(branch.id, payload)
+          .catch(() => null);
+        if (updatedDirect) {
+          return [updatedDirect];
+        }
       }
       return [await pb.collection('branches').create(payload)];
     } catch (err: any) {
       if (isMissingCollectionError(err)) return null;
-      throw err;
+      console.warn('[PocketBase] upsertBranch notice:', formatPocketBaseError(err));
+      return null;
+    }
+  },
+
+  async deleteBranch(branchId: string): Promise<boolean> {
+    if (!branchId) return false;
+    try {
+      const existingBySlug = await pb
+        .collection('branches')
+        .getFirstListItem(`branch_id="${escapePbFilterValue(branchId)}"`)
+        .catch(() => null);
+      if (existingBySlug?.id) {
+        await pb.collection('branches').delete(existingBySlug.id);
+        return true;
+      }
+      if (isValidPocketBaseId(branchId)) {
+        await pb.collection('branches').delete(branchId);
+        return true;
+      }
+      return false;
+    } catch (err: any) {
+      if (!isMissingCollectionError(err)) {
+        console.warn('[PocketBase] deleteBranch notice:', formatPocketBaseError(err));
+      }
+      return false;
     }
   },
 
@@ -1043,8 +1134,10 @@ export const PocketBaseService = {
     };
 
     try {
-      const records = await pb.collection('users').getFullList({ sort: '-created' });
-      if (Array.isArray(records)) {
+      const { data: records, error } = await safePbGetFullList<any>('users', { sort: 'full_name' });
+      if (error) {
+        console.warn('[PocketBase] users list notice:', formatPocketBaseError(error));
+      } else if (Array.isArray(records)) {
         records.forEach((r) => addRecord(r));
       }
     } catch (err: any) {
@@ -1882,6 +1975,12 @@ export function mapRowToUser(u: any): User {
   const branchId = branchMeta.id;
 
   let rawRollNo = String(u.advocate_roll_no || u.advocateRollNo || '').split(':::[PW]:')[0].trim();
+  const canImportMortgagesFlag = Boolean(
+    roleMeta.isSuperAdmin ||
+      isExplicitMortgageImportEmail(email) ||
+      u.can_import_mortgages ||
+      u.canImportMortgages
+  );
 
   return {
     id: String(u.id || ''),
@@ -1889,17 +1988,16 @@ export function mapRowToUser(u: any): User {
     email,
     role: roleMeta.role as any,
     roleId: roleMeta.roleId,
+    role_id: roleMeta.roleId,
     roleTitle: u.role_title || u.roleTitle || roleMeta.roleTitle,
     branchId,
+    branch_id: branchId,
     branchName,
+    branch: branchName,
     isSuperAdmin: roleMeta.isSuperAdmin,
     isBranchAdmin: roleMeta.isBranchAdmin,
-    can_import_mortgages: Boolean(
-      u.can_import_mortgages ?? u.canImportMortgages ?? (roleMeta.isSuperAdmin || isExplicitMortgageImportEmail(email))
-    ),
-    canImportMortgages: Boolean(
-      u.can_import_mortgages ?? u.canImportMortgages ?? (roleMeta.isSuperAdmin || isExplicitMortgageImportEmail(email))
-    ),
+    can_import_mortgages: canImportMortgagesFlag,
+    canImportMortgages: canImportMortgagesFlag,
     isSuspended: Boolean(u.is_suspended ?? u.isSuspended),
     suspendedReason: u.suspended_reason || u.suspendedReason || undefined,
     advocateRollNo: rawRollNo,

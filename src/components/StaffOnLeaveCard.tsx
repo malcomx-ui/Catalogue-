@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { CalendarOff, ArrowRight, Loader2, RefreshCw, Plus } from 'lucide-react';
-import { hrSupabase } from '../lib/hrSupabase';
+import { safePbGetFullList } from '../lib/pocketbase';
 import { getNextWorkingReturnDate } from '../utils/ugandaHolidays';
 import { useApp } from '../context/AppContext';
 
@@ -97,16 +97,9 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
       const todayIso = getTodayIso();
 
       const [leavesRes, employeesRes, profilesRes] = await Promise.all([
-        hrSupabase
-          .from('leave_requests')
-          .select('id, employee_id, leave_type, start_date, end_date, status, created_at')
-          .order('start_date', { ascending: true }),
-        hrSupabase
-          .from('employees')
-          .select('id, first_name, last_name, email, job_title, department, status'),
-        hrSupabase
-          .from('profiles')
-          .select('id, full_name, email, role, role_title, branch, branch_name'),
+        safePbGetFullList<any>('leave_requests', { sort: 'start_date' }),
+        safePbGetFullList<any>('employees'),
+        safePbGetFullList<any>('users', { sort: 'full_name' }),
       ]);
 
       // Build unified lookup maps for staff metadata (firm-wide across all branches)

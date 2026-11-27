@@ -99,6 +99,19 @@ export async function safePbGetFullList<T = any>(
     if (isMissingCollectionError(err)) {
       return { data: [], error: null, missingCollection: true };
     }
+    const status = Number(err?.status ?? err?.response?.code ?? 0);
+    if (status === 400 && options?.sort) {
+      try {
+        const retryOptions = options.filter ? { filter: options.filter } : undefined;
+        const records = await pb.collection(collection).getFullList(retryOptions);
+        return { data: (records as unknown as T[]) || [], error: null };
+      } catch (retryErr: any) {
+        if (isMissingCollectionError(retryErr)) {
+          return { data: [], error: null, missingCollection: true };
+        }
+        return { data: [], error: retryErr };
+      }
+    }
     return { data: [], error: err };
   }
 }
