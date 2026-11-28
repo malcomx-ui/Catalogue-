@@ -762,37 +762,19 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                 </div>
               )}
 
-              {/* Policy & Application Notes directly under Category & Balance */}
-              <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] px-3.5 py-3 space-y-1.5">
-                <p className="text-[11px] font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                  Please note:
-                </p>
-                <ul className="list-disc pl-4 space-y-1 text-[11px] leading-relaxed text-[#475467] dark:text-slate-300">
-                  {LEAVE_APPLICATION_NOTES.map((item) => {
-                    const isHighlighted =
-                      (item.key === 'medical_certificate' && isSickLeave) ||
-                      (item.key === 'emergency_admin' && isEmergencyLeave) ||
-                      (item.key === 'matters_report' && Boolean(step1Complete && !attachmentFile));
-                    const isWarningHighlight =
-                      (item.key === 'medical_certificate' && isSickLeave && !attachmentFile) ||
-                      (item.key === 'emergency_admin' && isEmergencyLeave);
-                    return (
-                      <li
-                        key={item.key}
-                        className={
-                          isWarningHighlight
-                            ? 'font-semibold text-[#8A3D00] dark:text-amber-300'
-                            : isHighlighted
-                            ? 'font-medium text-[#1D2D3E] dark:text-[#EAECEE]'
-                            : undefined
-                        }
-                      >
-                        {item.text}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
+              {/* Policy & Application Notes shown in Step 1 before a leave type is selected */}
+              {!leaveType && (
+                <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] px-3.5 py-3 space-y-1.5">
+                  <p className="text-[11px] font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
+                    Please note:
+                  </p>
+                  <ul className="list-disc pl-4 space-y-1 text-[11px] leading-relaxed text-[#475467] dark:text-slate-300">
+                    {LEAVE_APPLICATION_NOTES.map((item) => (
+                      <li key={item.key}>{item.text}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </section>
 
             {/* STEP 2: DATES, UGANDA WORKING DAYS & POLICY CHECK (DYNAMICALLY GATED) */}
