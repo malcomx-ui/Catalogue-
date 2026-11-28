@@ -55,11 +55,15 @@ import {
 } from '../utils/dob';
 import { calculateUgandaWorkingDays } from '../utils/ugandaHolidays';
 import {
+  findMatchingInitialAllocation,
   getCurrentEatYear,
+  LEAVE_ADJUSTMENTS_UPDATED_EVENT,
   LEAVE_TYPES_UPDATED_EVENT,
   loadLeaveTypes,
+  readCachedInitialLeaveAllocations,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
+  saveStaffInitialLeaveAllocations,
   type LeaveTypePolicy,
 } from '../utils/leavePolicy';
 import {
@@ -1099,6 +1103,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     is_level2_approver: false,
     is_final_approver: false,
   });
+  const [empInitialLeaveDays, setEmpInitialLeaveDays] = useState<Record<string, string>>({});
 
   // Leave Request Modal State
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState<boolean>(false);
@@ -1386,7 +1391,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       });
     };
     window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
-    return () => window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
+    window.addEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, handleTypesChanged);
+    return () => {
+      window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
+      window.removeEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, handleTypesChanged);
+    };
   }, []);
 
   // Employee CRUD handlers
@@ -1411,6 +1420,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       is_level2_approver: false,
       is_final_approver: false,
     });
+    const defaults: Record<string, string> = {};
+    leaveTypes
+      .filter((t) => t.isActive)
+      .forEach((t) => {
+        defaults[t.code] = String(t.permittedDays);
+      });
+    setEmpInitialLeaveDays(defaults);
     setIsEmpModalOpen(true);
   };
 
@@ -1453,6 +1469,29 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         emp.is_final_approver ?? matchedUser?.isFinalApprover ?? matchedUser?.is_final_approver
       ),
     });
+    const cachedInitAllocs = readCachedInitialLeaveAllocations();
+    const candidateKeys = [
+      emp.id,
+      emp.user_id || '',
+      emp.linked_profile_id || '',
+      matchedUser?.id || '',
+      emp.email || '',
+    ].filter(Boolean);
+    const currentInitMap: Record<string, string> = {};
+    leaveTypes
+      .filter((t) => t.isActive)
+      .forEach((t) => {
+        const matchedAlloc = findMatchingInitialAllocation(
+          cachedInitAllocs,
+          candidateKeys,
+          currentEatYear,
+          t.code
+        );
+        currentInitMap[t.code] = String(
+          matchedAlloc ? matchedAlloc.allocated_days : t.permittedDays
+        );
+      });
+    setEmpInitialLeaveDays(currentInitMap);
     setIsEmpModalOpen(true);
   };
 
@@ -1942,6 +1981,44 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         dateOfBirth: returnedDob,
         status: payload.status,
       });
+
+      const finalSavedEmployeeId = persistedEmployeeId || editingEmployee?.id || `emp-${Date.now()}`;
+
+      // Persist individual initial leave days for the current year (mid-year onboarding / custom starting allocation)
+      const activeLeaveTypePolicies = leaveTypes.filter((t) => t.isActive);
+      if (activeLeaveTypePolicies.length > 0) {
+        const allocationsToSave = activeLeaveTypePolicies.map((t) => {
+          const rawVal = empInitialLeaveDays[t.code];
+          const parsedDays = rawVal !== undefined && rawVal !== '' ? Number(rawVal) : t.permittedDays;
+          const safeDays = Number.isFinite(parsedDays) && parsedDays >= 0 ? Math.round(parsedDays) : t.permittedDays;
+          return {
+            leaveTypeCode: t.code,
+            leaveTypeName: t.name,
+            allocatedDays: safeDays,
+            standardDays: t.permittedDays,
+          };
+        });
+        await saveStaffInitialLeaveAllocations({
+          employeeId: finalSavedEmployeeId,
+          employeeEmail: payload.email || '',
+          employeeName: payload.full_name || `${payload.first_name} ${payload.last_name}`.trim(),
+          year: currentEatYear,
+          allocations: allocationsToSave,
+          actorName: currentUser?.name || currentUser?.email || 'Super Admin',
+          actorEmail: currentUser?.email || null,
+        });
+        if (linkedUserId && linkedUserId !== finalSavedEmployeeId) {
+          await saveStaffInitialLeaveAllocations({
+            employeeId: linkedUserId,
+            employeeEmail: payload.email || '',
+            employeeName: payload.full_name || `${payload.first_name} ${payload.last_name}`.trim(),
+            year: currentEatYear,
+            allocations: allocationsToSave,
+            actorName: currentUser?.name || currentUser?.email || 'Super Admin',
+            actorEmail: currentUser?.email || null,
+          });
+        }
+      }
 
       // Complete UI actions immediately
       setIsEmpModalOpen(false);
@@ -3154,6 +3231,81 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   );
                 })()}
               </div>
+
+              {/* Individual Leave Days Setup (Mid-Year Onboarding / Current Year Starting Balance) */}
+              {leaveTypes.filter((t) => t.isActive).length > 0 && (
+                <div className="bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-800/60 rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-slate-900 dark:text-slate-100 block">
+                        Individual Leave Days Setup ({currentEatYear} Starting Balance)
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Configure starting leave days for mid-year onboarding. Immediately sets {currentEatYear} balance and resets on 31 Dec (0 carry-forward).
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const resetMap: Record<string, string> = {};
+                        leaveTypes
+                          .filter((t) => t.isActive)
+                          .forEach((t) => {
+                            resetMap[t.code] = String(t.permittedDays);
+                          });
+                        setEmpInitialLeaveDays(resetMap);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 transition cursor-pointer"
+                    >
+                      Reset to Standard
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {leaveTypes
+                      .filter((t) => t.isActive)
+                      .map((lt) => {
+                        const val =
+                          empInitialLeaveDays[lt.code] !== undefined
+                            ? empInitialLeaveDays[lt.code]
+                            : String(lt.permittedDays);
+                        return (
+                          <div
+                            key={lt.code}
+                            className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                {lt.name}
+                              </div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                Standard: {lt.permittedDays}d
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <input
+                                type="number"
+                                min={0}
+                                max={365}
+                                value={val}
+                                onChange={(e) =>
+                                  setEmpInitialLeaveDays((prev) => ({
+                                    ...prev,
+                                    [lt.code]: e.target.value,
+                                  }))
+                                }
+                                className="w-16 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-2 py-1 text-right font-mono font-bold text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                              />
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                                days
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-200 dark:border-slate-800">
                 <button

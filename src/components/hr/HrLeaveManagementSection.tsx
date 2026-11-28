@@ -17,12 +17,15 @@ import {
   X,
   RotateCcw,
   Paperclip,
+  SlidersHorizontal,
+  History,
 } from 'lucide-react';
 import {
   calculateUgandaWorkingDays,
   type PublicHolidayConfig,
 } from '../../utils/ugandaHolidays';
 import {
+  LEAVE_ADJUSTMENTS_UPDATED_EVENT,
   LEAVE_SNAPSHOTS_UPDATED_EVENT,
   archiveLeaveYearSnapshot,
   buildLeaveBalanceReport,
@@ -31,17 +34,25 @@ import {
   exportLeaveReportToCsv,
   getAvailableLeaveReportYears,
   getCurrentEatYear,
+  loadLeaveBalanceAdjustments,
   loadLeaveYearSnapshots,
+  readCachedInitialLeaveAllocations,
+  readCachedLeaveBalanceAdjustments,
   readCachedLeaveYearSnapshots,
+  recordSuperAdminLeaveAdjustment,
   saveLeaveTypePolicy,
   splitLeaveWorkingDaysByYear,
+  type EmployeeLeaveTypeBalanceRow,
+  type LeaveBalanceAdjustmentRecord,
   type LeaveTypePolicy,
   type LeaveYearSnapshotRecord,
   type SaveLeaveTypeInput,
+  type StaffInitialLeaveAllocationRecord,
 } from '../../utils/leavePolicy';
 import { formatDobDisplay } from '../../utils/dob';
 import {
   formatLeaveAttachmentSize,
+  isSuperAdminUser,
 } from '../../lib/hrSupabase';
 import { showCleanMessage } from '../../utils/notification';
 import { useApp } from '../../context/AppContext';
@@ -113,7 +124,7 @@ function getStatusPillClasses(status: string): string {
     return 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/70';
   }
   if (s === 'rejected') {
-    return 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/70';
+    return 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-amber-800/70';
   }
   return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
 }
@@ -132,6 +143,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   onLeaveTypesChanged,
 }) => {
   const { currentUser } = useApp();
+  const isSuperAdmin = useMemo(() => isSuperAdminUser(currentUser), [currentUser]);
   const currentActor = useMemo(
     () =>
       currentUser
@@ -150,15 +162,33 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   const [leaveSnapshots, setLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
     readCachedLeaveYearSnapshots()
   );
+  const [initialAllocations, setInitialAllocations] = useState<StaffInitialLeaveAllocationRecord[]>(
+    () => readCachedInitialLeaveAllocations()
+  );
+  const [leaveAdjustments, setLeaveAdjustments] = useState<LeaveBalanceAdjustmentRecord[]>(() =>
+    readCachedLeaveBalanceAdjustments()
+  );
 
   useEffect(() => {
     let active = true;
     const hydrateSnapshots = async (forceRefresh = false) => {
-      const res = await loadLeaveYearSnapshots({ forceRefresh });
-      if (active) setLeaveSnapshots(res.snapshots);
+      const [snapRes, adjList] = await Promise.all([
+        loadLeaveYearSnapshots({ forceRefresh }),
+        loadLeaveBalanceAdjustments({ forceRefresh }),
+      ]);
+      if (active) {
+        setLeaveSnapshots(snapRes.snapshots);
+        setLeaveAdjustments(adjList);
+        setInitialAllocations(readCachedInitialLeaveAllocations());
+      }
     };
     void hydrateSnapshots(false);
     const onSnapshotsChanged = () => {
+      void hydrateSnapshots(true);
+    };
+    const onAdjustmentsChanged = () => {
+      setInitialAllocations(readCachedInitialLeaveAllocations());
+      setLeaveAdjustments(readCachedLeaveBalanceAdjustments());
       void hydrateSnapshots(true);
     };
     const onWorkflowChanged = () => {
@@ -166,12 +196,14 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
     };
     if (typeof window !== 'undefined') {
       window.addEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onSnapshotsChanged);
+      window.addEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, onAdjustmentsChanged);
       window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onWorkflowChanged);
     }
     return () => {
       active = false;
       if (typeof window !== 'undefined') {
         window.removeEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onSnapshotsChanged);
+        window.removeEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, onAdjustmentsChanged);
         window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onWorkflowChanged);
       }
     };
@@ -200,6 +232,26 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   const [reportSearch, setReportSearch] = useState<string>('');
   const [archivingSnapshot, setArchivingSnapshot] = useState<boolean>(false);
 
+  // Super Admin Manual Balance Adjustment Modal State
+  const [isAdjustModalOpen, setIsAdjustModalOpen] = useState<boolean>(false);
+  const [savingAdjustment, setSavingAdjustment] = useState<boolean>(false);
+  const [adjustError, setAdjustError] = useState<string | null>(null);
+  const [adjustForm, setAdjustForm] = useState<{
+    employeeId: string;
+    leaveTypeCode: string;
+    year: number;
+    direction: 'increase' | 'decrease';
+    days: string;
+    reason: string;
+  }>({
+    employeeId: '',
+    leaveTypeCode: 'annual',
+    year: currentEatYear,
+    direction: 'increase',
+    days: '1',
+    reason: '',
+  });
+
   // Leave Types & Entitlements modal state
   const [isPolicyModalOpen, setIsPolicyModalOpen] = useState<boolean>(false);
   const [editingPolicy, setEditingPolicy] = useState<LeaveTypePolicy | null>(null);
@@ -226,7 +278,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
     resetOnDec31: true,
     allowCarryOver: false,
     maxCarryOverDays: '0',
-    enforceLimit: false,
+    enforceLimit: true,
     isActive: true,
     notes: '',
     aliasesText: '',
@@ -269,9 +321,20 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
         leaveRequests,
         leaveTypes,
         snapshots: leaveSnapshots,
+        initialAllocations,
+        adjustments: leaveAdjustments,
         configuredHolidays,
       }),
-    [reportYear, employees, leaveRequests, leaveTypes, leaveSnapshots, configuredHolidays]
+    [
+      reportYear,
+      employees,
+      leaveRequests,
+      leaveTypes,
+      leaveSnapshots,
+      initialAllocations,
+      leaveAdjustments,
+      configuredHolidays,
+    ]
   );
 
   const filteredReportRows = useMemo(() => {
@@ -290,6 +353,24 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
     });
   }, [reportSummary.rows, reportLeaveTypeCode, reportSearch]);
 
+  const filteredAdjustmentsForYear = useMemo(() => {
+    const q = reportSearch.trim().toLowerCase();
+    return leaveAdjustments.filter((adj) => {
+      if (adj.year !== reportYear) return false;
+      if (reportLeaveTypeCode !== 'ALL' && adj.leave_type_code !== reportLeaveTypeCode) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        adj.employee_name.toLowerCase().includes(q) ||
+        String(adj.employee_email || '').toLowerCase().includes(q) ||
+        adj.leave_type_name.toLowerCase().includes(q) ||
+        adj.reason.toLowerCase().includes(q) ||
+        adj.adjusted_by_name.toLowerCase().includes(q)
+      );
+    });
+  }, [leaveAdjustments, reportYear, reportLeaveTypeCode, reportSearch]);
+
   const filteredTotals = useMemo(() => {
     return filteredReportRows.reduce(
       (acc, r) => {
@@ -304,6 +385,108 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
     );
   }, [filteredReportRows]);
 
+  const selectedAdjustmentRow = useMemo((): EmployeeLeaveTypeBalanceRow | null => {
+    if (!adjustForm.employeeId || !adjustForm.leaveTypeCode) return null;
+    return (
+      reportSummary.rows.find(
+        (r) =>
+          r.employeeId === adjustForm.employeeId &&
+          r.leaveTypeCode === adjustForm.leaveTypeCode &&
+          r.year === adjustForm.year
+      ) || null
+    );
+  }, [reportSummary.rows, adjustForm.employeeId, adjustForm.leaveTypeCode, adjustForm.year]);
+
+  const openAdjustBalanceModal = (row?: EmployeeLeaveTypeBalanceRow) => {
+    const defaultEmpId = row?.employeeId || employees[0]?.id || '';
+    const defaultTypeCode =
+      row?.leaveTypeCode ||
+      leaveTypes.find((t) => t.isActive && t.code === 'annual')?.code ||
+      leaveTypes[0]?.code ||
+      'annual';
+    setAdjustError(null);
+    setAdjustForm({
+      employeeId: defaultEmpId,
+      leaveTypeCode: defaultTypeCode,
+      year: row?.year || reportYear || currentEatYear,
+      direction: 'increase',
+      days: '1',
+      reason: '',
+    });
+    setIsAdjustModalOpen(true);
+  };
+
+  const handleSaveAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdjustError(null);
+
+    if (!isSuperAdmin) {
+      setAdjustError('Only the Super Admin can manually adjust staff leave balances.');
+      return;
+    }
+
+    const cleanReason = adjustForm.reason.trim();
+    if (!cleanReason) {
+      setAdjustError('A mandatory reason is required for every leave balance adjustment.');
+      return;
+    }
+
+    const parsedDays = Math.round(Number(adjustForm.days));
+    if (!Number.isFinite(parsedDays) || parsedDays <= 0 || parsedDays > 365) {
+      setAdjustError('Please enter a valid number of working days between 1 and 365.');
+      return;
+    }
+
+    const emp = employees.find((item) => item.id === adjustForm.employeeId);
+    if (!emp) {
+      setAdjustError('Please select a staff member.');
+      return;
+    }
+
+    const matchedPolicy =
+      leaveTypes.find((t) => t.code === adjustForm.leaveTypeCode) || leaveTypes[0];
+    const leaveTypeCode = matchedPolicy?.code || adjustForm.leaveTypeCode;
+    const leaveTypeName = matchedPolicy?.name || adjustForm.leaveTypeCode;
+    const deltaDays = adjustForm.direction === 'increase' ? parsedDays : -parsedDays;
+    const empFullName =
+      emp.full_name || `${emp.first_name || ''} ${emp.last_name || ''}`.trim() || emp.email || 'Staff Member';
+
+    setSavingAdjustment(true);
+    try {
+      const res = await recordSuperAdminLeaveAdjustment({
+        employeeId: emp.id,
+        employeeEmail: emp.email,
+        employeeName: empFullName,
+        year: adjustForm.year,
+        leaveTypeCode,
+        leaveTypeName,
+        deltaDays,
+        reason: cleanReason,
+        adjustedById: currentUser?.id || null,
+        adjustedByName: currentUser?.name || 'Super Admin',
+        adjustedByEmail: currentUser?.email || null,
+      });
+
+      if (!res.success) {
+        setAdjustError(res.error || 'Failed to record leave balance adjustment.');
+        return;
+      }
+
+      setLeaveAdjustments(readCachedLeaveBalanceAdjustments());
+      onLeaveTypesChanged();
+
+      setIsAdjustModalOpen(false);
+      showCleanMessage(
+        `Adjusted ${empFullName}'s ${leaveTypeName} balance by ${
+          deltaDays > 0 ? `+${deltaDays} day(s) (Refund/Increase)` : `${deltaDays} day(s) (Deduction)`
+        }.`,
+        'success'
+      );
+    } finally {
+      setSavingAdjustment(false);
+    }
+  };
+
   const openAddPolicyModal = () => {
     setEditingPolicy(null);
     setPolicyForm({
@@ -314,7 +497,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
       resetOnDec31: true,
       allowCarryOver: false,
       maxCarryOverDays: '0',
-      enforceLimit: false,
+      enforceLimit: true,
       isActive: true,
       notes: '',
       aliasesText: '',
@@ -329,9 +512,9 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
       permittedDays: String(policy.permittedDays),
       sortOrder: String(policy.sortOrder ?? 1),
       isPaid: policy.isPaid,
-      resetOnDec31: policy.resetOnDec31,
-      allowCarryOver: policy.allowCarryOver,
-      maxCarryOverDays: String(policy.maxCarryOverDays || 0),
+      resetOnDec31: true,
+      allowCarryOver: false,
+      maxCarryOverDays: '0',
       enforceLimit: policy.enforceLimit,
       isActive: policy.isActive,
       notes: policy.notes || policy.description || '',
@@ -365,11 +548,9 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
         permittedDays: Math.round(parsedDays),
         sortOrder: Number.isFinite(parsedSortOrder) && parsedSortOrder >= 0 ? Math.round(parsedSortOrder) : leaveTypes.length + 1,
         isPaid: policyForm.isPaid,
-        resetOnDec31: policyForm.resetOnDec31,
-        allowCarryOver: policyForm.allowCarryOver,
-        maxCarryOverDays: policyForm.allowCarryOver
-          ? Math.max(0, Math.round(Number(policyForm.maxCarryOverDays) || 0))
-          : 0,
+        resetOnDec31: true,
+        allowCarryOver: false,
+        maxCarryOverDays: 0,
         enforceLimit: policyForm.enforceLimit,
         isActive: policyForm.isActive,
         notes: policyForm.notes.trim(),
@@ -484,15 +665,28 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onOpenNewLeaveModal()}
-          disabled={employees.length === 0}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
-        >
-          <CalendarClock className="w-3.5 h-3.5 text-white" />
-          <span>Log Leave Request</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => openAdjustBalanceModal()}
+              disabled={employees.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D2D3E] hover:bg-[#15222E] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-white" />
+              <span>Adjust Staff Balance</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onOpenNewLeaveModal()}
+            disabled={employees.length === 0}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+          >
+            <CalendarClock className="w-3.5 h-3.5 text-white" />
+            <span>Log Leave Request</span>
+          </button>
+        </div>
       </div>
 
       {/* SUB-VIEW 1: REQUESTS & APPROVALS */}
@@ -749,11 +943,11 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                     ? reportSummary.hasArchivedSnapshots
                       ? `Archived Snapshot · Closed ${reportSummary.resetDateLabel}`
                       : `Past-Year Archive · Closed ${reportSummary.resetDateLabel}`
-                    : `Active Cycle · Resets ${reportSummary.resetDateLabel}`}
+                    : `Active Cycle · Resets ${reportSummary.resetDateLabel} (0 Carry-Forward)`}
                 </span>
               </div>
               <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                Cross-year spans (e.g., Dec 28 → Jan 4) are split automatically at Dec 31 / Jan 1. Historical leave records and year-end snapshots are permanently retained.
+                At year-end (31 Dec), 0 unused days carry forward and all balances reset for the new year based on the standard entitled days set by the Super Admin. Historical records and audit logs remain preserved.
               </p>
             </div>
 
@@ -771,6 +965,18 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 ))}
               </select>
 
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => openAdjustBalanceModal()}
+                  disabled={employees.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Adjust Balance</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleArchiveSnapshot}
@@ -786,7 +992,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 type="button"
                 onClick={handleExportCsv}
                 disabled={filteredReportRows.length === 0}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D2D3E] hover:bg-[#15222E] dark:bg-[#0070F2] dark:hover:bg-[#0057D2] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D2D3E] hover:bg-[#15222E] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Export CSV</span>
@@ -894,11 +1100,14 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                     <tr>
                       <th className="py-3 px-4 font-semibold">Employee</th>
                       <th className="py-3 px-4 font-semibold">Leave Type</th>
-                      <th className="py-3 px-4 font-semibold text-right">Permitted</th>
+                      <th className="py-3 px-4 font-semibold text-right">Entitlement</th>
                       <th className="py-3 px-4 font-semibold text-right">Approved Taken</th>
                       <th className="py-3 px-4 font-semibold text-right">Pending</th>
                       <th className="py-3 px-4 font-semibold text-right">Remaining</th>
                       <th className="py-3 px-4 font-semibold">Utilization</th>
+                      {isSuperAdmin && (
+                        <th className="py-3 px-4 font-semibold text-right">Super Admin</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -939,18 +1148,29 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                               </span>
                             </div>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                              {row.resetOnDec31
-                                ? row.allowCarryOver
-                                  ? 'Resets 31 Dec · Carry-over enabled'
-                                  : 'Resets 31 Dec · No carry-over'
-                                : 'Continuous entitlement'}
+                              Resets 31 Dec · 0 carry-forward
                             </div>
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
-                            {row.totalEntitlement}d
-                            {row.carryOverDays > 0 && (
-                              <div className="text-[10px] text-blue-600 dark:text-blue-400 font-sans">
-                                ({row.permittedDays} + {row.carryOverDays} c/f)
+                            <div>{row.totalEntitlement}d</div>
+                            {(row.hasInitialAllocation || row.adjustedDays !== 0) && (
+                              <div className="text-[10px] font-sans flex flex-wrap justify-end gap-1 mt-0.5">
+                                {row.hasInitialAllocation && (
+                                  <span className="text-indigo-600 dark:text-indigo-400 font-medium">
+                                    Init: {row.permittedDays}d
+                                  </span>
+                                )}
+                                {row.adjustedDays !== 0 && (
+                                  <span
+                                    className={`font-semibold ${
+                                      row.adjustedDays > 0
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    Adj: {row.adjustedDays > 0 ? `+${row.adjustedDays}d` : `${row.adjustedDays}d`}
+                                  </span>
+                                )}
                               </div>
                             )}
                           </td>
@@ -992,6 +1212,134 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                               </span>
                             </div>
                           </td>
+                          {isSuperAdmin && (
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openAdjustBalanceModal(row)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-[#0070F2] dark:text-blue-400 text-[11px] font-semibold transition cursor-pointer"
+                                title="Manually adjust or refund leave days for this staff member (requires mandatory reason)"
+                              >
+                                <SlidersHorizontal className="w-3 h-3" />
+                                <span>Adjust</span>
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Super Admin Leave Balance Adjustments & Audit History Table */}
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl shadow-[0_1px_2px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="p-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-[#0070F2]" />
+                <div>
+                  <h4 className="text-xs font-bold text-[#1D2D3E] dark:text-white">
+                    Super Admin Balance Adjustments &amp; Audit Log ({reportYear})
+                  </h4>
+                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                    Every manual balance increase/refund (e.g., staff called back early from leave) or deduction requires a mandatory reason and is permanently logged.
+                  </p>
+                </div>
+              </div>
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => openAdjustBalanceModal()}
+                  disabled={employees.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New Balance Adjustment</span>
+                </button>
+              )}
+            </div>
+
+            {filteredAdjustmentsForYear.length === 0 ? (
+              <div className="py-8 px-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                No manual leave balance adjustments recorded for {reportYear}.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200/80 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <tr>
+                      <th className="py-2.5 px-4 font-semibold">Date &amp; Time</th>
+                      <th className="py-2.5 px-4 font-semibold">Staff Member</th>
+                      <th className="py-2.5 px-4 font-semibold">Leave Type</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Day Delta</th>
+                      <th className="py-2.5 px-4 font-semibold">Mandatory Reason</th>
+                      <th className="py-2.5 px-4 font-semibold">Adjusted By</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredAdjustmentsForYear.map((adj) => {
+                      const isPositive = adj.delta_days > 0;
+                      const formattedDate = (() => {
+                        try {
+                          return new Date(adj.created_at).toLocaleString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          });
+                        } catch {
+                          return adj.created_at;
+                        }
+                      })();
+
+                      return (
+                        <tr
+                          key={adj.id}
+                          className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                        >
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {formattedDate}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900 dark:text-slate-100">
+                              {adj.employee_name}
+                            </div>
+                            {adj.employee_email && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {adj.employee_email}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-slate-800 dark:text-slate-200">
+                            {adj.leave_type_name}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full font-mono text-[11px] font-bold border ${
+                                isPositive
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70'
+                                  : 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/70'
+                              }`}
+                            >
+                              {isPositive ? `+${adj.delta_days}d Refund / Add` : `${adj.delta_days}d Deduct`}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-slate-700 dark:text-slate-200 max-w-md">
+                            {adj.reason}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            <div className="font-semibold text-slate-800 dark:text-slate-200">
+                              {adj.adjusted_by_name}
+                            </div>
+                            {adj.adjusted_by_email && (
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {adj.adjusted_by_email}
+                              </div>
+                            )}
+                          </td>
                         </tr>
                       );
                     })}
@@ -1012,7 +1360,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 Leave Types &amp; Entitlement Days Setup
               </h3>
               <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                Add, edit, or delete firm leave types and annual day entitlements. Updates apply immediately to leave request forms, staff balances, and <strong>31 December</strong> annual resets.
+                Add, edit, or delete firm leave types and standard annual day entitlements. At year-end (<strong>31 December</strong>), 0 unused days carry forward and all balances reset to these standard entitled days for the new year.
               </p>
             </div>
 
@@ -1032,9 +1380,9 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200/80 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   <tr>
                     <th className="py-3 px-4 font-semibold">Leave Type</th>
-                    <th className="py-3 px-4 font-semibold text-right">Entitlement (Days / Yr)</th>
+                    <th className="py-3 px-4 font-semibold text-right">Standard Entitlement (Days / Yr)</th>
                     <th className="py-3 px-4 font-semibold">Pay Rule</th>
-                    <th className="py-3 px-4 font-semibold">Dec 31 Reset &amp; Carry-Over</th>
+                    <th className="py-3 px-4 font-semibold">Year-End Reset Policy</th>
                     <th className="py-3 px-4 font-semibold">Limit Check</th>
                     <th className="py-3 px-4 font-semibold">Status</th>
                     <th className="py-3 px-4 font-semibold text-right">Actions</th>
@@ -1074,24 +1422,14 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-slate-700 dark:text-slate-300">
-                        <div>{policy.resetOnDec31 ? 'Resets 31 Dec annually' : 'No annual reset'}</div>
+                        <div>Resets 31 Dec annually</div>
                         <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          {policy.allowCarryOver
-                            ? policy.maxCarryOverDays > 0
-                              ? `Carry-over up to ${policy.maxCarryOverDays}d`
-                              : 'Carry-over allowed'
-                            : 'No carry-over (forfeits unused on Dec 31)'}
+                          0 carry-forward (resets to standard entitled days on Jan 1)
                         </div>
                       </td>
                       <td className="py-3.5 px-4">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${
-                            policy.enforceLimit
-                              ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
-                              : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
-                          }`}
-                        >
-                          {policy.enforceLimit ? 'Strict Block' : 'Warn on Exceed'}
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300">
+                          Strict Block
                         </span>
                       </td>
                       <td className="py-3.5 px-4">
@@ -1157,6 +1495,203 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
         </div>
       )}
 
+      {/* MODAL: SUPER ADMIN LEAVE BALANCE ADJUSTMENT (WITH MANDATORY REASON) */}
+      {isAdjustModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          onClick={() => setIsAdjustModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+          >
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Super Admin Leave Balance Adjustment
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Manually refund/increase or deduct leave days for an individual staff member. A reason is mandatory and logged to audit history.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAdjustModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAdjustment} className="p-6 space-y-4 text-xs">
+              {adjustError && (
+                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 p-3 text-rose-700 dark:text-rose-300 font-medium flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{adjustError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Staff Member <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    required
+                    value={adjustForm.employeeId}
+                    onChange={(e) => setAdjustForm((p) => ({ ...p, employeeId: e.target.value }))}
+                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  >
+                    {employees.map((emp) => {
+                      const label =
+                        emp.full_name ||
+                        `${emp.first_name || ''} ${emp.last_name || ''}`.trim() ||
+                        emp.email ||
+                        emp.id;
+                      return (
+                        <option key={emp.id} value={emp.id}>
+                          {label} {emp.department ? `(${emp.department})` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Leave Type <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    required
+                    value={adjustForm.leaveTypeCode}
+                    onChange={(e) => setAdjustForm((p) => ({ ...p, leaveTypeCode: e.target.value }))}
+                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  >
+                    {leaveTypes
+                      .filter((t) => t.isActive)
+                      .map((t) => (
+                        <option key={t.id} value={t.code}>
+                          {t.name} ({t.permittedDays}d standard)
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+
+              {selectedAdjustmentRow && (
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                      Base / Initial
+                    </div>
+                    <div className="text-sm font-bold font-mono text-slate-800 dark:text-slate-100 mt-0.5">
+                      {selectedAdjustmentRow.permittedDays}d
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                      Net Adjustments
+                    </div>
+                    <div className="text-sm font-bold font-mono text-indigo-600 dark:text-indigo-400 mt-0.5">
+                      {selectedAdjustmentRow.adjustedDays > 0
+                        ? `+${selectedAdjustmentRow.adjustedDays}d`
+                        : `${selectedAdjustmentRow.adjustedDays}d`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                      Approved Taken
+                    </div>
+                    <div className="text-sm font-bold font-mono text-emerald-700 dark:text-emerald-400 mt-0.5">
+                      {selectedAdjustmentRow.approvedDays}d
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                      Current Remaining
+                    </div>
+                    <div className="text-sm font-bold font-mono text-[#0070F2] dark:text-[#4DB1FF] mt-0.5">
+                      {selectedAdjustmentRow.remainingDays}d
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Adjustment Action <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    value={adjustForm.direction}
+                    onChange={(e) =>
+                      setAdjustForm((p) => ({
+                        ...p,
+                        direction: e.target.value as 'increase' | 'decrease',
+                      }))
+                    }
+                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-semibold text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  >
+                    <option value="increase">Increase / Refund Days (+)</option>
+                    <option value="decrease">Decrease / Deduct Days (-)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Working Days to {adjustForm.direction === 'increase' ? 'Add / Refund' : 'Deduct'}{' '}
+                    <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    required
+                    value={adjustForm.days}
+                    onChange={(e) => setAdjustForm((p) => ({ ...p, days: e.target.value }))}
+                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Mandatory Reason for Adjustment <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={adjustForm.reason}
+                  onChange={(e) => setAdjustForm((p) => ({ ...p, reason: e.target.value }))}
+                  placeholder="Required: Explain why this balance adjustment is being made (e.g., Staff member called back from leave 3 days early for urgent Court of Appeal hearing)..."
+                  className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsAdjustModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingAdjustment || !adjustForm.reason.trim()}
+                  className="px-5 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {savingAdjustment && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Save Balance Adjustment</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: ADD / EDIT LEAVE TYPE POLICY */}
       {isPolicyModalOpen && (
         <div
@@ -1175,7 +1710,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                   {editingPolicy ? `Edit "${editingPolicy.name}" Rules` : 'Create Leave Type'}
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Configure permitted working days per calendar year and Dec 31 reset policy.
+                  Configure standard entitled working days per calendar year (resets Dec 31 with 0 carry-forward).
                 </p>
               </div>
               <button
@@ -1247,59 +1782,17 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700 dark:text-slate-200">
                   <input
                     type="checkbox"
-                    checked={policyForm.resetOnDec31}
-                    onChange={(e) => setPolicyForm((p) => ({ ...p, resetOnDec31: e.target.checked }))}
-                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>Reset Balance on Dec 31</span>
-                </label>
-
-                <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700 dark:text-slate-200">
-                  <input
-                    type="checkbox"
-                    checked={policyForm.allowCarryOver}
-                    onChange={(e) => setPolicyForm((p) => ({ ...p, allowCarryOver: e.target.checked }))}
-                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>Allow Carry-Over Days</span>
-                </label>
-
-                <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700 dark:text-slate-200">
-                  <input
-                    type="checkbox"
-                    checked={policyForm.enforceLimit}
-                    onChange={(e) => setPolicyForm((p) => ({ ...p, enforceLimit: e.target.checked }))}
-                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>Block Requests Exceeding Limit</span>
-                </label>
-
-                <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700 dark:text-slate-200 sm:col-span-2">
-                  <input
-                    type="checkbox"
                     checked={policyForm.isActive}
                     onChange={(e) => setPolicyForm((p) => ({ ...p, isActive: e.target.checked }))}
                     className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                   />
                   <span>Active (selectable in leave request forms)</span>
                 </label>
-              </div>
 
-              {policyForm.allowCarryOver && (
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Max Carry-Over Days (0 = uncapped)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={60}
-                    value={policyForm.maxCarryOverDays}
-                    onChange={(e) => setPolicyForm((p) => ({ ...p, maxCarryOverDays: e.target.value }))}
-                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
+                <div className="sm:col-span-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+                  Year-End Reset Rule: Resets automatically on <strong>31 December</strong> with <strong>0 carry-forward</strong> into the new calendar year.
                 </div>
-              )}
+              </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">

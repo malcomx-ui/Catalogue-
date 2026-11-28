@@ -24,12 +24,17 @@ import { extractDobFromRecord } from '../../utils/dob';
 import { computeEatBirthdayStatus } from '../../utils/monthlyBirthdayCache';
 import {
   calculateWorkingDaysInYear,
+  findMatchingInitialAllocation,
   getCurrentEatYear,
+  getMatchingLeaveAdjustments,
   isAnnualLeaveType,
+  LEAVE_ADJUSTMENTS_UPDATED_EVENT,
   LEAVE_SNAPSHOTS_UPDATED_EVENT,
   LEAVE_TYPES_UPDATED_EVENT,
   loadLeaveTypes,
   loadLeaveYearSnapshots,
+  readCachedInitialLeaveAllocations,
+  readCachedLeaveBalanceAdjustments,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
   type LeaveTypePolicy,
@@ -411,9 +416,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     };
     window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
     window.addEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
+    window.addEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
     return () => {
       window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
       window.removeEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
+      window.removeEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
     };
   }, [refreshLeaveBalances]);
 
@@ -764,10 +771,31 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       const annualPolicy =
         leaveTypes.find((t) => t.code === 'annual' && t.isActive) ||
         leaveTypes.find((t) => t.code === 'annual');
-      const annualEntitlement =
-        annualPolicy?.permittedDays !== undefined
-          ? annualPolicy.permittedDays + (cloudBalance?.carry_over_days ?? 0)
-          : cloudBalance?.annual_entitlement ?? 21;
+      const standardAnnualDays = annualPolicy?.permittedDays ?? 21;
+      const candidateKeys = [
+        idStr,
+        String((u as any).employeeId || (u as any).employee_id || ''),
+        String((u as any).userId || (u as any).user_id || ''),
+        em,
+      ].filter(Boolean);
+      const initialAlloc = findMatchingInitialAllocation(
+        readCachedInitialLeaveAllocations(),
+        candidateKeys,
+        currentEatYear,
+        'annual'
+      );
+      const matchingAdjustments = getMatchingLeaveAdjustments(
+        readCachedLeaveBalanceAdjustments(),
+        candidateKeys,
+        currentEatYear,
+        'annual'
+      );
+      const adjustedDays = matchingAdjustments.reduce(
+        (sum, item) => sum + (Number(item.delta_days) || 0),
+        0
+      );
+      const baseAnnualDays = initialAlloc ? initialAlloc.allocated_days : standardAnnualDays;
+      const annualEntitlement = Math.max(0, baseAnnualDays + adjustedDays);
 
       const localOnlyUsed = Math.max(
         leaveUsageByKey.usedLocalOnly.get(idStr.toLowerCase()) || 0,

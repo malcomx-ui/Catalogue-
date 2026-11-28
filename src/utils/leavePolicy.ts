@@ -17,9 +17,12 @@ import {
 
 export const LEAVE_TYPES_UPDATED_EVENT = 'mk_leave_types_updated';
 export const LEAVE_SNAPSHOTS_UPDATED_EVENT = 'mk_leave_snapshots_updated';
+export const LEAVE_ADJUSTMENTS_UPDATED_EVENT = 'mk_leave_adjustments_updated';
 
 const LOCAL_LEAVE_TYPES_STORAGE_KEY = 'mk_hr_leave_types_v2';
 const LOCAL_LEAVE_SNAPSHOTS_STORAGE_KEY = 'mk_hr_leave_year_snapshots_v2';
+const LOCAL_INITIAL_ALLOCATIONS_STORAGE_KEY = 'mk_hr_initial_leave_allocations_v1';
+const LOCAL_LEAVE_ADJUSTMENTS_STORAGE_KEY = 'mk_hr_leave_balance_adjustments_v1';
 
 export interface LeaveTypePolicy {
   id: string;
@@ -55,6 +58,41 @@ export interface LeaveYearSnapshotRecord {
   source?: 'pocketbase' | 'local';
 }
 
+export interface StaffInitialLeaveAllocationRecord {
+  id: string;
+  employee_id: string;
+  employee_email?: string | null;
+  employee_name?: string | null;
+  year: number;
+  leave_type_code: string;
+  leave_type_name: string;
+  allocated_days: number;
+  standard_days: number;
+  created_at: string;
+  created_by_name: string;
+  created_by_email?: string | null;
+  notes?: string | null;
+  source?: 'pocketbase' | 'local';
+}
+
+export interface LeaveBalanceAdjustmentRecord {
+  id: string;
+  employee_id: string;
+  employee_email?: string | null;
+  employee_name: string;
+  year: number;
+  leave_type_code: string;
+  leave_type_name: string;
+  /** Positive to increase/refund days (e.g. +3 when called back early), negative to decrease/deduct days (e.g. -2) */
+  delta_days: number;
+  reason: string;
+  adjusted_by_id?: string | null;
+  adjusted_by_name: string;
+  adjusted_by_email?: string | null;
+  created_at: string;
+  source?: 'pocketbase' | 'local';
+}
+
 export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
   {
     id: 'lt-annual',
@@ -69,8 +107,8 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     enforceLimit: true,
     isActive: true,
     sortOrder: 1,
-    notes: 'Statutory paid annual leave (21 working days per calendar year, resets Dec 31).',
-    description: 'Statutory paid annual leave (21 working days per calendar year, resets Dec 31).',
+    notes: 'Statutory paid annual leave (21 working days per calendar year, resets Dec 31 with 0 carry-forward).',
+    description: 'Statutory paid annual leave (21 working days per calendar year, resets Dec 31 with 0 carry-forward).',
     source: 'default',
   },
   {
@@ -162,6 +200,8 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
 
 let memoryLeaveTypesCache: LeaveTypePolicy[] | null = null;
 let memorySnapshotsCache: LeaveYearSnapshotRecord[] | null = null;
+let memoryInitialAllocationsCache: StaffInitialLeaveAllocationRecord[] | null = null;
+let memoryLeaveAdjustmentsCache: LeaveBalanceAdjustmentRecord[] | null = null;
 
 function isMissingCollectionErr(err: any): boolean {
   const status = err?.status ?? err?.response?.code;
@@ -234,18 +274,10 @@ function normalizeLeaveTypeRecord(
   const permittedDays =
     Number.isFinite(rawPermitted) && rawPermitted >= 0 ? Math.round(rawPermitted) : 0;
 
-  const allowCarryOver = Boolean(row?.allowCarryOver ?? row?.allow_carry_over ?? false);
-  const rawMaxCarry = Number(
-    row?.maxCarryOverDays ?? row?.max_carry_over_days ?? row?.carry_over_cap ?? 0
-  );
-  const maxCarryOverDays =
-    allowCarryOver && Number.isFinite(rawMaxCarry) && rawMaxCarry > 0
-      ? Math.round(rawMaxCarry)
-      : 0;
-
-  const rawReset =
-    row?.resetOnDec31 ?? row?.resets_on_dec_31 ?? row?.reset_on_dec31;
-  const resetOnDec31 = rawReset !== undefined ? Boolean(rawReset) : true;
+  // Strict Year-End Reset policy: 0 carry-forward into the new year; all balances reset on Dec 31
+  const allowCarryOver = false;
+  const maxCarryOverDays = 0;
+  const resetOnDec31 = true;
 
   const rawSort = Number(row?.sortOrder ?? row?.sort_order);
   const sortOrder =
@@ -278,7 +310,7 @@ function normalizeLeaveTypeRecord(
         ? Boolean(row.enforceLimit)
         : row?.enforce_limit !== undefined
         ? Boolean(row.enforce_limit)
-        : false,
+        : true,
     isActive:
       row?.isActive !== undefined
         ? Boolean(row.isActive)
@@ -333,6 +365,13 @@ export function emitLeaveTypesUpdated(): void {
 
 export function emitLeaveSnapshotsUpdated(): void {
   if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(LEAVE_SNAPSHOTS_UPDATED_EVENT));
+}
+
+export function emitLeaveAdjustmentsUpdated(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(LEAVE_ADJUSTMENTS_UPDATED_EVENT));
+  window.dispatchEvent(new CustomEvent(LEAVE_TYPES_UPDATED_EVENT));
   window.dispatchEvent(new CustomEvent(LEAVE_SNAPSHOTS_UPDATED_EVENT));
 }
 
@@ -441,10 +480,9 @@ export async function saveLeaveTypePolicy(input: SaveLeaveTypeInput): Promise<{
   const cleanName = String(input.name || '').trim();
   const code = slugifyLeaveCode(input.code || cleanName);
   const permittedDays = Math.max(0, Math.round(Number(input.permittedDays) || 0));
-  const allowCarryOver = Boolean(input.allowCarryOver);
-  const maxCarryOverDays = allowCarryOver
-    ? Math.max(0, Math.round(Number(input.maxCarryOverDays) || 0))
-    : 0;
+  // Strict Year-End Reset policy: 0 carry-forward into the new year
+  const allowCarryOver = false;
+  const maxCarryOverDays = 0;
   const currentList = [...readCachedLeaveTypes()];
   const sortOrder =
     input.sortOrder !== undefined && Number.isFinite(Number(input.sortOrder))
@@ -458,7 +496,7 @@ export async function saveLeaveTypePolicy(input: SaveLeaveTypeInput): Promise<{
     code,
     permitted_days: permittedDays,
     is_paid: Boolean(input.isPaid),
-    resets_on_dec_31: Boolean(input.resetOnDec31),
+    resets_on_dec_31: true,
     allow_carry_over: allowCarryOver,
     max_carry_over_days: maxCarryOverDays,
     is_active: Boolean(input.isActive),
@@ -767,6 +805,458 @@ export function doesLeaveOverlapYear(
 }
 
 // ============================================================================
+// Mid-Year Onboarding Initial Leave Allocations (Per-Employee, Per-Year)
+// ============================================================================
+
+function normalizeInitialAllocationRecord(
+  row: any,
+  source: 'pocketbase' | 'local' = 'local'
+): StaffInitialLeaveAllocationRecord | null {
+  const employee_id = String(row?.employee_id || '').trim();
+  const year = Number(row?.year);
+  const leave_type_code = String(
+    row?.leave_type_code || slugifyLeaveCode(row?.leave_type_name || '')
+  )
+    .trim()
+    .toLowerCase();
+  if (!employee_id || !Number.isFinite(year) || !leave_type_code) return null;
+
+  const allocated_days = Math.max(0, Math.round(Number(row?.allocated_days) || 0));
+  const standard_days = Math.max(0, Math.round(Number(row?.standard_days ?? allocated_days) || 0));
+
+  return {
+    id: String(row?.id || `init-alloc-${employee_id}-${year}-${leave_type_code}`),
+    employee_id,
+    employee_email: row?.employee_email ? String(row.employee_email).trim() : null,
+    employee_name: row?.employee_name ? String(row.employee_name).trim() : null,
+    year: Math.round(year),
+    leave_type_code,
+    leave_type_name: String(row?.leave_type_name || leave_type_code).trim(),
+    allocated_days,
+    standard_days,
+    created_at: String(row?.created_at || row?.created || new Date().toISOString()),
+    created_by_name: String(row?.created_by_name || 'Super Admin / HR').trim(),
+    created_by_email: row?.created_by_email ? String(row.created_by_email).trim() : null,
+    notes: row?.notes ? String(row.notes).trim() : null,
+    source,
+  };
+}
+
+function readLocalInitialAllocations(): StaffInitialLeaveAllocationRecord[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_INITIAL_ALLOCATIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) =>
+        normalizeInitialAllocationRecord(
+          item,
+          item?.source === 'pocketbase' ? 'pocketbase' : 'local'
+        )
+      )
+      .filter((r): r is StaffInitialLeaveAllocationRecord => Boolean(r));
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalInitialAllocations(records: StaffInitialLeaveAllocationRecord[]): void {
+  memoryInitialAllocationsCache = records;
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(LOCAL_INITIAL_ALLOCATIONS_STORAGE_KEY, JSON.stringify(records));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function readCachedInitialLeaveAllocations(): StaffInitialLeaveAllocationRecord[] {
+  if (memoryInitialAllocationsCache !== null) return memoryInitialAllocationsCache;
+  const local = readLocalInitialAllocations();
+  memoryInitialAllocationsCache = local;
+  return local;
+}
+
+export function findMatchingInitialAllocation(
+  allocations: StaffInitialLeaveAllocationRecord[] | undefined,
+  employeeKeys: string[],
+  targetYear: number,
+  leaveTypeCode: string
+): StaffInitialLeaveAllocationRecord | null {
+  const list = allocations !== undefined ? allocations : readCachedInitialLeaveAllocations();
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const keySet = new Set(
+    employeeKeys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+  );
+  if (keySet.size === 0) return null;
+  const codeLower = leaveTypeCode.trim().toLowerCase();
+
+  for (const rec of list) {
+    if (rec.year !== targetYear) continue;
+    if (rec.leave_type_code.trim().toLowerCase() !== codeLower) continue;
+    const recEmpId = rec.employee_id.trim().toLowerCase();
+    const recEmail = String(rec.employee_email || '').trim().toLowerCase();
+    if (keySet.has(recEmpId) || (recEmail && keySet.has(recEmail))) {
+      return rec;
+    }
+  }
+  return null;
+}
+
+/**
+ * Saves individual initial leave day allocations for an employee when onboarding/adding
+ * or editing staff within the calendar year.
+ * Scoped strictly to `year` (defaulting to current EAT year) so that at year-end reset
+ * on Jan 1 of the next year, balances automatically reset to standard entitled days with 0 carry-forward.
+ */
+export async function saveStaffInitialLeaveAllocations(params: {
+  employeeId: string;
+  employeeEmail?: string | null;
+  employeeName?: string | null;
+  year?: number;
+  allocations: Array<{
+    leaveTypeCode: string;
+    leaveTypeName: string;
+    allocatedDays: number;
+    standardDays: number;
+  }>;
+  actorName?: string;
+  actorEmail?: string | null;
+  notes?: string | null;
+}): Promise<StaffInitialLeaveAllocationRecord[]> {
+  const empId = String(params.employeeId || params.employeeEmail || '').trim();
+  const empEmail = params.employeeEmail ? String(params.employeeEmail).trim().toLowerCase() : null;
+  const empName = params.employeeName ? String(params.employeeName).trim() : null;
+  const targetYear = params.year || getCurrentEatYear();
+  const nowIso = new Date().toISOString();
+  const actorName = String(params.actorName || 'Super Admin / HR').trim();
+  const actorEmail = params.actorEmail ? String(params.actorEmail).trim() : null;
+
+  if (!empId) return [];
+
+  const existing = [...readCachedInitialLeaveAllocations()];
+  const matchKeys = new Set([empId.toLowerCase(), empEmail || ''].filter(Boolean));
+
+  const incomingCodes = new Set(
+    params.allocations.map((a) => a.leaveTypeCode.trim().toLowerCase())
+  );
+  const kept = existing.filter((rec) => {
+    if (rec.year !== targetYear) return true;
+    const recCode = rec.leave_type_code.trim().toLowerCase();
+    if (!incomingCodes.has(recCode)) return true;
+    const isSameEmp =
+      matchKeys.has(rec.employee_id.trim().toLowerCase()) ||
+      (rec.employee_email && matchKeys.has(rec.employee_email.trim().toLowerCase()));
+    return !isSameEmp;
+  });
+
+  const savedBatch: StaffInitialLeaveAllocationRecord[] = [];
+
+  for (const item of params.allocations) {
+    const code = item.leaveTypeCode.trim().toLowerCase();
+    const allocatedDays = Math.max(0, Math.round(Number(item.allocatedDays) || 0));
+    const standardDays = Math.max(0, Math.round(Number(item.standardDays) || 0));
+
+    const record: StaffInitialLeaveAllocationRecord = {
+      id: `init-alloc-${empId}-${targetYear}-${code}-${Date.now()}`,
+      employee_id: empId,
+      employee_email: empEmail,
+      employee_name: empName,
+      year: targetYear,
+      leave_type_code: code,
+      leave_type_name: item.leaveTypeName.trim() || code,
+      allocated_days: allocatedDays,
+      standard_days: standardDays,
+      created_at: nowIso,
+      created_by_name: actorName,
+      created_by_email: actorEmail,
+      notes: params.notes || 'Mid-year onboarding initial leave allocation',
+      source: 'local',
+    };
+
+    try {
+      const created = await pb.collection('leave_initial_allocations').create({
+        employee_id: record.employee_id,
+        employee_email: record.employee_email || '',
+        employee_name: record.employee_name || '',
+        year: record.year,
+        leave_type_code: record.leave_type_code,
+        leave_type_name: record.leave_type_name,
+        allocated_days: record.allocated_days,
+        standard_days: record.standard_days,
+        created_by_name: record.created_by_name,
+        created_by_email: record.created_by_email || '',
+        notes: record.notes || '',
+      });
+      if (created?.id) {
+        record.id = String(created.id);
+        record.source = 'pocketbase';
+      }
+    } catch {
+      // Graceful local storage fallback when collection is not present
+    }
+
+    savedBatch.push(record);
+  }
+
+  const updatedAll = [...kept, ...savedBatch];
+  writeLocalInitialAllocations(updatedAll);
+  emitLeaveAdjustmentsUpdated();
+  return savedBatch;
+}
+
+// ============================================================================
+// Super Admin Leave Balance Adjustments (with Mandatory Reason & Audit Log)
+// ============================================================================
+
+function normalizeAdjustmentRecord(
+  row: any,
+  source: 'pocketbase' | 'local' = 'local'
+): LeaveBalanceAdjustmentRecord | null {
+  const employee_id = String(row?.employee_id || '').trim();
+  const year = Number(row?.year);
+  const leave_type_code = String(
+    row?.leave_type_code || slugifyLeaveCode(row?.leave_type_name || '')
+  )
+    .trim()
+    .toLowerCase();
+  const delta_days = Math.round(Number(row?.delta_days) || 0);
+  const reason = String(row?.reason || '').trim();
+
+  if (!employee_id || !Number.isFinite(year) || !leave_type_code || delta_days === 0 || !reason) {
+    return null;
+  }
+
+  return {
+    id: String(row?.id || `adj-${employee_id}-${year}-${Date.now()}`),
+    employee_id,
+    employee_email: row?.employee_email ? String(row.employee_email).trim() : null,
+    employee_name: String(row?.employee_name || row?.employee_email || 'Staff Member').trim(),
+    year: Math.round(year),
+    leave_type_code,
+    leave_type_name: String(row?.leave_type_name || leave_type_code).trim(),
+    delta_days,
+    reason,
+    adjusted_by_id: row?.adjusted_by_id ? String(row.adjusted_by_id).trim() : null,
+    adjusted_by_name: String(row?.adjusted_by_name || 'Super Admin').trim(),
+    adjusted_by_email: row?.adjusted_by_email ? String(row.adjusted_by_email).trim() : null,
+    created_at: String(row?.created_at || row?.created || new Date().toISOString()),
+    source,
+  };
+}
+
+function readLocalLeaveAdjustments(): LeaveBalanceAdjustmentRecord[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_LEAVE_ADJUSTMENTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) =>
+        normalizeAdjustmentRecord(item, item?.source === 'pocketbase' ? 'pocketbase' : 'local')
+      )
+      .filter((r): r is LeaveBalanceAdjustmentRecord => Boolean(r))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalLeaveAdjustments(records: LeaveBalanceAdjustmentRecord[]): void {
+  const sorted = [...records].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  memoryLeaveAdjustmentsCache = sorted;
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(LOCAL_LEAVE_ADJUSTMENTS_STORAGE_KEY, JSON.stringify(sorted));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function readCachedLeaveBalanceAdjustments(): LeaveBalanceAdjustmentRecord[] {
+  if (memoryLeaveAdjustmentsCache !== null) return memoryLeaveAdjustmentsCache;
+  const local = readLocalLeaveAdjustments();
+  memoryLeaveAdjustmentsCache = local;
+  return local;
+}
+
+export async function loadLeaveBalanceAdjustments(options?: {
+  year?: number;
+  employeeId?: string;
+  forceRefresh?: boolean;
+}): Promise<LeaveBalanceAdjustmentRecord[]> {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  try {
+    const res = await safePbGetFullList<any>('leave_balance_adjustments', {
+      pageSize: 250,
+      cacheTtlMs: 30000,
+      skipCache: forceRefresh,
+    });
+    if (!res.error && Array.isArray(res.data) && res.data.length > 0) {
+      const pbRecords = res.data
+        .map((r) => normalizeAdjustmentRecord(r, 'pocketbase'))
+        .filter((r): r is LeaveBalanceAdjustmentRecord => Boolean(r));
+      const localRecords = readLocalLeaveAdjustments();
+      const byId = new Map<string, LeaveBalanceAdjustmentRecord>();
+      localRecords.forEach((r) => byId.set(r.id, r));
+      pbRecords.forEach((r) => byId.set(r.id, r));
+      const merged = Array.from(byId.values()).sort((a, b) =>
+        b.created_at.localeCompare(a.created_at)
+      );
+      writeLocalLeaveAdjustments(merged);
+    }
+  } catch {
+    // Graceful local fallback
+  }
+
+  const all = readCachedLeaveBalanceAdjustments();
+  return all.filter((r) => {
+    if (options?.year && r.year !== Math.round(options.year)) return false;
+    if (
+      options?.employeeId &&
+      r.employee_id.trim().toLowerCase() !== String(options.employeeId).trim().toLowerCase()
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function getMatchingLeaveAdjustments(
+  adjustments: LeaveBalanceAdjustmentRecord[] | undefined,
+  employeeKeys: string[],
+  targetYear: number,
+  leaveTypeCode?: string
+): LeaveBalanceAdjustmentRecord[] {
+  const list = adjustments !== undefined ? adjustments : readCachedLeaveBalanceAdjustments();
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const keySet = new Set(
+    employeeKeys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+  );
+  if (keySet.size === 0) return [];
+  const codeLower = leaveTypeCode ? leaveTypeCode.trim().toLowerCase() : null;
+
+  return list.filter((rec) => {
+    if (rec.year !== targetYear) return false;
+    if (codeLower && rec.leave_type_code.trim().toLowerCase() !== codeLower) return false;
+    const recEmpId = rec.employee_id.trim().toLowerCase();
+    const recEmail = String(rec.employee_email || '').trim().toLowerCase();
+    return keySet.has(recEmpId) || (recEmail !== '' && keySet.has(recEmail));
+  });
+}
+
+/**
+ * Records a Super Admin manual leave balance adjustment (increase/refund or decrease/deduction).
+ * Strictly enforces a mandatory non-empty reason and logs who made the adjustment, date/time,
+ * leave type, day delta, and reason for audit history.
+ */
+export async function recordSuperAdminLeaveAdjustment(input: {
+  employeeId: string;
+  employeeEmail?: string | null;
+  employeeName: string;
+  year?: number;
+  leaveTypeCode: string;
+  leaveTypeName: string;
+  deltaDays: number;
+  reason: string;
+  adjustedById?: string | null;
+  adjustedByName: string;
+  adjustedByEmail?: string | null;
+}): Promise<{
+  success: boolean;
+  record?: LeaveBalanceAdjustmentRecord;
+  error?: string;
+  persistedToPocketBase: boolean;
+}> {
+  const cleanReason = String(input.reason || '').trim();
+  if (!cleanReason) {
+    return {
+      success: false,
+      error: 'A mandatory reason is required for every leave balance adjustment.',
+      persistedToPocketBase: false,
+    };
+  }
+
+  const deltaDays = Math.round(Number(input.deltaDays) || 0);
+  if (deltaDays === 0) {
+    return {
+      success: false,
+      error: 'Adjustment days must be a non-zero number (positive to increase/refund, negative to deduct).',
+      persistedToPocketBase: false,
+    };
+  }
+
+  const empId = String(input.employeeId || input.employeeEmail || '').trim();
+  if (!empId) {
+    return {
+      success: false,
+      error: 'Please select a valid staff member.',
+      persistedToPocketBase: false,
+    };
+  }
+
+  const targetYear = input.year || getCurrentEatYear();
+  const code = slugifyLeaveCode(input.leaveTypeCode || input.leaveTypeName);
+  const nowIso = new Date().toISOString();
+
+  const record: LeaveBalanceAdjustmentRecord = {
+    id: `adj-${empId}-${targetYear}-${code}-${Date.now()}`,
+    employee_id: empId,
+    employee_email: input.employeeEmail ? String(input.employeeEmail).trim().toLowerCase() : null,
+    employee_name: String(input.employeeName || input.employeeEmail || 'Staff Member').trim(),
+    year: targetYear,
+    leave_type_code: code,
+    leave_type_name: String(input.leaveTypeName || code).trim(),
+    delta_days: deltaDays,
+    reason: cleanReason,
+    adjusted_by_id: input.adjustedById ? String(input.adjustedById).trim() : null,
+    adjusted_by_name: String(input.adjustedByName || 'Super Admin').trim(),
+    adjusted_by_email: input.adjustedByEmail ? String(input.adjustedByEmail).trim() : null,
+    created_at: nowIso,
+    source: 'local',
+  };
+
+  let persistedToPocketBase = false;
+  try {
+    const created = await pb.collection('leave_balance_adjustments').create({
+      employee_id: record.employee_id,
+      employee_email: record.employee_email || '',
+      employee_name: record.employee_name,
+      year: record.year,
+      leave_type_code: record.leave_type_code,
+      leave_type_name: record.leave_type_name,
+      delta_days: record.delta_days,
+      reason: record.reason,
+      adjusted_by_id: record.adjusted_by_id || '',
+      adjusted_by_name: record.adjusted_by_name,
+      adjusted_by_email: record.adjusted_by_email || '',
+      created_at: record.created_at,
+    });
+    if (created?.id) {
+      record.id = String(created.id);
+      record.source = 'pocketbase';
+      persistedToPocketBase = true;
+    }
+    invalidatePbCache('pb:list:leave_balance_adjustments');
+  } catch {
+    // Graceful local storage fallback
+  }
+
+  const currentList = readCachedLeaveBalanceAdjustments();
+  writeLocalLeaveAdjustments([record, ...currentList]);
+  emitLeaveAdjustmentsUpdated();
+
+  return {
+    success: true,
+    record,
+    persistedToPocketBase,
+  };
+}
+
+// ============================================================================
 // PocketBase `leave_year_snapshots` Read / Write / Fallback Service
 // ============================================================================
 
@@ -784,12 +1274,12 @@ function normalizeSnapshotRecord(
   if (!employee_id || !Number.isFinite(year) || !leave_type_code) return null;
 
   const permitted_days = Math.max(0, Math.round(Number(row?.permitted_days) || 0));
-  const carried_over_days = Math.max(0, Math.round(Number(row?.carried_over_days) || 0));
+  const carried_over_days = 0;
   const days_taken = Math.max(0, Math.round(Number(row?.days_taken) || 0));
   const remaining_days =
     row?.remaining_days !== undefined && Number.isFinite(Number(row.remaining_days))
       ? Math.max(0, Math.round(Number(row.remaining_days)))
-      : Math.max(0, permitted_days + carried_over_days - days_taken);
+      : Math.max(0, permitted_days - days_taken);
 
   return {
     id: row?.id ? String(row.id) : undefined,
@@ -1018,7 +1508,12 @@ export interface EmployeeLeaveTypeBalanceRow {
   isPaid: boolean;
   resetOnDec31: boolean;
   allowCarryOver: boolean;
+  standardPermittedDays: number;
   permittedDays: number;
+  hasInitialAllocation: boolean;
+  adjustedDays: number;
+  adjustmentCount: number;
+  adjustments: LeaveBalanceAdjustmentRecord[];
   carryOverDays: number;
   totalEntitlement: number;
   approvedDays: number;
@@ -1074,28 +1569,34 @@ function findMatchingSnapshot(
   return fallbackMatch;
 }
 
-function resolvePolicyEntitlement(
+/**
+ * Resolves the starting entitlement for a calendar year.
+ * When a year ends and a new year begins, 0 unused leave days are carried forward (`carryOverDays = 0`),
+ * and balances reset to the standard entitled days set by the Super Admin (or the staff member's
+ * configured mid-year initial allocation for their onboarding year).
+ */
+export function resolvePolicyEntitlement(
   policy: LeaveTypePolicy,
-  priorYearSnapshot?: LeaveYearSnapshotRecord | null
-): { baseDays: number; carryOverDays: number } {
-  const baseDays = policy.permittedDays;
-  let carryOverDays = 0;
+  _priorYearSnapshot?: LeaveYearSnapshotRecord | null,
+  initialAllocation?: StaffInitialLeaveAllocationRecord | null
+): { baseDays: number; carryOverDays: number; hasInitialAllocation: boolean } {
+  const hasInitialAllocation = Boolean(initialAllocation);
+  const baseDays = initialAllocation
+    ? Math.max(0, Math.round(initialAllocation.allocated_days))
+    : policy.permittedDays;
+  // Year-End Reset policy: 0 carry-forward when a new year begins
+  const carryOverDays = 0;
 
-  if (policy.allowCarryOver && priorYearSnapshot && priorYearSnapshot.remaining_days > 0) {
-    carryOverDays =
-      policy.maxCarryOverDays > 0
-        ? Math.min(Math.round(priorYearSnapshot.remaining_days), policy.maxCarryOverDays)
-        : Math.round(priorYearSnapshot.remaining_days);
-  }
-
-  return { baseDays, carryOverDays };
+  return { baseDays, carryOverDays, hasInitialAllocation };
 }
 
 /**
  * Builds the Leaves Taken vs. Remaining Balance report for a given calendar year
  * across all employees and configured leave types, honoring:
  * - Archived `leave_year_snapshots` records for past/closed years
- * - Dec 31 annual resets and optional carry-over from prior-year snapshots
+ * - Dec 31 annual resets with 0 carry-forward
+ * - Mid-year onboarding initial leave day allocations for the onboarding year
+ * - Super Admin manual leave balance adjustments (with mandatory reason and audit history)
  * - Cross-year working-day splitting in `Africa/Kampala` (EAT)
  */
 export function buildLeaveBalanceReport(params: {
@@ -1104,6 +1605,8 @@ export function buildLeaveBalanceReport(params: {
   leaveRequests: LeaveReportRequestInput[];
   leaveTypes?: LeaveTypePolicy[];
   snapshots?: LeaveYearSnapshotRecord[];
+  initialAllocations?: StaffInitialLeaveAllocationRecord[];
+  adjustments?: LeaveBalanceAdjustmentRecord[];
   configuredHolidays?: PublicHolidayConfig[];
   includeInactiveTypes?: boolean;
 }): LeaveBalanceReportSummary {
@@ -1116,6 +1619,14 @@ export function buildLeaveBalanceReport(params: {
     ? allPolicies
     : allPolicies.filter((p) => p.isActive);
   const snapshots = params.snapshots || [];
+  const initialAllocations =
+    params.initialAllocations !== undefined
+      ? params.initialAllocations
+      : readCachedInitialLeaveAllocations();
+  const adjustments =
+    params.adjustments !== undefined
+      ? params.adjustments
+      : readCachedLeaveBalanceAdjustments();
 
   // Build quick lookup from employee id / user_id / email -> canonical employeeId
   const empAliasToId = new Map<string, string>();
@@ -1183,9 +1694,19 @@ export function buildLeaveBalanceReport(params: {
       const livePending = pendingByEmpType.get(compositeKey) || 0;
 
       const yearSnap = findMatchingSnapshot(snapshots, aliasIds, targetYear, policy.code);
-      const priorSnap = policy.allowCarryOver
-        ? findMatchingSnapshot(snapshots, aliasIds, targetYear - 1, policy.code)
-        : null;
+      const initialAlloc = findMatchingInitialAllocation(
+        initialAllocations,
+        aliasIds,
+        targetYear,
+        policy.code
+      );
+      const matchingAdjustments = getMatchingLeaveAdjustments(
+        adjustments,
+        aliasIds,
+        targetYear,
+        policy.code
+      );
+      const adjustedDays = matchingAdjustments.reduce((sum, a) => sum + a.delta_days, 0);
 
       // Use archived `leave_year_snapshots` row for past/closed years (or when snapshot is explicitly closed)
       const useArchivedSnapshot = Boolean(
@@ -1193,28 +1714,32 @@ export function buildLeaveBalanceReport(params: {
       );
 
       let permittedDays: number;
-      let carryOverDays: number;
+      let carryOverDays = 0;
       let approvedDays: number;
       let pendingDays: number;
       let remainingDays: number;
+      let hasInitialAllocation = Boolean(initialAlloc);
 
       if (useArchivedSnapshot && yearSnap) {
         archivedSnapshotCount += 1;
-        permittedDays = yearSnap.permitted_days;
-        carryOverDays = yearSnap.carried_over_days;
+        permittedDays = initialAlloc ? initialAlloc.allocated_days : yearSnap.permitted_days;
+        carryOverDays = 0;
         approvedDays = yearSnap.days_taken;
         pendingDays = isHistoricalYear ? 0 : livePending;
-        remainingDays = yearSnap.remaining_days;
+        const effectiveEnt = Math.max(0, permittedDays + adjustedDays);
+        remainingDays = Math.max(0, effectiveEnt - approvedDays);
       } else {
-        const resolved = resolvePolicyEntitlement(policy, priorSnap);
+        const resolved = resolvePolicyEntitlement(policy, null, initialAlloc);
         permittedDays = resolved.baseDays;
-        carryOverDays = resolved.carryOverDays;
+        carryOverDays = 0;
+        hasInitialAllocation = resolved.hasInitialAllocation;
         approvedDays = liveApproved;
         pendingDays = livePending;
-        remainingDays = Math.max(0, permittedDays + carryOverDays - approvedDays);
+        const effectiveEnt = Math.max(0, permittedDays + adjustedDays);
+        remainingDays = Math.max(0, effectiveEnt - approvedDays);
       }
 
-      const totalEnt = permittedDays + carryOverDays;
+      const totalEnt = Math.max(0, permittedDays + adjustedDays + carryOverDays);
       const exceedsLimit = totalEnt > 0 && approvedDays + pendingDays > totalEnt;
       const utilizationPercent =
         totalEnt > 0 ? Math.min(100, Math.round((approvedDays / totalEnt) * 100)) : 0;
@@ -1230,10 +1755,15 @@ export function buildLeaveBalanceReport(params: {
         leaveTypeCode: policy.code,
         leaveTypeName: policy.name,
         isPaid: policy.isPaid,
-        resetOnDec31: policy.resetOnDec31,
-        allowCarryOver: policy.allowCarryOver,
+        resetOnDec31: true,
+        allowCarryOver: false,
+        standardPermittedDays: policy.permittedDays,
         permittedDays,
-        carryOverDays,
+        hasInitialAllocation,
+        adjustedDays,
+        adjustmentCount: matchingAdjustments.length,
+        adjustments: matchingAdjustments,
+        carryOverDays: 0,
         totalEntitlement: totalEnt,
         approvedDays,
         pendingDays,
@@ -1302,7 +1832,8 @@ export interface LeaveBalanceCheckResult {
 
 /**
  * Validates a proposed leave request against the employee's remaining balance for that
- * specific leave type in each calendar year touched by the request (handling Dec 31 splits).
+ * specific leave type in each calendar year touched by the request (handling Dec 31 splits,
+ * mid-year initial onboarding allocations, Super Admin balance adjustments, and 0 carry-forward).
  */
 export function checkLeaveBalanceWarning(params: {
   employeeId?: string | null;
@@ -1314,6 +1845,8 @@ export function checkLeaveBalanceWarning(params: {
   leaveRequests: LeaveReportRequestInput[];
   leaveTypes?: LeaveTypePolicy[];
   snapshots?: LeaveYearSnapshotRecord[];
+  initialAllocations?: StaffInitialLeaveAllocationRecord[];
+  adjustments?: LeaveBalanceAdjustmentRecord[];
   configuredHolidays?: PublicHolidayConfig[];
 }): LeaveBalanceCheckResult {
   const policies =
@@ -1349,15 +1882,34 @@ export function checkLeaveBalanceWarning(params: {
       .filter(Boolean)
       .map((k) => String(k).trim().toLowerCase())
   );
+  const targetKeysArr = Array.from(targetKeys);
+  const initialAllocations =
+    params.initialAllocations !== undefined
+      ? params.initialAllocations
+      : readCachedInitialLeaveAllocations();
+  const adjustments =
+    params.adjustments !== undefined
+      ? params.adjustments
+      : readCachedLeaveBalanceAdjustments();
 
   const yearBreakdowns = years.map((yr) => {
     const requestedDays = split[yr] || 0;
-    const priorSnap = policy.allowCarryOver
-      ? findMatchingSnapshot(params.snapshots, Array.from(targetKeys), yr - 1, policy.code)
-      : null;
+    const initialAlloc = findMatchingInitialAllocation(
+      initialAllocations,
+      targetKeysArr,
+      yr,
+      policy.code
+    );
+    const matchingAdjustments = getMatchingLeaveAdjustments(
+      adjustments,
+      targetKeysArr,
+      yr,
+      policy.code
+    );
+    const adjustedDays = matchingAdjustments.reduce((sum, a) => sum + a.delta_days, 0);
 
-    const resolvedEntitlement = resolvePolicyEntitlement(policy, priorSnap);
-    const permittedDays = resolvedEntitlement.baseDays + resolvedEntitlement.carryOverDays;
+    const resolvedEntitlement = resolvePolicyEntitlement(policy, null, initialAlloc);
+    const permittedDays = Math.max(0, resolvedEntitlement.baseDays + adjustedDays);
 
     let alreadyApproved = 0;
     let alreadyPending = 0;
@@ -1481,8 +2033,8 @@ export async function archiveLeaveYearSnapshot(
     year: summary.year,
     leave_type_code: row.leaveTypeCode,
     leave_type_name: row.leaveTypeName,
-    permitted_days: row.permittedDays,
-    carried_over_days: row.carryOverDays,
+    permitted_days: row.totalEntitlement,
+    carried_over_days: 0,
     days_taken: row.approvedDays,
     remaining_days: row.remainingDays,
     closed_on: closedOn,
@@ -1522,7 +2074,7 @@ export async function archiveLeaveYearSnapshot(
         leave_type_code: rec.leave_type_code,
         leave_type_name: rec.leave_type_name,
         permitted_days: rec.permitted_days,
-        carried_over_days: rec.carried_over_days,
+        carried_over_days: 0,
         days_taken: rec.days_taken,
         remaining_days: rec.remaining_days,
         closed_on: rec.closed_on,
@@ -1595,7 +2147,8 @@ export function exportLeaveReportToCsv(
     'Role / Title',
     'Leave Type',
     'Paid / Unpaid',
-    'Permitted Days',
+    'Base / Initial Days',
+    'Super Admin Adjustment Days',
     'Carry-Over Days',
     'Total Entitlement',
     'Approved Days Taken',
@@ -1618,18 +2171,15 @@ export function exportLeaveReportToCsv(
         r.leaveTypeName,
         r.isPaid ? 'Paid' : 'Unpaid',
         r.permittedDays,
-        r.carryOverDays,
+        r.adjustedDays,
+        0,
         r.totalEntitlement,
         r.approvedDays,
         r.pendingDays,
         r.remainingDays,
         `${r.utilizationPercent}%`,
         r.fromSnapshot ? `Archived Snapshot (${r.closedOn || `${r.year}-12-31`})` : 'Live Calculation',
-        r.resetOnDec31
-          ? r.allowCarryOver
-            ? 'Resets 31 Dec (Carry-over allowed)'
-            : 'Resets 31 Dec (No carry-over)'
-          : 'No annual reset',
+        'Resets 31 Dec (0 carry-forward)',
       ]
         .map(escapeCsvCell)
         .join(',')

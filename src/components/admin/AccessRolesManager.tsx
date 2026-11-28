@@ -31,6 +31,12 @@ import {
   Ban,
 } from 'lucide-react';
 import { CustomRole, RolePermissions, User, Branch, AuditLog, getUserRoleLabel, getUserRoleBadge, resolveRoleDisplayTitle } from '../../types';
+import {
+  getCurrentEatYear,
+  readCachedLeaveTypes,
+  saveStaffInitialLeaveAllocations,
+  type LeaveTypePolicy,
+} from '../../utils/leavePolicy';
 import { StaffWelcomeModal } from './StaffWelcomeModal';
 import { EditStaffModal } from './EditStaffModal';
 import { StatusBadge } from '../common/StatusBadge';
@@ -158,6 +164,29 @@ export const AccessRolesManager: React.FC = () => {
   const [userIsFinalApprover, setUserIsFinalApprover] = useState(false);
   const [userError, setUserError] = useState<string | null>(null);
   const [isSubmittingUser, setIsSubmittingUser] = useState(false);
+  const [activeLeaveTypes, setActiveLeaveTypes] = useState<LeaveTypePolicy[]>(() =>
+    readCachedLeaveTypes().filter((t) => t.isActive)
+  );
+  const [initialLeaveAllocations, setInitialLeaveAllocations] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    readCachedLeaveTypes()
+      .filter((t) => t.isActive)
+      .forEach((t) => {
+        map[t.code] = String(t.permittedDays);
+      });
+    return map;
+  });
+
+  useEffect(() => {
+    if (!isUserModalOpen) return;
+    const latestTypes = readCachedLeaveTypes().filter((t) => t.isActive);
+    setActiveLeaveTypes(latestTypes);
+    const map: Record<string, string> = {};
+    latestTypes.forEach((t) => {
+      map[t.code] = String(t.permittedDays);
+    });
+    setInitialLeaveAllocations(map);
+  }, [isUserModalOpen]);
 
   // New Branch Form State
   const [isBranchModalOpen, setIsBranchModalOpen] = useState(false);
@@ -349,6 +378,43 @@ export const AccessRolesManager: React.FC = () => {
       });
 
       if (result.success) {
+        if (userIsEmployee && activeLeaveTypes.length > 0) {
+          const onboardingYear = getCurrentEatYear();
+          const createdUserId = result.user?.id || '';
+          const createdEmpId = (result.user as any)?.employeeId || (result.user as any)?.employee_id || createdUserId;
+          const allocationsToSave = activeLeaveTypes.map((t) => {
+            const rawVal = initialLeaveAllocations[t.code];
+            const parsedDays = rawVal !== undefined && rawVal !== '' ? Number(rawVal) : t.permittedDays;
+            const safeDays =
+              Number.isFinite(parsedDays) && parsedDays >= 0 ? Math.round(parsedDays) : t.permittedDays;
+            return {
+              leaveTypeCode: t.code,
+              leaveTypeName: t.name,
+              allocatedDays: safeDays,
+              standardDays: t.permittedDays,
+            };
+          });
+          await saveStaffInitialLeaveAllocations({
+            employeeId: createdEmpId || userEmail.trim().toLowerCase(),
+            employeeEmail: userEmail.trim(),
+            employeeName: userName.trim(),
+            year: onboardingYear,
+            allocations: allocationsToSave,
+            actorName: currentUser?.name || currentUser?.email || 'Super Admin',
+            actorEmail: currentUser?.email || null,
+          });
+          if (createdUserId && createdUserId !== createdEmpId) {
+            await saveStaffInitialLeaveAllocations({
+              employeeId: createdUserId,
+              employeeEmail: userEmail.trim(),
+              employeeName: userName.trim(),
+              year: onboardingYear,
+              allocations: allocationsToSave,
+              actorName: currentUser?.name || currentUser?.email || 'Super Admin',
+              actorEmail: currentUser?.email || null,
+            });
+          }
+        }
         setIsUserModalOpen(false);
         setUserName('');
         setUserEmail('');
@@ -1501,6 +1567,73 @@ NOTIFY pgrst, 'reload schema';`;
                     </label>
                   </div>
                 </div>
+
+                {userIsEmployee && activeLeaveTypes.length > 0 && (
+                  <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 block text-[11px]">
+                          Individual Initial Leave Days Setup ({getCurrentEatYear()} Starting Balance)
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Configure starting leave days for mid-year onboarding. Immediately sets {getCurrentEatYear()} balance and resets on 31 Dec (0 carry-forward).
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const resetMap: Record<string, string> = {};
+                          activeLeaveTypes.forEach((lt) => {
+                            resetMap[lt.code] = String(lt.permittedDays);
+                          });
+                          setInitialLeaveAllocations(resetMap);
+                        }}
+                        className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Reset to Standard
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {activeLeaveTypes.map((lt) => {
+                        const val =
+                          initialLeaveAllocations[lt.code] !== undefined
+                            ? initialLeaveAllocations[lt.code]
+                            : String(lt.permittedDays);
+                        return (
+                          <div
+                            key={lt.code}
+                            className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                {lt.name}
+                              </div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                Standard: {lt.permittedDays}d
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <input
+                                type="number"
+                                min={0}
+                                max={365}
+                                value={val}
+                                onChange={(e) =>
+                                  setInitialLeaveAllocations((prev) => ({
+                                    ...prev,
+                                    [lt.code]: e.target.value,
+                                  }))
+                                }
+                                className="w-14 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-2 py-0.5 text-right font-mono font-bold text-[11px] text-slate-900 dark:text-slate-100"
+                              />
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400">d</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">

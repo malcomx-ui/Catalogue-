@@ -20,10 +20,14 @@ import {
 } from '../utils/dob';
 import {
   calculateWorkingDaysInYear,
+  findMatchingInitialAllocation,
   getCurrentEatYear,
+  getMatchingLeaveAdjustments,
   isAnnualLeaveType,
   loadLeaveTypes,
   loadLeaveYearSnapshots,
+  readCachedInitialLeaveAllocations,
+  readCachedLeaveBalanceAdjustments,
   type LeaveYearSnapshotRecord,
 } from '../utils/leavePolicy';
 
@@ -1483,34 +1487,47 @@ export async function getStaffLeaveBalances(
     const balances: StaffLeaveBalance[] = [];
     const byEmployeeId: Record<string, StaffLeaveBalance> = {};
     const byEmail: Record<string, StaffLeaveBalance> = {};
+    const cachedInitialAllocations = readCachedInitialLeaveAllocations();
+    const cachedAdjustments = readCachedLeaveBalanceAdjustments();
 
     staffMap.forEach((member, empKey) => {
       const archivedAnnualSnap = annualSnapshotByEmp.get(empKey);
-      const priorAnnualSnap = priorAnnualSnapshotByEmp.get(empKey);
       const useArchivedSnapshot = Boolean(
         archivedAnnualSnap && (isHistoricalYear || archivedAnnualSnap.status === 'closed')
       );
 
+      const memberKeys = [member.employee_id, member.email || ''].filter(Boolean);
+      const initialAlloc = findMatchingInitialAllocation(
+        cachedInitialAllocations,
+        memberKeys,
+        targetYear,
+        'annual'
+      );
+      const matchingAdjustments = getMatchingLeaveAdjustments(
+        cachedAdjustments,
+        memberKeys,
+        targetYear,
+        'annual'
+      );
+      const adjustedDays = matchingAdjustments.reduce((sum, a) => sum + a.delta_days, 0);
+
       let entitlementDays: number;
-      let carryOverDays: number;
+      const carryOverDays = 0;
       let usedDays: number;
       let pendingDays: number;
       let remainingDays: number;
 
       if (useArchivedSnapshot && archivedAnnualSnap) {
-        carryOverDays = archivedAnnualSnap.carried_over_days;
-        entitlementDays = Math.max(0, archivedAnnualSnap.permitted_days + carryOverDays);
+        const baseDays = initialAlloc
+          ? initialAlloc.allocated_days
+          : archivedAnnualSnap.permitted_days;
+        entitlementDays = Math.max(0, baseDays + adjustedDays);
         usedDays = archivedAnnualSnap.days_taken;
         pendingDays = isHistoricalYear ? 0 : pendingAnnualByEmp.get(empKey) || 0;
-        remainingDays = archivedAnnualSnap.remaining_days;
+        remainingDays = Math.max(0, entitlementDays - usedDays);
       } else {
-        carryOverDays =
-          allowCarryOver && priorAnnualSnap && priorAnnualSnap.remaining_days > 0
-            ? maxCarryOverDays > 0
-              ? Math.min(priorAnnualSnap.remaining_days, maxCarryOverDays)
-              : priorAnnualSnap.remaining_days
-            : 0;
-        entitlementDays = Math.max(0, defaultEntitlement + carryOverDays);
+        const baseDays = initialAlloc ? initialAlloc.allocated_days : defaultEntitlement;
+        entitlementDays = Math.max(0, baseDays + adjustedDays);
         usedDays = usedAnnualByEmp.get(empKey) || 0;
         pendingDays = pendingAnnualByEmp.get(empKey) || 0;
         remainingDays = Math.max(0, entitlementDays - usedDays);
