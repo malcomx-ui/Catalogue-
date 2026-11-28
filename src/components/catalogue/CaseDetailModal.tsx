@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { CaseItem, CaseStage, CASE_TYPES, CASE_STATUSES, UGANDA_DISTRICTS, FileMovementRecord, ProgressiveNote } from '../../types';
+import { CaseItem, CaseStage, CASE_TYPES, CASE_STATUSES, UGANDA_DISTRICTS, FileMovementRecord, ProgressiveNote, resolveRoleDisplayTitle } from '../../types';
 import {
   X,
   Calendar,
@@ -660,7 +660,7 @@ export const CaseDetailModal: React.FC = () => {
     try {
       const ok = await addProgressiveNote(selectedCase.id, {
         author: currentUser?.name || 'System User',
-        authorRole: currentUser?.roleTitle || 'Advocate',
+        authorRole: resolveRoleDisplayTitle(currentUser?.role, currentUser?.roleTitle, currentUser?.roleId),
         category: noteCategory,
         content: noteContent.trim(),
       });
@@ -689,7 +689,7 @@ export const CaseDetailModal: React.FC = () => {
     try {
       const ok = await addProgressiveNote(selectedCase.id, {
         author: currentUser?.name || 'System User',
-        authorRole: currentUser?.roleTitle || 'Advocate',
+        authorRole: resolveRoleDisplayTitle(currentUser?.role, currentUser?.roleTitle, currentUser?.roleId),
         category: quickNoteCategory,
         content: quickNoteContent.trim(),
       });
@@ -1803,7 +1803,7 @@ export const CaseDetailModal: React.FC = () => {
                           Record New Progressive Note
                         </span>
                         <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Posting as: <strong className="text-slate-800 dark:text-slate-200">{currentUser?.name || 'System User'}</strong> ({currentUser?.roleTitle || 'Advocate'})
+                          Posting as: <strong className="text-slate-800 dark:text-slate-200">{currentUser?.name || 'System User'}</strong> ({resolveRoleDisplayTitle(currentUser?.role, currentUser?.roleTitle, currentUser?.roleId)})
                         </span>
                       </div>
 

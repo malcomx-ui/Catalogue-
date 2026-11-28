@@ -23,6 +23,7 @@ import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
 } from '../lib/staffEmployeeLink';
 import { useApp } from '../context/AppContext';
+import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
 import { showCleanMessage } from '../utils/notification';
 import { emitStaffBirthdaysUpdated, STAFF_BIRTHDAYS_UPDATED_EVENT } from '../utils/birthdayAlerts';
 import {
@@ -271,16 +272,8 @@ function splitStaffName(rawName?: string | null, email?: string | null): { first
   };
 }
 
-function formatFirmRoleTitle(role?: string | null, roleTitle?: string | null): string {
-  if (roleTitle && roleTitle.trim()) return roleTitle.trim();
-  const r = String(role || '').trim().toLowerCase();
-  if (r === 'partner' || r === 'managing_partner') return 'Managing Partner';
-  if (r === 'super_admin' || r === 'superadmin') return 'Super Administrator';
-  if (r === 'branch_admin') return 'Branch Administrator';
-  if (r === 'admin_finance_assistant') return 'Admin & Finance Assistant';
-  if (r === 'lawyer' || r === 'advocate') return 'Litigation Advocate';
-  if (r === 'clerk') return 'Legal Clerk';
-  return role ? role.charAt(0).toUpperCase() + role.slice(1) : 'Firm Staff';
+function formatFirmRoleTitle(role?: string | null, roleTitle?: string | null, roleId?: string | null): string {
+  return resolveRoleDisplayTitle(role, roleTitle, roleId, 'Firm Staff');
 }
 
 interface RawFirmUserProfile {
@@ -290,6 +283,7 @@ interface RawFirmUserProfile {
   email?: string | null;
   phone?: string | null;
   role?: string | null;
+  role_id?: string | null;
   role_title?: string | null;
   title?: string | null;
   branch?: string | null;
@@ -334,7 +328,7 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     email: profile.email ? profile.email.trim() : null,
     phone_number: profile.phone ? String(profile.phone).trim() : null,
     date_of_birth: null,
-    job_title: formatFirmRoleTitle(profile.role, profile.role_title || profile.title),
+    job_title: formatFirmRoleTitle(profile.role, profile.role_title || profile.title, profile.role_id),
     department: branchLabel,
     status: profile.is_suspended ? 'Inactive' : 'Active',
     created_at: profile.created_at || undefined,
@@ -405,6 +399,7 @@ async function fetchConnectedFirmProfiles(
           email: row.email || null,
           phone: row.phone || null,
           role: row.role || null,
+          role_id: row.role_id || row.roleId || null,
           role_title: row.role_title || row.roleTitle || null,
           branch: row.branch || row.branch_name || null,
           branch_name: row.branch_name || row.branch || null,
@@ -441,6 +436,7 @@ async function fetchConnectedFirmProfiles(
           email: u.email,
           phone: u.phone || null,
           role: u.role,
+          role_id: u.roleId || u.role_id || null,
           role_title: u.roleTitle || u.title || null,
           branch_name: u.branchName || u.branch || null,
           is_suspended: u.isSuspended || u.isActive === false,
@@ -498,10 +494,19 @@ function mergeEmployeesWithFirmProfiles(
     const hasSystemAccount = Boolean(
       matchedProfile || emp.has_user_account || emp.is_system_user || isValidPocketBaseId(linkedUid)
     );
+    const resolvedMergedJobTitle = matchedProfile
+      ? formatFirmRoleTitle(
+          matchedProfile.role,
+          override.job_title || emp.job_title || matchedProfile.role_title || matchedProfile.title,
+          matchedProfile.role_id
+        )
+      : String(override.job_title || emp.job_title || '').trim() || 'Firm Staff';
+
     const mergedRow: HrEmployee = {
       ...emp,
       ...override,
       id: emp.id,
+      job_title: resolvedMergedJobTitle,
       user_id: linkedUid,
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasSystemAccount,
@@ -1374,6 +1379,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       if (empForm.has_user_account && cleanEmail) {
         const selectedRoleObj = roles.find((r) => r.id === empForm.user_role_id);
         const selectedBranchObj = branches.find((b) => b.id === empForm.user_branch_id);
+        const linkRoleMeta = resolveCanonicalRoleMeta(
+          empForm.user_role_id,
+          empForm.user_role_id,
+          Boolean(selectedRoleObj?.isSuperAdmin),
+          cleanEmail
+        );
+        const canonicalLinkTitle = linkRoleMeta.isCustom
+          ? (selectedRoleObj?.name || payload.job_title || linkRoleMeta.roleTitle)
+          : linkRoleMeta.roleTitle;
         const linkRes = await ensureUserForEmployee(
           {
             id: persistedEmployeeId || editingEmployee?.id || '',
@@ -1381,8 +1395,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             user_id: preservedUserId,
           },
           {
-            roleId: empForm.user_role_id,
-            roleTitle: selectedRoleObj?.name || payload.job_title || undefined,
+            role: linkRoleMeta.role,
+            roleId: linkRoleMeta.roleId,
+            roleTitle: canonicalLinkTitle,
             branchId: selectedBranchObj?.id || empForm.user_branch_id,
             branchName: selectedBranchObj?.name || payload.department || undefined,
             password: empForm.user_password,
@@ -1728,13 +1743,27 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     );
     const statusNorm = (selectedEmployee.status || 'Active').toLowerCase();
 
+    const matchedLinkedUser = findMatchingUser(availableUsers, {
+      userId: selectedEmployee.user_id || selectedEmployee.linked_profile_id,
+      employeeId: selectedEmployee.id,
+      email: selectedEmployee.email,
+    });
+    const resolvedEmployeeRoleTitle = matchedLinkedUser
+      ? resolveRoleDisplayTitle(
+          matchedLinkedUser.role,
+          selectedEmployee.job_title || matchedLinkedUser.roleTitle,
+          matchedLinkedUser.roleId,
+          'Firm Staff'
+        )
+      : formatFirmRoleTitle(null, selectedEmployee.job_title);
+
     return {
       id: selectedEmployee.id,
       name: fullName || 'Firm Staff',
       email: selectedEmployee.email || 'staff@mkadvocates.ug',
       phone: selectedEmployee.phone_number || undefined,
-      roleTitle: selectedEmployee.job_title || 'Staff Member',
-      role: selectedEmployee.job_title || 'lawyer',
+      roleTitle: resolvedEmployeeRoleTitle,
+      role: matchedLinkedUser?.role || selectedEmployee.job_title || 'lawyer',
       branchName: selectedEmployee.department || 'Kampala Central (Head Office)',
       department: selectedEmployee.department || undefined,
       isActive: statusNorm === 'active',

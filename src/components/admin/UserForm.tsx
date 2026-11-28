@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { showCleanMessage } from '../../utils/notification';
-import { resolveBranchMeta } from '../../lib/supabase';
+import { resolveBranchMeta, resolveUserRoleMeta } from '../../lib/supabase';
+import { CANONICAL_ROLE_TITLES, resolveCanonicalRoleKey } from '../../types';
 
 export interface UserFormProps {
   initialData?: {
@@ -28,7 +29,9 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
 
   const [fullName, setFullName] = useState(initialData?.full_name || '');
   const [email, setEmail] = useState(initialData?.email || '');
-  const [roleId, setRoleId] = useState(initialData?.roleId || 'branch_admin');
+  const [roleId, setRoleId] = useState<string>(
+    () => resolveCanonicalRoleKey(initialData?.roleId, initialData?.roleId) || 'branch_admin'
+  );
   const [branchId, setBranchId] = useState(defaultBranchMeta.id);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -45,9 +48,9 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
     }
   }, [branches, branchId, initialData?.branch_id]);
 
-  // Determine role flags based on the selected roleId
-  const isSystemAdmin = roleId === 'system_admin' || roleId === 'super_admin' || roleId === 'role-super-admin';
-  const isFinanceAssistant = roleId === 'admin_finance_assistant' || roleId === 'role-admin-finance-assistant';
+  const resolvedRoleMeta = resolveUserRoleMeta(roleId, roleId, undefined, email);
+  const isSystemAdmin = resolvedRoleMeta.isSuperAdmin;
+  const isFinanceAssistant = resolvedRoleMeta.role === 'admin_finance_assistant';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,21 +76,25 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
 
     try {
       const canonicalBranchName = selectedBranch?.name || resolvedBranch.name;
+      const roleMeta = resolveUserRoleMeta(roleId, roleId, undefined, email.trim().toLowerCase());
       const payload = {
         ...(initialData?.id ? { id: initialData.id } : {}),
         full_name: fullName.trim(),
         name: fullName.trim(),
         email: email.trim().toLowerCase(),
-        roleId: roleId,
-        role: isSystemAdmin ? 'super_admin' : isFinanceAssistant ? 'admin_finance_assistant' : 'branch_admin',
+        roleId: roleMeta.roleId,
+        role_id: roleMeta.roleId,
+        role: roleMeta.role,
+        roleTitle: roleMeta.roleTitle,
+        role_title: roleMeta.roleTitle,
         // Always assign a valid branch_id & matching branch_name from the mandatory branch selector
         branch_id: resolvedBranch.id,
         branch_name: canonicalBranchName,
         branchId: resolvedBranch.id,
         branchName: canonicalBranchName,
         branch: canonicalBranchName,
-        is_super_admin: isSystemAdmin,
-        is_branch_admin: !isSystemAdmin && !isFinanceAssistant,
+        is_super_admin: roleMeta.isSuperAdmin,
+        is_branch_admin: roleMeta.isBranchAdmin,
       };
 
       await onSave(payload);
@@ -148,16 +155,20 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
           onChange={(e) => setRoleId(e.target.value)}
           className="mt-1 block w-full rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2 shadow-xs focus:border-blue-500 focus:outline-none bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
         >
-          <option value="branch_admin">Branch Administrator (Restricted to Assigned Branch)</option>
-          <option value="admin_finance_assistant">Admin &amp; Finance Assistant (View All, Edit Own Branch)</option>
-          <option value="system_admin">System Administrator (Global Full Access)</option>
+          <option value="super_admin">{CANONICAL_ROLE_TITLES.super_admin} (Global Full Access)</option>
+          <option value="partner">{CANONICAL_ROLE_TITLES.partner} (Firm-Wide Executive Access)</option>
+          <option value="branch_admin">{CANONICAL_ROLE_TITLES.branch_admin} (Assigned Branch Operations)</option>
+          <option value="team_lead">{CANONICAL_ROLE_TITLES.team_lead} (Regional Litigation Lead)</option>
+          <option value="lawyer">{CANONICAL_ROLE_TITLES.lawyer} (Litigation Counsel)</option>
+          <option value="clerk">{CANONICAL_ROLE_TITLES.clerk} (Court Filings &amp; Registry)</option>
+          <option value="admin_finance_assistant">{CANONICAL_ROLE_TITLES.admin_finance_assistant} (View All, Edit Own Branch)</option>
         </select>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
           {isSystemAdmin
             ? 'Grants global control over all branches while assigning a home station branch_id for database integrity.'
             : isFinanceAssistant
             ? 'Allows viewing across all branches while restricting create, edit, and delete operations to the assigned branch.'
-            : 'Restricts user operations strictly to their selected branch.'}
+            : `Assigns canonical role "${resolvedRoleMeta.role}" (${resolvedRoleMeta.roleTitle}) to the user and linked HR record.`}
         </p>
       </div>
 

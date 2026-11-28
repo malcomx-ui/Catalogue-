@@ -4,8 +4,8 @@ import { safePbGetFullList } from '../lib/pocketbase';
 import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
   resolveSafeFullName,
-  formatEmployeeJobTitle,
 } from '../lib/staffEmployeeLink';
+import { resolveRoleDisplayTitle } from '../types';
 import { getNextWorkingReturnDate } from '../utils/ugandaHolidays';
 import { useApp } from '../context/AppContext';
 
@@ -113,14 +113,16 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
         if (b?.id && b?.name) branchMap.set(b.id.toLowerCase(), b.name);
       });
 
-      const userById = new Map<string, { name: string; role: string; branch: string }>();
-      const userByEmployeeId = new Map<string, { name: string; role: string; branch: string }>();
-      const userByEmail = new Map<string, { name: string; role: string; branch: string }>();
+      const userById = new Map<string, { name: string; role: string; rawRole?: string | null; rawRoleId?: string | null; branch: string }>();
+      const userByEmployeeId = new Map<string, { name: string; role: string; rawRole?: string | null; rawRoleId?: string | null; branch: string }>();
+      const userByEmail = new Map<string, { name: string; role: string; rawRole?: string | null; rawRoleId?: string | null; branch: string }>();
 
       (availableUsers || []).forEach((u) => {
         const entry = {
           name: u.name || u.email || 'Firm Staff',
-          role: String(u.roleTitle || '').trim() || formatEmployeeJobTitle(u.role, u.roleTitle),
+          role: resolveRoleDisplayTitle(u.role, u.roleTitle, u.roleId, 'Firm Staff'),
+          rawRole: u.role,
+          rawRoleId: u.roleId,
           branch:
             u.branchName ||
             (u.branchId ? branchMap.get(u.branchId.toLowerCase()) : '') ||
@@ -143,7 +145,9 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
             name: p?.name,
             email: p?.email,
           }),
-          role: formatEmployeeJobTitle(p?.role, p?.role_title),
+          role: resolveRoleDisplayTitle(p?.role, p?.role_title, p?.role_id, 'Firm Staff'),
+          rawRole: p?.role,
+          rawRoleId: p?.role_id,
           branch: resolvedBranch,
         };
         if (p?.id) userById.set(String(p.id).trim().toLowerCase(), entry);
@@ -176,7 +180,14 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
 
         const entry = {
           name: fullName || prof?.name || e?.email || 'Firm Staff',
-          role: String(e?.job_title || '').trim() || prof?.role || e?.department || 'Legal Staff',
+          role: prof?.rawRole
+            ? resolveRoleDisplayTitle(
+                prof.rawRole,
+                e?.job_title || prof.role,
+                prof.rawRoleId,
+                'Legal Staff'
+              )
+            : String(e?.job_title || '').trim() || e?.department || 'Legal Staff',
           branch: prof?.branch || String(e?.department || 'Firm-Wide').trim(),
           status: String(e?.status || '').trim(),
         };

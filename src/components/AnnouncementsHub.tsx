@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { getEffectiveUser, isUserAdmin } from '../lib/supabase';
+import { resolveRoleDisplayTitle } from '../types';
 import { isSuperAdminUser } from '../lib/hrSupabase';
 import { dedupeBranches } from '../utils/globalSearch';
 import { showCleanMessage } from '../utils/notification';
@@ -158,7 +159,12 @@ export const AnnouncementsHub: React.FC<AnnouncementsHubProps> = ({ searchQuery 
         branchScope,
         issuer: effectiveUser?.name || 'Firm Staff',
         issuerEmail: effectiveUser?.email,
-        issuerRole: effectiveUser?.roleTitle || effectiveUser?.role || 'Legal Staff',
+        issuerRole: resolveRoleDisplayTitle(
+          effectiveUser?.role,
+          effectiveUser?.roleTitle,
+          effectiveUser?.roleId,
+          'Firm Staff'
+        ),
       });
 
       setTitle('');

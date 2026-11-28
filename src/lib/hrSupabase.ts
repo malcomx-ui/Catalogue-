@@ -12,6 +12,7 @@ import {
   emitStaffEmployeesUpdated,
 } from './staffEmployeeLink';
 import { calculateUgandaWorkingDays } from '../utils/ugandaHolidays';
+import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
 
 /**
  * Shared authenticated PocketBase client for the HR Module.
@@ -139,16 +140,8 @@ function splitUserFullName(rawName?: string | null, email?: string | null): { fi
   };
 }
 
-function formatHrJobTitle(role?: string | null, roleTitle?: string | null): string {
-  if (roleTitle && String(roleTitle).trim()) return String(roleTitle).trim();
-  const r = String(role || '').trim().toLowerCase();
-  if (r === 'partner' || r === 'managing_partner') return 'Managing Partner';
-  if (r === 'super_admin' || r === 'superadmin') return 'Super Administrator';
-  if (r === 'branch_admin') return 'Branch Administrator';
-  if (r === 'admin_finance_assistant') return 'Admin & Finance Assistant';
-  if (r === 'lawyer' || r === 'advocate') return 'Litigation Advocate';
-  if (r === 'clerk') return 'Legal Clerk';
-  return role ? String(role).charAt(0).toUpperCase() + String(role).slice(1) : 'Firm Staff';
+function formatHrJobTitle(role?: string | null, roleTitle?: string | null, roleId?: string | null): string {
+  return resolveRoleDisplayTitle(role, roleTitle, roleId, 'Firm Staff');
 }
 
 /**
@@ -449,6 +442,20 @@ export async function syncFirmUsersToHrModule(options?: {
         email,
       });
 
+      const roleMeta = resolveCanonicalRoleMeta(
+        u.role,
+        u.role_id || u.roleId,
+        Boolean(u.is_super_admin),
+        emailKey
+      );
+      const canonicalUserJobTitle = roleMeta.isCustom
+        ? formatHrJobTitle(roleMeta.role, u.role_title || u.title, roleMeta.roleId)
+        : roleMeta.roleTitle;
+      const existingJobTrimmed = String(existing?.job_title || '').trim();
+      const resolvedJobTitle = existingJobTrimmed
+        ? resolveRoleDisplayTitle(roleMeta.role, existingJobTrimmed, roleMeta.roleId, 'Firm Staff')
+        : canonicalUserJobTitle;
+
       const row: HrSyncedEmployee = {
         id: String(existing?.id || u.id || `hr-${emailKey || Date.now()}`),
         full_name: finalFullName,
@@ -457,7 +464,7 @@ export async function syncFirmUsersToHrModule(options?: {
         email: email || existing?.email || null,
         phone_number: existing?.phone_number || (u.phone ? String(u.phone).trim() : null),
         date_of_birth: existing?.date_of_birth || null,
-        job_title: existing?.job_title || formatHrJobTitle(u.role, u.role_title || u.title),
+        job_title: resolvedJobTitle,
         department:
           existing?.department ||
           String(u.branch_name || u.branch || 'Kampala Central (Head Office)').trim(),
@@ -569,13 +576,17 @@ export async function syncFirmUsersToHrModule(options?: {
           }
         }
       } else if (existing && !employeesCollectionMissing) {
-        // Idempotently repair/ensure bidirectional link & non-blank full_name on existing employee
+        // Idempotently repair/ensure bidirectional link, non-blank full_name, and aligned job_title on existing employee
+        const existingJobTitleTrimmed = String(existing.job_title || '').trim();
+        const jobTitleNeedsRepair =
+          !existingJobTitleTrimmed || existingJobTitleTrimmed !== String(row.job_title || '').trim();
         const needsLinkRepair = Boolean(
           (validUserId && String(existing.user_id || '') !== validUserId) ||
             !existing.has_user_account ||
             !existing.is_system_user ||
             existing.is_employee === false ||
-            !String((existing as any).full_name || '').trim()
+            !String((existing as any).full_name || '').trim() ||
+            jobTitleNeedsRepair
         );
         if (needsLinkRepair) {
           try {
@@ -583,6 +594,7 @@ export async function syncFirmUsersToHrModule(options?: {
               full_name: finalFullName,
               first_name: row.first_name,
               last_name: row.last_name,
+              job_title: row.job_title,
               is_employee: true,
               has_user_account: true,
               is_system_user: true,
@@ -595,12 +607,18 @@ export async function syncFirmUsersToHrModule(options?: {
             // keep existing record intact if update blocked
           }
         }
+        const userRoleNeedsRepair =
+          !roleMeta.isCustom &&
+          (String(u?.role || '').trim() !== roleMeta.role ||
+            String(u?.role_title || u?.roleTitle || '').trim() !== roleMeta.roleTitle ||
+            String(u?.role_id || u?.roleId || '').trim() !== roleMeta.roleId);
         if (
           validUserId &&
           (String(u?.employee_id || u?.employeeId || '') !== existing.id ||
             u?.is_employee === false ||
             !u?.has_user_account ||
-            !u?.is_system_user)
+            !u?.is_system_user ||
+            userRoleNeedsRepair)
         ) {
           await pb
             .collection('users')
@@ -609,6 +627,13 @@ export async function syncFirmUsersToHrModule(options?: {
               is_employee: true,
               has_user_account: true,
               is_system_user: true,
+              ...(userRoleNeedsRepair
+                ? {
+                    role: roleMeta.role,
+                    role_id: roleMeta.roleId,
+                    role_title: roleMeta.roleTitle,
+                  }
+                : {}),
             })
             .then(() => {
               upsertedCount += 1;
@@ -1130,7 +1155,7 @@ export async function getStaffLeaveBalances(
           name: p.name,
           email: em,
         }),
-        job_title: formatHrJobTitle(p.role, p.role_title),
+        job_title: formatHrJobTitle(p.role, p.role_title, p.role_id),
         department: p.branch_name || p.branch || null,
       });
     });
@@ -1153,7 +1178,9 @@ export async function getStaffLeaveBalances(
         employee_id: String(emp.id),
         email: emp.email ? String(emp.email).trim() : existing?.email || null,
         full_name: fullName,
-        job_title: String(emp.job_title || '').trim() || existing?.job_title || null,
+        job_title: matchedProfile
+          ? formatHrJobTitle(matchedProfile.role, emp.job_title || matchedProfile.role_title, matchedProfile.role_id)
+          : String(emp.job_title || '').trim() || existing?.job_title || null,
         department: emp.department || existing?.department || null,
       });
     });

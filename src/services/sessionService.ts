@@ -1,4 +1,5 @@
 import { getPbAuthToken } from '../lib/pocketbase';
+import { resolveRoleDisplayTitle } from '../types';
 
 export interface UserLoginSession {
   id: string;
@@ -104,7 +105,7 @@ export async function recordCurrentUserSession(
         userId: user.id || null,
         userName: user.name || null,
         userEmail: user.email || null,
-        userRole: user.roleTitle || user.role || null,
+        userRole: user.role || user.roleTitle ? resolveRoleDisplayTitle(user.role, user.roleTitle) : null,
         branch: user.branchName || null,
       }),
     });

@@ -51,7 +51,9 @@ export async function secureUpdateStaff(
       email: resolvedEmail || updates.email,
       role: (roleMeta ? roleMeta.role : updates.role) as any,
       roleId: roleMeta ? roleMeta.roleId : updates.roleId,
-      roleTitle: roleMeta ? (updates.roleTitle || roleMeta.roleTitle) : updates.roleTitle,
+      roleTitle: roleMeta
+        ? (roleMeta.isCustom ? (updates.roleTitle || roleMeta.roleTitle) : roleMeta.roleTitle)
+        : updates.roleTitle,
       isSuperAdmin: roleMeta ? roleMeta.isSuperAdmin : updates.isSuperAdmin,
       isBranchAdmin: roleMeta ? roleMeta.isBranchAdmin : updates.isBranchAdmin,
       branchName: bMeta ? bMeta.name : updates.branchName,

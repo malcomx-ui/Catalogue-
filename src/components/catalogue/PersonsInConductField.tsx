@@ -1,6 +1,6 @@
 import React from 'react';
 import { User, UserPlus, Trash2, ShieldCheck, Users } from 'lucide-react';
-import { BranchStaffMember } from '../../types';
+import { BranchStaffMember, resolveRoleDisplayTitle } from '../../types';
 
 interface PersonsInConductFieldProps {
   persons: string[];
@@ -154,7 +154,7 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
                       key={staff.id}
                       value={`${staff.name}${staff.advocateRollNo ? ` (${staff.advocateRollNo})` : ''}`}
                     >
-                      {staff.roleTitle || staff.role}
+                      {resolveRoleDisplayTitle(staff.role, staff.roleTitle)}
                     </option>
                   ))}
                 </datalist>

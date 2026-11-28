@@ -16,8 +16,8 @@ import {
 import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
   resolveSafeFullName,
-  formatEmployeeJobTitle,
 } from '../../lib/staffEmployeeLink';
+import { resolveRoleDisplayTitle } from '../../types';
 import { showCleanMessage } from '../../utils/notification';
 import {
   calculateUgandaWorkingDays,
@@ -617,7 +617,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           }),
           email: p.email,
           role: p.role || 'lawyer',
-          roleTitle: formatEmployeeJobTitle(p.role, p.role_title),
+          roleTitle: resolveRoleDisplayTitle(p.role, p.role_title, p.role_id),
           branchId: p.branch_id || '',
           branchName: p.branch_name || p.branch || 'Kampala Central (Head Office)',
           isSuspended: Boolean(p.is_suspended),
@@ -626,7 +626,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         noEmail.push({
           ...p,
           name: resolveSafeFullName({ full_name: p.full_name, name: p.name }),
-          roleTitle: formatEmployeeJobTitle(p.role, p.role_title),
+          roleTitle: resolveRoleDisplayTitle(p.role, p.role_title, p.role_id),
         });
       }
     });
@@ -639,7 +639,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           name: u.name,
           email: u.email,
           role: u.role,
-          roleTitle: formatEmployeeJobTitle(u.role, u.roleTitle),
+          roleTitle: resolveRoleDisplayTitle(u.role, u.roleTitle, u.roleId),
           branchId: u.branchId || '',
           branchName: u.branchName || 'Kampala Central (Head Office)',
           avatarUrl: u.avatarUrl,
@@ -663,7 +663,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         name: bal.full_name || (em ? em.split('@')[0] : 'Firm Staff'),
         email: bal.email || '',
         role: 'lawyer',
-        roleTitle: bal.job_title || 'Legal Counsel',
+        roleTitle: resolveRoleDisplayTitle(undefined, bal.job_title, undefined, 'Firm Staff'),
         branchId: '',
         branchName: bal.department || 'Kampala Central (Head Office)',
         isSuspended: false,
@@ -684,7 +684,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         name: effectiveUser?.name || 'Firm Staff',
         email: effectiveUser?.email,
         role: effectiveUser?.role || 'lawyer',
-        roleTitle: effectiveUser?.roleTitle || effectiveUser?.role || 'Legal Counsel',
+        roleTitle: resolveRoleDisplayTitle(
+          effectiveUser?.role,
+          effectiveUser?.roleTitle,
+          effectiveUser?.roleId
+        ),
         branchId: effectiveUser?.branchId || 'kla-hq',
         branchName: effectiveUser?.branchName || 'Kampala Central (Head Office)',
         isSuspended: false,
@@ -797,7 +801,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         email: u.email || 'staff@mkadvocates.ug',
         phone,
         role: u.role || 'lawyer',
-        roleTitle: u.roleTitle || 'Legal Counsel',
+        roleTitle: resolveRoleDisplayTitle(u.role, u.roleTitle, u.roleId),
         branchId: u.branchId || '',
         branchName: u.branchName || 'Kampala Central (Head Office)',
         avatarUrl: u.avatarUrl,

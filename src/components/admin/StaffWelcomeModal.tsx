@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { User, Branch, CustomRole } from '../../types';
+import { User, Branch, CustomRole, resolveRoleDisplayTitle } from '../../types';
 import {
   Mail,
   Copy,
@@ -33,7 +33,7 @@ export const StaffWelcomeModal: React.FC<StaffWelcomeModalProps> = ({
   const originUrl = typeof window !== 'undefined' ? window.location.origin : 'https://catalogue.mkadvocates.ug';
   const directAccessLink = `${originUrl}/?email=${encodeURIComponent(user.email)}`;
   const password = user.password || 'MK@Law2026';
-  const roleName = role?.name || user.roleTitle || 'Legal Counsel';
+  const roleName = role?.name || resolveRoleDisplayTitle(user.role, user.roleTitle, user.roleId);
   const branchName = branch?.name || user.branchName || 'Kampala Central (Head Office)';
 
   const emailSubject = `Official Access Credentials: MK Case Catalogue & Litigation Portal`;

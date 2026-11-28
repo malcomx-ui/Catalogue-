@@ -1,35 +1,101 @@
-export type UserRole =
+export type CanonicalUserRole =
   | 'super_admin'
   | 'partner'
-  | 'admin'
   | 'branch_admin'
   | 'team_lead'
   | 'lawyer'
-  | 'office_admin'
-  | 'admin_finance_assistant'
   | 'clerk'
-  | string;
+  | 'admin_finance_assistant';
 
-export const USER_ROLE_LABELS: Record<string, string> = {
+export type UserRole = CanonicalUserRole | 'admin' | 'office_admin' | string;
+
+/**
+ * Single canonical source of truth pairing each valid PocketBase `users.role`
+ * value with its standard `role_title` and UI role ID.
+ */
+export const CANONICAL_ROLE_TITLES: Record<CanonicalUserRole, string> = {
   super_admin: 'Managing Partner (Super Admin)',
-  superadmin: 'Managing Partner (Super Admin)',
-  system_admin: 'System Administrator',
-  partner: 'Managing Partner (Super Admin)',
-  managing_partner: 'Managing Partner (Super Admin)',
-  admin: 'Firm Administrator',
+  partner: 'Partner',
   branch_admin: 'Branch Administrator',
-  office_admin: 'Branch Administrator',
   team_lead: 'Regional Team Lead',
   lawyer: 'Litigation Advocate',
-  advocate: 'Litigation Advocate',
-  admin_finance_assistant: 'Admin & Finance Assistant',
   clerk: 'Court & Registry Clerk',
-  'role-super-admin': 'Managing Partner (Super Admin)',
-  'role-admin': 'Branch Administrator',
-  'role-team-lead': 'Regional Team Lead',
-  'role-advocate': 'Litigation Advocate',
-  'role-admin-finance-assistant': 'Admin & Finance Assistant',
-  'role-clerk': 'Court & Registry Clerk',
+  admin_finance_assistant: 'Admin & Finance Assistant',
+};
+
+export const CANONICAL_ROLE_IDS: Record<CanonicalUserRole, string> = {
+  super_admin: 'role-super-admin',
+  partner: 'role-partner',
+  branch_admin: 'role-admin',
+  team_lead: 'role-team-lead',
+  lawyer: 'role-advocate',
+  clerk: 'role-clerk',
+  admin_finance_assistant: 'role-admin-finance-assistant',
+};
+
+const KNOWN_TITLE_OWNER_ROLE: Record<string, CanonicalUserRole> = {
+  // super_admin
+  'managing partner (super admin)': 'super_admin',
+  'sole managing partner & super admin': 'super_admin',
+  'super administrator': 'super_admin',
+  'system administrator': 'super_admin',
+  'firm administrator': 'super_admin',
+  'super admin': 'super_admin',
+  super_admin: 'super_admin',
+  superadmin: 'super_admin',
+  system_admin: 'super_admin',
+  // partner
+  partner: 'partner',
+  'managing partner': 'partner',
+  managing_partner: 'partner',
+  // branch_admin
+  'branch administrator': 'branch_admin',
+  'branch administrator (branch staff)': 'branch_admin',
+  'office administrator': 'branch_admin',
+  branch_admin: 'branch_admin',
+  office_admin: 'branch_admin',
+  // team_lead
+  'regional team lead': 'team_lead',
+  'team lead': 'team_lead',
+  'litigation lead': 'team_lead',
+  team_lead: 'team_lead',
+  // lawyer
+  'litigation advocate': 'lawyer',
+  'regional trial advocate (lawyer)': 'lawyer',
+  'litigation lawyer / associate': 'lawyer',
+  'litigation counsel': 'lawyer',
+  'legal counsel': 'lawyer',
+  advocate: 'lawyer',
+  lawyer: 'lawyer',
+  // clerk
+  'court & registry clerk': 'clerk',
+  'court & registry clerk (branch staff)': 'clerk',
+  'legal clerk': 'clerk',
+  'court clerk': 'clerk',
+  'registry clerk': 'clerk',
+  clerk: 'clerk',
+  // admin_finance_assistant
+  'admin & finance assistant': 'admin_finance_assistant',
+  'finance assistant': 'admin_finance_assistant',
+  admin_finance_assistant: 'admin_finance_assistant',
+  'admin-finance-assistant': 'admin_finance_assistant',
+};
+
+export const USER_ROLE_LABELS: Record<string, string> = {
+  ...CANONICAL_ROLE_TITLES,
+  superadmin: CANONICAL_ROLE_TITLES.super_admin,
+  system_admin: CANONICAL_ROLE_TITLES.super_admin,
+  managing_partner: CANONICAL_ROLE_TITLES.partner,
+  admin: CANONICAL_ROLE_TITLES.branch_admin,
+  office_admin: CANONICAL_ROLE_TITLES.branch_admin,
+  advocate: CANONICAL_ROLE_TITLES.lawyer,
+  'role-super-admin': CANONICAL_ROLE_TITLES.super_admin,
+  'role-partner': CANONICAL_ROLE_TITLES.partner,
+  'role-admin': CANONICAL_ROLE_TITLES.branch_admin,
+  'role-team-lead': CANONICAL_ROLE_TITLES.team_lead,
+  'role-advocate': CANONICAL_ROLE_TITLES.lawyer,
+  'role-admin-finance-assistant': CANONICAL_ROLE_TITLES.admin_finance_assistant,
+  'role-clerk': CANONICAL_ROLE_TITLES.clerk,
 };
 
 export const USER_ROLE_BADGES: Record<string, string> = {
@@ -47,6 +113,7 @@ export const USER_ROLE_BADGES: Record<string, string> = {
   admin_finance_assistant: 'bg-teal-100 text-teal-800 border-teal-200',
   clerk: 'bg-slate-100 text-slate-800 border-slate-200',
   'role-super-admin': 'bg-purple-100 text-purple-800 border-purple-200',
+  'role-partner': 'bg-purple-100 text-purple-800 border-purple-200',
   'role-admin': 'bg-indigo-100 text-indigo-800 border-indigo-200',
   'role-team-lead': 'bg-blue-100 text-blue-800 border-blue-200',
   'role-advocate': 'bg-emerald-100 text-emerald-800 border-emerald-200',
@@ -54,9 +121,284 @@ export const USER_ROLE_BADGES: Record<string, string> = {
   'role-clerk': 'bg-slate-100 text-slate-800 border-slate-200',
 };
 
-export function getUserRoleLabel(role?: string | null): string {
+export interface ResolvedRoleMeta {
+  roleId: string;
+  role: CanonicalUserRole | string;
+  roleTitle: string;
+  isSuperAdmin: boolean;
+  isBranchAdmin: boolean;
+  isCustom?: boolean;
+}
+
+export function resolveCanonicalRoleKey(
+  rawRole?: string | null,
+  rawRoleId?: string | null
+): CanonicalUserRole | null {
+  const rId = String(rawRoleId || '').toLowerCase().trim();
+  const rRaw = String(rawRole || '').toLowerCase().trim();
+  if (rId.startsWith('role-custom-') || rRaw.startsWith('role-custom-')) {
+    return null;
+  }
+
+  const checkToken = (tok: string): CanonicalUserRole | null => {
+    if (!tok) return null;
+    if (tok === 'role-super-admin' || tok === 'super_admin' || tok === 'superadmin' || tok === 'system_admin') {
+      return 'super_admin';
+    }
+    if (tok === 'role-partner' || tok === 'partner' || tok === 'managing_partner') {
+      return 'partner';
+    }
+    if (
+      tok === 'role-admin-finance-assistant' ||
+      tok === 'admin_finance_assistant' ||
+      tok === 'admin-finance-assistant' ||
+      tok === 'finance_assistant'
+    ) {
+      return 'admin_finance_assistant';
+    }
+    if (tok === 'role-admin' || tok === 'branch_admin' || tok === 'office_admin') {
+      return 'branch_admin';
+    }
+    if (
+      tok === 'role-team-lead' ||
+      tok === 'role-lead' ||
+      tok === 'team_lead' ||
+      tok === 'lead' ||
+      tok === 'litigation_lead'
+    ) {
+      return 'team_lead';
+    }
+    if (tok === 'role-clerk' || tok === 'clerk' || tok === 'registry_clerk' || tok === 'court_clerk') {
+      return 'clerk';
+    }
+    if (tok === 'role-advocate' || tok === 'lawyer' || tok === 'advocate') {
+      return 'lawyer';
+    }
+    if (tok === 'admin') {
+      return 'branch_admin';
+    }
+    return null;
+  };
+
+  return checkToken(rRaw) || checkToken(rId);
+}
+
+/**
+ * Resolves canonical PocketBase `role`, `roleId`, matching `roleTitle`, and admin flags
+ * from any combination of raw role string, roleId, super-admin flag, and email.
+ */
+export function resolveCanonicalRoleMeta(
+  rawRole?: string | null,
+  rawRoleId?: string | null,
+  isSuper?: boolean,
+  email?: string | null
+): ResolvedRoleMeta {
+  const rId = String(rawRoleId || '').toLowerCase().trim();
+  const rRaw = String(rawRole || '').toLowerCase().trim();
+  const r = rId || rRaw;
+  const cleanEmail = String(email || '').toLowerCase().trim();
+
+  if (rId.startsWith('role-custom-') || rRaw.startsWith('role-custom-')) {
+    const customId = String(rawRoleId || rawRole || r).trim();
+    return {
+      roleId: customId,
+      role: customId,
+      roleTitle: 'Custom Firm Role',
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+      isCustom: true,
+    };
+  }
+
+  const isPrimaryOwner = cleanEmail === 'infosightug@gmail.com';
+  const explicitSuperRole =
+    r === 'role-super-admin' ||
+    rRaw === 'super_admin' ||
+    rRaw === 'superadmin' ||
+    rRaw === 'system_admin' ||
+    rId === 'system_admin' ||
+    r === 'managing_partner';
+
+  const explicitPartnerRole = r === 'role-partner' || (rRaw === 'partner' && rId !== 'role-super-admin');
+
+  const explicitNonSuperRole = Boolean(
+    r &&
+      !explicitSuperRole &&
+      !explicitPartnerRole &&
+      (
+        r === 'role-admin' ||
+        r === 'branch_admin' ||
+        r === 'office_admin' ||
+        r === 'role-admin-finance-assistant' ||
+        r === 'admin_finance_assistant' ||
+        r === 'admin-finance-assistant' ||
+        r === 'finance_assistant' ||
+        r === 'role-team-lead' ||
+        r === 'role-lead' ||
+        r === 'team_lead' ||
+        r === 'lead' ||
+        r === 'litigation_lead' ||
+        r === 'role-clerk' ||
+        r === 'clerk' ||
+        r === 'registry_clerk' ||
+        r === 'court_clerk' ||
+        r === 'role-advocate' ||
+        r === 'lawyer' ||
+        r === 'advocate'
+      )
+  );
+
+  if (
+    isPrimaryOwner ||
+    explicitSuperRole ||
+    (rRaw === 'admin' && rId !== 'role-admin' && rId !== 'branch_admin' && isSuper === true) ||
+    (isSuper && !explicitNonSuperRole && !explicitPartnerRole)
+  ) {
+    return {
+      roleId: CANONICAL_ROLE_IDS.super_admin,
+      role: 'super_admin',
+      roleTitle: CANONICAL_ROLE_TITLES.super_admin,
+      isSuperAdmin: true,
+      isBranchAdmin: false,
+    };
+  }
+
+  if (explicitPartnerRole) {
+    return {
+      roleId: CANONICAL_ROLE_IDS.partner,
+      role: 'partner',
+      roleTitle: CANONICAL_ROLE_TITLES.partner,
+      isSuperAdmin: true,
+      isBranchAdmin: false,
+    };
+  }
+
+  if (
+    r === 'role-admin-finance-assistant' ||
+    r === 'admin_finance_assistant' ||
+    r === 'admin-finance-assistant' ||
+    r === 'finance_assistant' ||
+    rRaw === 'admin_finance_assistant' ||
+    rRaw === 'admin-finance-assistant'
+  ) {
+    return {
+      roleId: CANONICAL_ROLE_IDS.admin_finance_assistant,
+      role: 'admin_finance_assistant',
+      roleTitle: CANONICAL_ROLE_TITLES.admin_finance_assistant,
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
+  if (
+    r === 'role-admin' ||
+    r === 'branch_admin' ||
+    r === 'office_admin' ||
+    rRaw === 'branch_admin' ||
+    rRaw === 'office_admin' ||
+    rRaw === 'admin'
+  ) {
+    return {
+      roleId: CANONICAL_ROLE_IDS.branch_admin,
+      role: 'branch_admin',
+      roleTitle: CANONICAL_ROLE_TITLES.branch_admin,
+      isSuperAdmin: false,
+      isBranchAdmin: true,
+    };
+  }
+
+  if (
+    r === 'role-team-lead' ||
+    r === 'role-lead' ||
+    r === 'team_lead' ||
+    r === 'lead' ||
+    r === 'litigation_lead' ||
+    rRaw === 'team_lead'
+  ) {
+    return {
+      roleId: CANONICAL_ROLE_IDS.team_lead,
+      role: 'team_lead',
+      roleTitle: CANONICAL_ROLE_TITLES.team_lead,
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
+  if (
+    r === 'role-clerk' ||
+    r === 'clerk' ||
+    r === 'registry_clerk' ||
+    r === 'court_clerk' ||
+    rRaw === 'clerk'
+  ) {
+    return {
+      roleId: CANONICAL_ROLE_IDS.clerk,
+      role: 'clerk',
+      roleTitle: CANONICAL_ROLE_TITLES.clerk,
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
+  return {
+    roleId: CANONICAL_ROLE_IDS.lawyer,
+    role: 'lawyer',
+    roleTitle: CANONICAL_ROLE_TITLES.lawyer,
+    isSuperAdmin: false,
+    isBranchAdmin: false,
+  };
+}
+
+/**
+ * Resolves the UI display label for a user or employee role:
+ * returns explicit `role_title` if non-empty and consistent,
+ * and otherwise falls back to the canonical label for `role` rather than
+ * showing stale, blank, raw-key, or mismatched text.
+ */
+export function resolveRoleDisplayTitle(
+  role?: string | null,
+  explicitRoleTitle?: string | null,
+  roleId?: string | null,
+  fallbackLabel: string = 'Staff Member'
+): string {
+  const canonicalRole = resolveCanonicalRoleKey(role, roleId);
+  const trimmedTitle = String(explicitRoleTitle || '').trim();
+  const normTitle = trimmedTitle.toLowerCase();
+
+  if (!trimmedTitle || normTitle === 'staff member' || normTitle === 'firm staff') {
+    return canonicalRole ? CANONICAL_ROLE_TITLES[canonicalRole] : fallbackLabel;
+  }
+
+  const isCustomRole =
+    String(roleId || '').toLowerCase().startsWith('role-custom-') ||
+    String(role || '').toLowerCase().startsWith('role-custom-');
+
+  if (canonicalRole && !isCustomRole) {
+    const ownerRole = KNOWN_TITLE_OWNER_ROLE[normTitle];
+    // Reject mismatched role_title (e.g. clerk paired with advocate title) or legacy non-canonical synonyms
+    if (ownerRole) {
+      return CANONICAL_ROLE_TITLES[canonicalRole];
+    }
+  }
+
+  // If explicit title itself is a raw canonical key without spaces (e.g. "team_lead" or "clerk"), normalize it
+  const directKeyFromTitle = KNOWN_TITLE_OWNER_ROLE[normTitle];
+  if (directKeyFromTitle && normTitle === directKeyFromTitle) {
+    return CANONICAL_ROLE_TITLES[directKeyFromTitle];
+  }
+
+  return trimmedTitle;
+}
+
+export function getUserRoleLabel(role?: string | null, explicitRoleTitle?: string | null): string {
+  if (explicitRoleTitle !== undefined) {
+    return resolveRoleDisplayTitle(role, explicitRoleTitle, role);
+  }
   const key = String(role || '').toLowerCase().trim();
-  return USER_ROLE_LABELS[key] || (role ? String(role) : 'Staff Member');
+  if (USER_ROLE_LABELS[key]) return USER_ROLE_LABELS[key];
+  const canonical = resolveCanonicalRoleKey(role, role);
+  if (canonical) return CANONICAL_ROLE_TITLES[canonical];
+  return role ? String(role) : 'Staff Member';
 }
 
 export function getUserRoleBadge(role?: string | null): string {

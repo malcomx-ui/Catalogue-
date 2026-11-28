@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { getEffectiveUser, isUserAdmin } from '../lib/supabase';
+import { resolveRoleDisplayTitle } from '../types';
 import {
   fetchLoginSessions,
   recordCurrentUserSession,
@@ -411,7 +412,7 @@ export const TeamMessengerView: React.FC<{
         id: `msg-${Date.now()}`,
         channel: activeChannel,
         sender: effectiveUser.name || 'Firm Counsel',
-        role: effectiveUser.roleTitle || 'Advocate',
+        role: resolveRoleDisplayTitle(effectiveUser.role, effectiveUser.roleTitle, effectiveUser.roleId),
         body: clean,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         unread: false,

@@ -1,4 +1,5 @@
 import { isSuperAdminUser, type ActiveUser } from '../lib/hrSupabase';
+import { resolveRoleDisplayTitle } from '../types';
 import { safePbGetFullList } from '../lib/pocketbase';
 import { showCleanMessage } from './notification';
 
@@ -272,7 +273,7 @@ export async function checkAndTriggerUpcomingBirthdayToasts(params: {
       id: String(u.id || emailKey),
       name: String(u.name || u.email || 'Firm Staff').trim(),
       email: u.email || null,
-      role: u.roleTitle || u.role || 'Firm Staff',
+      role: resolveRoleDisplayTitle(u.role, u.roleTitle, u.roleId, 'Firm Staff'),
       dob: String(dob),
     });
   });

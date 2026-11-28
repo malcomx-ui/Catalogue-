@@ -1,4 +1,4 @@
-import { Branch, CaseItem, CourtHearing, User, getUserRoleLabel } from '../types';
+import { Branch, CaseItem, CourtHearing, User, CANONICAL_ROLE_TITLES, resolveRoleDisplayTitle } from '../types';
 
 export interface LegalTeamMember {
   key: string; // deterministic slug or user id used in /legal-team/:key
@@ -128,7 +128,7 @@ export function buildLegalTeamDirectory(params: {
 
     const branchObj = branches.find((b) => b.id === u.branchId);
     const resolvedBranchName = u.branchName || branchObj?.name || 'Kampala Central (Head Office)';
-    const roleLabel = u.roleTitle || getUserRoleLabel(u.roleId || u.role);
+    const roleLabel = resolveRoleDisplayTitle(u.role, u.roleTitle, u.roleId);
 
     byNormalizedName.set(norm, {
       key: slugifyStaffKey(u.name),
@@ -160,7 +160,7 @@ export function buildLegalTeamDirectory(params: {
         name: s.name.trim(),
         email: s.email,
         role: s.role,
-        roleTitle: s.roleTitle || getUserRoleLabel(s.role),
+        roleTitle: resolveRoleDisplayTitle(s.role, s.roleTitle),
         branchId: b.id,
         branchName: b.name,
         advocateRollNo: s.advocateRollNo,
@@ -187,7 +187,7 @@ export function buildLegalTeamDirectory(params: {
           key: slugifyStaffKey(rawName),
           name: rawName.trim(),
           role: 'lawyer',
-          roleTitle: 'Litigation Counsel',
+          roleTitle: CANONICAL_ROLE_TITLES.lawyer,
           branchId: c.branchId,
           branchName: c.branchName || c.branch || 'Kampala Central (Head Office)',
           totalCasesCount: 0,

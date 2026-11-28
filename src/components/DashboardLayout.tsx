@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp, NavigationTab } from '../context/AppContext';
 import { getEffectiveUser, isUserAdmin } from '../lib/supabase';
+import { resolveRoleDisplayTitle } from '../types';
 import { isSuperAdminUser, canAccessRestrictedWorkflowNav } from '../lib/hrSupabase';
 import type { RequisitionNotification } from '../lib/cashRequisitionStore';
 import {
@@ -652,7 +653,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 {effectiveUser?.name || 'Firm Staff'}
               </p>
               <p className="text-[11px] text-[#94A7BB] truncate leading-tight mt-0.5">
-                {effectiveUser?.roleTitle || effectiveUser?.role || 'Advocate'}
+                {resolveRoleDisplayTitle(effectiveUser?.role, effectiveUser?.roleTitle, effectiveUser?.roleId)}
               </p>
             </div>
           </div>
@@ -958,7 +959,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             {/* Logged-in SAP Fiori User Chip */}
             <div
               className="h-9 pl-1.5 pr-3 rounded-lg bg-[#F5F6F7] hover:bg-[#EBF5FF]/70 dark:bg-[#242C35] dark:hover:bg-slate-700/80 border border-[#D9DFE6] hover:border-[#0070F2]/50 dark:border-[#2E3742] transition-colors duration-150 inline-flex items-center gap-2 shrink-0 max-w-[210px] sm:max-w-[240px]"
-              title={`${effectiveUser?.name || 'Firm Staff'}${effectiveUser?.roleTitle || effectiveUser?.role ? ` · ${effectiveUser?.roleTitle || effectiveUser?.role}` : ''}`}
+              title={`${effectiveUser?.name || 'Firm Staff'} · ${resolveRoleDisplayTitle(effectiveUser?.role, effectiveUser?.roleTitle, effectiveUser?.roleId)}`}
             >
               <div className="w-6 h-6 rounded-md bg-[#0070F2] text-white text-[10px] font-display font-bold flex items-center justify-center shrink-0">
                 {getUserInitials(effectiveUser?.name)}
@@ -968,7 +969,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                   {effectiveUser?.name || 'Firm Staff'}
                 </p>
                 <p className="text-[10px] text-[#556B82] dark:text-slate-400 truncate hidden sm:block">
-                  {effectiveUser?.roleTitle || effectiveUser?.role || 'Legal Staff'}
+                  {resolveRoleDisplayTitle(effectiveUser?.role, effectiveUser?.roleTitle, effectiveUser?.roleId)}
                 </p>
               </div>
             </div>

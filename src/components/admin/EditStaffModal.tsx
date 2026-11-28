@@ -75,25 +75,40 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     }
 
     const selectedRole = roles.find((r) => r.id === roleId);
+    const isCustomRole = roleId.startsWith('role-custom-');
+    const roleMeta = resolveUserRoleMeta(
+      roleId,
+      roleId,
+      Boolean(selectedRole?.isSuperAdmin),
+      email.trim().toLowerCase()
+    );
+    const resolvedRoleId = isCustomRole ? roleId : roleMeta.roleId;
+    const resolvedRole = (isCustomRole ? roleId : roleMeta.role) as any;
+    const resolvedRoleTitle = isCustomRole
+      ? (selectedRole?.name || user.roleTitle || roleMeta.roleTitle)
+      : roleMeta.roleTitle;
+    const resolvedIsSuperAdmin = isCustomRole ? false : roleMeta.isSuperAdmin;
+    const resolvedIsBranchAdmin = isCustomRole ? false : roleMeta.isBranchAdmin;
+
     const selectedBranch = branches.find((b) => b.id === branchId) || branches[0];
     const resolvedBranchMeta = resolveBranchMeta(selectedBranch?.id || branchId, selectedBranch?.name || user.branchName);
 
     const updates: Partial<User> = {
       name: name.trim(),
       email: email.trim().toLowerCase(),
-      roleId,
-      role: roleId as any,
-      roleTitle: selectedRole?.name || user.roleTitle,
-      isSuperAdmin: Boolean(selectedRole?.isSuperAdmin),
-      isBranchAdmin: roleId === 'role-admin',
-      can_import_mortgages: isRoleSuperAdmin ? true : canImportMortgagesFlag,
-      canImportMortgages: isRoleSuperAdmin ? true : canImportMortgagesFlag,
+      roleId: resolvedRoleId,
+      role: resolvedRole,
+      roleTitle: resolvedRoleTitle,
+      isSuperAdmin: resolvedIsSuperAdmin,
+      isBranchAdmin: resolvedIsBranchAdmin,
+      can_import_mortgages: resolvedIsSuperAdmin || isRoleSuperAdmin ? true : canImportMortgagesFlag,
+      canImportMortgages: resolvedIsSuperAdmin || isRoleSuperAdmin ? true : canImportMortgagesFlag,
       branchId: resolvedBranchMeta.id,
       branchName: selectedBranch?.name || resolvedBranchMeta.name || user.branchName,
       advocateRollNo: rollNo.trim() || undefined,
       mustChangePassword,
-      isEmployee: true,
-      is_employee: true,
+      isEmployee: isEmployeeFlag,
+      is_employee: isEmployeeFlag,
       hasUserAccount: true,
       has_user_account: true,
       isSystemUser: true,

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { cacheUserProfile } from '../../lib/supabase';
+import { resolveRoleDisplayTitle } from '../../types';
 import { pb, formatPocketBaseError } from '../../lib/pocketbase';
 import {
   Lock,
@@ -128,7 +129,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
           <div className="flex items-center gap-1.5 min-w-0">
             <Shield className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
             <span className="truncate font-semibold text-slate-900 dark:text-slate-100">
-              {currentUser.roleTitle || currentUser.role}
+              {resolveRoleDisplayTitle(currentUser.role, currentUser.roleTitle, currentUser.roleId)}
             </span>
           </div>
 

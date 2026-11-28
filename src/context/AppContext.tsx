@@ -15,6 +15,7 @@ import {
   AuditLog,
   StaffDiaryEntry,
   StaffDiaryEntryType,
+  resolveRoleDisplayTitle,
 } from '../types';
 import {
   INITIAL_BRANCHES,
@@ -409,9 +410,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const validUsers = parsed.filter(
-            (u: any) => u && u.id && u.email && !isDemoLawyerName(u.name)
-          );
+          const validUsers = parsed
+            .filter((u: any) => u && u.id && u.email && !isDemoLawyerName(u.name))
+            .map((u: any) => {
+              const rMeta = resolveUserRoleMeta(u.role, u.roleId || u.role_id, Boolean(u.isSuperAdmin), u.email);
+              return {
+                ...u,
+                role: (rMeta.isCustom ? u.role : rMeta.role) as any,
+                roleId: u.roleId?.startsWith('role-custom-') ? u.roleId : rMeta.roleId,
+                roleTitle: resolveRoleDisplayTitle(rMeta.role, u.roleTitle || u.role_title, rMeta.roleId),
+                isSuperAdmin: rMeta.isCustom ? Boolean(u.isSuperAdmin) : rMeta.isSuperAdmin,
+                isBranchAdmin: rMeta.isCustom ? Boolean(u.isBranchAdmin) : rMeta.isBranchAdmin,
+              };
+            });
           if (validUsers.length > 0) return validUsers;
         }
       }
@@ -424,9 +435,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const cached = getCachedUserProfile();
       if (cached && cached.email) {
+        const rMeta = resolveUserRoleMeta(
+          cached.role,
+          cached.roleId || (cached as any).role_id,
+          Boolean(cached.isSuperAdmin),
+          cached.email
+        );
         return {
           ...EMPTY_USER,
           ...cached,
+          role: (rMeta.isCustom ? cached.role : rMeta.role) as any,
+          roleId: cached.roleId?.startsWith('role-custom-') ? cached.roleId : rMeta.roleId,
+          roleTitle: resolveRoleDisplayTitle(rMeta.role, cached.roleTitle, rMeta.roleId),
+          isSuperAdmin: rMeta.isCustom ? Boolean(cached.isSuperAdmin) : rMeta.isSuperAdmin,
+          isBranchAdmin: rMeta.isCustom ? Boolean(cached.isBranchAdmin) : rMeta.isBranchAdmin,
           branchId: cached.branchId || 'kla-hq',
           branchName: cached.branchName || 'Kampala Central (Head Office)',
         } as User;
@@ -818,7 +840,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       role: roleMeta.role as any,
       roleId: roleMeta.roleId,
       role_id: roleMeta.roleId,
-      roleTitle: profile?.role_title || profile?.roleTitle || roleMeta.roleTitle,
+      roleTitle: resolveRoleDisplayTitle(
+        roleMeta.role,
+        profile?.role_title || profile?.roleTitle,
+        roleMeta.roleId
+      ),
       branchId: branchMeta.id,
       branch_id: branchMeta.id,
       branchName: branchMeta.name,
@@ -1588,13 +1614,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const role = roles.find((r) => r.id === roleId);
     if (!role) return { success: false, error: 'Selected role not found.' };
+    const roleMeta = resolveUserRoleMeta(role.id, role.id, Boolean(role.isSuperAdmin));
+    const isCustom = role.id.startsWith('role-custom-');
 
     return await updateUser(userId, {
-      roleId: role.id,
-      role: role.id as any,
-      roleTitle: role.name,
-      isSuperAdmin: Boolean(role.isSuperAdmin),
-      isBranchAdmin: role.id === 'role-admin',
+      roleId: isCustom ? role.id : roleMeta.roleId,
+      role: (isCustom ? role.id : roleMeta.role) as any,
+      roleTitle: isCustom ? role.name : roleMeta.roleTitle,
+      isSuperAdmin: isCustom ? false : roleMeta.isSuperAdmin,
+      isBranchAdmin: isCustom ? false : roleMeta.isBranchAdmin,
     });
   };
 
@@ -1727,17 +1755,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const requestedEmployeeId =
       userData.employeeId || (userData as any).employee_id || null;
 
+    const isCustomAssigned = assignedRole.id.startsWith('role-custom-');
     const newUser: User = {
       id: generateUuid(),
       name: resolvedFullName,
       email: cleanEmail,
-      role: (assignedRole.id.startsWith('role-custom-') ? assignedRole.id : roleMeta.role) as any,
-      roleId: assignedRole.id,
-      roleTitle: assignedRole.name,
+      role: (isCustomAssigned ? assignedRole.id : roleMeta.role) as any,
+      roleId: isCustomAssigned ? assignedRole.id : roleMeta.roleId,
+      roleTitle: isCustomAssigned ? assignedRole.name : roleMeta.roleTitle,
       branchId: branchMeta.id,
       branchName: branchMeta.name,
-      isSuperAdmin: assignedRole.id.startsWith('role-custom-') ? false : roleMeta.isSuperAdmin,
-      isBranchAdmin: assignedRole.id.startsWith('role-custom-') ? false : roleMeta.isBranchAdmin,
+      isSuperAdmin: isCustomAssigned ? false : roleMeta.isSuperAdmin,
+      isBranchAdmin: isCustomAssigned ? false : roleMeta.isBranchAdmin,
       can_import_mortgages: Boolean(userData.can_import_mortgages ?? userData.canImportMortgages ?? assignedRole.permissions?.can_import_mortgages),
       canImportMortgages: Boolean(userData.can_import_mortgages ?? userData.canImportMortgages ?? assignedRole.permissions?.can_import_mortgages),
       isSuspended: false,
@@ -1868,7 +1897,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       email: cleanUpdatedEmail,
       roleId: roleMeta ? roleMeta.roleId : target.roleId,
       role: (roleMeta ? roleMeta.role : target.role) as any,
-      roleTitle: updates.roleTitle || (roleObj ? roleObj.name : (roleMeta ? roleMeta.roleTitle : target.roleTitle)),
+      roleTitle: roleMeta
+        ? (roleMeta.roleId.startsWith('role-custom-')
+            ? (updates.roleTitle || roleObj?.name || roleMeta.roleTitle)
+            : roleMeta.roleTitle)
+        : resolveRoleDisplayTitle(target.role, updates.roleTitle ?? target.roleTitle, target.roleId),
       branchId: branchMeta.id,
       branchName: branchMeta.name,
       isSuperAdmin: roleMeta ? roleMeta.isSuperAdmin : (updates.isSuperAdmin !== undefined ? Boolean(updates.isSuperAdmin) : Boolean(target.isSuperAdmin)),
@@ -1965,7 +1998,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           email: p.email || optimisticUpdatedUser.email,
           role: (res.profileUpdated ? rMeta.role : optimisticUpdatedUser.role) as any,
           roleId: res.profileUpdated ? rMeta.roleId : optimisticUpdatedUser.roleId,
-          roleTitle: p.role_title || (res.profileUpdated ? rMeta.roleTitle : optimisticUpdatedUser.roleTitle),
+          roleTitle: resolveRoleDisplayTitle(
+            res.profileUpdated ? rMeta.role : optimisticUpdatedUser.role,
+            p.role_title || (res.profileUpdated ? rMeta.roleTitle : optimisticUpdatedUser.roleTitle),
+            res.profileUpdated ? rMeta.roleId : optimisticUpdatedUser.roleId
+          ),
           branchId: res.profileUpdated ? bMeta.id : optimisticUpdatedUser.branchId,
           branchName: res.profileUpdated ? bMeta.name : optimisticUpdatedUser.branchName,
           isSuperAdmin: res.profileUpdated ? rMeta.isSuperAdmin : optimisticUpdatedUser.isSuperAdmin,

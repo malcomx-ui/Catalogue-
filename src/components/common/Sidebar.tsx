@@ -2,7 +2,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { useApp, NavigationTab } from '../../context/AppContext';
 import { isUserAdmin, isAdminFinanceAssistant, getEffectiveUser, canUserImportMortgages } from '../../lib/supabase';
 import { isSuperAdminUser } from '../../lib/hrSupabase';
-import { getUserRoleLabel, getUserRoleBadge } from '../../types';
+import { getUserRoleLabel, getUserRoleBadge, resolveRoleDisplayTitle } from '../../types';
 import { buildLegalTeamDirectory } from '../../utils/legalTeam';
 import RefreshSessionButton from '../auth/RefreshSessionButton';
 import {
@@ -889,9 +889,12 @@ export const Sidebar: React.FC = () => {
           {effectiveUser?.name || currentUser?.name || 'Legal Counsel'}
         </div>
         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-          {effectiveUser?.roleTitle ||
-            getUserRoleLabel(effectiveUser?.roleId || effectiveUser?.role) ||
-            effectiveUser?.email}
+          {resolveRoleDisplayTitle(
+            effectiveUser?.role,
+            effectiveUser?.roleTitle,
+            effectiveUser?.roleId,
+            effectiveUser?.email || 'Firm Staff'
+          )}
         </p>
 
         <div className="mt-2.5 space-y-1.5 pt-2 border-t border-slate-200/80 dark:border-slate-700">

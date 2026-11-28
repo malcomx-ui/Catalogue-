@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { pb, formatPocketBaseError } from '../../lib/pocketbase';
 import { resolveUserRoleMeta, resolveBranchMeta, cacheUserProfile, mapRowToUser } from '../../lib/supabase';
+import { resolveRoleDisplayTitle } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { RefreshCw, CheckCircle2, AlertCircle } from 'lucide-react';
 
@@ -41,7 +42,7 @@ export default function RefreshSessionButton({
       }
 
       const mapped = mapRowToUser(record);
-      const roleDisplay = mapped.roleTitle || mapped.role || 'Staff';
+      const roleDisplay = resolveRoleDisplayTitle(mapped.role, mapped.roleTitle, mapped.roleId, 'Firm Staff');
       setMessage(`Session refreshed successfully! Latest role: ${roleDisplay}`);
       setIsSuccess(true);
 
@@ -58,7 +59,7 @@ export default function RefreshSessionButton({
         ...mapped,
         role: meta.role as any,
         roleId: meta.roleId,
-        roleTitle: mapped.roleTitle || meta.roleTitle,
+        roleTitle: meta.isCustom ? (mapped.roleTitle || meta.roleTitle) : meta.roleTitle,
         branchId: branchMeta.id,
         branchName: branchMeta.name,
         isSuperAdmin: meta.isSuperAdmin,

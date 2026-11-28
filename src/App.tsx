@@ -55,6 +55,7 @@ import { LegalTeamDashboard } from './components/legal-team/LegalTeamDashboard';
 import { FirstLoginPasswordModal } from './components/auth/FirstLoginPasswordModal';
 import { NotificationToast } from './components/common/NotificationToast';
 import { isUserAdmin, getEffectiveUser } from './lib/supabase';
+import { resolveRoleDisplayTitle } from './types';
 import {
   isSuperAdminUser,
   isPilotTesterUser,
@@ -302,7 +303,11 @@ const MainLayout: React.FC = () => {
     availableUsers,
   ]);
   const effectiveUserName = effectiveUser?.name || 'Managing Partner';
-  const effectiveUserRole = effectiveUser?.roleTitle || effectiveUser?.role || 'Senior Approver';
+  const effectiveUserRole = resolveRoleDisplayTitle(
+    effectiveUser?.role,
+    effectiveUser?.roleTitle,
+    effectiveUser?.roleId
+  );
   const effectiveBranchName = effectiveUser?.branchName || 'Kampala Central (Head Office)';
   const isCashApprover = Boolean(
     isSuperAdmin ||

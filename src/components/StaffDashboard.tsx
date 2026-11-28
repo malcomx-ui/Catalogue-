@@ -34,7 +34,7 @@ import {
   matchesMultiTokenQuery,
   resolveBranchForRecord,
 } from '../utils/globalSearch';
-import type { CaseItem, PleadingDocument, ProgressiveNote } from '../types';
+import { resolveRoleDisplayTitle, type CaseItem, type PleadingDocument, type ProgressiveNote } from '../types';
 import {
   buildNewCashRequisition,
   loadLocalRequisitions,
@@ -843,11 +843,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 last_name: e.last_name,
                 email: e.email || linkedUser?.email,
               }),
-              role:
-                String(e.job_title || '').trim() ||
-                String(linkedUser?.role_title || '').trim() ||
-                e.department ||
-                'Legal Counsel',
+              role: linkedUser
+                ? resolveRoleDisplayTitle(
+                    linkedUser.role,
+                    e.job_title || linkedUser.role_title,
+                    linkedUser.role_id
+                  )
+                : String(e.job_title || '').trim() || e.department || 'Firm Staff',
               dob,
             });
           }
@@ -904,7 +906,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             ? realStaff.map((u, idx) => ({
                 id: u.id,
                 name: u.name,
-                role: u.roleTitle || u.role || 'Legal Counsel',
+                role: resolveRoleDisplayTitle(u.role, u.roleTitle, u.roleId),
                 dateLabel: idx === 0 ? `${todayLabel} (Today)` : nextWeek,
                 isToday: idx === 0,
                 isUuid: isValidPocketBaseId(u.id),
@@ -1313,7 +1315,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       branch: activeBranchLabel,
       caseRef: reqCaseRef.trim() || undefined,
       requesterName: effectiveUser?.name || 'Firm Staff',
-      requesterRole: effectiveUser?.roleTitle || effectiveUser?.role || 'Staff Member',
+      requesterRole: resolveRoleDisplayTitle(
+        effectiveUser?.role,
+        effectiveUser?.roleTitle,
+        effectiveUser?.roleId,
+        'Firm Staff'
+      ),
     };
 
     if (onCreateCashRequisition) {
@@ -1381,7 +1388,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     try {
       await addProgressiveNote(matchedCase.id, {
         author: effectiveUser?.name || 'Advocate',
-        authorRole: effectiveUser?.roleTitle || effectiveUser?.role || 'Advocate',
+        authorRole: resolveRoleDisplayTitle(
+          effectiveUser?.role,
+          effectiveUser?.roleTitle,
+          effectiveUser?.roleId
+        ),
         category: noteCategory,
         content: noteContent.trim(),
       });

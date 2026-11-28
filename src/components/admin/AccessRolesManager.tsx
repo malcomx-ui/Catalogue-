@@ -30,7 +30,7 @@ import {
   Copy,
   Ban,
 } from 'lucide-react';
-import { CustomRole, RolePermissions, User, Branch, AuditLog, getUserRoleLabel, getUserRoleBadge } from '../../types';
+import { CustomRole, RolePermissions, User, Branch, AuditLog, getUserRoleLabel, getUserRoleBadge, resolveRoleDisplayTitle } from '../../types';
 import { StaffWelcomeModal } from './StaffWelcomeModal';
 import { EditStaffModal } from './EditStaffModal';
 import { StatusBadge } from '../common/StatusBadge';
@@ -208,18 +208,23 @@ export const AccessRolesManager: React.FC = () => {
     setUpdatingUserId(user.id);
     try {
       const selectedRole = roles.find((r) => r.id === newRoleId);
+      const isCustom = newRoleId.startsWith('role-custom-');
+      const roleMeta = resolveUserRoleMeta(newRoleId, newRoleId, selectedRole?.isSuperAdmin, user.email);
+      const resolvedRoleTitle = isCustom
+        ? (selectedRole?.name || roleMeta.roleTitle)
+        : roleMeta.roleTitle;
       const res = await updateUser(user.id, {
-        roleId: newRoleId,
-        role: newRoleId as any,
-        roleTitle: selectedRole?.name,
-        isSuperAdmin: Boolean(selectedRole?.isSuperAdmin),
-        isBranchAdmin: newRoleId === 'role-admin',
+        roleId: isCustom ? newRoleId : roleMeta.roleId,
+        role: (isCustom ? newRoleId : roleMeta.role) as any,
+        roleTitle: resolvedRoleTitle,
+        isSuperAdmin: isCustom ? false : roleMeta.isSuperAdmin,
+        isBranchAdmin: isCustom ? false : roleMeta.isBranchAdmin,
       });
       if (res.success) {
         if (res.warning) {
-          showToast('warning', `${user.name} set to ${selectedRole?.name || newRoleId}. ${res.warning}`);
+          showToast('warning', `${user.name} set to ${resolvedRoleTitle}. ${res.warning}`);
         } else {
-          showToast('success', `${user.name} updated to ${selectedRole?.name || newRoleId}.`);
+          showToast('success', `${user.name} updated to ${resolvedRoleTitle}.`);
         }
       } else {
         showToast('error', res.error || 'Could not update role.');
@@ -306,11 +311,23 @@ export const AccessRolesManager: React.FC = () => {
 
     setIsSubmittingUser(true);
     try {
+      const selectedRole = roles.find((r) => r.id === userRoleId);
+      const isCustomRole = userRoleId.startsWith('role-custom-');
+      const roleMeta = resolveUserRoleMeta(
+        userRoleId,
+        userRoleId,
+        selectedRole?.isSuperAdmin,
+        userEmail
+      );
       const result = await addUser({
         name: userName.trim(),
         email: userEmail.trim(),
         password: userPassword.trim(),
-        roleId: userRoleId,
+        roleId: isCustomRole ? userRoleId : roleMeta.roleId,
+        role: (isCustomRole ? userRoleId : roleMeta.role) as any,
+        roleTitle: isCustomRole ? (selectedRole?.name || roleMeta.roleTitle) : roleMeta.roleTitle,
+        isSuperAdmin: isCustomRole ? false : roleMeta.isSuperAdmin,
+        isBranchAdmin: isCustomRole ? false : roleMeta.isBranchAdmin,
         branchId: resolvedBranchMeta.id,
         branchName: resolvedBranchMeta.name,
         advocateRollNo: userRollNo.trim() || undefined,
@@ -828,7 +845,7 @@ NOTIFY pgrst, 'reload schema';`;
                             </select>
                             <div>
                               <span className={`inline-block text-[10px] font-medium px-2.5 py-0.5 rounded-full border ${getUserRoleBadge(resolvedRoleValue)}`}>
-                                {getUserRoleLabel(resolvedRoleValue)}
+                                {resolveRoleDisplayTitle(user.role, user.roleTitle, resolvedRoleValue)}
                               </span>
                             </div>
                           </div>

@@ -1,4 +1,13 @@
-import { CaseItem, CourtHearing, Branch, User, AuditLog, CaseAuditLog } from '../types';
+import {
+  CaseItem,
+  CourtHearing,
+  Branch,
+  User,
+  AuditLog,
+  CaseAuditLog,
+  resolveCanonicalRoleMeta,
+  resolveRoleDisplayTitle,
+} from '../types';
 import {
   pb,
   pocketbaseUrl,
@@ -212,7 +221,11 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
       role: (roleMeta.role || rawRole) as any,
       roleId: roleMeta.roleId || rawRoleId,
       role_id: roleMeta.roleId || rawRoleId,
-      roleTitle: user.roleTitle || (user as any).role_title || source?.roleTitle || roleMeta.roleTitle,
+      roleTitle: resolveRoleDisplayTitle(
+        roleMeta.role,
+        user.roleTitle || (user as any).role_title || source?.roleTitle,
+        roleMeta.roleId
+      ),
       branchId: branchMeta.id || 'kla-hq',
       branch_id: branchMeta.id || 'kla-hq',
       branchName: rawBranchName || branchMeta.name || 'Kampala Central (Head Office)',
@@ -247,7 +260,7 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
       role: (roleMeta.role || cached.role) as any,
       roleId: roleMeta.roleId || cached.roleId,
       role_id: roleMeta.roleId || cached.roleId,
-      roleTitle: cached.roleTitle || roleMeta.roleTitle,
+      roleTitle: resolveRoleDisplayTitle(roleMeta.role, cached.roleTitle, roleMeta.roleId),
       branchId: cachedMeta.id || 'kla-hq',
       branch_id: cachedMeta.id || 'kla-hq',
       branchName: cached.branchName || cachedMeta.name || 'Kampala Central (Head Office)',
@@ -1333,7 +1346,7 @@ export const PocketBaseService = {
               last_name: emp.last_name,
               email: em,
             }),
-            role_title: emp.job_title || 'Firm Staff',
+            role_title: resolveRoleDisplayTitle(emp.role, emp.job_title, emp.role_id, 'Firm Staff'),
             branch_name: emp.department || 'Kampala Central (Head Office)',
             is_suspended: String(emp.status || '').toLowerCase() === 'inactive',
             employee_id: emp.id,
@@ -1412,7 +1425,9 @@ export const PocketBaseService = {
     if (roleMeta) {
       payload.role = roleMeta.role;
       payload.role_id = roleMeta.roleId;
-      payload.role_title = updates.roleTitle || roleMeta.roleTitle;
+      payload.role_title = roleMeta.isCustom
+        ? (updates.roleTitle || roleMeta.roleTitle)
+        : roleMeta.roleTitle;
       payload.is_super_admin = roleMeta.isSuperAdmin;
       payload.is_branch_admin = roleMeta.isBranchAdmin;
     } else {
@@ -1603,7 +1618,9 @@ export const PocketBaseService = {
         cleanEmail
       );
       const baseRoll = String(u.advocateRollNo || u.advocate_roll_no || '').split(':::[PW]:')[0].trim();
-      const effectiveRoleTitle = u.roleTitle || u.role_title || roleMeta.roleTitle;
+      const effectiveRoleTitle = roleMeta.isCustom
+        ? (u.roleTitle || u.role_title || roleMeta.roleTitle)
+        : roleMeta.roleTitle;
       const effectiveCanImport = Boolean(u.canImportMortgages || u.can_import_mortgages || roleMeta.isSuperAdmin);
       const effectiveIsBranchAdmin =
         u.isBranchAdmin !== undefined
@@ -1711,7 +1728,9 @@ export const PocketBaseService = {
         full_name: cleanName,
         role: roleMeta.role,
         role_id: roleMeta.roleId,
-        role_title: u.roleTitle || (u as any).role_title || roleMeta.roleTitle,
+        role_title: roleMeta.isCustom
+          ? (u.roleTitle || (u as any).role_title || roleMeta.roleTitle)
+          : roleMeta.roleTitle,
         branch: bMeta.name,
         branch_name: bMeta.name,
         branch_id: bMeta.id,
@@ -1827,7 +1846,7 @@ export async function handleSaveStaff(
       email: cleanEmail,
       role: roleMeta.role as any,
       roleId: roleMeta.roleId,
-      roleTitle: options?.roleTitle || roleMeta.roleTitle,
+      roleTitle: roleMeta.isCustom ? (options?.roleTitle || roleMeta.roleTitle) : roleMeta.roleTitle,
       isSuperAdmin: roleMeta.isSuperAdmin,
       isBranchAdmin: roleMeta.isBranchAdmin,
       branchId: bMeta.id,
@@ -2188,136 +2207,7 @@ export function canUserModifyMortgage(u: any, record: any): boolean {
 }
 
 export function resolveUserRoleMeta(rawRole?: string, rawRoleId?: string, isSuper?: boolean, email?: string) {
-  const rId = (rawRoleId || '').toLowerCase().trim();
-  const rRaw = (rawRole || '').toLowerCase().trim();
-  const r = rId || rRaw;
-  const cleanEmail = (email || '').toLowerCase().trim();
-
-  const isPrimaryOwner = cleanEmail === 'infosightug@gmail.com';
-  const explicitSuperRole =
-    r === 'role-super-admin' ||
-    r === 'partner' ||
-    r === 'super_admin' ||
-    r === 'superadmin' ||
-    r === 'system_admin' ||
-    r === 'managing_partner';
-
-  const explicitNonSuperRole = Boolean(
-    r &&
-      !explicitSuperRole &&
-      (
-        r === 'role-admin' ||
-        r === 'branch_admin' ||
-        r === 'office_admin' ||
-        r === 'role-admin-finance-assistant' ||
-        r === 'admin_finance_assistant' ||
-        r === 'admin-finance-assistant' ||
-        r === 'finance_assistant' ||
-        r === 'role-team-lead' ||
-        r === 'role-lead' ||
-        r === 'team_lead' ||
-        r === 'lead' ||
-        r === 'litigation_lead' ||
-        r === 'role-clerk' ||
-        r === 'clerk' ||
-        r === 'registry_clerk' ||
-        r === 'court_clerk' ||
-        r === 'role-advocate' ||
-        r === 'lawyer' ||
-        r === 'advocate' ||
-        r.startsWith('role-custom-')
-      )
-  );
-
-  if (
-    isPrimaryOwner ||
-    explicitSuperRole ||
-    (rRaw === 'admin' && rId !== 'role-admin' && rId !== 'branch_admin' && isSuper !== false) ||
-    (isSuper && !explicitNonSuperRole)
-  ) {
-    return {
-      roleId: 'role-super-admin',
-      role: rRaw === 'admin' ? 'admin' : 'partner',
-      roleTitle: rRaw === 'admin' ? 'Firm Administrator' : 'Managing Partner (Super Admin)',
-      isSuperAdmin: true,
-      isBranchAdmin: false,
-    };
-  }
-
-  if (
-    r === 'role-admin-finance-assistant' ||
-    r === 'admin_finance_assistant' ||
-    r === 'admin-finance-assistant' ||
-    r === 'finance_assistant' ||
-    rRaw === 'admin_finance_assistant' ||
-    rRaw === 'admin-finance-assistant'
-  ) {
-    return {
-      roleId: 'role-admin-finance-assistant',
-      role: 'admin_finance_assistant',
-      roleTitle: 'Admin & Finance Assistant',
-      isSuperAdmin: false,
-      isBranchAdmin: false,
-    };
-  }
-
-  if (r === 'role-admin' || r === 'branch_admin' || r === 'office_admin' || (r === 'admin' && isSuper === false)) {
-    return {
-      roleId: 'role-admin',
-      role: 'branch_admin',
-      roleTitle: 'Branch Administrator',
-      isSuperAdmin: false,
-      isBranchAdmin: true,
-    };
-  }
-
-  if (r === 'role-team-lead' || r === 'role-lead' || r === 'team_lead' || r === 'lead' || r === 'litigation_lead') {
-    return {
-      roleId: 'role-team-lead',
-      role: 'team_lead',
-      roleTitle: 'Regional Team Lead',
-      isSuperAdmin: false,
-      isBranchAdmin: false,
-    };
-  }
-
-  if (r === 'role-clerk' || r === 'clerk' || r === 'registry_clerk' || r === 'court_clerk') {
-    return {
-      roleId: 'role-clerk',
-      role: 'clerk',
-      roleTitle: 'Court & Registry Clerk',
-      isSuperAdmin: false,
-      isBranchAdmin: false,
-    };
-  }
-
-  if (r === 'role-advocate' || r === 'lawyer' || r === 'advocate') {
-    return {
-      roleId: 'role-advocate',
-      role: 'lawyer',
-      roleTitle: 'Litigation Advocate',
-      isSuperAdmin: false,
-      isBranchAdmin: false,
-    };
-  }
-
-  if (r.startsWith('role-custom-')) {
-    return {
-      roleId: rawRoleId || rawRole || r,
-      role: 'lawyer',
-      roleTitle: 'Custom Firm Role',
-      isSuperAdmin: false,
-      isBranchAdmin: false,
-    };
-  }
-
-  return {
-    roleId: rawRoleId || 'role-advocate',
-    role: 'lawyer',
-    roleTitle: 'Litigation Advocate',
-    isSuperAdmin: false,
-    isBranchAdmin: false,
-  };
+  return resolveCanonicalRoleMeta(rawRole, rawRoleId, isSuper, email);
 }
 
 export function mapRowToUser(u: any): User {
@@ -2359,7 +2249,11 @@ export function mapRowToUser(u: any): User {
     role: roleMeta.role as any,
     roleId: roleMeta.roleId,
     role_id: roleMeta.roleId,
-    roleTitle: String(u.role_title || u.roleTitle || '').trim() || roleMeta.roleTitle,
+    roleTitle: resolveRoleDisplayTitle(
+      roleMeta.role,
+      u.role_title || u.roleTitle,
+      roleMeta.roleId
+    ),
     branchId,
     branch_id: branchId,
     branchName,
@@ -2397,9 +2291,14 @@ export function mapUserToFirmUserRow(u: Partial<User>): any {
     row.full_name = safeName;
   }
   if (u.email !== undefined) row.email = u.email.trim().toLowerCase();
-  if (u.role !== undefined) row.role = u.role;
-  if (u.roleId !== undefined) row.role_id = u.roleId;
-  if (u.roleTitle !== undefined) row.role_title = u.roleTitle;
+  if (u.role !== undefined || u.roleId !== undefined) {
+    const meta = resolveUserRoleMeta(u.role, u.roleId, u.isSuperAdmin, u.email);
+    row.role = meta.role;
+    row.role_id = meta.roleId;
+    row.role_title = meta.isCustom ? (u.roleTitle || meta.roleTitle) : meta.roleTitle;
+  } else if (u.roleTitle !== undefined) {
+    row.role_title = u.roleTitle;
+  }
   if (u.branchId !== undefined) row.branch_id = resolveBranchId(u.branchId, u.branchName);
   if (u.branchName !== undefined) {
     row.branch_name = u.branchName;
