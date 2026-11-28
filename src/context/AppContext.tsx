@@ -2511,7 +2511,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       verdict: caseData.verdict || '',
       person_in_conduct: caseData.person_in_conduct || caseData.leadAdvocate || currentUser.name,
       persons_in_conduct: caseData.persons_in_conduct?.length ? caseData.persons_in_conduct : [caseData.person_in_conduct || currentUser.name],
-      leadAdvocate: caseData.person_in_conduct || caseData.leadAdvocate || currentUser.name,
+      person_in_conduct_id: caseData.person_in_conduct_id ?? caseData.employee_id ?? caseData.lead_advocate_id ?? null,
+      person_in_conduct_ids: Array.isArray(caseData.person_in_conduct_ids)
+        ? caseData.person_in_conduct_ids.filter(Boolean)
+        : (caseData.person_in_conduct_id ? [caseData.person_in_conduct_id] : []),
+      employee_id: caseData.employee_id ?? caseData.person_in_conduct_id ?? null,
+      lead_advocate_id: caseData.lead_advocate_id ?? caseData.person_in_conduct_id ?? null,
+      leadAdvocate: caseData.leadAdvocate || caseData.person_in_conduct || currentUser.name,
       assistingAdvocates: caseData.assistingAdvocates?.length ? caseData.assistingAdvocates : [],
       parties: caseData.parties || [
         { name: clientTitle, type: 'Plaintiff / Claimant', representedByFirm: true },
@@ -2728,6 +2734,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         subject_matter: resolvedSummary,
         nextHearingDate: resolvedHearingDate,
         hearing_date: resolvedHearingDate,
+        person_in_conduct_id:
+          updatedData.person_in_conduct_id !== undefined
+            ? updatedData.person_in_conduct_id
+            : updatedData.employee_id !== undefined
+            ? updatedData.employee_id
+            : base.person_in_conduct_id ?? base.employee_id ?? null,
+        employee_id:
+          updatedData.employee_id !== undefined
+            ? updatedData.employee_id
+            : updatedData.person_in_conduct_id !== undefined
+            ? updatedData.person_in_conduct_id
+            : base.employee_id ?? base.person_in_conduct_id ?? null,
+        lead_advocate_id:
+          updatedData.lead_advocate_id !== undefined
+            ? updatedData.lead_advocate_id
+            : updatedData.person_in_conduct_id !== undefined
+            ? updatedData.person_in_conduct_id
+            : base.lead_advocate_id ?? base.person_in_conduct_id ?? null,
+        person_in_conduct_ids:
+          updatedData.person_in_conduct_ids !== undefined
+            ? updatedData.person_in_conduct_ids
+            : base.person_in_conduct_ids,
         lastUpdated: nowIso,
       };
     };

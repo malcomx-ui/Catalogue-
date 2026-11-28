@@ -135,6 +135,7 @@ export const CaseDetailModal: React.FC = () => {
     court: '',
     district: '',
     person_in_conduct: '',
+    person_in_conduct_id: null as string | null,
     file_location: '',
     target: '',
     subject_matter: '',
@@ -144,6 +145,7 @@ export const CaseDetailModal: React.FC = () => {
     payment_status: '',
     verdict: '',
     persons_in_conduct: [] as string[],
+    person_in_conduct_ids: [] as (string | null)[],
   });
 
   // Schedule hearing state
@@ -219,6 +221,18 @@ export const CaseDetailModal: React.FC = () => {
         branchName: rawSelectedCase.branchName || (rawSelectedCase as any).branch || fetchedRecord?.branch_name || '',
         branch: (rawSelectedCase as any).branch || rawSelectedCase.branchName || fetchedRecord?.branch_name || '',
         leadAdvocate: rawSelectedCase.leadAdvocate || (rawSelectedCase as any).person_in_conduct || fetchedRecord?.lead_advocate || '',
+        person_in_conduct_id:
+          rawSelectedCase.person_in_conduct_id ||
+          (rawSelectedCase as any).employee_id ||
+          rawSelectedCase.lead_advocate_id ||
+          fetchedRecord?.person_in_conduct_id ||
+          fetchedRecord?.employee_id ||
+          fetchedRecord?.lead_advocate_id ||
+          null,
+        person_in_conduct_ids:
+          rawSelectedCase.person_in_conduct_ids && rawSelectedCase.person_in_conduct_ids.length > 0
+            ? rawSelectedCase.person_in_conduct_ids
+            : fetchedRecord?.person_in_conduct_ids || [],
         courtStation: rawSelectedCase.courtStation || (rawSelectedCase as any).district || fetchedRecord?.court_station || '',
         district: (rawSelectedCase as any).district || rawSelectedCase.courtStation || fetchedRecord?.court_station || '',
         briefSummary: rawSelectedCase.briefSummary || (rawSelectedCase as any).subject_matter || fetchedRecord?.brief_summary || '',
@@ -268,6 +282,23 @@ export const CaseDetailModal: React.FC = () => {
       }
       if (initialPersons.length === 0) initialPersons = [''];
 
+      const rawPersonIds: (string | null)[] = Array.isArray(activeCase.person_in_conduct_ids)
+        ? activeCase.person_in_conduct_ids.map((id: any) => (id ? String(id).trim() : null))
+        : [];
+      const primaryPersonId =
+        String(
+          activeCase.person_in_conduct_id ||
+            activeCase.employee_id ||
+            activeCase.lead_advocate_id ||
+            rawPersonIds[0] ||
+            ''
+        ).trim() || null;
+      const initialPersonIds: (string | null)[] = initialPersons.map((_, idx) => {
+        if (rawPersonIds[idx]) return rawPersonIds[idx];
+        if (idx === 0) return primaryPersonId;
+        return null;
+      });
+
       const rawStatus = (activeCase.status || 'Active').trim();
       const statusLower = rawStatus.toLowerCase();
       const mappedStatus =
@@ -295,7 +326,9 @@ export const CaseDetailModal: React.FC = () => {
         court: activeCase.court || 'High Court of Uganda',
         district: activeCase.court_station || activeCase.courtStation || activeCase.district || '',
         person_in_conduct: activeCase.lead_advocate || activeCase.leadAdvocate || activeCase.person_in_conduct || '',
+        person_in_conduct_id: primaryPersonId,
         persons_in_conduct: initialPersons,
+        person_in_conduct_ids: initialPersonIds,
         file_location: activeCase.file_location || activeCase.fileLocation || '',
         target: activeCase.target || '',
         subject_matter: activeCase.brief_summary || activeCase.briefSummary || activeCase.subject_matter || '',
@@ -318,11 +351,17 @@ export const CaseDetailModal: React.FC = () => {
     ? branches.find((b) => b.name === editForm.branch || b.id === (activeCase.branch_id || activeCase.branchId)) || branches[0]
     : branches[0];
 
-  const handlePersonsChange = (newPersons: string[]) => {
+  const handlePersonsChange = (newPersons: string[], newPersonIds?: (string | null)[]) => {
+    const nextIds = newPersonIds ?? newPersons.map(() => null);
+    const firstValidIdx = newPersons.findIndex((p) => p.trim());
+    const primaryId = firstValidIdx >= 0 ? (nextIds[firstValidIdx] ?? null) : null;
+
     setEditForm((prev) => ({
       ...prev,
       persons_in_conduct: newPersons,
+      person_in_conduct_ids: nextIds,
       person_in_conduct: newPersons.filter((p) => p.trim()).join(', '),
+      person_in_conduct_id: primaryId,
     }));
   };
 
@@ -439,8 +478,18 @@ export const CaseDetailModal: React.FC = () => {
     }
     if (!editForm.title.trim()) return;
 
-    const validPersons = editForm.persons_in_conduct.map((p) => p.trim()).filter(Boolean);
-    const primaryLead = validPersons[0] || editForm.person_in_conduct.trim() || selectedCase.leadAdvocate;
+    const validPairs = editForm.persons_in_conduct
+      .map((p, idx) => ({
+        name: p.trim(),
+        id: editForm.person_in_conduct_ids[idx] ? String(editForm.person_in_conduct_ids[idx]).trim() : null,
+      }))
+      .filter((entry) => Boolean(entry.name));
+    const validPersons = validPairs.map((entry) => entry.name);
+    const validPersonIds = validPairs
+      .map((entry) => entry.id)
+      .filter((id): id is string => Boolean(id));
+    const primaryLead = validPersons[0] || editForm.person_in_conduct.trim() || selectedCase.leadAdvocate || '';
+    const primaryLeadId = validPairs[0]?.id || editForm.person_in_conduct_id || null;
     const assistingAdvocates = validPersons.slice(1);
     const combinedPersons = validPersons.length > 0 ? validPersons.join(', ') : primaryLead;
 
@@ -485,7 +534,11 @@ export const CaseDetailModal: React.FC = () => {
         district: editForm.district.trim(),
         courtStation: editForm.district.trim() || selectedCase.courtStation,
         person_in_conduct: combinedPersons,
-        persons_in_conduct: validPersons.length > 0 ? validPersons : [primaryLead],
+        persons_in_conduct: validPersons.length > 0 ? validPersons : (primaryLead ? [primaryLead] : []),
+        person_in_conduct_id: primaryLeadId,
+        person_in_conduct_ids: validPersonIds,
+        employee_id: primaryLeadId,
+        lead_advocate_id: primaryLeadId,
         leadAdvocate: primaryLead,
         assistingAdvocates: assistingAdvocates,
         file_location: editForm.file_location.trim(),
@@ -1077,8 +1130,11 @@ export const CaseDetailModal: React.FC = () => {
               <div className="space-y-4">
                 <PersonsInConductField
                   persons={editForm.persons_in_conduct}
+                  personIds={editForm.person_in_conduct_ids}
                   onChange={handlePersonsChange}
                   staffOptions={currentBranchObj?.staff || []}
+                  preferredBranchId={currentBranchObj?.id}
+                  preferredBranchName={currentBranchObj?.name || editForm.branch}
                   idPrefix="edit-case-person"
                 />
 

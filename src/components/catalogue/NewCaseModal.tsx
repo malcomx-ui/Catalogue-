@@ -47,6 +47,8 @@ const empty = {
   verdict: '',
   person_in_conduct: '',
   persons_in_conduct: [] as string[],
+  person_in_conduct_id: null as string | null,
+  person_in_conduct_ids: [] as (string | null)[],
 };
 
 export const NewCaseModal: React.FC = () => {
@@ -85,6 +87,15 @@ export const NewCaseModal: React.FC = () => {
     set('case_number', num);
   };
 
+  const defaultUserEmployeeId =
+    String(
+      (effectiveUser as any)?.employeeId ||
+        (effectiveUser as any)?.employee_id ||
+        (currentUser as any)?.employeeId ||
+        (currentUser as any)?.employee_id ||
+        ''
+    ).trim() || null;
+
   const [form, setForm] = useState({
     ...empty,
     branch: effectiveUser?.branchName || hqBranch?.name || DEFAULT_HQ_BRANCH_NAME,
@@ -92,6 +103,8 @@ export const NewCaseModal: React.FC = () => {
     persons_in_conduct: (effectiveUser?.name || currentUser?.name)
       ? [effectiveUser?.name || currentUser?.name || '']
       : [''],
+    person_in_conduct_id: defaultUserEmployeeId,
+    person_in_conduct_ids: (defaultUserEmployeeId ? [defaultUserEmployeeId] : [null]) as (string | null)[],
     case_number: '',
     suit_no: '',
   });
@@ -114,12 +127,18 @@ export const NewCaseModal: React.FC = () => {
       const userDisplayName = effectiveUser?.name || currentUser?.name || '';
 
       setForm((prev) => {
-        const initialPersons =
-          prev.persons_in_conduct.length > 0 && prev.persons_in_conduct.some((p) => p.trim())
-            ? prev.persons_in_conduct
-            : userDisplayName
-            ? [userDisplayName]
-            : [''];
+        const hasExistingPersons =
+          prev.persons_in_conduct.length > 0 && prev.persons_in_conduct.some((p) => p.trim());
+        const initialPersons = hasExistingPersons
+          ? prev.persons_in_conduct
+          : userDisplayName
+          ? [userDisplayName]
+          : [''];
+        const initialPersonIds = hasExistingPersons
+          ? prev.person_in_conduct_ids
+          : defaultUserEmployeeId
+          ? [defaultUserEmployeeId]
+          : [null];
         const hasValidPrevBranch = Boolean(prev.branch && branches.some((b) => b.name === prev.branch || b.id === prev.branch));
 
         return {
@@ -131,10 +150,12 @@ export const NewCaseModal: React.FC = () => {
           file_location: prev.file_location || `${initialDistrict.toUpperCase()} OFFICE`,
           person_in_conduct: prev.person_in_conduct || userDisplayName,
           persons_in_conduct: initialPersons,
+          person_in_conduct_id: prev.person_in_conduct_id || (hasExistingPersons ? null : defaultUserEmployeeId),
+          person_in_conduct_ids: initialPersonIds,
         };
       });
     }
-  }, [isNewCaseModalOpen, currentUser, effectiveUser?.branchId, effectiveUser?.branchName, effectiveUser?.name, branches, isAdminOrSuper]);
+  }, [isNewCaseModalOpen, currentUser, effectiveUser?.branchId, effectiveUser?.branchName, effectiveUser?.name, defaultUserEmployeeId, branches, isAdminOrSuper]);
 
   if (!isNewCaseModalOpen) return null;
 
@@ -161,11 +182,17 @@ export const NewCaseModal: React.FC = () => {
     });
 
 
-  const handlePersonsChange = (newPersons: string[]) => {
+  const handlePersonsChange = (newPersons: string[], newPersonIds?: (string | null)[]) => {
+    const nextIds = newPersonIds ?? newPersons.map(() => null);
+    const firstValidIdx = newPersons.findIndex((p) => p.trim());
+    const primaryId = firstValidIdx >= 0 ? (nextIds[firstValidIdx] ?? null) : null;
+
     setForm((f) => ({
       ...f,
       persons_in_conduct: newPersons,
+      person_in_conduct_ids: nextIds,
       person_in_conduct: newPersons.filter((p) => p.trim()).join(', '),
+      person_in_conduct_id: primaryId,
     }));
   };
 
@@ -177,13 +204,18 @@ export const NewCaseModal: React.FC = () => {
         if (foundBranch) {
           updated.district = foundBranch.city;
           updated.file_location = `${foundBranch.city.toUpperCase()} OFFICE`;
-          if (foundBranch.staff && foundBranch.staff.length > 0) {
+          if (
+            !updated.persons_in_conduct.some((p) => p.trim()) &&
+            foundBranch.staff &&
+            foundBranch.staff.length > 0
+          ) {
             const lead = foundBranch.staff.find((s) => s.role === 'team_lead' || s.role === 'partner');
             if (lead) {
+              const leadId = String(lead.employeeId || lead.id || '').trim() || null;
               updated.person_in_conduct = lead.name;
-              if (updated.persons_in_conduct.length <= 1) {
-                updated.persons_in_conduct = [lead.name];
-              }
+              updated.persons_in_conduct = [lead.name];
+              updated.person_in_conduct_id = leadId;
+              updated.person_in_conduct_ids = [leadId];
             }
           }
         }
@@ -274,9 +306,20 @@ export const NewCaseModal: React.FC = () => {
 
     setSaving(true);
     try {
-      const validPersons = form.persons_in_conduct.map((p) => p.trim()).filter(Boolean);
+      const validPairs = form.persons_in_conduct
+        .map((p, idx) => ({
+          name: p.trim(),
+          id: form.person_in_conduct_ids[idx] ? String(form.person_in_conduct_ids[idx]).trim() : null,
+        }))
+        .filter((entry) => Boolean(entry.name));
+
+      const validPersons = validPairs.map((entry) => entry.name);
+      const validPersonIds = validPairs
+        .map((entry) => entry.id)
+        .filter((id): id is string => Boolean(id));
       const primaryLead =
         validPersons[0] || form.person_in_conduct.trim() || effectiveUser?.name || currentUser?.name || '';
+      const primaryLeadId = validPairs[0]?.id || form.person_in_conduct_id || null;
       const assistingAdvocates = validPersons.slice(1);
       const combinedPersons = validPersons.length > 0 ? validPersons.join(', ') : primaryLead;
 
@@ -312,6 +355,10 @@ export const NewCaseModal: React.FC = () => {
         verdict: form.verdict.trim(),
         person_in_conduct: combinedPersons,
         persons_in_conduct: validPersons.length > 0 ? validPersons : [primaryLead],
+        person_in_conduct_id: primaryLeadId,
+        person_in_conduct_ids: validPersonIds,
+        employee_id: primaryLeadId,
+        lead_advocate_id: primaryLeadId,
         leadAdvocate: primaryLead,
         assistingAdvocates: assistingAdvocates,
       };
@@ -333,6 +380,8 @@ export const NewCaseModal: React.FC = () => {
         branch: effectiveUser?.branchName || hqBranch?.name || DEFAULT_HQ_BRANCH_NAME,
         person_in_conduct: resetUserDisplayName,
         persons_in_conduct: resetUserDisplayName ? [resetUserDisplayName] : [''],
+        person_in_conduct_id: defaultUserEmployeeId,
+        person_in_conduct_ids: defaultUserEmployeeId ? [defaultUserEmployeeId] : [null],
         suit_no: '',
       });
     } catch (err: any) {
@@ -605,8 +654,11 @@ export const NewCaseModal: React.FC = () => {
             <div className="space-y-4">
               <PersonsInConductField
                 persons={form.persons_in_conduct}
+                personIds={form.person_in_conduct_ids}
                 onChange={handlePersonsChange}
                 staffOptions={currentBranchObj?.staff || []}
+                preferredBranchId={currentBranchObj?.id}
+                preferredBranchName={currentBranchObj?.name || form.branch}
                 idPrefix="new-case-person"
               />
 

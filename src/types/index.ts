@@ -645,6 +645,7 @@ export interface CaseItem {
   persons_in_conduct?: string[];
   person_in_conduct_id?: string | null;
   person_in_conduct_ids?: string[];
+  employee_id?: string | null;
   lead_advocate_id?: string | null;
 
   fileMovementHistory?: FileMovementRecord[];

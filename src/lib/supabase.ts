@@ -422,6 +422,19 @@ export function mapRowToCase(row: any): CaseItem {
       ? row.assisting_advocates
       : personsArr.slice(1);
   const personConductStr = row.lead_advocates || row.person_in_conduct || personsArr.join(', ') || lead;
+  const resolvedPersonInConductId =
+    String(
+      row.person_in_conduct_id ||
+        row.employee_id ||
+        row.lead_advocate_id ||
+        (Array.isArray(row.person_in_conduct_ids) && row.person_in_conduct_ids[0]) ||
+        ''
+    ).trim() || null;
+  const resolvedPersonInConductIds = Array.isArray(row.person_in_conduct_ids)
+    ? row.person_in_conduct_ids.map((id: any) => String(id || '').trim()).filter(Boolean)
+    : resolvedPersonInConductId
+    ? [resolvedPersonInConductId]
+    : [];
   const resolvedClient = row.client_name || row.client || row.clientName || '';
   const resolvedSummary = row.subject_matter || row.brief_summary || row.briefSummary || '';
   const resolvedDistrict = row.district || row.court_station || row.courtStation || '';
@@ -454,6 +467,10 @@ export function mapRowToCase(row: any): CaseItem {
     leadAdvocate: lead,
     person_in_conduct: personConductStr,
     persons_in_conduct: personsArr,
+    person_in_conduct_id: resolvedPersonInConductId,
+    person_in_conduct_ids: resolvedPersonInConductIds,
+    employee_id: resolvedPersonInConductId,
+    lead_advocate_id: resolvedPersonInConductId,
     assistingAdvocates: assisting,
     parties: Array.isArray(row.parties) ? row.parties : [],
     clientName: resolvedClient,
@@ -515,6 +532,19 @@ export function mapCaseToRow(c: Partial<CaseItem>, isInsert = false): any {
       ? c.assistingAdvocates
       : personsArr.slice(1);
   const personConductStr = (c as any).person_in_conduct || personsArr.join(', ') || leadAdv;
+  const rawPersonIds = Array.isArray((c as any).person_in_conduct_ids)
+    ? (c as any).person_in_conduct_ids
+        .map((id: any) => String(id || '').trim())
+        .filter((id: string) => isValidPocketBaseId(id))
+    : [];
+  const rawPrimaryPersonId = String(
+    (c as any).person_in_conduct_id ??
+      (c as any).employee_id ??
+      (c as any).lead_advocate_id ??
+      rawPersonIds[0] ??
+      ''
+  ).trim();
+  const validPrimaryPersonId = isValidPocketBaseId(rawPrimaryPersonId) ? rawPrimaryPersonId : '';
   const resolvedClient = c.clientName || (c as any).client || (c as any).client_name || '';
   const resolvedDistrict = (c as any).district || c.courtStation || '';
   const resolvedSummary = (c as any).subject_matter || c.briefSummary || '';
@@ -548,6 +578,14 @@ export function mapCaseToRow(c: Partial<CaseItem>, isInsert = false): any {
     lead_advocates: personConductStr,
     person_in_conduct: personConductStr,
     persons_in_conduct: personsArr,
+    ...(validPrimaryPersonId
+      ? {
+          person_in_conduct_id: validPrimaryPersonId,
+          employee_id: validPrimaryPersonId,
+          lead_advocate_id: validPrimaryPersonId,
+        }
+      : {}),
+    ...(rawPersonIds.length > 0 ? { person_in_conduct_ids: rawPersonIds } : {}),
     assisting_advocates: assistingAdv,
     parties: Array.isArray(c.parties) ? c.parties : [],
     opposing_firm: c.opposingFirm || '',
@@ -659,6 +697,29 @@ export function mapPartialCaseToRow(c: Partial<CaseItem>): any {
     if (c.assistingAdvocates !== undefined) row.assisting_advocates = c.assistingAdvocates;
   } else if (c.assistingAdvocates !== undefined) {
     row.assisting_advocates = c.assistingAdvocates;
+  }
+  if (
+    (c as any).person_in_conduct_id !== undefined ||
+    (c as any).employee_id !== undefined ||
+    (c as any).lead_advocate_id !== undefined
+  ) {
+    const rawId = String(
+      (c as any).person_in_conduct_id ??
+        (c as any).employee_id ??
+        (c as any).lead_advocate_id ??
+        ''
+    ).trim();
+    const safeId = isValidPocketBaseId(rawId) ? rawId : '';
+    row.person_in_conduct_id = safeId;
+    row.employee_id = safeId;
+    row.lead_advocate_id = safeId;
+  }
+  if ((c as any).person_in_conduct_ids !== undefined) {
+    row.person_in_conduct_ids = Array.isArray((c as any).person_in_conduct_ids)
+      ? (c as any).person_in_conduct_ids
+          .map((id: any) => String(id || '').trim())
+          .filter((id: string) => isValidPocketBaseId(id))
+      : [];
   }
   if (c.parties !== undefined && Array.isArray(c.parties)) row.parties = c.parties;
   if (c.opposingFirm !== undefined) row.opposing_firm = c.opposingFirm;
@@ -831,14 +892,42 @@ export const PocketBaseService = {
 
   async insertCase(caseItem: Partial<CaseItem>): Promise<CaseItem | null> {
     const payload = mapCaseToRow(caseItem, true);
+    const optionalPersonIdFields = [
+      'person_in_conduct_id',
+      'employee_id',
+      'lead_advocate_id',
+      'person_in_conduct_ids',
+    ];
     try {
-      const created = await pb.collection('cases').create(payload);
+      let created: any;
+      try {
+        created = await pb.collection('cases').create(payload);
+      } catch (firstErr: any) {
+        const status = Number(firstErr?.status ?? firstErr?.response?.code ?? 0);
+        const fieldErrors = firstErr?.response?.data;
+        const rejectedOptionalKeys =
+          status === 400 && fieldErrors && typeof fieldErrors === 'object'
+            ? optionalPersonIdFields.filter((key) => key in fieldErrors && key in payload)
+            : [];
+        if (rejectedOptionalKeys.length > 0) {
+          const retryPayload = { ...payload };
+          rejectedOptionalKeys.forEach((key) => delete retryPayload[key]);
+          created = await pb.collection('cases').create(retryPayload);
+        } else {
+          throw firstErr;
+        }
+      }
       invalidatePbCache('pb:list:cases');
       invalidatePbCache('pb:page:cases');
       const mapped = mapRowToCase(created);
       return {
         ...caseItem,
         ...mapped,
+        person_in_conduct_id: mapped.person_in_conduct_id || caseItem.person_in_conduct_id || null,
+        employee_id: mapped.employee_id || caseItem.employee_id || caseItem.person_in_conduct_id || null,
+        person_in_conduct_ids: mapped.person_in_conduct_ids?.length
+          ? mapped.person_in_conduct_ids
+          : (caseItem.person_in_conduct_ids || []),
         progressiveNotes: mapped.progressiveNotes?.length
           ? mapped.progressiveNotes
           : ((caseItem as any).progressiveNotes || []),
@@ -927,8 +1016,32 @@ export const PocketBaseService = {
 
   async updateCase(id: string, updates: Partial<CaseItem>): Promise<CaseItem | null> {
     if (!id) return null;
+    const payload = mapPartialCaseToRow(updates);
+    const optionalPersonIdFields = [
+      'person_in_conduct_id',
+      'employee_id',
+      'lead_advocate_id',
+      'person_in_conduct_ids',
+    ];
     try {
-      const updated = await pb.collection('cases').update(id, mapPartialCaseToRow(updates));
+      let updated: any;
+      try {
+        updated = await pb.collection('cases').update(id, payload);
+      } catch (firstErr: any) {
+        const status = Number(firstErr?.status ?? firstErr?.response?.code ?? 0);
+        const fieldErrors = firstErr?.response?.data;
+        const rejectedOptionalKeys =
+          status === 400 && fieldErrors && typeof fieldErrors === 'object'
+            ? optionalPersonIdFields.filter((key) => key in fieldErrors && key in payload)
+            : [];
+        if (rejectedOptionalKeys.length > 0) {
+          const retryPayload = { ...payload };
+          rejectedOptionalKeys.forEach((key) => delete retryPayload[key]);
+          updated = await pb.collection('cases').update(id, retryPayload);
+        } else {
+          throw firstErr;
+        }
+      }
       invalidatePbCache('pb:list:cases');
       invalidatePbCache('pb:page:cases');
       return mapRowToCase(updated);
