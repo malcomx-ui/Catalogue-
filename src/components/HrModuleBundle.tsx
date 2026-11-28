@@ -339,10 +339,16 @@ async function fetchConnectedFirmProfiles(
   const withoutEmail: RawFirmUserProfile[] = [];
 
   try {
-    const { data } = await safePbGetFullList<any>('users', {
+    const { data, error } = await safePbGetFullList<any>('users', {
       sort: 'full_name',
       pageSize: 150,
       skipCache,
+    });
+    console.log('[HR Sync Debug] fetchConnectedFirmProfiles() PB users query:', {
+      skipCache,
+      pbUsersCount: Array.isArray(data) ? data.length : 0,
+      error: error ? formatPocketBaseError(error) : null,
+      fallbackUsersCount: Array.isArray(fallbackUsers) ? fallbackUsers.length : 0,
     });
     if (Array.isArray(data)) {
       data.forEach((row: any) => {
@@ -372,8 +378,8 @@ async function fetchConnectedFirmProfiles(
         }
       });
     }
-  } catch {
-    // fall back to AppContext availableUsers below
+  } catch (err) {
+    console.warn('[HR Sync Debug] fetchConnectedFirmProfiles() PB users query threw, falling back to AppContext:', err);
   }
 
   if (Array.isArray(fallbackUsers)) {
@@ -400,7 +406,12 @@ async function fetchConnectedFirmProfiles(
     });
   }
 
-  return [...Array.from(byEmail.values()), ...withoutEmail];
+  const combined = [...Array.from(byEmail.values()), ...withoutEmail];
+  console.log('[HR Sync Debug] fetchConnectedFirmProfiles() returning:', {
+    count: combined.length,
+    emails: combined.map((p) => p.email || p.id),
+  });
+  return combined;
 }
 
 function mergeEmployeesWithFirmProfiles(
@@ -883,6 +894,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     async (options?: { forceRefresh?: boolean }) => {
       if (!isAuthorized) return;
       const forceRefresh = Boolean(options?.forceRefresh);
+      console.log('[HR Sync Debug] loadHrData() started', {
+        forceRefresh,
+        availableUsersCount: availableUsers.length,
+        availableUserEmails: availableUsers.map((u) => u.email),
+      });
       setLoading(true);
       setErrorMsg(null);
       try {
@@ -914,10 +930,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
         // If sync returned empty, also try a direct read from `employees`
         if (dbEmployees.length === 0) {
+          console.log('[HR Sync Debug] loadHrData() syncResult.employees empty; reading employees directly');
           const empRes = await safePbGetFullList<any>('employees', {
             sort: 'first_name',
             pageSize: 150,
             skipCache: forceRefresh,
+          });
+          console.log('[HR Sync Debug] loadHrData() direct employees fallback result:', {
+            count: Array.isArray(empRes.data) ? empRes.data.length : 0,
+            error: empRes.error ? formatPocketBaseError(empRes.error) : null,
           });
           if (!empRes.error && Array.isArray(empRes.data)) {
             dbEmployees = empRes.data.map((e: any) => {
@@ -942,6 +963,23 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         }
 
         const finalMerge = mergeEmployeesWithFirmProfiles(dbEmployees, firmProfiles);
+        console.log('[HR Sync Debug] loadHrData() mergeEmployeesWithFirmProfiles output:', {
+          dbEmployeesCount: dbEmployees.length,
+          firmProfilesCount: firmProfiles.length,
+          mergedCount: finalMerge.merged.length,
+          unsyncedProfilesCount: finalMerge.unsyncedProfiles.length,
+          activeUiFilters: { searchQuery, departmentFilter, statusFilter },
+          mergedEmployees: finalMerge.merged.map((e) => ({
+            id: e.id,
+            full_name: e.full_name,
+            first_name: e.first_name,
+            last_name: e.last_name,
+            email: e.email,
+            department: e.department,
+            status: e.status,
+            source: e.source,
+          })),
+        });
         setEmployees(finalMerge.merged);
 
         if (!leaveRes.error && Array.isArray(leaveRes.data)) {
@@ -954,6 +992,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           setErrorMsg(syncResult.error);
         }
       } catch (err: any) {
+        console.error('[HR Sync Debug] loadHrData() caught error:', err);
         // Even if PocketBase query fails, fall back cleanly to AppContext firm users
         const fallbackProfiles = await fetchConnectedFirmProfiles(availableUsers, forceRefresh);
         const fallbackMerge = mergeEmployeesWithFirmProfiles([], fallbackProfiles);
@@ -1202,6 +1241,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   };
 
   const handleSyncFromFirmUsers = async () => {
+    console.log('[HR Sync Debug] "Sync Firm Staff" button clicked', {
+      isAuthorized,
+      currentUser: currentUser ? { id: currentUser.id, email: currentUser.email, role: currentUser.role } : null,
+      authStoreValid: pb.authStore.isValid,
+      availableUsersCount: availableUsers.length,
+      availableUsersEmails: availableUsers.map((u) => u.email),
+      currentUiEmployeesCount: employees.length,
+    });
     setSyncingStaff(true);
     setErrorMsg(null);
     try {
@@ -1209,12 +1256,23 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
+      console.log('[HR Sync Debug] Caches invalidated; refreshing AppContext staff list...');
 
       await refreshStaffFromSupabase?.(true);
 
+      console.log('[HR Sync Debug] Calling syncFirmUsersToHrModule({ skipCache: true })...');
       const result = await syncFirmUsersToHrModule({
         fallbackUsers: availableUsers,
         skipCache: true,
+      });
+
+      console.log('[HR Sync Debug] syncFirmUsersToHrModule() returned to handleSyncFromFirmUsers:', {
+        success: result.success,
+        source: result.source,
+        totalFetched: result.totalFetched,
+        upsertedCount: result.upsertedCount,
+        employeesReturned: result.employees.length,
+        error: result.error,
       });
 
       if (result.error && result.upsertedCount === 0 && result.employees.length === 0) {
@@ -1238,9 +1296,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         showCleanMessage('No firm user profiles found to sync.', 'warning');
       }
 
+      console.log('[HR Sync Debug] Triggering loadHrData({ forceRefresh: true }) after sync...');
       await loadHrData({ forceRefresh: true });
+      console.log('[HR Sync Debug] handleSyncFromFirmUsers() completed cleanly.');
     } catch (err: any) {
       const msg = err?.message || 'Failed to sync firm users into HR employees table.';
+      console.error('[HR Sync Debug] handleSyncFromFirmUsers() failed:', {
+        message: msg,
+        error: err,
+      });
       setErrorMsg(msg);
       showCleanMessage(msg, 'error');
     } finally {

@@ -118,19 +118,91 @@ export async function syncFirmUsersToHrModule(options?: {
   fallbackUsers?: any[];
   skipCache?: boolean;
 }): Promise<SyncFirmUsersResult> {
+  const skipCache = Boolean(options?.skipCache);
+  console.log('[HR Sync Debug] syncFirmUsersToHrModule() started', {
+    skipCache,
+    fallbackUsersCount: Array.isArray(options?.fallbackUsers) ? options.fallbackUsers.length : 0,
+    fallbackUsersSample: Array.isArray(options?.fallbackUsers)
+      ? options.fallbackUsers.map((u: any) => ({
+          id: u?.id,
+          email: u?.email,
+          name: u?.name,
+          full_name: u?.full_name,
+          role: u?.role,
+          branch: u?.branchName || u?.branch,
+        }))
+      : [],
+    authStoreValid: pb.authStore.isValid,
+    authStoreUser: pb.authStore.record
+      ? {
+          id: pb.authStore.record.id,
+          email: pb.authStore.record.email,
+          role: pb.authStore.record.role,
+          is_super_admin: pb.authStore.record.is_super_admin,
+        }
+      : null,
+  });
+
   try {
-    const skipCache = Boolean(options?.skipCache);
     if (skipCache) {
       invalidatePbCache('pb:list:users');
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
+      console.log('[HR Sync Debug] Invalidated PocketBase users & employees list/page caches');
     }
 
     const [usersRes, existingRes] = await Promise.all([
       safePbGetFullList('users', { sort: 'full_name', pageSize: 150, skipCache }),
       safePbGetFullList<HrSyncedEmployee>('employees', { sort: 'first_name', pageSize: 150, skipCache }),
     ]);
+
+    console.log('[HR Sync Debug] Step 1 - PocketBase users retrieval result:', {
+      count: Array.isArray(usersRes.data) ? usersRes.data.length : 0,
+      missingCollection: Boolean(usersRes.missingCollection),
+      error: usersRes.error
+        ? {
+            status: usersRes.error?.status ?? usersRes.error?.response?.code,
+            message: formatPocketBaseError(usersRes.error),
+            raw: usersRes.error?.response || usersRes.error,
+          }
+        : null,
+      records: Array.isArray(usersRes.data)
+        ? usersRes.data.map((p: any) => ({
+            id: p?.id,
+            email: p?.email,
+            full_name: p?.full_name,
+            name: p?.name,
+            role: p?.role,
+            role_title: p?.role_title,
+            branch_name: p?.branch_name,
+            branch: p?.branch,
+            is_suspended: p?.is_suspended,
+          }))
+        : [],
+    });
+
+    console.log('[HR Sync Debug] Step 2 - PocketBase existing employees retrieval result:', {
+      count: Array.isArray(existingRes.data) ? existingRes.data.length : 0,
+      missingCollection: Boolean(existingRes.missingCollection),
+      error: existingRes.error
+        ? {
+            status: existingRes.error?.status ?? existingRes.error?.response?.code,
+            message: formatPocketBaseError(existingRes.error),
+            raw: existingRes.error?.response || existingRes.error,
+          }
+        : null,
+      records: Array.isArray(existingRes.data)
+        ? existingRes.data.map((e: any) => ({
+            id: e?.id,
+            email: e?.email,
+            full_name: e?.full_name,
+            first_name: e?.first_name,
+            last_name: e?.last_name,
+            status: e?.status,
+          }))
+        : [],
+    });
 
     const byEmail = new Map<string, any>();
     const withoutEmail: any[] = [];
@@ -154,6 +226,13 @@ export async function syncFirmUsersToHrModule(options?: {
             full_name: u.full_name,
             name: u.name,
             email: u.email,
+          });
+          console.log('[HR Sync Debug] Merging fallbackUser missing from PB usersRes:', {
+            emailKey,
+            id: u?.id,
+            rawName: u?.name,
+            rawFullName: u?.full_name,
+            resolvedFullName,
           });
           byEmail.set(emailKey, {
             id: u.id,
@@ -203,9 +282,19 @@ export async function syncFirmUsersToHrModule(options?: {
     let upsertedCount = 0;
     let firstSyncError: string | null = null;
 
+    console.log('[HR Sync Debug] Step 3 - Combined firmUsers to transform:', {
+      firmUsersCount: firmUsers.length,
+      existingEmployeesCount: existingEmployees.length,
+      employeesCollectionMissing,
+      emails: firmUsers.map((u: any) => u?.email || u?.id),
+    });
+
     const mappedRows: HrSyncedEmployee[] = [];
     for (const u of firmUsers) {
-      if (!isValidId(String(u?.id || '')) && !u?.email) continue;
+      if (!isValidId(String(u?.id || '')) && !u?.email) {
+        console.log('[HR Sync Debug] Skipping invalid user entry (missing valid id & email):', u);
+        continue;
+      }
       const email = u?.email ? String(u.email).trim() : null;
       const emailKey = email ? email.toLowerCase() : '';
       const existing = existingById.get(String(u.id)) || (emailKey ? existingByEmail.get(emailKey) : undefined);
@@ -242,18 +331,43 @@ export async function syncFirmUsersToHrModule(options?: {
         created_at: existing?.created_at || u.created,
       };
 
+      console.log('[HR Sync Debug] Step 4 - Transformed user -> HR row:', {
+        rawUser: {
+          id: u?.id,
+          email: u?.email,
+          full_name: u?.full_name,
+          name: u?.name,
+          role: u?.role,
+          role_title: u?.role_title,
+          branch_name: u?.branch_name,
+        },
+        matchedExistingEmployeeId: existing?.id || null,
+        willAttemptCreate: Boolean(!existing && !employeesCollectionMissing && email),
+        transformedRow: row,
+      });
+
       if (!existing && !employeesCollectionMissing && email) {
+        const createPayload = {
+          full_name: finalFullName,
+          first_name: row.first_name,
+          last_name: row.last_name,
+          email: row.email,
+          phone_number: row.phone_number,
+          date_of_birth: row.date_of_birth,
+          job_title: row.job_title,
+          department: row.department,
+          status: row.status,
+        };
+        console.log('[HR Sync Debug] Step 5a - Calling pb.collection("employees").create with payload:', createPayload);
         try {
-          const created = await pb.collection('employees').create({
-            full_name: finalFullName,
-            first_name: row.first_name,
-            last_name: row.last_name,
-            email: row.email,
-            phone_number: row.phone_number,
-            date_of_birth: row.date_of_birth,
-            job_title: row.job_title,
-            department: row.department,
-            status: row.status,
+          const created = await pb.collection('employees').create(createPayload);
+          console.log('[HR Sync Debug] Step 5b - pb.collection("employees").create SUCCEEDED:', {
+            id: created?.id,
+            email: created?.email,
+            full_name: created?.full_name,
+            first_name: created?.first_name,
+            last_name: created?.last_name,
+            createdRecord: created,
           });
           if (created?.id) {
             row.id = String(created.id);
@@ -262,8 +376,17 @@ export async function syncFirmUsersToHrModule(options?: {
             if (emailKey) existingByEmail.set(emailKey, row);
           }
         } catch (createErr: any) {
+          const formattedErr = formatPocketBaseError(createErr, 'Failed to create HR employee record.');
+          console.error('[HR Sync Debug] Step 5c - pb.collection("employees").create FAILED:', {
+            email: row.email,
+            status: createErr?.status ?? createErr?.response?.code,
+            formattedError: formattedErr,
+            responseData: createErr?.response?.data || createErr?.data,
+            rawResponse: createErr?.response,
+            payloadSent: createPayload,
+          });
           if (!isMissingCollectionError(createErr) && !firstSyncError) {
-            firstSyncError = formatPocketBaseError(createErr, 'Failed to create HR employee record.');
+            firstSyncError = formattedErr;
           }
         }
       }
@@ -289,7 +412,7 @@ export async function syncFirmUsersToHrModule(options?: {
       `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
     );
 
-    return {
+    const syncSummary: SyncFirmUsersResult = {
       success: true,
       source: usersRes.data.length > 0 ? 'profiles' : 'local',
       totalFetched: firmUsers.length,
@@ -297,14 +420,37 @@ export async function syncFirmUsersToHrModule(options?: {
       employees: finalEmployees,
       error: firstSyncError,
     };
+
+    console.log('[HR Sync Debug] Step 6 - syncFirmUsersToHrModule() finished:', {
+      source: syncSummary.source,
+      totalFetched: syncSummary.totalFetched,
+      upsertedCount: syncSummary.upsertedCount,
+      finalEmployeesCount: syncSummary.employees.length,
+      error: syncSummary.error,
+      finalEmployees: syncSummary.employees.map((e) => ({
+        id: e.id,
+        full_name: e.full_name,
+        first_name: e.first_name,
+        last_name: e.last_name,
+        email: e.email,
+        status: e.status,
+      })),
+    });
+
+    return syncSummary;
   } catch (err: any) {
+    const formatted = formatPocketBaseError(err, 'Unable to sync firm users to HR module.');
+    console.error('[HR Sync Debug] syncFirmUsersToHrModule() threw unexpected error:', {
+      formatted,
+      rawError: err,
+    });
     return {
       success: false,
       source: 'local',
       totalFetched: 0,
       upsertedCount: 0,
       employees: [],
-      error: formatPocketBaseError(err, 'Unable to sync firm users to HR module.'),
+      error: formatted,
     };
   }
 }
