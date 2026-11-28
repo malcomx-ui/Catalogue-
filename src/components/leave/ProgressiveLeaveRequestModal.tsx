@@ -416,7 +416,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       hasBothDates &&
       dateBreakdown.isValidRange &&
       dateBreakdown.workingDays > 0 &&
-      !exceedsRemainingBalance
+      !exceedsRemainingBalance &&
+      !fileError
   );
   const chosenApprover = eligibleApprovers.find((opt) => opt.id === approverId) || null;
   const step3Complete = Boolean(
@@ -596,8 +597,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
         <div className="px-5 py-2.5 bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#E5E8EC] dark:border-[#2E3742] grid grid-cols-3 gap-2 text-[11px] shrink-0">
           {[
             { num: 1, label: 'Category & Balance', done: step1Complete, unlocked: true },
-            { num: 2, label: 'Dates & Days', done: step2Complete, unlocked: step1Complete },
-            { num: 3, label: 'Approver & Upload', done: step3Complete, unlocked: step2Complete },
+            { num: 2, label: 'Dates & Report', done: step2Complete, unlocked: step1Complete },
+            { num: 3, label: 'Approver & Submit', done: step3Complete, unlocked: step2Complete },
           ].map((step) => (
             <div
               key={step.num}
@@ -802,7 +803,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               )}
             </section>
 
-            {/* STEP 2: DATES, UGANDA WORKING DAYS & POLICY CHECK (DYNAMICALLY GATED) */}
+            {/* STEP 2: DATES, UGANDA WORKING DAYS, BALANCE CHECK & ATTACH STAFF LEAVE REPORT (CONDITIONALLY VISIBLE ONLY WHEN STEP 1 IS VALID) */}
             {step1Complete && (
               <section className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
@@ -973,82 +974,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       </div>
                     </div>
                   )}
-              </section>
-            )}
 
-            {/* STEP 3: DESIGNATED APPROVER, HANDOVER NOTES & SUPPORTING DOCUMENT UPLOAD (DYNAMICALLY GATED) */}
-            {step2Complete && (
-              <section className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
-                        step3Complete
-                          ? 'bg-[#188918] text-white'
-                          : 'bg-[#0070F2] text-white'
-                      }`}
-                    >
-                      3
-                    </span>
-                    <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Approver, Handover Notes &amp; Document Upload
-                    </h3>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">
-                    Approver <span className="text-rose-500">*</span>
-                  </label>
-                  <select
-                    required
-                    value={approverId}
-                    onChange={(e) => {
-                      setApproverId(e.target.value);
-                      setSubmitError(null);
-                    }}
-                    className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
-                  >
-                    <option value="">Select approver...</option>
-                    {eligibleApprovers.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                  {eligibleApprovers.length === 0 && (
-                    <p className="text-[11px] text-[#C35500] dark:text-amber-300 mt-1">
-                      No eligible approver is configured yet. Contact HR or an administrator.
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">
-                    Handover Notes / Reason{' '}
-                    {requireReason ? (
-                      <span className="text-rose-500">*</span>
-                    ) : (
-                      <span className="font-normal text-[#556B82] dark:text-[#8A9DB2]">
-                        (Optional)
-                      </span>
-                    )}
-                  </label>
-                  <textarea
-                    rows={3}
-                    required={requireReason}
-                    value={reason}
-                    onChange={(e) => {
-                      setReason(e.target.value);
-                      setSubmitError(null);
-                    }}
-                    placeholder="Provide covering advocate details and brief handover summary..."
-                    className="w-full p-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
-                  />
-                </div>
-
-                {/* Attach staff leave report Upload */}
-                <div className="space-y-1.5">
+                {/* Attach staff leave report Upload (Step 2) */}
+                <div className="space-y-1.5 pt-1">
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="progressive-leave-attachment-input"
@@ -1155,6 +1083,79 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       <span>{fileError}</span>
                     </div>
                   )}
+                </div>
+              </section>
+            )}
+
+            {/* STEP 3: DESIGNATED APPROVER & HANDOVER NOTES (CONDITIONALLY VISIBLE ONLY WHEN STEP 1 & STEP 2 ARE VALID) */}
+            {step2Complete && (
+              <section className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                        step3Complete
+                          ? 'bg-[#188918] text-white'
+                          : 'bg-[#0070F2] text-white'
+                      }`}
+                    >
+                      3
+                    </span>
+                    <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
+                      Approver &amp; Handover Notes
+                    </h3>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">
+                    Approver <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    required
+                    value={approverId}
+                    onChange={(e) => {
+                      setApproverId(e.target.value);
+                      setSubmitError(null);
+                    }}
+                    className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
+                  >
+                    <option value="">Select approver...</option>
+                    {eligibleApprovers.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  {eligibleApprovers.length === 0 && (
+                    <p className="text-[11px] text-[#C35500] dark:text-amber-300 mt-1">
+                      No eligible approver is configured yet. Contact HR or an administrator.
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">
+                    Handover Notes / Reason{' '}
+                    {requireReason ? (
+                      <span className="text-rose-500">*</span>
+                    ) : (
+                      <span className="font-normal text-[#556B82] dark:text-[#8A9DB2]">
+                        (Optional)
+                      </span>
+                    )}
+                  </label>
+                  <textarea
+                    rows={3}
+                    required={requireReason}
+                    value={reason}
+                    onChange={(e) => {
+                      setReason(e.target.value);
+                      setSubmitError(null);
+                    }}
+                    placeholder="Provide covering advocate details and brief handover summary..."
+                    className="w-full p-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
+                  />
                 </div>
               </section>
             )}
