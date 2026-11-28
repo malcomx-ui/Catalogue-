@@ -1265,6 +1265,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         reason: payload.reason.trim(),
         status: 'Pending',
         attachmentFile: payload.attachmentFile,
+        attachmentFiles: payload.attachmentFiles,
       });
 
       const createdRecordId = res.data?.id || `lv-${Date.now()}`;

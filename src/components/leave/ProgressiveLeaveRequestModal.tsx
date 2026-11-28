@@ -29,7 +29,9 @@ import {
 import {
   formatLeaveAttachmentSize,
   LEAVE_ATTACHMENT_ALLOWED_EXTENSIONS,
+  LEAVE_ATTACHMENT_MAX_FILES,
   validateLeaveAttachmentFile,
+  validateLeaveAttachmentFiles,
 } from '../../lib/hrSupabase';
 import {
   getEligibleLevel1Approvers,
@@ -64,6 +66,7 @@ export interface ProgressiveLeaveSubmitPayload {
   reason: string;
   approver: CleanApproverOption;
   attachmentFile: File | null;
+  attachmentFiles: File[];
   balanceCheck: ReturnType<typeof checkLeaveBalanceWarning>;
 }
 
@@ -95,20 +98,6 @@ export interface ProgressiveLeaveRequestModalProps {
   unifiedStaffDirectory: UnifiedStaffMember[];
   requireReason?: boolean;
   submitting?: boolean;
-}
-
-function isDocumentRecommendedForLeaveType(leaveType: string): boolean {
-  const norm = leaveType.trim().toLowerCase();
-  return (
-    norm.includes('sick') ||
-    norm.includes('medical') ||
-    norm.includes('study') ||
-    norm.includes('exam') ||
-    norm.includes('compassionate') ||
-    norm.includes('bereavement') ||
-    norm.includes('maternity') ||
-    norm.includes('paternity')
-  );
 }
 
 const LEAVE_APPLICATION_NOTES = [
@@ -188,7 +177,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   const [endDate, setEndDate] = useState<string>('');
   const [approverId, setApproverId] = useState<string>('');
   const [reason, setReason] = useState<string>('');
-  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [attachmentFiles, setAttachmentFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isDragActive, setIsDragActive] = useState<boolean>(false);
@@ -213,7 +202,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     setEndDate('');
     setApproverId('');
     setReason('');
-    setAttachmentFile(null);
+    setAttachmentFiles([]);
     setFileError(null);
     setSubmitError(null);
     setIsDragActive(false);
@@ -430,22 +419,48 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     normalizedLeaveType.includes('sick') || normalizedLeaveType.includes('medical');
   const isEmergencyLeave = normalizedLeaveType.includes('emergency');
 
-  const handleFileSelection = (file: File | null | undefined) => {
+  const handleFilesSelection = (incoming: FileList | File[] | null | undefined) => {
     setSubmitError(null);
-    if (!file) return;
-    const validation = validateLeaveAttachmentFile(file);
-    if (!validation.valid) {
-      setAttachmentFile(null);
-      setFileError(validation.error || 'Invalid attachment file.');
+    const picked = incoming ? Array.from(incoming).filter(Boolean) : [];
+    if (picked.length === 0) return;
+
+    const merged: File[] = [...attachmentFiles];
+    for (const file of picked) {
+      const validation = validateLeaveAttachmentFile(file);
+      if (!validation.valid) {
+        setFileError(validation.error || 'Invalid attachment file.');
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        return;
+      }
+      const alreadyExists = merged.some(
+        (existing) =>
+          existing.name === file.name &&
+          existing.size === file.size &&
+          existing.lastModified === file.lastModified
+      );
+      if (!alreadyExists) {
+        merged.push(file);
+      }
+    }
+
+    if (merged.length > LEAVE_ATTACHMENT_MAX_FILES) {
+      setFileError(
+        `You can attach up to ${LEAVE_ATTACHMENT_MAX_FILES} files maximum (${merged.length} selected).`
+      );
+      setAttachmentFiles(merged.slice(0, LEAVE_ATTACHMENT_MAX_FILES));
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
+
     setFileError(null);
-    setAttachmentFile(file);
+    setAttachmentFiles(merged);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
   };
 
-  const handleRemoveFile = () => {
-    setAttachmentFile(null);
+  const handleRemoveFileAtIndex = (indexToRemove: number) => {
+    setAttachmentFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
     setFileError(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -478,6 +493,12 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       setSubmitError('Provide a handover note or reason for this leave request.');
       return;
     }
+    const filesValidation = validateLeaveAttachmentFiles(attachmentFiles);
+    if (!filesValidation.valid) {
+      setFileError(filesValidation.error);
+      setSubmitError(filesValidation.error || 'Invalid attachment files.');
+      return;
+    }
     if (fileError) {
       setSubmitError(fileError);
       return;
@@ -497,12 +518,12 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       workingDays: dateBreakdown.workingDays,
       reason: reason.trim(),
       approver: chosenApprover,
-      attachmentFile,
+      attachmentFile: attachmentFiles[0] || null,
+      attachmentFiles,
       balanceCheck,
     });
   };
 
-  const docRecommended = Boolean(leaveType && isDocumentRecommendedForLeaveType(leaveType));
   const acceptedString = LEAVE_ATTACHMENT_ALLOWED_EXTENSIONS.join(',');
 
   return (
@@ -1004,42 +1025,33 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   />
                 </div>
 
-                {/* Supporting Document Upload */}
+                {/* Attach staff leave report Upload */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200">
-                      Supporting Document{' '}
-                      <span
-                        className={
-                          isSickLeave
-                            ? 'font-semibold text-[#C35500] dark:text-amber-300'
-                            : 'font-normal text-[#556B82] dark:text-[#8A9DB2]'
-                        }
-                      >
-                        (
-                        {isSickLeave
-                          ? 'Medical Certificate & matter status report'
-                          : docRecommended
-                          ? 'Recommended for this category'
-                          : 'Matter status report / supporting file'}
-                        )
-                      </span>
+                    <label
+                      htmlFor="progressive-leave-attachment-input"
+                      className="block font-semibold text-[#1D2D3E] dark:text-slate-200"
+                    >
+                      Attach staff leave report
                     </label>
-                    <span className="text-[10px] text-[#556B82] dark:text-[#8A9DB2]">
-                      PDF, Word, or Image · Max 5 MB
-                    </span>
+                    {attachmentFiles.length > 0 && (
+                      <span className="text-[10px] font-semibold text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                        {attachmentFiles.length} / {LEAVE_ATTACHMENT_MAX_FILES} attached
+                      </span>
+                    )}
                   </div>
 
                   <input
                     ref={fileInputRef}
                     type="file"
+                    multiple
                     accept={acceptedString}
-                    onChange={(e) => handleFileSelection(e.target.files?.[0] || null)}
+                    onChange={(e) => handleFilesSelection(e.target.files)}
                     className="sr-only"
                     id="progressive-leave-attachment-input"
                   />
 
-                  {!attachmentFile ? (
+                  {attachmentFiles.length < LEAVE_ATTACHMENT_MAX_FILES && (
                     <div
                       role="button"
                       tabIndex={0}
@@ -1058,7 +1070,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       onDrop={(e) => {
                         e.preventDefault();
                         setIsDragActive(false);
-                        handleFileSelection(e.dataTransfer.files?.[0] || null);
+                        handleFilesSelection(e.dataTransfer.files);
                       }}
                       className={`rounded-lg border border-dashed p-3.5 text-center transition cursor-pointer ${
                         isDragActive
@@ -1073,48 +1085,45 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       <div className="flex items-center justify-center gap-2 text-[#1D2D3E] dark:text-[#EAECEE] font-semibold">
                         <UploadCloud className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
                         <span>
-                          {isSickLeave
-                            ? 'Click to attach Medical Certificate or matter report'
-                            : 'Click to attach matter status report or supporting document'}
+                          {attachmentFiles.length > 0
+                            ? `Add another attachment (${attachmentFiles.length}/${LEAVE_ATTACHMENT_MAX_FILES})`
+                            : 'Click or drag files to attach staff leave report'}
                         </span>
                       </div>
-                      <p className="text-[10px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-                        Matter status report, Medical Certificate for Sick Leave, or supporting memo (.pdf, .doc, .docx, .png, .jpg)
-                      </p>
                     </div>
-                  ) : (
-                    <div className="rounded-lg border border-[#CFE3FC] dark:border-[#2B415C] bg-[#F5F9FF] dark:bg-[#17212E] p-3 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-md bg-white dark:bg-[#1D232A] border border-[#CFE3FC] dark:border-[#2B415C] flex items-center justify-center text-[#0070F2] dark:text-[#4DB1FF] shrink-0">
-                          <FileText className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="font-semibold text-[#1D2D3E] dark:text-white truncate">
-                            {attachmentFile.name}
-                          </p>
-                          <p className="text-[10px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                            {formatLeaveAttachmentSize(attachmentFile.size)} · Ready to upload
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => fileInputRef.current?.click()}
-                          className="px-2 py-1 rounded border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-[10px] font-semibold text-[#1D2D3E] dark:text-slate-200 hover:border-[#0070F2] cursor-pointer"
+                  )}
+
+                  {attachmentFiles.length > 0 && (
+                    <div className="space-y-1.5">
+                      {attachmentFiles.map((file, idx) => (
+                        <div
+                          key={`${file.name}-${file.size}-${file.lastModified}-${idx}`}
+                          className="rounded-lg border border-[#CFE3FC] dark:border-[#2B415C] bg-[#F5F9FF] dark:bg-[#17212E] p-2.5 flex items-center justify-between gap-3"
                         >
-                          Replace
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleRemoveFile}
-                          className="p-1.5 rounded border border-[#F7C4C4] dark:border-rose-800/70 bg-white dark:bg-[#1D232A] text-[#AA0808] dark:text-rose-400 hover:bg-[#FFF2F2] dark:hover:bg-rose-950/40 cursor-pointer"
-                          aria-label="Remove attached file"
-                          title="Remove file"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-7 h-7 rounded-md bg-white dark:bg-[#1D232A] border border-[#CFE3FC] dark:border-[#2B415C] flex items-center justify-center text-[#0070F2] dark:text-[#4DB1FF] shrink-0">
+                              <FileText className="w-3.5 h-3.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[#1D2D3E] dark:text-white truncate">
+                                {file.name}
+                              </p>
+                              <p className="text-[10px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                                {formatLeaveAttachmentSize(file.size)} · Ready to upload
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveFileAtIndex(idx)}
+                            className="p-1.5 rounded border border-[#F7C4C4] dark:border-rose-800/70 bg-white dark:bg-[#1D232A] text-[#AA0808] dark:text-rose-400 hover:bg-[#FFF2F2] dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+                            aria-label={`Remove ${file.name}`}
+                            title="Remove file"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
                     </div>
                   )}
 

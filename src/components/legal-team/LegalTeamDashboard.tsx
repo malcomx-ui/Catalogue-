@@ -1103,6 +1103,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         job_title: staff.roleTitle,
         department: staff.branchName,
         attachmentFile: payload.attachmentFile,
+        attachmentFiles: payload.attachmentFiles,
       });
 
       const inserted = result.data;

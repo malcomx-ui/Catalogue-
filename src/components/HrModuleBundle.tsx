@@ -2152,6 +2152,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         reason: payload.reason.trim() || null,
         status: 'Pending',
         attachmentFile: payload.attachmentFile,
+        attachmentFiles: payload.attachmentFiles,
       });
 
       if (!res.success && !res.data) {

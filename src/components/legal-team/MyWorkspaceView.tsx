@@ -596,6 +596,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         reason: payload.reason || undefined,
         status: 'Pending',
         attachmentFile: payload.attachmentFile,
+        attachmentFiles: payload.attachmentFiles,
       });
 
       if (!res.success && !res.attachmentMeta && res.error && !res.error.includes('not yet created')) {
