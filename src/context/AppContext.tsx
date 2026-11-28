@@ -2907,6 +2907,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (persisted) {
           const persistedAdvocates = extractCaseAdvocateNames(persisted);
+          const persistedAdvocateIds = extractCaseAdvocateIds(persisted);
           const mergedPersisted: CaseItem = {
             ...(updatedCaseObj || ({} as CaseItem)),
             ...(updatedData as any),
@@ -2925,6 +2926,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             persons_in_conduct: persistedAdvocates,
             person_in_conduct: persistedAdvocates.join(', ') || persisted.person_in_conduct || '',
             assistingAdvocates: persistedAdvocates.slice(1),
+            person_in_conduct_ids:
+              persistedAdvocateIds.length > 0
+                ? persistedAdvocateIds
+                : updatedCaseObj?.person_in_conduct_ids || [],
             progressiveNotes:
               persisted.progressiveNotes?.length
                 ? persisted.progressiveNotes

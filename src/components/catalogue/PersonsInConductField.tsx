@@ -11,6 +11,7 @@ import {
   Check,
   X,
   AlertCircle,
+  ListChecks,
 } from 'lucide-react';
 import { BranchStaffMember, resolveRoleDisplayTitle } from '../../types';
 import { useApp } from '../../context/AppContext';
@@ -19,6 +20,7 @@ import {
   loadUnifiedDirectory,
   readCachedUnifiedDirectory,
 } from '../../lib/staffDirectory';
+import { STAFF_EMPLOYEES_UPDATED_EVENT } from '../../lib/staffEmployeeLink';
 
 export interface PersonInConductSelection {
   persons: string[];
@@ -74,11 +76,26 @@ function buildDeduplicatedEmployeeOptions(
   fallbackStaff: BranchStaffMember[],
   fallbackUsers: any[]
 ): EmployeeOption[] {
-  const byIdentity = new Map<string, EmployeeOption>();
-  const seenEmployeeIds = new Set<string>();
-  const seenUserIds = new Set<string>();
-  const seenEmails = new Set<string>();
-  const seenNames = new Set<string>();
+  const optionsList: EmployeeOption[] = [];
+  const indexByEmployeeId = new Map<string, number>();
+  const indexByUserId = new Map<string, number>();
+  const indexByEmail = new Map<string, number>();
+  const indexByName = new Map<string, number>();
+  const indexByStrippedName = new Map<string, number>();
+
+  const indexOption = (idx: number, opt: EmployeeOption) => {
+    const empIdKey = opt.employeeId ? normalizeText(opt.employeeId) : '';
+    const userIdKey = opt.userId ? normalizeText(opt.userId) : '';
+    const emailKey = opt.email ? normalizeText(opt.email) : '';
+    const nameKey = normalizeText(opt.fullName);
+    const strippedKey = stripAdvocatePrefix(opt.fullName);
+
+    if (empIdKey && !indexByEmployeeId.has(empIdKey)) indexByEmployeeId.set(empIdKey, idx);
+    if (userIdKey && !indexByUserId.has(userIdKey)) indexByUserId.set(userIdKey, idx);
+    if (emailKey && !indexByEmail.has(emailKey)) indexByEmail.set(emailKey, idx);
+    if (nameKey && !indexByName.has(nameKey)) indexByName.set(nameKey, idx);
+    if (strippedKey && !indexByStrippedName.has(strippedKey)) indexByStrippedName.set(strippedKey, idx);
+  };
 
   const registerOption = (opt: EmployeeOption) => {
     const cleanName = opt.fullName.trim();
@@ -88,22 +105,50 @@ function buildDeduplicatedEmployeeOptions(
     const userIdKey = opt.userId ? normalizeText(opt.userId) : '';
     const emailKey = opt.email ? normalizeText(opt.email) : '';
     const nameKey = normalizeText(cleanName);
+    const strippedKey = stripAdvocatePrefix(cleanName);
 
-    if (
-      (empIdKey && seenEmployeeIds.has(empIdKey)) ||
-      (userIdKey && seenUserIds.has(userIdKey)) ||
-      (emailKey && seenEmails.has(emailKey)) ||
-      (nameKey && seenNames.has(nameKey))
-    ) {
+    const existingIdx =
+      (empIdKey ? indexByEmployeeId.get(empIdKey) : undefined) ??
+      (userIdKey ? indexByUserId.get(userIdKey) : undefined) ??
+      (emailKey ? indexByEmail.get(emailKey) : undefined) ??
+      (nameKey ? indexByName.get(nameKey) : undefined) ??
+      (strippedKey ? indexByStrippedName.get(strippedKey) : undefined);
+
+    if (existingIdx !== undefined) {
+      const target = optionsList[existingIdx];
+      if (!target.employeeId && opt.employeeId) {
+        target.employeeId = opt.employeeId;
+        target.id = opt.employeeId;
+      }
+      if (!target.userId && opt.userId) {
+        target.userId = opt.userId;
+      }
+      if (!target.email && opt.email) {
+        target.email = opt.email;
+      }
+      if (!target.branchId && opt.branchId) {
+        target.branchId = opt.branchId;
+      }
+      if (!target.branchName && opt.branchName) {
+        target.branchName = opt.branchName;
+      }
+      if (!target.advocateRollNo && opt.advocateRollNo) {
+        target.advocateRollNo = opt.advocateRollNo;
+      }
+      if ((!target.roleTitle || target.roleTitle === 'Firm Staff') && opt.roleTitle) {
+        target.roleTitle = opt.roleTitle;
+      }
+      if (!target.isActive && opt.isActive) {
+        target.isActive = true;
+      }
+      indexOption(existingIdx, target);
       return;
     }
 
-    const mapKey = empIdKey || userIdKey || emailKey || nameKey;
-    byIdentity.set(mapKey, { ...opt, fullName: cleanName });
-    if (empIdKey) seenEmployeeIds.add(empIdKey);
-    if (userIdKey) seenUserIds.add(userIdKey);
-    if (emailKey) seenEmails.add(emailKey);
-    if (nameKey) seenNames.add(nameKey);
+    const nextIdx = optionsList.length;
+    const entry: EmployeeOption = { ...opt, fullName: cleanName };
+    optionsList.push(entry);
+    indexOption(nextIdx, entry);
   };
 
   // 1. Primary source: unified deduplicated directory (PocketBase employees + linked users)
@@ -128,47 +173,46 @@ function buildDeduplicatedEmployeeOptions(
     });
   });
 
-  // 2. Fallback only when unified directory has not populated yet
-  if (byIdentity.size === 0) {
-    fallbackUsers.forEach((u: any) => {
-      const fullName = String(u?.full_name || u?.name || '').trim();
-      if (!fullName) return;
-      const empId = String(u?.employeeId || u?.employee_id || '').trim() || null;
-      const userId = String(u?.userId || u?.user_id || u?.id || '').trim() || null;
-      registerOption({
-        id: empId || userId || normalizeText(fullName),
-        employeeId: empId,
-        userId,
-        fullName,
-        roleTitle: resolveRoleDisplayTitle(u?.role, u?.roleTitle || u?.job_title),
-        branchId: String(u?.branchId || u?.branch_id || ''),
-        branchName: String(u?.branchName || u?.branch_name || u?.branch || ''),
-        email: String(u?.email || ''),
-        advocateRollNo: String(u?.advocateRollNo || u?.advocate_roll_no || ''),
-        isActive: !isInactiveStatus(u?.status, Boolean(u?.isSuspended || u?.is_suspended)),
-      });
+  // 2. Always merge fallback AppContext users + branch staff so directory never collapses to 1 user
+  // when PocketBase `users` listRule restricts visibility to self.
+  fallbackUsers.forEach((u: any) => {
+    const fullName = String(u?.full_name || u?.name || '').trim();
+    if (!fullName) return;
+    const empId = String(u?.employeeId || u?.employee_id || '').trim() || null;
+    const userId = String(u?.userId || u?.user_id || u?.id || '').trim() || null;
+    registerOption({
+      id: empId || userId || normalizeText(fullName),
+      employeeId: empId,
+      userId,
+      fullName,
+      roleTitle: resolveRoleDisplayTitle(u?.role, u?.roleTitle || u?.job_title),
+      branchId: String(u?.branchId || u?.branch_id || ''),
+      branchName: String(u?.branchName || u?.branch_name || u?.branch || ''),
+      email: String(u?.email || ''),
+      advocateRollNo: String(u?.advocateRollNo || u?.advocate_roll_no || ''),
+      isActive: !isInactiveStatus(u?.status, Boolean(u?.isSuspended || u?.is_suspended)),
     });
+  });
 
-    fallbackStaff.forEach((s) => {
-      const fullName = String(s?.name || '').trim();
-      if (!fullName) return;
-      const empId = String(s?.employeeId || s?.id || '').trim() || null;
-      registerOption({
-        id: empId || normalizeText(fullName),
-        employeeId: empId,
-        userId: null,
-        fullName,
-        roleTitle: resolveRoleDisplayTitle(s?.role, s?.roleTitle),
-        branchId: String(s?.branchId || ''),
-        branchName: String(s?.branchName || ''),
-        email: String(s?.email || ''),
-        advocateRollNo: String(s?.advocateRollNo || ''),
-        isActive: true,
-      });
+  fallbackStaff.forEach((s) => {
+    const fullName = String(s?.name || '').trim();
+    if (!fullName) return;
+    const empId = String(s?.employeeId || s?.id || '').trim() || null;
+    registerOption({
+      id: empId || normalizeText(fullName),
+      employeeId: empId,
+      userId: null,
+      fullName,
+      roleTitle: resolveRoleDisplayTitle(s?.role, s?.roleTitle),
+      branchId: String(s?.branchId || ''),
+      branchName: String(s?.branchName || ''),
+      email: String(s?.email || ''),
+      advocateRollNo: String(s?.advocateRollNo || ''),
+      isActive: true,
     });
-  }
+  });
 
-  return Array.from(byIdentity.values()).sort((a, b) =>
+  return optionsList.sort((a, b) =>
     a.fullName.localeCompare(b.fullName, undefined, { sensitivity: 'base' })
   );
 }
@@ -248,7 +292,9 @@ interface EmployeeComboboxProps {
   preferredBranchId?: string;
   preferredBranchName?: string;
   placeholder?: string;
+  autoOpenNonce?: number;
   onSelect: (option: EmployeeOption | null) => void;
+  onAppendOption?: (option: EmployeeOption) => void;
 }
 
 const EmployeeCombobox: React.FC<EmployeeComboboxProps> = ({
@@ -260,7 +306,9 @@ const EmployeeCombobox: React.FC<EmployeeComboboxProps> = ({
   preferredBranchId,
   preferredBranchName,
   placeholder = 'Select or type employee name...',
+  autoOpenNonce,
   onSelect,
+  onAppendOption,
 }) => {
   const displayValue = selectedOption ? selectedOption.fullName : legacyDisplayName;
 
@@ -273,6 +321,7 @@ const EmployeeCombobox: React.FC<EmployeeComboboxProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const lastAutoOpenRef = useRef<number | undefined>(undefined);
 
   // Sync displayed value when external selection changes while closed
   useEffect(() => {
@@ -281,6 +330,19 @@ const EmployeeCombobox: React.FC<EmployeeComboboxProps> = ({
       setIsFiltering(false);
     }
   }, [displayValue, isOpen]);
+
+  // Auto-focus & open dropdown when a new slot is appended via "+ Add another"
+  useEffect(() => {
+    if (autoOpenNonce && autoOpenNonce !== lastAutoOpenRef.current) {
+      lastAutoOpenRef.current = autoOpenNonce;
+      setIsOpen(true);
+      setIsFiltering(false);
+      setHighlightedIndex(0);
+      window.requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
+    }
+  }, [autoOpenNonce]);
 
   const filteredOptions = useMemo(() => {
     const activeQuery = isFiltering ? query.trim() : '';
@@ -582,7 +644,7 @@ const EmployeeCombobox: React.FC<EmployeeComboboxProps> = ({
             <span>
               {isFiltering && query.trim()
                 ? `${filteredOptions.length} matching employee${filteredOptions.length === 1 ? '' : 's'}`
-                : `${filteredOptions.length} firm employee${filteredOptions.length === 1 ? '' : 's'} — click or type to filter`}
+                : `${filteredOptions.length} firm employee${filteredOptions.length === 1 ? '' : 's'} — click to assign or + Add to append`}
             </span>
             <span className="hidden sm:inline text-slate-400">↑↓ Navigate • Enter Select</span>
           </div>
@@ -646,6 +708,20 @@ const EmployeeCombobox: React.FC<EmployeeComboboxProps> = ({
                     </div>
 
                     <div className="shrink-0 flex items-center gap-1.5">
+                      {!isSelected && !isAssignedElsewhere && onAppendOption && selectedOption && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onAppendOption(opt);
+                          }}
+                          title={`Append ${opt.fullName} as co-counsel`}
+                          className="text-[10px] font-semibold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 border border-blue-200 dark:border-blue-800/70 transition-colors cursor-pointer"
+                        >
+                          + Add
+                        </button>
+                      )}
                       {isAssignedElsewhere && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
                           Assigned
@@ -676,30 +752,85 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
   preferredBranchName,
   idPrefix = 'person',
 }) => {
-  const { availableUsers } = useApp();
+  const { availableUsers, branches } = useApp();
   const [unifiedDirectory, setUnifiedDirectory] = useState<UnifiedStaffMember[]>(
     () => readCachedUnifiedDirectory() || []
   );
+  const [multiPickerOpen, setMultiPickerOpen] = useState(false);
+  const [multiSearch, setMultiSearch] = useState('');
+  const [autoOpenTarget, setAutoOpenTarget] = useState<{ index: number; nonce: number } | null>(null);
+  const multiPickerRef = useRef<HTMLDivElement>(null);
+
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
 
   useEffect(() => {
     let active = true;
-    loadUnifiedDirectory({ reconcile: false, fallbackUsers: availableUsers })
-      .then((records) => {
-        if (active && Array.isArray(records) && records.length > 0) {
-          setUnifiedDirectory(records);
-        }
+    const syncDirectory = (force = false) => {
+      const currentCached = readCachedUnifiedDirectory();
+      const shouldForce =
+        force ||
+        !currentCached ||
+        currentCached.length <= 1 ||
+        ((availableUsers?.length || 0) > currentCached.length);
+      loadUnifiedDirectory({
+        reconcile: false,
+        forceRefresh: shouldForce,
+        fallbackUsers: availableUsers,
       })
-      .catch(() => {
-        // Keep cached/fallback directory silently
-      });
+        .then((records) => {
+          if (active && Array.isArray(records) && records.length > 0) {
+            setUnifiedDirectory(records);
+          }
+        })
+        .catch(() => {
+          // Keep cached/fallback directory silently
+        });
+    };
+
+    syncDirectory(false);
+
+    const handleDirectoryUpdated = () => {
+      if (active) syncDirectory(true);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleDirectoryUpdated);
+    }
     return () => {
       active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleDirectoryUpdated);
+      }
     };
   }, [availableUsers]);
 
+  // Close multi-select popover on outside click
+  useEffect(() => {
+    if (!multiPickerOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (multiPickerRef.current && !multiPickerRef.current.contains(e.target as Node)) {
+        setMultiPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [multiPickerOpen]);
+
+  const allBranchStaff = useMemo(() => {
+    const merged: BranchStaffMember[] = [...staffOptions];
+    (branches || []).forEach((b) => {
+      if (Array.isArray(b?.staff)) {
+        merged.push(...b.staff);
+      }
+    });
+    return merged;
+  }, [staffOptions, branches]);
+
   const employeeOptions = useMemo(
-    () => buildDeduplicatedEmployeeOptions(unifiedDirectory, staffOptions, availableUsers || []),
-    [unifiedDirectory, staffOptions, availableUsers]
+    () => buildDeduplicatedEmployeeOptions(unifiedDirectory, allBranchStaff, availableUsers || []),
+    [unifiedDirectory, allBranchStaff, availableUsers]
   );
 
   const rowCount = Math.max(1, persons.length, personIds.length);
@@ -716,30 +847,27 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
     });
   }, [rowCount, persons, personIds, employeeOptions]);
 
-  const emitChange = useCallback(
-    (nextNames: string[], nextIds: (string | null)[]) => {
-      const safeNames = nextNames.length > 0 ? nextNames : [''];
-      const safeIds = safeNames.map((_, idx) => nextIds[idx] ?? null);
-      onChange(safeNames, safeIds);
+  const emitChange = useCallback((nextNames: string[], nextIds: (string | null)[]) => {
+    const safeNames = nextNames.length > 0 ? nextNames : [''];
+    const safeIds = safeNames.map((_, idx) => nextIds[idx] ?? null);
+    onChangeRef.current(safeNames, safeIds);
 
-      if (onSelectionChange) {
-        const validPairs: { name: string; id: string | null }[] = [];
-        safeNames.forEach((n, idx) => {
-          const clean = n.trim();
-          if (clean) {
-            validPairs.push({ name: clean, id: safeIds[idx] ?? null });
-          }
-        });
-        onSelectionChange({
-          persons: safeNames,
-          personIds: safeIds,
-          primaryName: validPairs[0]?.name || '',
-          primaryEmployeeId: validPairs[0]?.id || null,
-        });
-      }
-    },
-    [onChange, onSelectionChange]
-  );
+    if (onSelectionChangeRef.current) {
+      const validPairs: { name: string; id: string | null }[] = [];
+      safeNames.forEach((n, idx) => {
+        const clean = n.trim();
+        if (clean) {
+          validPairs.push({ name: clean, id: safeIds[idx] ?? null });
+        }
+      });
+      onSelectionChangeRef.current({
+        persons: safeNames,
+        personIds: safeIds,
+        primaryName: validPairs[0]?.name || '',
+        primaryEmployeeId: validPairs[0]?.id || null,
+      });
+    }
+  }, []);
 
   const lastSyncedKeyRef = useRef<string>('');
 
@@ -795,13 +923,80 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
     emitChange(nextNames, nextIds);
   };
 
+  const handleAppendOption = (option: EmployeeOption) => {
+    const optId = option.employeeId || option.id;
+    const alreadyPresent = rows.some(
+      (r) =>
+        (r.matched && r.matched.id === option.id) ||
+        normalizeText(r.rawName) === normalizeText(option.fullName)
+    );
+    if (alreadyPresent) return;
+
+    const currentNames = rows.map((r) => (r.matched ? r.matched.fullName : r.rawName));
+    const currentIds = rows.map((r) => (r.matched ? r.matched.employeeId || r.matched.id : r.rawId));
+
+    // Fill an empty slot if one exists, otherwise append a new advocate slot
+    const emptyIdx = currentNames.findIndex((n) => !n.trim());
+    if (emptyIdx >= 0) {
+      currentNames[emptyIdx] = option.fullName;
+      currentIds[emptyIdx] = optId;
+      emitChange(currentNames, currentIds);
+    } else {
+      emitChange([...currentNames, option.fullName], [...currentIds, optId]);
+    }
+  };
+
+  const handleToggleMultiOption = (option: EmployeeOption) => {
+    const optId = option.employeeId || option.id;
+    const existingIdx = rows.findIndex(
+      (r) =>
+        (r.matched && r.matched.id === option.id) ||
+        normalizeText(r.rawName) === normalizeText(option.fullName)
+    );
+
+    const currentPairs = rows
+      .map((r) => ({
+        name: (r.matched ? r.matched.fullName : r.rawName).trim(),
+        id: r.matched ? r.matched.employeeId || r.matched.id : r.rawId,
+      }))
+      .filter((pair) => Boolean(pair.name));
+
+    if (existingIdx >= 0) {
+      const targetName = normalizeText(rows[existingIdx].matched?.fullName || rows[existingIdx].rawName);
+      const filtered = currentPairs.filter(
+        (pair) =>
+          pair.id !== optId &&
+          normalizeText(pair.name) !== targetName
+      );
+      if (filtered.length === 0) {
+        emitChange([''], [null]);
+      } else {
+        emitChange(
+          filtered.map((p) => p.name),
+          filtered.map((p) => p.id)
+        );
+      }
+      return;
+    }
+
+    const updated = [...currentPairs, { name: option.fullName, id: optId }];
+    emitChange(
+      updated.map((p) => p.name),
+      updated.map((p) => p.id)
+    );
+  };
+
   const handleAdd = () => {
-    const nextNames = [...rows.map((r) => (r.matched ? r.matched.fullName : r.rawName)), ''];
-    const nextIds = [
-      ...rows.map((r) => (r.matched ? r.matched.employeeId || r.matched.id : r.rawId)),
-      null,
-    ];
-    emitChange(nextNames, nextIds);
+    const currentNames = rows.map((r) => (r.matched ? r.matched.fullName : r.rawName));
+    const currentIds = rows.map((r) => (r.matched ? r.matched.employeeId || r.matched.id : r.rawId));
+    const existingEmptyIdx = currentNames.findIndex((n) => !n.trim());
+    if (existingEmptyIdx >= 0) {
+      setAutoOpenTarget({ index: existingEmptyIdx, nonce: Date.now() });
+      return;
+    }
+    const nextIndex = currentNames.length;
+    emitChange([...currentNames, ''], [...currentIds, null]);
+    setAutoOpenTarget({ index: nextIndex, nonce: Date.now() });
   };
 
   const handleRemove = (index: number) => {
@@ -819,10 +1014,42 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
   };
 
   const assignedCount = rows.filter((r) => Boolean(r.matched || r.rawName)).length;
+  const selectedOptionIdSet = useMemo(() => {
+    const set = new Set<string>();
+    rows.forEach((r) => {
+      if (r.matched) set.add(r.matched.id);
+    });
+    return set;
+  }, [rows]);
+
+  const multiFilteredOptions = useMemo(() => {
+    const q = multiSearch.trim();
+    const prefBranchIdNorm = normalizeText(preferredBranchId);
+    const prefBranchNameNorm = normalizeText(preferredBranchName);
+
+    return employeeOptions
+      .filter((opt) => opt.isActive || selectedOptionIdSet.has(opt.id))
+      .map((opt) => ({
+        opt,
+        score: q ? scoreEmployeeMatch(opt, q) : 1,
+        isPreferredBranch:
+          (prefBranchIdNorm && normalizeText(opt.branchId) === prefBranchIdNorm) ||
+          (prefBranchNameNorm && normalizeText(opt.branchName) === prefBranchNameNorm),
+      }))
+      .filter((item) => item.score > 0)
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (!q && a.isPreferredBranch !== b.isPreferredBranch) {
+          return a.isPreferredBranch ? -1 : 1;
+        }
+        return a.opt.fullName.localeCompare(b.opt.fullName, undefined, { sensitivity: 'base' });
+      })
+      .map((item) => item.opt);
+  }, [employeeOptions, multiSearch, preferredBranchId, preferredBranchName, selectedOptionIdSet]);
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <label
           htmlFor={`${idPrefix}-0`}
           className="font-medium text-slate-700 dark:text-slate-300 text-xs sm:text-sm flex items-center gap-1.5"
@@ -834,14 +1061,114 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
           </span>
         </label>
 
-        <button
-          type="button"
-          onClick={handleAdd}
-          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:text-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 px-2.5 py-1 rounded-lg transition-colors border border-blue-200 dark:border-blue-800/60 shadow-2xs cursor-pointer"
-        >
-          <UserPlus className="w-3.5 h-3.5" />
-          <span>+ Add another</span>
-        </button>
+        <div className="flex items-center gap-1.5" ref={multiPickerRef}>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setMultiPickerOpen((prev) => !prev);
+                setMultiSearch('');
+              }}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-blue-700 dark:hover:text-blue-300 bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 px-2.5 py-1 rounded-lg transition-colors border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer"
+            >
+              <ListChecks className="w-3.5 h-3.5" />
+              <span>Select multiple</span>
+            </button>
+
+            {multiPickerOpen && (
+              <div className="absolute right-0 mt-1.5 w-80 max-w-[calc(100vw-2rem)] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+                <div className="p-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    <span>Select Advocates in Conduct ({assignedCount})</span>
+                    <button
+                      type="button"
+                      onClick={() => setMultiPickerOpen(false)}
+                      className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                  <div className="relative flex items-center">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={multiSearch}
+                      onChange={(e) => setMultiSearch(e.target.value)}
+                      placeholder="Filter employees by name, branch, or role..."
+                      autoFocus
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                </div>
+
+                <ul className="max-h-60 overflow-y-auto py-1 divide-y divide-slate-100/70 dark:divide-slate-800/70">
+                  {multiFilteredOptions.length === 0 ? (
+                    <li className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No matching employees found.
+                    </li>
+                  ) : (
+                    multiFilteredOptions.map((opt) => {
+                      const assignedIndex = rows.findIndex(
+                        (r) =>
+                          (r.matched && r.matched.id === opt.id) ||
+                          normalizeText(r.rawName) === normalizeText(opt.fullName)
+                      );
+                      const isChecked = assignedIndex >= 0;
+
+                      return (
+                        <li
+                          key={opt.id}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleToggleMultiOption(opt);
+                          }}
+                          className={`px-3 py-2 cursor-pointer flex items-center justify-between gap-2 transition-colors ${
+                            isChecked
+                              ? 'bg-blue-50/70 dark:bg-blue-950/40 text-slate-900 dark:text-slate-100'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-800 dark:text-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <span
+                              className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                                isChecked
+                                  ? 'bg-blue-600 border-blue-600 text-white'
+                                  : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600'
+                              }`}
+                            >
+                              {isChecked && <Check className="w-3 h-3" />}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-semibold truncate">{opt.fullName}</div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {opt.roleTitle}
+                                {opt.branchName ? ` · ${opt.branchName}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                          {isChecked && (
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 shrink-0">
+                              {assignedIndex === 0 ? 'Lead' : `#${assignedIndex + 1}`}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })
+                  )}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleAdd}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:text-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 px-2.5 py-1 rounded-lg transition-colors border border-blue-200 dark:border-blue-800/60 shadow-2xs cursor-pointer"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>+ Add another</span>
+          </button>
+        </div>
       </div>
 
       <div className="space-y-2">
@@ -908,7 +1235,9 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
                 preferredBranchId={preferredBranchId}
                 preferredBranchName={preferredBranchName}
                 placeholder="Click to pick or type first letters of an employee's name..."
+                autoOpenNonce={autoOpenTarget?.index === idx ? autoOpenTarget.nonce : undefined}
                 onSelect={(option) => handleSelectAt(idx, option)}
+                onAppendOption={handleAppendOption}
               />
             </div>
           );
@@ -916,7 +1245,7 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
       </div>
 
       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-        Pick from the deduplicated firm employee directory or type the first characters of a name to filter. The first person is designated as Lead.
+        Pick from the full firm employee directory, click <span className="font-medium">+ Add</span> inside the list, or use <span className="font-medium">Select multiple</span> to assign several advocates. The first person is designated as Lead.
       </p>
     </div>
   );

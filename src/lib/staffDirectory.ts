@@ -585,12 +585,13 @@ export async function loadUnifiedDirectory(options?: {
 }): Promise<UnifiedStaffMember[]> {
   const forceRefresh = Boolean(options?.forceRefresh);
   const reconcile = Boolean(options?.reconcile);
+  const fallbackUsers = Array.isArray(options?.fallbackUsers) ? options.fallbackUsers : [];
 
   if (forceRefresh) {
     invalidateUnifiedDirectoryCache();
   }
 
-  return cachedPbRequest<UnifiedStaffMember[]>(
+  const baseRecords = await cachedPbRequest<UnifiedStaffMember[]>(
     UNIFIED_DIRECTORY_CACHE_KEY,
     async () => {
       let pbUsers: any[] = [];
@@ -634,7 +635,7 @@ export async function loadUnifiedDirectory(options?: {
           });
           if (res.ok) {
             const json = await res.json().catch(() => null);
-            if (Array.isArray(json?.data) && json.data.length > pbUsers.length) {
+            if (Array.isArray(json?.data) && json.data.length > 0) {
               const seen = new Set(
                 pbUsers.map((u) => String(u?.email || u?.id || '').trim().toLowerCase()).filter(Boolean)
               );
@@ -675,7 +676,7 @@ export async function loadUnifiedDirectory(options?: {
       }
 
       const merged = mergeUnifiedStaffRecords(pbUsers, empRows, {
-        fallbackUsers: options?.fallbackUsers,
+        fallbackUsers,
         localOverrides: readLocalHrOverrides(),
       });
       if (merged.length > 0) {
@@ -686,4 +687,60 @@ export async function loadUnifiedDirectory(options?: {
     UNIFIED_DIRECTORY_MEMORY_TTL_MS,
     forceRefresh
   );
+
+  // If caller supplies updated fallbackUsers (e.g. after AppContext loads full firm directory),
+  // merge any users not yet represented in the cached unified result so pickers never stay stuck at 1 user.
+  if (fallbackUsers.length > 0) {
+    const knownEmails = new Set(baseRecords.map((m) => m.email.trim().toLowerCase()).filter(Boolean));
+    const knownIds = new Set(
+      baseRecords
+        .flatMap((m) => [m.id, m.userId, m.employeeId])
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const hasMissingFallback = fallbackUsers.some((f: any) => {
+      if (!f) return false;
+      const em = String(f.email || '').trim().toLowerCase();
+      const ids = [f.id, f.userId, f.user_id, f.employeeId, f.employee_id]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      if (em && !knownEmails.has(em)) return true;
+      if (ids.length > 0 && !ids.some((id) => knownIds.has(id))) return true;
+      return false;
+    });
+
+    if (hasMissingFallback) {
+      const baseUsers = baseRecords.map((m) => unifiedMemberToUser(m));
+      const baseEmps = baseRecords
+        .filter((m) => m.employeeId)
+        .map((m) => ({
+          id: m.employeeId,
+          user_id: m.userId,
+          full_name: m.fullName,
+          first_name: m.firstName,
+          last_name: m.lastName,
+          email: m.email,
+          phone_number: m.phone,
+          date_of_birth: m.dateOfBirth,
+          job_title: m.jobTitle,
+          department: m.department,
+          branch_id: m.branchId,
+          branch_name: m.branchName,
+          status: m.status,
+          is_employee: m.isEmployee,
+          has_user_account: m.hasUserAccount,
+          is_system_user: m.isSystemUser,
+        }));
+      const reMerged = mergeUnifiedStaffRecords(baseUsers, baseEmps, {
+        fallbackUsers,
+        localOverrides: readLocalHrOverrides(),
+      });
+      if (reMerged.length > 0) {
+        writeCachedUnifiedDirectory(reMerged);
+      }
+      return reMerged;
+    }
+  }
+
+  return baseRecords;
 }

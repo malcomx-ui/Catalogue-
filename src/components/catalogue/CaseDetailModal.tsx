@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CaseItem, CaseStage, CASE_TYPES, CASE_STATUSES, UGANDA_DISTRICTS, FileMovementRecord, ProgressiveNote, resolveRoleDisplayTitle } from '../../types';
 import {
@@ -377,13 +377,18 @@ export const CaseDetailModal: React.FC = () => {
       setEditError(null);
       setConfirmDeletePending(false);
     }
-  }, [rawSelectedCase?.id, rawSelectedCase?.lastUpdated, fetchedRecord?.id, fetchedRecord?.lastUpdated, branches, currentUser]);
+  }, [rawSelectedCase?.id, rawSelectedCase?.lastUpdated, fetchedRecord?.id, fetchedRecord?.lastUpdated, isEditing]);
 
   const currentBranchObj = activeCase
     ? branches.find((b) => b.name === editForm.branch || b.id === (activeCase.branch_id || activeCase.branchId)) || branches[0]
     : branches[0];
 
-  const handlePersonsChange = (newPersons: string[], newPersonIds?: (string | null)[]) => {
+  const allBranchStaff = useMemo(
+    () => branches.flatMap((b) => (Array.isArray(b?.staff) ? b.staff : [])),
+    [branches]
+  );
+
+  const handlePersonsChange = useCallback((newPersons: string[], newPersonIds?: (string | null)[]) => {
     const nextIds = newPersonIds ?? newPersons.map(() => null);
     const firstValidIdx = newPersons.findIndex((p) => p.trim());
     const primaryId = firstValidIdx >= 0 ? (nextIds[firstValidIdx] ?? null) : null;
@@ -395,7 +400,7 @@ export const CaseDetailModal: React.FC = () => {
       person_in_conduct: newPersons.filter((p) => p.trim()).join(', '),
       person_in_conduct_id: primaryId,
     }));
-  };
+  }, []);
 
   const caseDocs = activeCase ? documents.filter((d) => d.caseId === activeCase.id) : [];
   const caseHearings = activeCase ? hearings.filter((h) => h.caseId === activeCase.id) : [];
@@ -1165,7 +1170,7 @@ export const CaseDetailModal: React.FC = () => {
                   persons={editForm.persons_in_conduct}
                   personIds={editForm.person_in_conduct_ids}
                   onChange={handlePersonsChange}
-                  staffOptions={currentBranchObj?.staff || []}
+                  staffOptions={allBranchStaff}
                   preferredBranchId={currentBranchObj?.id}
                   preferredBranchName={currentBranchObj?.name || editForm.branch}
                   idPrefix="edit-case-person"

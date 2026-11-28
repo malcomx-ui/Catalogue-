@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CASE_TYPES, CASE_STATUSES, UGANDA_DISTRICTS } from '../../types';
 import {
@@ -157,6 +157,25 @@ export const NewCaseModal: React.FC = () => {
     }
   }, [isNewCaseModalOpen, currentUser, effectiveUser?.branchId, effectiveUser?.branchName, effectiveUser?.name, defaultUserEmployeeId, branches, isAdminOrSuper]);
 
+  const allBranchStaff = useMemo(
+    () => branches.flatMap((b) => (Array.isArray(b?.staff) ? b.staff : [])),
+    [branches]
+  );
+
+  const handlePersonsChange = useCallback((newPersons: string[], newPersonIds?: (string | null)[]) => {
+    const nextIds = newPersonIds ?? newPersons.map(() => null);
+    const firstValidIdx = newPersons.findIndex((p) => p.trim());
+    const primaryId = firstValidIdx >= 0 ? (nextIds[firstValidIdx] ?? null) : null;
+
+    setForm((f) => ({
+      ...f,
+      persons_in_conduct: newPersons,
+      person_in_conduct_ids: nextIds,
+      person_in_conduct: newPersons.filter((p) => p.trim()).join(', '),
+      person_in_conduct_id: primaryId,
+    }));
+  }, []);
+
   if (!isNewCaseModalOpen) return null;
 
   const hasActiveBranches = Array.isArray(branches) && branches.length > 0;
@@ -180,21 +199,6 @@ export const NewCaseModal: React.FC = () => {
       branchId: currentBranchObj?.id || resolveBranchId(undefined, form.branch),
       branchName: form.branch,
     });
-
-
-  const handlePersonsChange = (newPersons: string[], newPersonIds?: (string | null)[]) => {
-    const nextIds = newPersonIds ?? newPersons.map(() => null);
-    const firstValidIdx = newPersons.findIndex((p) => p.trim());
-    const primaryId = firstValidIdx >= 0 ? (nextIds[firstValidIdx] ?? null) : null;
-
-    setForm((f) => ({
-      ...f,
-      persons_in_conduct: newPersons,
-      person_in_conduct_ids: nextIds,
-      person_in_conduct: newPersons.filter((p) => p.trim()).join(', '),
-      person_in_conduct_id: primaryId,
-    }));
-  };
 
   const set = (k: string, v: any) => {
     setForm((f) => {
@@ -656,7 +660,7 @@ export const NewCaseModal: React.FC = () => {
                 persons={form.persons_in_conduct}
                 personIds={form.person_in_conduct_ids}
                 onChange={handlePersonsChange}
-                staffOptions={currentBranchObj?.staff || []}
+                staffOptions={allBranchStaff}
                 preferredBranchId={currentBranchObj?.id}
                 preferredBranchName={currentBranchObj?.name || form.branch}
                 idPrefix="new-case-person"

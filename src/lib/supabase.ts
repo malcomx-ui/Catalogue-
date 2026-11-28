@@ -909,7 +909,7 @@ async function executePbCaseWrite(
   initialPayload: Record<string, any>
 ): Promise<any> {
   let workingPayload: Record<string, any> = { ...initialPayload };
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     try {
       return await writer(workingPayload);
     } catch (err: any) {
@@ -1085,13 +1085,19 @@ export const PocketBaseService = {
       const mapped = mapRowToCase(created);
       const submittedPersons = extractCaseAdvocateNames(caseItem);
       const mergedPersons =
-        mapped.persons_in_conduct?.length
+        submittedPersons.length > (mapped.persons_in_conduct?.length || 0)
+          ? submittedPersons
+          : mapped.persons_in_conduct?.length
           ? mapped.persons_in_conduct
           : submittedPersons;
+      const submittedIds = extractCaseAdvocateIds(caseItem);
+      const mappedIds = mapped.person_in_conduct_ids || [];
       const mergedIds =
-        mapped.person_in_conduct_ids?.length
-          ? mapped.person_in_conduct_ids
-          : extractCaseAdvocateIds(caseItem);
+        submittedIds.length > mappedIds.length
+          ? submittedIds
+          : mappedIds.length
+          ? mappedIds
+          : submittedIds;
       return {
         ...caseItem,
         ...mapped,
@@ -1215,14 +1221,20 @@ export const PocketBaseService = {
         updates.leadAdvocate !== undefined ||
         updates.assistingAdvocates !== undefined;
       const fallbackPersons = extractCaseAdvocateNames(updates);
-      const mergedPersons = mapped.persons_in_conduct?.length
+      const mergedPersons = advocatesTouched
+        ? (fallbackPersons.length >= (mapped.persons_in_conduct?.length || 0)
+            ? fallbackPersons
+            : mapped.persons_in_conduct || fallbackPersons)
+        : mapped.persons_in_conduct?.length
         ? mapped.persons_in_conduct
-        : advocatesTouched
-        ? fallbackPersons
-        : [];
-      const mergedIds = mapped.person_in_conduct_ids?.length
-        ? mapped.person_in_conduct_ids
-        : extractCaseAdvocateIds(updates);
+        : fallbackPersons;
+      const fallbackIds = extractCaseAdvocateIds(updates);
+      const mappedIds = mapped.person_in_conduct_ids || [];
+      const mergedIds = advocatesTouched
+        ? (fallbackIds.length >= mappedIds.length ? fallbackIds : mappedIds)
+        : mappedIds.length
+        ? mappedIds
+        : fallbackIds;
       return {
         ...mapped,
         leadAdvocate: mergedPersons[0] || mapped.leadAdvocate || '',
