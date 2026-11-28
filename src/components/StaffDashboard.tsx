@@ -25,11 +25,14 @@ import {
 } from '../utils/monthlyBirthdayCache';
 import { UPCOMING_BIRTHDAYS_WINDOW_DAYS } from '../utils/dob';
 import {
+  buildLeaveBalanceReport,
   checkLeaveBalanceWarning,
   getCurrentEatIsoDate,
+  getCurrentEatYear,
   LEAVE_TYPES_UPDATED_EVENT,
   loadLeaveTypes,
   loadLeaveYearSnapshots,
+  matchLeaveTypePolicy,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
   type LeaveTypePolicy,
@@ -1088,6 +1091,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [myLeaveSnapshots, setMyLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
     readCachedLeaveYearSnapshots()
   );
+  const [myEmployeeAllowances, setMyEmployeeAllowances] = useState<
+    Array<{ employee_id: string; year: number; annual_allowance: number; carried_over?: number }>
+  >([]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1113,12 +1119,74 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         setMyLeaveHistory(res.data);
       }
     });
+    void safePbGetFullList<any>('employee_allowances', {
+      pageSize: 100,
+      cacheTtlMs: 45000,
+    }).then((res) => {
+      if (!res.error && Array.isArray(res.data)) {
+        setMyEmployeeAllowances(
+          res.data.map((r: any) => ({
+            employee_id: String(r.employee_id || ''),
+            year: Number(r.year || getCurrentEatYear()),
+            annual_allowance: Number(r.annual_allowance ?? 21),
+            carried_over: Number(r.carried_over ?? 0),
+          }))
+        );
+      }
+    });
   }, [activeModal]);
 
   const leaveBreakdown = useMemo(
     () => calculateUgandaLeaveBreakdown(leaveStart, leaveEnd, systemSettings?.publicHolidays),
     [leaveStart, leaveEnd, systemSettings?.publicHolidays]
   );
+
+  const currentEatYear = useMemo(() => getCurrentEatYear(), []);
+
+  const quickLeaveCurrentYearReport = useMemo(() => {
+    const empId = effectiveUser?.employeeId || effectiveUser?.id || 'current-staff';
+    return buildLeaveBalanceReport({
+      year: currentEatYear,
+      employees: [
+        {
+          id: empId,
+          user_id: effectiveUser?.id || undefined,
+          full_name: effectiveUser?.name || effectiveUser?.email || 'Staff Member',
+          email: effectiveUser?.email || '',
+        },
+      ],
+      leaveRequests: myLeaveHistory,
+      leaveTypes: leaveTypePolicies,
+      employeeAllowances: myEmployeeAllowances,
+      snapshots: myLeaveSnapshots,
+      configuredHolidays: systemSettings?.publicHolidays,
+    });
+  }, [
+    currentEatYear,
+    effectiveUser?.employeeId,
+    effectiveUser?.id,
+    effectiveUser?.name,
+    effectiveUser?.email,
+    myLeaveHistory,
+    leaveTypePolicies,
+    myEmployeeAllowances,
+    myLeaveSnapshots,
+    systemSettings?.publicHolidays,
+  ]);
+
+  const selectedQuickLeavePolicy = useMemo(
+    () => matchLeaveTypePolicy(leaveType, leaveTypePolicies),
+    [leaveType, leaveTypePolicies]
+  );
+
+  const selectedQuickLeaveBalanceRow = useMemo(() => {
+    if (!selectedQuickLeavePolicy) return null;
+    return (
+      quickLeaveCurrentYearReport.rows.find(
+        (row) => row.leaveTypeCode === selectedQuickLeavePolicy.code
+      ) || null
+    );
+  }, [quickLeaveCurrentYearReport.rows, selectedQuickLeavePolicy]);
 
   const quickLeaveBalanceCheck = useMemo(
     () =>
@@ -1131,6 +1199,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         endDate: leaveEnd,
         leaveRequests: myLeaveHistory,
         leaveTypes: leaveTypePolicies,
+        employeeAllowances: myEmployeeAllowances,
         snapshots: myLeaveSnapshots,
         configuredHolidays: systemSettings?.publicHolidays,
       }),
@@ -1143,6 +1212,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       leaveEnd,
       myLeaveHistory,
       leaveTypePolicies,
+      myEmployeeAllowances,
       myLeaveSnapshots,
       systemSettings?.publicHolidays,
     ]
@@ -2531,13 +2601,141 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       onChange={(e) => setLeaveType(e.target.value)}
                       className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                     >
-                      {activeLeaveTypePolicies.map((lt) => (
-                        <option key={lt.id} value={lt.name}>
-                          {lt.name} ({lt.permittedDays}d/yr{lt.isPaid ? '' : ' · Unpaid'})
-                        </option>
-                      ))}
+                      {activeLeaveTypePolicies.map((lt) => {
+                        const row = quickLeaveCurrentYearReport.rows.find(
+                          (r) => r.leaveTypeCode === lt.code
+                        );
+                        const remLabel =
+                          row !== undefined
+                            ? `${row.remainingDays}d left / ${row.totalEntitlement}d`
+                            : `${lt.permittedDays}d/yr`;
+                        return (
+                          <option key={lt.id} value={lt.name}>
+                            {lt.name} ({remLabel}{lt.isPaid ? '' : ' · Unpaid'})
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
+
+                  {/* Selected Leave Type Remaining Balance (Active EAT Year) */}
+                  {(() => {
+                    const totalEntitlement =
+                      selectedQuickLeaveBalanceRow?.totalEntitlement ??
+                      selectedQuickLeavePolicy?.permittedDays ??
+                      0;
+                    const carryOverDays = selectedQuickLeaveBalanceRow?.carryOverDays ?? 0;
+                    const approvedDays = selectedQuickLeaveBalanceRow?.approvedDays ?? 0;
+                    const pendingDays = selectedQuickLeaveBalanceRow?.pendingDays ?? 0;
+                    const remainingDays =
+                      selectedQuickLeaveBalanceRow?.remainingDays ?? totalEntitlement;
+                    const isPaid =
+                      selectedQuickLeaveBalanceRow?.isPaid ??
+                      selectedQuickLeavePolicy?.isPaid ??
+                      true;
+                    const ruleHint = selectedQuickLeavePolicy?.allowCarryOver
+                      ? selectedQuickLeavePolicy.maxCarryOverDays > 0
+                        ? `Carry-over up to ${selectedQuickLeavePolicy.maxCarryOverDays}d`
+                        : 'Carry-over allowed'
+                      : selectedQuickLeavePolicy?.resetOnDec31 ?? true
+                      ? `Resets 31 Dec ${currentEatYear}`
+                      : 'Annual policy';
+                    const currentYearBreakdown = quickLeaveBalanceCheck.yearBreakdowns.find(
+                      (b) => b.year === currentEatYear
+                    );
+                    const currentYearRequestedDays = currentYearBreakdown?.requestedDays ?? 0;
+                    const exceedsCurrentYearRemaining =
+                      currentYearRequestedDays > 0 && currentYearRequestedDays > remainingDays;
+                    const projectedAfterRequest = Math.max(
+                      0,
+                      remainingDays - currentYearRequestedDays
+                    );
+                    const hasOverflow =
+                      quickLeaveBalanceCheck.hasWarning || exceedsCurrentYearRemaining;
+
+                    return (
+                      <div
+                        className={`rounded-md border p-3 space-y-2 transition-colors ${
+                          hasOverflow
+                            ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70'
+                            : remainingDays === 0
+                            ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60'
+                            : 'bg-[#F5F9FF] dark:bg-[#1C2735] border-[#CFE3FC] dark:border-[#2B415C]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[11px] font-bold uppercase tracking-wide text-[#556B82] dark:text-[#8A9DB2]">
+                                {currentEatYear} Balance (EAT)
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border ${
+                                  isPaid
+                                    ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
+                                    : 'bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border-[#D9DFE6] dark:border-slate-700'
+                                }`}
+                              >
+                                {isPaid ? 'Paid' : 'Unpaid'}
+                              </span>
+                            </div>
+                            <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white truncate mt-0.5">
+                              {selectedQuickLeavePolicy?.name || leaveType}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0 tabular-nums">
+                            <p
+                              className={`text-base font-bold leading-tight ${
+                                hasOverflow
+                                  ? 'text-[#C35500] dark:text-amber-300'
+                                  : remainingDays === 0
+                                  ? 'text-[#AA0808] dark:text-rose-400'
+                                  : 'text-[#0070F2] dark:text-[#4DB1FF]'
+                              }`}
+                            >
+                              {remainingDays}d{' '}
+                              <span className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
+                                remaining
+                              </span>
+                            </p>
+                            <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                              of {totalEntitlement}d permitted
+                              {carryOverDays > 0 ? ` (+${carryOverDays}d c/o)` : ''}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1.5 border-t border-[#D9E6F7] dark:border-[#2A3B4F] text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                          <span>
+                            Taken:{' '}
+                            <strong className="text-[#1D2D3E] dark:text-white">
+                              {approvedDays}d
+                            </strong>
+                            {' · '}
+                            Pending:{' '}
+                            <strong className="text-[#1D2D3E] dark:text-white">
+                              {pendingDays}d
+                            </strong>
+                            {' · '}
+                            {ruleHint}
+                          </span>
+                          {currentYearRequestedDays > 0 && (
+                            <span
+                              className={`font-semibold ${
+                                exceedsCurrentYearRemaining
+                                  ? 'text-[#C35500] dark:text-amber-300'
+                                  : 'text-[#188918] dark:text-emerald-300'
+                              }`}
+                            >
+                              {exceedsCurrentYearRemaining
+                                ? `Exceeds by ${currentYearRequestedDays - remainingDays}d`
+                                : `After request: ${projectedAfterRequest}d left`}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div className="grid grid-cols-2 gap-3.5">
                     <div>
                       <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">

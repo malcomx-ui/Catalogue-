@@ -29,6 +29,7 @@ import {
   getCurrentEatYear,
   loadLeaveTypes,
   loadLeaveYearSnapshots,
+  matchLeaveTypePolicy,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
   splitLeaveWorkingDaysByYear,
@@ -557,6 +558,20 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     ]
   );
 
+  const selectedLeavePolicy = useMemo(
+    () => matchLeaveTypePolicy(leaveType, leaveTypePolicies),
+    [leaveType, leaveTypePolicies]
+  );
+
+  const selectedLeaveBalanceRow = useMemo(() => {
+    if (!selectedLeavePolicy) return null;
+    return (
+      currentYearBalanceSummary.rows.find(
+        (row) => row.leaveTypeCode === selectedLeavePolicy.code
+      ) || null
+    );
+  }, [currentYearBalanceSummary.rows, selectedLeavePolicy]);
+
   const handleSubmitPersonalLeave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leaveStart || !leaveEnd) {
@@ -705,6 +720,108 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                   })}
                 </select>
               </div>
+
+              {/* Selected Leave Type Remaining Balance (Active EAT Year) */}
+              {(() => {
+                const totalEntitlement =
+                  selectedLeaveBalanceRow?.totalEntitlement ?? selectedLeavePolicy?.permittedDays ?? 0;
+                const carryOverDays = selectedLeaveBalanceRow?.carryOverDays ?? 0;
+                const approvedDays = selectedLeaveBalanceRow?.approvedDays ?? 0;
+                const pendingDays = selectedLeaveBalanceRow?.pendingDays ?? 0;
+                const remainingDays = selectedLeaveBalanceRow?.remainingDays ?? totalEntitlement;
+                const isPaid = selectedLeaveBalanceRow?.isPaid ?? selectedLeavePolicy?.isPaid ?? true;
+                const ruleHint = selectedLeavePolicy?.allowCarryOver
+                  ? selectedLeavePolicy.maxCarryOverDays > 0
+                    ? `Carry-over up to ${selectedLeavePolicy.maxCarryOverDays}d`
+                    : 'Carry-over allowed'
+                  : selectedLeavePolicy?.resetOnDec31 ?? true
+                  ? `Resets 31 Dec ${currentEatYear}`
+                  : 'Annual policy';
+                const currentYearRequestedDays =
+                  requestedSplitByYear[currentEatYear] ??
+                  (Object.keys(requestedSplitByYear).length === 0 ? requestedWorkingDays : 0);
+                const exceedsCurrentYearRemaining =
+                  currentYearRequestedDays > 0 && currentYearRequestedDays > remainingDays;
+                const projectedAfterRequest = Math.max(0, remainingDays - currentYearRequestedDays);
+                const hasOverflow = leaveBalanceCheck.hasWarning || exceedsCurrentYearRemaining;
+
+                return (
+                  <div
+                    className={`p-3 rounded-lg border space-y-2 transition-colors ${
+                      hasOverflow
+                        ? 'bg-[#FFF4E5] dark:bg-amber-950/35 border-[#FAD6A5] dark:border-amber-800/70'
+                        : remainingDays === 0
+                        ? 'bg-[#FFF2F2] dark:bg-rose-950/30 border-[#F7C4C4] dark:border-rose-800/60'
+                        : 'bg-[#F5F9FF] dark:bg-[#17212E] border-[#CFE3FC] dark:border-[#263B54]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-bold uppercase tracking-wide text-[#556B82] dark:text-[#8A9DB2]">
+                            {currentEatYear} Balance (EAT)
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border ${
+                              isPaid
+                                ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
+                                : 'bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border-[#D9DFE6] dark:border-slate-700'
+                            }`}
+                          >
+                            {isPaid ? 'Paid' : 'Unpaid'}
+                          </span>
+                        </div>
+                        <p className="text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] truncate mt-0.5">
+                          {selectedLeavePolicy?.name || leaveType}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0 tabular-nums">
+                        <p
+                          className={`text-base font-bold leading-tight ${
+                            hasOverflow
+                              ? 'text-[#C35500] dark:text-amber-300'
+                              : remainingDays === 0
+                              ? 'text-[#AA0808] dark:text-rose-400'
+                              : 'text-[#0070F2] dark:text-[#4DB1FF]'
+                          }`}
+                        >
+                          {remainingDays}d{' '}
+                          <span className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
+                            remaining
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                          of {totalEntitlement}d permitted
+                          {carryOverDays > 0 ? ` (+${carryOverDays}d c/o)` : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1.5 border-t border-[#D9E6F7] dark:border-[#2A3B4F] text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                      <span>
+                        Taken: <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{approvedDays}d</strong>
+                        {' · '}
+                        Pending: <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{pendingDays}d</strong>
+                        {' · '}
+                        {ruleHint}
+                      </span>
+                      {currentYearRequestedDays > 0 && (
+                        <span
+                          className={`font-semibold ${
+                            exceedsCurrentYearRemaining
+                              ? 'text-[#C35500] dark:text-amber-300'
+                              : 'text-[#188918] dark:text-emerald-300'
+                          }`}
+                        >
+                          {exceedsCurrentYearRemaining
+                            ? `Exceeds by ${currentYearRequestedDays - remainingDays}d`
+                            : `After request: ${projectedAfterRequest}d left`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

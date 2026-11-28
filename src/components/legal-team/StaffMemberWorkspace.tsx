@@ -617,12 +617,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     [staffLeaves, currentEatYear, staffSnapshots]
   );
 
-  const policyByCode = useMemo(() => {
-    const map = new Map<string, LeaveTypePolicy>();
-    leaveTypePolicies.forEach((p) => map.set(p.code, p));
-    return map;
-  }, [leaveTypePolicies]);
-
   const effectiveAllowances = useMemo(() => {
     if (employeeAllowances && employeeAllowances.length > 0) return employeeAllowances;
     if (selectedLeaveYear === currentEatYear && staff.annualAllowance > 0) {
@@ -1309,101 +1303,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               />
             </div>
           </div>
-
-          {/* Per-Leave-Type Balance Breakdown */}
-          {staffLeaveYearSummary.rows.length > 0 && (
-            <div className="space-y-2.5 pt-2 border-t border-[#E5E8EC] dark:border-[#2E3742]">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
-                  Entitlements by Leave Type ({selectedLeaveYear})
-                </h3>
-                <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
-                  {staffLeaveYearSummary.rows.length} configured leave types
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {staffLeaveYearSummary.rows.map((row) => {
-                  const policy = policyByCode.get(row.leaveTypeCode);
-                  const rowRemainingPct =
-                    row.totalEntitlement > 0
-                      ? Math.min(100, Math.max(0, Math.round((row.remainingDays / row.totalEntitlement) * 100)))
-                      : 0;
-                  const ruleText = row.allowCarryOver
-                    ? policy?.maxCarryOverDays
-                      ? `Carry-over up to ${policy.maxCarryOverDays}d`
-                      : 'Carry-over allowed'
-                    : row.resetOnDec31
-                    ? 'Resets 31 Dec'
-                    : 'Annual policy';
-
-                  return (
-                    <div
-                      key={`${row.leaveTypeCode}-${row.year}`}
-                      className="p-3.5 rounded-lg bg-[#F5F6F7]/70 dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] flex flex-col justify-between gap-2.5"
-                    >
-                      <div className="space-y-1.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
-                            {row.leaveTypeName}
-                          </p>
-                          <span
-                            className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold shrink-0 border ${
-                              row.isPaid
-                                ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
-                                : 'bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border-[#D9DFE6] dark:border-slate-700'
-                            }`}
-                          >
-                            {row.isPaid ? 'Paid' : 'Unpaid'}
-                          </span>
-                        </div>
-
-                        <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                          <span className="text-base font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                            {row.remainingDays}d{' '}
-                            <span className="text-[11px] font-normal text-[#556B82] dark:text-[#8A9DB2]">
-                              remaining
-                            </span>
-                          </span>
-                          <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                            / {row.totalEntitlement}d permitted
-                          </span>
-                        </div>
-
-                        <div className="h-1.5 w-full rounded-full bg-[#E5E8EC] dark:bg-slate-800 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              row.remainingDays === 0
-                                ? 'bg-[#AA0808] dark:bg-rose-400'
-                                : rowRemainingPct <= 25
-                                ? 'bg-[#C35500] dark:bg-amber-400'
-                                : 'bg-[#0070F2] dark:bg-[#4DB1FF]'
-                            }`}
-                            style={{ width: `${rowRemainingPct}%` }}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#E5E8EC] dark:border-[#2E3742] text-[11px]">
-                        <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums truncate">
-                          Taken: {row.approvedDays}d{row.pendingDays > 0 ? ` · Pending: ${row.pendingDays}d` : ''} · {ruleText}
-                        </span>
-                        {onApplyLeave && selectedLeaveYear === currentEatYear && (
-                          <button
-                            type="button"
-                            onClick={() => onApplyLeave(staff.id, row.leaveTypeName)}
-                            className="text-[#0070F2] dark:text-[#4DB1FF] hover:underline font-semibold cursor-pointer shrink-0"
-                          >
-                            Request
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </section>
 
         {/* SECONDARY SECTIONS: PERSONAL LEAVE HISTORY + UPCOMING COURT DATES + COMPLETED HEARINGS & MILESTONES */}
