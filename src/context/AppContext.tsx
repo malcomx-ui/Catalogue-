@@ -2859,6 +2859,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               updatedData.leadAdvocate ??
               base.leadAdvocate ??
               '',
+            lead_advocate: resolvedAdvocates.join(', '),
+            lead_advocates: resolvedAdvocates.join(', '),
             persons_in_conduct: resolvedAdvocates,
             person_in_conduct:
               resolvedAdvocates.join(', ') ||
@@ -2866,6 +2868,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               base.person_in_conduct ||
               '',
             assistingAdvocates: resolvedAdvocates.slice(1),
+            assisting_advocates: resolvedAdvocates.slice(1),
             person_in_conduct_id: resolvedPrimaryId,
             employee_id: resolvedPrimaryId,
             lead_advocate_id: resolvedPrimaryId,
@@ -2903,20 +2906,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const persisted = await SupabaseService.updateCase(caseId, updatedCaseObj);
 
         if (persisted) {
+          const persistedAdvocates = extractCaseAdvocateNames(persisted);
           const mergedPersisted: CaseItem = {
             ...(updatedCaseObj || ({} as CaseItem)),
-            ...persisted,
             ...(updatedData as any),
+            ...persisted,
             id: persisted.id || caseId,
             suitNumber: persisted.suitNumber || updatedCaseObj?.suitNumber || '',
             case_number: persisted.case_number || updatedCaseObj?.case_number || '',
-            suit_no: (updatedData as any).suit_no !== undefined ? (updatedData as any).suit_no : (persisted.suit_no || ''),
-            district: (updatedData as any).district !== undefined ? (updatedData as any).district : (persisted.district || persisted.courtStation || ''),
-            courtStation: (updatedData as any).district || updatedData.courtStation || persisted.courtStation || '',
-            target: (updatedData as any).target !== undefined ? (updatedData as any).target : (persisted.target || updatedCaseObj?.target || ''),
-            verdict: (updatedData as any).verdict !== undefined ? (updatedData as any).verdict : (persisted.verdict || updatedCaseObj?.verdict || ''),
-            subject_matter: (updatedData as any).subject_matter !== undefined ? (updatedData as any).subject_matter : (persisted.subject_matter || persisted.briefSummary || ''),
-            briefSummary: (updatedData as any).subject_matter !== undefined ? (updatedData as any).subject_matter : (persisted.briefSummary || persisted.subject_matter || ''),
+            suit_no: persisted.suit_no !== undefined ? persisted.suit_no : ((updatedData as any).suit_no ?? ''),
+            district: persisted.district || persisted.courtStation || (updatedData as any).district || '',
+            courtStation: persisted.courtStation || persisted.district || (updatedData as any).district || updatedData.courtStation || '',
+            target: persisted.target !== undefined ? persisted.target : ((updatedData as any).target ?? updatedCaseObj?.target ?? ''),
+            verdict: persisted.verdict !== undefined ? persisted.verdict : ((updatedData as any).verdict ?? updatedCaseObj?.verdict ?? ''),
+            subject_matter: persisted.subject_matter || persisted.briefSummary || (updatedData as any).subject_matter || '',
+            briefSummary: persisted.briefSummary || persisted.subject_matter || (updatedData as any).subject_matter || '',
+            leadAdvocate: persistedAdvocates[0] || persisted.leadAdvocate || '',
+            persons_in_conduct: persistedAdvocates,
+            person_in_conduct: persistedAdvocates.join(', ') || persisted.person_in_conduct || '',
+            assistingAdvocates: persistedAdvocates.slice(1),
             progressiveNotes:
               persisted.progressiveNotes?.length
                 ? persisted.progressiveNotes
@@ -2929,7 +2937,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               persisted.transferHistory?.length
                 ? persisted.transferHistory
                 : (updatedData as any).transferHistory || updatedCaseObj?.transferHistory || [],
-            lastUpdated: nowIso,
+            lastUpdated: persisted.lastUpdated || nowIso,
           };
           updatedCaseObj = mergedPersisted;
           setCases((prev) => {
@@ -3088,9 +3096,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const run = (async () => {
       try {
         lastCasesScopeRef.current = normalizedScope;
+        const staffNameCandidates = !canUserViewAllBranches(currentUser)
+          ? Array.from(
+              new Set(
+                [
+                  currentUser?.name,
+                  (currentUser as any)?.fullName,
+                  (currentUser as any)?.full_name,
+                  ...availableUsers
+                    .filter(
+                      (u) =>
+                        (currentUser?.id && u.id === currentUser.id) ||
+                        (currentUser?.email && u.email?.toLowerCase() === currentUser.email.toLowerCase())
+                    )
+                    .map((u) => u.name),
+                ]
+                  .map((v) => String(v || '').trim())
+                  .filter(Boolean)
+              )
+            )
+          : undefined;
+
         const liveCases = await SupabaseService.fetchCases({
           branchId: normalizedScope,
           branchName: scopeBranchObj?.name || currentUser.branchName,
+          staffNames: staffNameCandidates,
           forceRefresh: options?.forceRefresh || scopeChanged,
         });
 

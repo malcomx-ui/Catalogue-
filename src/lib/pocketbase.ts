@@ -163,6 +163,7 @@ export interface SafePbListOptions {
   sort?: string;
   filter?: string;
   fields?: string;
+  expand?: string;
   pageSize?: number;
   maxPages?: number;
   cacheKey?: string;
@@ -172,7 +173,7 @@ export interface SafePbListOptions {
 
 async function fetchAllPagesWithList<T = any>(
   collection: string,
-  options?: { sort?: string; filter?: string; fields?: string; pageSize?: number; maxPages?: number }
+  options?: { sort?: string; filter?: string; fields?: string; expand?: string; pageSize?: number; maxPages?: number }
 ): Promise<T[]> {
   const pageSize = Math.max(1, Math.min(200, Math.floor(options?.pageSize ?? 150)));
   const maxPages = Math.max(1, Math.floor(options?.maxPages ?? 40));
@@ -183,6 +184,7 @@ async function fetchAllPagesWithList<T = any>(
     if (options?.sort) queryOpts.sort = options.sort;
     if (options?.filter) queryOpts.filter = options.filter;
     if (options?.fields) queryOpts.fields = options.fields;
+    if (options?.expand) queryOpts.expand = options.expand;
 
     const res = await pb.collection(collection).getList(page, pageSize, queryOpts);
     const items = (res?.items as unknown as T[]) || [];
@@ -201,7 +203,7 @@ export async function safePbGetPage<T = any>(
   collection: string,
   page: number = 1,
   pageSize: number = 50,
-  options?: { sort?: string; filter?: string; fields?: string; skipCache?: boolean; cacheTtlMs?: number }
+  options?: { sort?: string; filter?: string; fields?: string; expand?: string; skipCache?: boolean; cacheTtlMs?: number }
 ): Promise<{
   items: T[];
   totalItems: number;
@@ -215,7 +217,7 @@ export async function safePbGetPage<T = any>(
 
   const safePage = Math.max(1, Math.floor(page));
   const safeSize = Math.max(1, Math.min(200, Math.floor(pageSize)));
-  const cacheKey = `pb:page:${collection}:${safePage}:${safeSize}:${options?.sort || ''}:${options?.filter || ''}:${options?.fields || ''}`;
+  const cacheKey = `pb:page:${collection}:${safePage}:${safeSize}:${options?.sort || ''}:${options?.filter || ''}:${options?.fields || ''}:${options?.expand || ''}`;
 
   try {
     return await cachedPbRequest(
@@ -226,6 +228,7 @@ export async function safePbGetPage<T = any>(
           if (options?.sort) queryOpts.sort = options.sort;
           if (options?.filter) queryOpts.filter = options.filter;
           if (options?.fields) queryOpts.fields = options.fields;
+          if (options?.expand) queryOpts.expand = options.expand;
 
           const res = await pb.collection(collection).getList(safePage, safeSize, queryOpts);
           return {
@@ -240,10 +243,14 @@ export async function safePbGetPage<T = any>(
             return { items: [], totalItems: 0, totalPages: 0, error: null, missingCollection: true };
           }
           const status = Number(err?.status ?? err?.response?.code ?? 0);
-          if (status === 400 && (options?.sort || options?.filter)) {
+          if (status === 400 && (options?.sort || options?.filter || options?.expand)) {
             try {
               const retryOpts: Record<string, any> = { requestKey: null };
               if (options?.fields) retryOpts.fields = options.fields;
+              if (options?.expand) {
+                if (options?.sort) retryOpts.sort = options.sort;
+                if (options?.filter) retryOpts.filter = options.filter;
+              }
               const res = await pb.collection(collection).getList(safePage, safeSize, retryOpts);
               return {
                 items: (res?.items as unknown as T[]) || [],
@@ -255,6 +262,21 @@ export async function safePbGetPage<T = any>(
               if (isMissingCollectionError(retryErr)) {
                 knownMissingCollections.add(collection);
                 return { items: [], totalItems: 0, totalPages: 0, error: null, missingCollection: true };
+              }
+              if (Number(retryErr?.status ?? retryErr?.response?.code ?? 0) === 400 && options?.expand) {
+                try {
+                  const bareOpts: Record<string, any> = { requestKey: null };
+                  if (options?.fields) bareOpts.fields = options.fields;
+                  const bareRes = await pb.collection(collection).getList(safePage, safeSize, bareOpts);
+                  return {
+                    items: (bareRes?.items as unknown as T[]) || [],
+                    totalItems: Number(bareRes?.totalItems || 0),
+                    totalPages: Number(bareRes?.totalPages || 0),
+                    error: null,
+                  };
+                } catch (bareErr: any) {
+                  return { items: [], totalItems: 0, totalPages: 0, error: bareErr };
+                }
               }
               return { items: [], totalItems: 0, totalPages: 0, error: retryErr };
             }
@@ -301,7 +323,7 @@ export async function safePbGetFullList<T = any>(
   const pageSize = Math.max(1, Math.min(200, Math.floor(options?.pageSize ?? 150)));
   const cacheKey =
     options?.cacheKey ||
-    `pb:list:${collection}:${pageSize}:${options?.sort || ''}:${options?.filter || ''}:${options?.fields || ''}`;
+    `pb:list:${collection}:${pageSize}:${options?.sort || ''}:${options?.filter || ''}:${options?.fields || ''}:${options?.expand || ''}`;
 
   return cachedPbRequest(
     cacheKey,
@@ -311,6 +333,7 @@ export async function safePbGetFullList<T = any>(
           sort: options?.sort,
           filter: options?.filter,
           fields: options?.fields,
+          expand: options?.expand,
           pageSize,
           maxPages: options?.maxPages,
         });
@@ -321,9 +344,20 @@ export async function safePbGetFullList<T = any>(
           return { data: [], error: null, missingCollection: true };
         }
         const status = Number(err?.status ?? err?.response?.code ?? 0);
-        if (status === 400 && (options?.sort || options?.filter)) {
+        if (status === 400 && (options?.sort || options?.filter || options?.expand)) {
           try {
-            // First try keeping filter without sort if both were supplied
+            // If expand was provided, first retry without expand while keeping sort + filter
+            if (options?.expand) {
+              const records = await fetchAllPagesWithList<T>(collection, {
+                sort: options?.sort,
+                filter: options?.filter,
+                fields: options?.fields,
+                pageSize,
+                maxPages: options?.maxPages,
+              });
+              return { data: records, error: null };
+            }
+            // Otherwise try keeping filter without sort if both were supplied
             const retryWithoutSort =
               options?.sort && options?.filter
                 ? {
@@ -344,8 +378,24 @@ export async function safePbGetFullList<T = any>(
               knownMissingCollections.add(collection);
               return { data: [], error: null, missingCollection: true };
             }
-            // If filter also caused 400, retry once with bare pagination
-            if (Number(retryErr?.status ?? retryErr?.response?.code ?? 0) === 400 && options?.filter) {
+            // If sort or filter caused 400 after stripping expand, retry without sort first, then bare pagination
+            if (Number(retryErr?.status ?? retryErr?.response?.code ?? 0) === 400 && options?.sort && options?.filter) {
+              try {
+                const noSortRecords = await fetchAllPagesWithList<T>(collection, {
+                  filter: options.filter,
+                  fields: options?.fields,
+                  pageSize,
+                  maxPages: options?.maxPages,
+                });
+                return { data: noSortRecords, error: null };
+              } catch (noSortErr: any) {
+                if (isMissingCollectionError(noSortErr)) {
+                  knownMissingCollections.add(collection);
+                  return { data: [], error: null, missingCollection: true };
+                }
+              }
+            }
+            if (Number(retryErr?.status ?? retryErr?.response?.code ?? 0) === 400 && (options?.filter || options?.sort)) {
               try {
                 const bareRecords = await fetchAllPagesWithList<T>(collection, {
                   fields: options?.fields,

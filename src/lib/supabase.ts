@@ -526,12 +526,15 @@ export function mapRowToCase(row: any): CaseItem {
 export function mapCaseToRow(c: Partial<CaseItem>, isInsert = false): any {
   const resolvedBranchName = c.branchName || (c as any).branch || 'Kampala Central (Head Office)';
   const resolvedBranchId = resolveBranchId(c.branchId || (c as any).branch_id, resolvedBranchName);
-  const personsArr = normalizePersonsArray(
-    (c as any).persons_in_conduct || (c as any).person_in_conduct,
-    c.leadAdvocate,
-    c.assistingAdvocates,
-    c as any
-  );
+  const hasExplicitPersonsArray = Array.isArray((c as any).persons_in_conduct);
+  const personsArr = hasExplicitPersonsArray
+    ? normalizePersonsArray((c as any).persons_in_conduct, c.leadAdvocate, c.assistingAdvocates)
+    : normalizePersonsArray(
+        (c as any).person_in_conduct,
+        c.leadAdvocate,
+        c.assistingAdvocates,
+        c as any
+      );
   const leadAdv = personsArr[0] || String(c.leadAdvocate || '').trim();
   const assistingAdv = personsArr.slice(1);
   const personConductStr = personsArr.length > 0
@@ -575,7 +578,7 @@ export function mapCaseToRow(c: Partial<CaseItem>, isInsert = false): any {
     assigned_branch: resolvedBranchName,
     branch_name: resolvedBranchName,
     branch: resolvedBranchName,
-    lead_advocate: leadAdv,
+    lead_advocate: personConductStr,
     lead_advocates: personConductStr,
     person_in_conduct: personConductStr,
     persons_in_conduct: personsArr,
@@ -705,7 +708,7 @@ export function mapPartialCaseToRow(c: Partial<CaseItem>): any {
           );
     const leadVal = personsArr[0] ?? c.leadAdvocate ?? '';
     const condStr = personsArr.length > 0 ? personsArr.join(', ') : ((c as any).person_in_conduct ?? leadVal);
-    row.lead_advocate = leadVal;
+    row.lead_advocate = condStr;
     row.lead_advocates = condStr;
     row.person_in_conduct = condStr;
     row.persons_in_conduct = personsArr;
@@ -886,7 +889,71 @@ async function fetchJsonFallback(url: string, init?: RequestInit): Promise<any |
   }
 }
 
-function buildCasesBranchFilter(branchId?: string, branchName?: string): string {
+const CASE_EXPAND_RELATIONS =
+  'person_in_conduct_id,person_in_conduct_ids,employee_id,lead_advocate_id,assisting_advocate_ids,assigned_staff_ids';
+
+const OPTIONAL_CASE_PERSON_ID_FIELDS = [
+  'person_in_conduct_id',
+  'employee_id',
+  'lead_advocate_id',
+  'person_in_conduct_ids',
+];
+
+const OPTIONAL_CASE_STRINGIFIABLE_LIST_FIELDS = [
+  'assisting_advocates',
+  'persons_in_conduct',
+];
+
+async function executePbCaseWrite(
+  writer: (payload: Record<string, any>) => Promise<any>,
+  initialPayload: Record<string, any>
+): Promise<any> {
+  let workingPayload: Record<string, any> = { ...initialPayload };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await writer(workingPayload);
+    } catch (err: any) {
+      const status = Number(err?.status ?? err?.response?.code ?? 0);
+      const fieldErrors = err?.response?.data;
+      if (status !== 400 || !fieldErrors || typeof fieldErrors !== 'object') {
+        throw err;
+      }
+
+      let modified = false;
+      const nextPayload = { ...workingPayload };
+
+      OPTIONAL_CASE_STRINGIFIABLE_LIST_FIELDS.forEach((key) => {
+        if (key in fieldErrors && key in nextPayload) {
+          if (Array.isArray(nextPayload[key])) {
+            nextPayload[key] = nextPayload[key].join(', ');
+          } else {
+            delete nextPayload[key];
+          }
+          modified = true;
+        }
+      });
+
+      OPTIONAL_CASE_PERSON_ID_FIELDS.forEach((key) => {
+        if (key in fieldErrors && key in nextPayload) {
+          delete nextPayload[key];
+          modified = true;
+        }
+      });
+
+      if (!modified) {
+        throw err;
+      }
+      workingPayload = nextPayload;
+    }
+  }
+  return writer(workingPayload);
+}
+
+function buildCasesBranchFilter(
+  branchId?: string,
+  branchName?: string,
+  staffNames?: string[]
+): string {
   const cleanId = String(branchId || '').trim();
   const lowerId = cleanId.toLowerCase();
   if (!cleanId || lowerId === 'all' || lowerId === 'all firm branches' || lowerId === '(all firm branches)') {
@@ -912,6 +979,14 @@ function buildCasesBranchFilter(branchId?: string, branchName?: string): string 
       `branch~"${safeCity}"`
     );
   }
+  if (Array.isArray(staffNames) && staffNames.length > 0) {
+    staffNames.forEach((name) => {
+      const cleanName = String(name || '').trim();
+      if (cleanName.length >= 4) {
+        clauses.push(`lead_advocate~"${escapePbFilterValue(cleanName)}"`);
+      }
+    });
+  }
   return `(${clauses.join(' || ')})`;
 }
 
@@ -919,13 +994,19 @@ export const PocketBaseService = {
   async fetchCases(options?: {
     branchId?: string;
     branchName?: string;
+    staffNames?: string[];
     forceRefresh?: boolean;
   }): Promise<CaseItem[] | null> {
-    const branchFilter = buildCasesBranchFilter(options?.branchId, options?.branchName);
+    const branchFilter = buildCasesBranchFilter(
+      options?.branchId,
+      options?.branchName,
+      options?.staffNames
+    );
     try {
       const { data: records, error, missingCollection } = await safePbGetFullList<any>('cases', {
         sort: '-created',
         pageSize: 150,
+        expand: CASE_EXPAND_RELATIONS,
         ...(branchFilter ? { filter: branchFilter } : {}),
         cacheTtlMs: 8000,
         skipCache: options?.forceRefresh,
@@ -948,44 +1029,79 @@ export const PocketBaseService = {
     return null;
   },
 
-  async insertCase(caseItem: Partial<CaseItem>): Promise<CaseItem | null> {
-    const payload = mapCaseToRow(caseItem, true);
-    const optionalPersonIdFields = [
-      'person_in_conduct_id',
-      'employee_id',
-      'lead_advocate_id',
-      'person_in_conduct_ids',
-    ];
-    try {
-      let created: any;
+  async fetchCaseById(id: string): Promise<CaseItem | null> {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return null;
+    if (isValidPocketBaseId(cleanId) && !isCollectionKnownMissing('cases')) {
       try {
-        created = await pb.collection('cases').create(payload);
-      } catch (firstErr: any) {
-        const status = Number(firstErr?.status ?? firstErr?.response?.code ?? 0);
-        const fieldErrors = firstErr?.response?.data;
-        const rejectedOptionalKeys =
-          status === 400 && fieldErrors && typeof fieldErrors === 'object'
-            ? optionalPersonIdFields.filter((key) => key in fieldErrors && key in payload)
-            : [];
-        if (rejectedOptionalKeys.length > 0) {
-          const retryPayload = { ...payload };
-          rejectedOptionalKeys.forEach((key) => delete retryPayload[key]);
-          created = await pb.collection('cases').create(retryPayload);
-        } else {
-          throw firstErr;
+        let record: any;
+        try {
+          record = await pb.collection('cases').getOne(cleanId, {
+            expand: CASE_EXPAND_RELATIONS,
+            requestKey: null,
+          });
+        } catch (expandErr: any) {
+          if (Number(expandErr?.status ?? expandErr?.response?.code ?? 0) === 400) {
+            record = await pb.collection('cases').getOne(cleanId, { requestKey: null });
+          } else {
+            throw expandErr;
+          }
+        }
+        if (record) {
+          return mapRowToCase(record);
+        }
+      } catch (pbErr: any) {
+        if (!isMissingCollectionError(pbErr)) {
+          const status = Number(pbErr?.status ?? pbErr?.response?.code ?? 0);
+          if (status !== 404) {
+            console.warn('[PocketBase] case detail fetch notice:', formatPocketBaseError(pbErr));
+          }
         }
       }
+    }
+    const apiRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(cleanId)}`, {
+      cache: 'no-store',
+    });
+    if (apiRes?.ok && apiRes.json?.success && apiRes.json?.data) {
+      return mapRowToCase(apiRes.json.data);
+    }
+    return null;
+  },
+
+  async insertCase(caseItem: Partial<CaseItem>): Promise<CaseItem | null> {
+    const payload = mapCaseToRow(caseItem, true);
+    try {
+      const created = await executePbCaseWrite(
+        (p) => pb.collection('cases').create(p, { expand: CASE_EXPAND_RELATIONS }).catch((err: any) => {
+          if (Number(err?.status ?? err?.response?.code ?? 0) === 400 && !err?.response?.data) {
+            return pb.collection('cases').create(p);
+          }
+          throw err;
+        }),
+        payload
+      );
       invalidatePbCache('pb:list:cases');
       invalidatePbCache('pb:page:cases');
       const mapped = mapRowToCase(created);
+      const submittedPersons = extractCaseAdvocateNames(caseItem);
+      const mergedPersons =
+        mapped.persons_in_conduct?.length
+          ? mapped.persons_in_conduct
+          : submittedPersons;
+      const mergedIds =
+        mapped.person_in_conduct_ids?.length
+          ? mapped.person_in_conduct_ids
+          : extractCaseAdvocateIds(caseItem);
       return {
         ...caseItem,
         ...mapped,
-        person_in_conduct_id: mapped.person_in_conduct_id || caseItem.person_in_conduct_id || null,
-        employee_id: mapped.employee_id || caseItem.employee_id || caseItem.person_in_conduct_id || null,
-        person_in_conduct_ids: mapped.person_in_conduct_ids?.length
-          ? mapped.person_in_conduct_ids
-          : (caseItem.person_in_conduct_ids || []),
+        leadAdvocate: mergedPersons[0] || mapped.leadAdvocate || caseItem.leadAdvocate || '',
+        persons_in_conduct: mergedPersons,
+        person_in_conduct: mergedPersons.join(', ') || mapped.person_in_conduct || '',
+        assistingAdvocates: mergedPersons.slice(1),
+        person_in_conduct_id: mapped.person_in_conduct_id || caseItem.person_in_conduct_id || mergedIds[0] || null,
+        employee_id: mapped.employee_id || caseItem.employee_id || caseItem.person_in_conduct_id || mergedIds[0] || null,
+        person_in_conduct_ids: mergedIds,
         progressiveNotes: mapped.progressiveNotes?.length
           ? mapped.progressiveNotes
           : ((caseItem as any).progressiveNotes || []),
@@ -1027,7 +1143,12 @@ export const PocketBaseService = {
     for (let i = 0; i < total; i += batchSize) {
       const batch = casesToInsert.slice(i, i + batchSize);
       const results = await Promise.allSettled(
-        batch.map((item) => pb.collection('cases').create(mapCaseToRow(item, true)))
+        batch.map((item) =>
+          executePbCaseWrite(
+            (p) => pb.collection('cases').create(p),
+            mapCaseToRow(item, true)
+          )
+        )
       );
 
       let missingColDetected = false;
@@ -1075,44 +1196,36 @@ export const PocketBaseService = {
   async updateCase(id: string, updates: Partial<CaseItem>): Promise<CaseItem | null> {
     if (!id) return null;
     const payload = mapPartialCaseToRow(updates);
-    const optionalPersonIdFields = [
-      'person_in_conduct_id',
-      'employee_id',
-      'lead_advocate_id',
-      'person_in_conduct_ids',
-    ];
     try {
-      let updated: any;
-      try {
-        updated = await pb.collection('cases').update(id, payload);
-      } catch (firstErr: any) {
-        const status = Number(firstErr?.status ?? firstErr?.response?.code ?? 0);
-        const fieldErrors = firstErr?.response?.data;
-        const rejectedOptionalKeys =
-          status === 400 && fieldErrors && typeof fieldErrors === 'object'
-            ? optionalPersonIdFields.filter((key) => key in fieldErrors && key in payload)
-            : [];
-        if (rejectedOptionalKeys.length > 0) {
-          const retryPayload = { ...payload };
-          rejectedOptionalKeys.forEach((key) => delete retryPayload[key]);
-          updated = await pb.collection('cases').update(id, retryPayload);
-        } else {
-          throw firstErr;
-        }
-      }
+      const updated = await executePbCaseWrite(
+        (p) => pb.collection('cases').update(id, p, { expand: CASE_EXPAND_RELATIONS }).catch((err: any) => {
+          if (Number(err?.status ?? err?.response?.code ?? 0) === 400 && !err?.response?.data) {
+            return pb.collection('cases').update(id, p);
+          }
+          throw err;
+        }),
+        payload
+      );
       invalidatePbCache('pb:list:cases');
       invalidatePbCache('pb:page:cases');
       const mapped = mapRowToCase(updated);
+      const advocatesTouched =
+        updates.persons_in_conduct !== undefined ||
+        (updates as any).person_in_conduct !== undefined ||
+        updates.leadAdvocate !== undefined ||
+        updates.assistingAdvocates !== undefined;
       const fallbackPersons = extractCaseAdvocateNames(updates);
       const mergedPersons = mapped.persons_in_conduct?.length
         ? mapped.persons_in_conduct
-        : fallbackPersons;
+        : advocatesTouched
+        ? fallbackPersons
+        : [];
       const mergedIds = mapped.person_in_conduct_ids?.length
         ? mapped.person_in_conduct_ids
         : extractCaseAdvocateIds(updates);
       return {
         ...mapped,
-        leadAdvocate: mergedPersons[0] || mapped.leadAdvocate || updates.leadAdvocate || '',
+        leadAdvocate: mergedPersons[0] || mapped.leadAdvocate || '',
         persons_in_conduct: mergedPersons,
         person_in_conduct: mergedPersons.join(', ') || mapped.person_in_conduct || '',
         assistingAdvocates: mergedPersons.slice(1),

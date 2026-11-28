@@ -492,11 +492,27 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         effectiveUser?.roleId
       );
 
+    const aliases = Array.from(
+      new Set(
+        [
+          matchedUnified?.fullName,
+          matchedUserRecord?.name,
+          (matchedUserRecord as any)?.full_name,
+          effectiveUser?.name,
+          (effectiveUser as any)?.full_name,
+          currentUser?.name,
+        ]
+          .map((v) => String(v || '').trim())
+          .filter((v) => Boolean(v) && v !== resolvedName)
+      )
+    );
+
     return {
       id: resolvedEmployeeId || resolvedUserId || resolvedEmail || 'me',
       employeeId: resolvedEmployeeId || undefined,
       userId: resolvedUserId || undefined,
       name: resolvedName,
+      aliases,
       email: resolvedEmail,
       phone: matchedUnified?.phone || (matchedUserRecord as any)?.phone || undefined,
       roleTitle,
@@ -525,6 +541,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     matchedUnified,
     matchedUserRecord,
     effectiveUser,
+    currentUser?.name,
     resolvedEmployeeId,
     resolvedUserId,
     resolvedEmail,

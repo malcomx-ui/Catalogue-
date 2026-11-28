@@ -80,6 +80,7 @@ export interface WorkspaceStaffProfile {
   employeeId?: string;
   userId?: string;
   name: string;
+  aliases?: string[];
   email: string;
   phone?: string;
   roleTitle: string;
@@ -378,7 +379,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     return list;
   }, [wishes, cloudWishes]);
 
-  // 1. Cases & Matters handled by / assigned to this staff member (IDs + name/email)
+  // 1. Cases & Matters handled by / assigned to this staff member (IDs + name/email + aliases)
   const staffCaseIdentity = useMemo<StaffCaseIdentity>(
     () => ({
       id: staff.id,
@@ -386,8 +387,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       userId: staff.userId,
       name: staff.name,
       email: staff.email,
+      aliases: staff.aliases,
     }),
-    [staff.id, staff.employeeId, staff.isUuid, staff.userId, staff.name, staff.email]
+    [staff.id, staff.employeeId, staff.isUuid, staff.userId, staff.name, staff.email, staff.aliases]
   );
 
   const staffCases = useMemo(() => {

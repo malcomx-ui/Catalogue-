@@ -47,6 +47,7 @@ import {
 } from '../../utils/staffCaseMatching';
 import {
   supabase,
+  PocketBaseService,
   mapRowToCase,
   resolveBranchId,
   canUserModifyCase,
@@ -165,7 +166,7 @@ export const CaseDetailModal: React.FC = () => {
   const [docType, setDocType] = useState<any>('Affidavit');
   const [docSummary, setDocSummary] = useState('');
 
-  // Fetch fresh case from PostgreSQL via /api/cases on mount / rawSelectedCase change (by id or file_no/case_number)
+  // Fetch fresh case from PocketBase (with /api/cases fallback) on mount / rawSelectedCase change
   useEffect(() => {
     if (!rawSelectedCase) {
       setFetchedRecord(null);
@@ -179,30 +180,24 @@ export const CaseDetailModal: React.FC = () => {
     async function fetchCaseDetail() {
       setIsLoadingRecord(true);
       try {
-        let fetchedRow: any = null;
+        let fetchedCase: any = null;
         if (caseId) {
-          const res = await fetch(`/api/cases/${encodeURIComponent(String(caseId))}`, { cache: 'no-store' });
-          if (res.ok) {
-            const json = await res.json().catch(() => null);
-            if (json?.success && json.data) {
-              fetchedRow = json.data;
-            }
-          }
+          fetchedCase = await PocketBaseService.fetchCaseById(String(caseId));
         }
-        if (!fetchedRow && fileNo) {
+        if (!fetchedCase && fileNo) {
           const res = await fetch(`/api/cases/${encodeURIComponent(String(fileNo))}`, { cache: 'no-store' });
           if (res.ok) {
             const json = await res.json().catch(() => null);
             if (json?.success && json.data) {
-              fetchedRow = json.data;
+              fetchedCase = mapRowToCase(json.data);
             }
           }
         }
-        if (fetchedRow && isMounted) {
-          setFetchedRecord(mapRowToCase(fetchedRow));
+        if (fetchedCase && isMounted) {
+          setFetchedRecord(fetchedCase);
         }
       } catch (err) {
-        console.warn('Error fetching case detail from /api/cases:', err);
+        console.warn('Error fetching case detail:', err);
       } finally {
         if (isMounted) setIsLoadingRecord(false);
       }
@@ -212,19 +207,22 @@ export const CaseDetailModal: React.FC = () => {
     return () => { isMounted = false; };
   }, [rawSelectedCase?.id, rawSelectedCase?.case_number, rawSelectedCase?.suitNumber]);
 
-  // Combined active case record: rawSelectedCase (live context state) takes precedence over stale fetchedRecord
+  // Combined active case record: prefer the fresher timestamp without resurrecting removed advocates
   const activeCase: any = rawSelectedCase
     ? (() => {
         const rawAdvocates = extractCaseAdvocateNames(rawSelectedCase);
         const fetchedAdvocates = fetchedRecord ? extractCaseAdvocateNames(fetchedRecord) : [];
-        // Prefer rawSelectedCase when it has all advocates or was just edited; union with fetchedRecord
-        // when fetchedRecord carries additional advocates not present on a slim list object
         const rawUpdatedMs = rawSelectedCase.lastUpdated ? Date.parse(rawSelectedCase.lastUpdated) : 0;
         const fetchedUpdatedMs = fetchedRecord?.lastUpdated ? Date.parse(fetchedRecord.lastUpdated) : 0;
         const rawIsStrictlyNewer = Boolean(rawUpdatedMs && fetchedUpdatedMs && rawUpdatedMs > fetchedUpdatedMs);
+        const fetchedIsStrictlyNewer = Boolean(fetchedUpdatedMs && rawUpdatedMs && fetchedUpdatedMs > rawUpdatedMs);
 
         const resolvedAdvocates: string[] = rawIsStrictlyNewer
           ? (rawAdvocates.length > 0 ? rawAdvocates : fetchedAdvocates)
+          : fetchedIsStrictlyNewer
+          ? (fetchedAdvocates.length > 0 ? fetchedAdvocates : rawAdvocates)
+          : rawAdvocates.length > 1 || fetchedAdvocates.length <= rawAdvocates.length
+          ? rawAdvocates
           : (() => {
               const merged = [...rawAdvocates];
               const seen = new Set(merged.map((n) => n.toLowerCase()));
@@ -242,7 +240,11 @@ export const CaseDetailModal: React.FC = () => {
         const fetchedIds = fetchedRecord ? extractCaseAdvocateIds(fetchedRecord) : [];
         const resolvedAdvocateIds = rawIsStrictlyNewer
           ? (rawIds.length > 0 ? rawIds : fetchedIds)
+          : fetchedIsStrictlyNewer
+          ? (fetchedIds.length > 0 ? fetchedIds : rawIds)
           : Array.from(new Set([...rawIds, ...fetchedIds]));
+
+        const joinedAdvocates = resolvedAdvocates.join(', ');
 
         return {
           ...(fetchedRecord || {}),
@@ -255,9 +257,12 @@ export const CaseDetailModal: React.FC = () => {
           branchName: rawSelectedCase.branchName || (rawSelectedCase as any).branch || fetchedRecord?.branch_name || '',
           branch: (rawSelectedCase as any).branch || rawSelectedCase.branchName || fetchedRecord?.branch_name || '',
           leadAdvocate: resolvedAdvocates[0] || rawSelectedCase.leadAdvocate || (rawSelectedCase as any).person_in_conduct || fetchedRecord?.lead_advocate || '',
+          lead_advocate: joinedAdvocates || rawSelectedCase.leadAdvocate || '',
+          lead_advocates: joinedAdvocates || rawSelectedCase.leadAdvocate || '',
           persons_in_conduct: resolvedAdvocates,
-          person_in_conduct: resolvedAdvocates.join(', ') || (rawSelectedCase as any).person_in_conduct || fetchedRecord?.person_in_conduct || '',
+          person_in_conduct: joinedAdvocates || (rawSelectedCase as any).person_in_conduct || fetchedRecord?.person_in_conduct || '',
           assistingAdvocates: resolvedAdvocates.slice(1),
+          assisting_advocates: resolvedAdvocates.slice(1),
           person_in_conduct_id:
             rawSelectedCase.person_in_conduct_id ||
             (rawSelectedCase as any).employee_id ||
@@ -352,7 +357,7 @@ export const CaseDetailModal: React.FC = () => {
         hearing_date: activeCase.hearing_date || activeCase.next_hearing_date || activeCase.nextHearingDate || '',
         court: activeCase.court || 'High Court of Uganda',
         district: activeCase.court_station || activeCase.courtStation || activeCase.district || '',
-        person_in_conduct: activeCase.lead_advocate || activeCase.leadAdvocate || activeCase.person_in_conduct || '',
+        person_in_conduct: activeCase.person_in_conduct || extractedPersons.join(', ') || activeCase.leadAdvocate || '',
         person_in_conduct_id: primaryPersonId,
         persons_in_conduct: initialPersons,
         person_in_conduct_ids: initialPersonIds,
@@ -372,7 +377,7 @@ export const CaseDetailModal: React.FC = () => {
       setEditError(null);
       setConfirmDeletePending(false);
     }
-  }, [rawSelectedCase?.id, rawSelectedCase?.lastUpdated, fetchedRecord?.id, branches, currentUser]);
+  }, [rawSelectedCase?.id, rawSelectedCase?.lastUpdated, fetchedRecord?.id, fetchedRecord?.lastUpdated, branches, currentUser]);
 
   const currentBranchObj = activeCase
     ? branches.find((b) => b.name === editForm.branch || b.id === (activeCase.branch_id || activeCase.branchId)) || branches[0]
