@@ -27,6 +27,12 @@ import {
 } from 'lucide-react';
 import { WeeklyMattersNotificationModal } from '../causelist/WeeklyMattersNotificationModal';
 import { StatusBadge } from '../common/StatusBadge';
+import {
+  getCaseHearingDateRaw,
+  getTodayEatDateKey,
+  parseHearingDate,
+  UPCOMING_CASES_LIMIT,
+} from '../../utils/upcomingCases';
 
 export const FirmDashboard: React.FC = () => {
   const {
@@ -224,18 +230,19 @@ export const FirmDashboard: React.FC = () => {
     }
   }, [weeklyMatters.length]);
 
-  // Upcoming hearings (next 30 days)
+  // Upcoming hearings (next 30 days in EAT / Africa/Kampala calendar terms)
   const upcomingHearings = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const maxDate = new Date();
-    maxDate.setDate(today.getDate() + 30);
-    maxDate.setHours(23, 59, 59, 999);
+    const todayKey = getTodayEatDateKey();
+    const [ty, tm, td] = todayKey.split('-').map(Number);
+    const maxUtc = new Date(Date.UTC(ty, tm - 1, td + 30));
+    const maxDateKey = `${String(maxUtc.getUTCFullYear()).padStart(4, '0')}-${String(maxUtc.getUTCMonth() + 1).padStart(2, '0')}-${String(maxUtc.getUTCDate()).padStart(2, '0')}`;
 
     const list: Array<{
       id: string;
       date: string;
+      dateKey: string;
+      sortTs: number;
+      formattedDate: string;
       time: string;
       suitNumber: string;
       title: string;
@@ -245,57 +252,74 @@ export const FirmDashboard: React.FC = () => {
     }> = [];
 
     const allowedCaseIds = new Set(branchScopedCases.map((c) => c.id));
+    const seenKeys = new Set<string>();
 
     hearings.forEach((h) => {
-      if (!h.hearingDate) return;
-      const hDate = new Date(h.hearingDate);
-      if (hDate >= today && hDate <= maxDate) {
-        const matchedCase = cases.find(
-          (c) => c.id === h.caseId || (c.suitNumber && c.suitNumber === h.suitNumber)
-        );
-        if (!userPermissions.canViewAllBranches) {
-          const belongsToBranch =
-            (h.branchId && h.branchId === (effectiveUser?.branchId || currentUser?.branchId)) ||
-            (matchedCase && allowedCaseIds.has(matchedCase.id));
-          if (!belongsToBranch) return;
-        }
-        list.push({
-          id: h.id,
-          date: h.hearingDate,
-          time: h.hearingTime || '09:30 AM',
-          suitNumber: h.suitNumber || matchedCase?.case_number || matchedCase?.suitNumber || 'Suit Pending',
-          title: h.caseTitle || matchedCase?.title || 'Litigation Matter',
-          court: h.courtName || matchedCase?.court || 'High Court of Uganda',
-          purpose: h.hearingPurpose || 'Hearing',
-          caseItem: matchedCase,
-        });
+      const parsed = parseHearingDate(h.hearingDate);
+      if (!parsed || parsed.dateKey < todayKey || parsed.dateKey > maxDateKey) return;
+
+      const matchedCase = cases.find(
+        (c) => c.id === h.caseId || (c.suitNumber && c.suitNumber === h.suitNumber)
+      );
+      if (!userPermissions.canViewAllBranches) {
+        const belongsToBranch =
+          (h.branchId && h.branchId === (effectiveUser?.branchId || currentUser?.branchId)) ||
+          (matchedCase && allowedCaseIds.has(matchedCase.id));
+        if (!belongsToBranch) return;
       }
+
+      const suitNo = h.suitNumber || matchedCase?.case_number || matchedCase?.suitNumber || 'Suit Pending';
+      seenKeys.add(`${suitNo}|${parsed.dateKey}`);
+      list.push({
+        id: h.id,
+        date: parsed.dateKey,
+        dateKey: parsed.dateKey,
+        sortTs: parsed.sortTs,
+        formattedDate: parsed.formatted,
+        time: h.hearingTime || '09:30 AM',
+        suitNumber: suitNo,
+        title: h.caseTitle || matchedCase?.title || 'Litigation Matter',
+        court: h.courtName || matchedCase?.court || 'High Court of Uganda',
+        purpose: h.hearingPurpose || 'Hearing',
+        caseItem: matchedCase,
+      });
     });
 
     branchScopedCases.forEach((c) => {
-      const hearingDate = c.hearing_date || c.nextHearingDate;
-      if (!hearingDate) return;
-      const cDate = new Date(hearingDate);
-      if (cDate >= today && cDate <= maxDate) {
-        const refNo = c.case_number || c.suitNumber;
-        const exists = list.some((item) => item.suitNumber === refNo && item.date === hearingDate);
-        if (!exists) {
-          list.push({
-            id: `case-hearing-${c.id}`,
-            date: hearingDate,
-            time: '09:30 AM',
-            suitNumber: refNo || 'Suit Pending',
-            title: c.title || 'Litigation Matter',
-            court: c.court || 'High Court of Uganda',
-            purpose: c.nextHearingPurpose || 'Hearing',
-            caseItem: c,
-          });
-        }
-      }
+      const rawHearingDate = getCaseHearingDateRaw(c);
+      const parsed = parseHearingDate(rawHearingDate);
+      if (!parsed || parsed.dateKey < todayKey || parsed.dateKey > maxDateKey) return;
+
+      const refNo = c.case_number || c.suitNumber || 'Suit Pending';
+      const dedupeKey = `${refNo}|${parsed.dateKey}`;
+      if (seenKeys.has(dedupeKey)) return;
+      seenKeys.add(dedupeKey);
+
+      list.push({
+        id: `case-hearing-${c.id}`,
+        date: parsed.dateKey,
+        dateKey: parsed.dateKey,
+        sortTs: parsed.sortTs,
+        formattedDate: parsed.formatted,
+        time: '09:30 AM',
+        suitNumber: refNo,
+        title: c.title || 'Litigation Matter',
+        court: c.court || 'High Court of Uganda',
+        purpose: c.nextHearingPurpose || 'Hearing',
+        caseItem: c,
+      });
     });
 
-    return list.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    return list.sort((a, b) => {
+      if (a.dateKey !== b.dateKey) return a.dateKey < b.dateKey ? -1 : 1;
+      return a.sortTs - b.sortTs;
+    });
   }, [hearings, cases, branchScopedCases, userPermissions.canViewAllBranches, effectiveUser?.branchId, currentUser?.branchId]);
+
+  const topUpcomingHearings = useMemo(
+    () => upcomingHearings.slice(0, UPCOMING_CASES_LIMIT),
+    [upcomingHearings]
+  );
 
   // Standard ordered branches list (scoped to assigned branch for Branch Admins/Clerks)
   const orderedBranches = useMemo(() => {
@@ -884,7 +908,7 @@ export const FirmDashboard: React.FC = () => {
               </div>
             ) : (
               <div className="space-y-3">
-                {upcomingHearings.slice(0, 4).map((h) => (
+                {topUpcomingHearings.map((h) => (
                   <div
                     key={h.id}
                     onClick={() => {
@@ -894,7 +918,7 @@ export const FirmDashboard: React.FC = () => {
                   >
                     <div className="flex items-center justify-between text-[11px] font-semibold mb-1.5">
                       <span className="text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200/90 dark:border-rose-800/80 px-2.5 py-0.5 rounded-full font-mono tabular-nums">
-                        {new Date(h.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                        {h.formattedDate}
                       </span>
                       <span className="text-slate-600 dark:text-slate-300 font-mono tabular-nums">{h.time}</span>
                     </div>

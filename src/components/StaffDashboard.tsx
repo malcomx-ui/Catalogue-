@@ -26,15 +26,14 @@ import { loadUnifiedDirectory } from '../lib/staffDirectory';
 import {
   dedupeBranches,
   getBranchCode,
-  getBranchSearchTokens,
   getBranchStationKey,
   getCaseMatchDimensions,
   matchesBranchGlobalSearch,
   matchesCaseGlobalSearch,
   matchesMortgageGlobalSearch,
-  matchesMultiTokenQuery,
   resolveBranchForRecord,
 } from '../utils/globalSearch';
+import { selectUpcomingCases, UPCOMING_CASES_LIMIT } from '../utils/upcomingCases';
 import { resolveRoleDisplayTitle, type CaseItem, type PleadingDocument, type ProgressiveNote } from '../types';
 import {
   buildNewCashRequisition,
@@ -362,35 +361,6 @@ function matchesBranchRecord(
   );
 }
 
-function parseDateTile(raw?: string | null): { month: string; day: string; formatted: string; sortTs: number } {
-  if (!raw) {
-    return { month: 'TBD', day: '--', formatted: 'Not scheduled', sortTs: Number.MAX_SAFE_INTEGER };
-  }
-  const isoMatch = String(raw).match(/(\d{4})-(\d{2})-(\d{2})/);
-  let dt: Date | null = null;
-  if (isoMatch) {
-    dt = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
-  } else {
-    const parsed = new Date(raw);
-    if (!Number.isNaN(parsed.getTime())) dt = parsed;
-  }
-  if (!dt) {
-    const shortWord = String(raw).split(/[\s,·]+/)[0] || 'DUE';
-    return {
-      month: shortWord.slice(0, 3).toUpperCase(),
-      day: '•',
-      formatted: String(raw),
-      sortTs: Number.MAX_SAFE_INTEGER - 1,
-    };
-  }
-  return {
-    month: dt.toLocaleDateString('en-US', { month: 'short' }).toUpperCase(),
-    day: String(dt.getDate()).padStart(2, '0'),
-    formatted: dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-    sortTs: dt.getTime(),
-  };
-}
-
 export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   currentUser: propUser,
   searchQuery: controlledSearch,
@@ -413,7 +383,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 }) => {
   const {
     cases,
-    hearings,
     documents,
     branches,
     availableUsers,
@@ -1006,218 +975,49 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     }
   };
 
-  // Upcoming Hearings & Deadlines (capped to 2 displayed items on dashboard rail, live-filtered across Case ID, client names & branch codes)
-  const upcomingHearings = useMemo(() => {
-    const items: Array<{
-      id: string;
-      badge: string;
-      dateTime: string;
-      rawDate: string;
-      title: string;
-      caseCode: string;
-      courtDivision: string;
-      linkedCase?: CaseItem;
-      searchFields: Array<string | null | undefined>;
-    }> = [];
-
-    hearings
-      .filter((h) => h.status !== 'Completed')
-      .forEach((h) => {
-        const linked = cases.find((c) => c.id === h.caseId || c.suitNumber === h.suitNumber);
-        if (
-          !isGlobalSearchActive &&
-          activeBranchId &&
-          activeBranchId !== 'all' &&
-          linked &&
-          linked.branchId &&
-          linked.branchId !== activeBranchId
-        ) {
-          return;
-        }
-        const matchedBranch = resolveBranchForRecord(
-          h.branchId || linked?.branchId,
-          linked?.branchName || linked?.branch,
-          branches
-        );
-        const branchTokens = getBranchSearchTokens(
-          h.branchId || linked?.branchId || matchedBranch?.id,
-          linked?.branchName || linked?.branch || matchedBranch?.name,
-          matchedBranch?.city
-        );
-        const partiesText = Array.isArray(linked?.parties)
-          ? linked.parties.map((p) => p?.name || '').filter(Boolean)
-          : [];
-
-        items.push({
-          id: h.id,
-          badge: h.hearingPurpose || 'Court Hearing',
-          dateTime: `${h.hearingDate}${h.hearingTime ? ` · ${h.hearingTime}` : ' · 09:30 AM'}`,
-          rawDate: h.hearingDate,
-          title: h.caseTitle || linked?.title || h.suitNumber || 'Scheduled Court Appearance',
-          caseCode: h.suitNumber || linked?.suitNumber || linked?.case_number || 'HCT-2026',
-          courtDivision:
-            h.courtRoom || h.courtName || h.division || linked?.court || 'High Court Commercial Division',
-          linkedCase: linked,
-          searchFields: [
-            h.id,
-            h.caseId,
-            h.suitNumber,
-            h.caseTitle,
-            h.hearingPurpose,
-            h.courtName,
-            h.courtRoom,
-            linked?.id,
-            linked?.case_number,
-            linked?.firmRefNumber,
-            linked?.suitNumber,
-            linked?.suit_no,
-            linked?.clientName,
-            linked?.client,
-            linked?.title,
-            ...partiesText,
-            ...branchTokens,
-          ],
-        });
-      });
-
-    if (items.length < 4 || isGlobalSearchActive) {
-      searchMatchedCases
-        .filter((c) => !isCaseClosed(c) && (c.nextHearingDate || c.hearing_date))
-        .slice(0, isGlobalSearchActive ? 12 : 6)
-        .forEach((c) => {
-          const code = c.suitNumber || c.firmRefNumber || c.case_number || 'LF-2026';
-          if (items.some((i) => i.caseCode === code)) return;
-          const dateVal = String(c.nextHearingDate || c.hearing_date).slice(0, 10);
-          const matchedBranch = resolveBranchForRecord(c.branchId, c.branch || c.branchName, branches);
-          const branchTokens = getBranchSearchTokens(
-            c.branchId || matchedBranch?.id,
-            c.branchName || c.branch || matchedBranch?.name,
-            matchedBranch?.city
-          );
-          const partiesText = Array.isArray(c.parties)
-            ? c.parties.map((p) => p?.name || '').filter(Boolean)
-            : [];
-          items.push({
-            id: `case-hr-${c.id}`,
-            badge: c.nextHearingPurpose || c.stage || 'Mention / Hearing',
-            dateTime: `${dateVal} · 09:00 AM`,
-            rawDate: dateVal,
-            title: c.title || c.clientName || c.client || 'Active Litigation Matter',
-            caseCode: code,
-            courtDivision: c.court || c.division || `${c.branchName || activeBranchLabel} Registry`,
-            linkedCase: c,
-            searchFields: [
-              c.id,
-              c.case_number,
-              c.firmRefNumber,
-              c.suitNumber,
-              c.suit_no,
-              c.clientName,
-              c.client,
-              c.title,
-              c.court,
-              c.nextHearingPurpose,
-              ...partiesText,
-              ...branchTokens,
-            ],
-          });
-        });
-    }
-
-    const filtered = isGlobalSearchActive
-      ? items.filter((item) => matchesMultiTokenQuery(item.searchFields, trimmedSearchQuery))
-      : items;
-
-    return filtered.slice(0, 5);
-  }, [
-    hearings,
-    cases,
-    branches,
-    searchMatchedCases,
-    activeBranchId,
-    activeBranchLabel,
-    isGlobalSearchActive,
-    trimmedSearchQuery,
-  ]);
-
-  // Upcoming Cases Table Rows (live-filtered across Case ID, client names & branch codes; supports Litigation | Mortgages)
+  // Upcoming Cases Table Rows — strictly derived from already-loaded cases using only the Hearing Date field
+  // (excludes missing or past calendar dates in EAT, sorted ascending, capped to at most 3 rows)
   const upcomingCasesRows = useMemo(() => {
-    const caseRows = searchMatchedCases
-      .filter((c) => (isGlobalSearchActive ? true : !isCaseClosed(c)))
-      .map((c) => {
+    const nearest = selectUpcomingCases(searchMatchedCases, {
+      limit: UPCOMING_CASES_LIMIT,
+      predicate: (c) => {
+        if (isCaseClosed(c)) return false;
         const practice = classifyCasePractice(c);
-        const deadline = c.nextHearingDate || c.hearing_date || '';
-        const dt = parseDateTile(deadline);
-        const primaryClient =
-          c.clientName ||
-          c.client ||
-          (Array.isArray(c.parties) && c.parties.length > 0 ? c.parties[0].name : '') ||
-          'Firm Client';
-        const matchedBranch = resolveBranchForRecord(c.branchId, c.branch || c.branchName, branches);
-        const branchCode = getBranchCode(
-          c.branchId || matchedBranch?.id,
-          c.branchName || c.branch || matchedBranch?.name,
-          matchedBranch?.city
-        );
-        return {
-          id: c.id,
-          code: c.suitNumber || c.firmRefNumber || c.case_number || c.id || 'MK-MATTER',
-          title: c.title || primaryClient,
-          client: primaryClient,
-          practice,
-          practiceLabel: c.case_type || practice,
-          branch: c.branchName || c.branch || matchedBranch?.name || activeBranchLabel,
-          branchCode,
-          stage: c.nextHearingPurpose || c.stage || c.status || 'Active',
-          nextDateLabel: deadline ? dt.formatted : 'TBD',
-          sortTs: dt.sortTs,
-          rawCase: c,
-          isMortgage: false,
-        };
-      });
+        return activeCaseFilter === 'Mortgages'
+          ? practice === 'Mortgages'
+          : practice !== 'Mortgages';
+      },
+    });
 
-    const mortgageRows = searchMatchedMortgages.map((m) => {
-      const dt = parseDateTile(m.date_of_receipt || m.updated_at || '');
-      const branchLabel =
-        m.firm_branch_station || m.branch_name || m.bank_branch_station || activeBranchLabel;
-      const matchedBranch = resolveBranchForRecord(m.branch_id, branchLabel, branches);
+    return nearest.map(({ caseItem: c, hearing }) => {
+      const practice = classifyCasePractice(c);
+      const primaryClient =
+        c.clientName ||
+        c.client ||
+        (Array.isArray(c.parties) && c.parties.length > 0 ? c.parties[0].name : '') ||
+        'Firm Client';
+      const matchedBranch = resolveBranchForRecord(c.branchId, c.branch || c.branchName, branches);
       const branchCode = getBranchCode(
-        m.branch_id || matchedBranch?.id,
-        branchLabel || matchedBranch?.name,
+        c.branchId || matchedBranch?.id,
+        c.branchName || c.branch || matchedBranch?.name,
         matchedBranch?.city
       );
       return {
-        id: `mtg-${m.id}`,
-        code: m.file_ref || m.mortgage_ref || m.bank_name || 'MTG-FILE',
-        title: m.borrower_name || m.mortgagor_name || m.client_name || 'Mortgage Perfection Matter',
-        client: m.bank_name || m.client_bank_name || 'Partner Bank',
-        practice: 'Mortgages' as const,
-        practiceLabel: m.bank_name || 'Mortgages',
-        branch: branchLabel,
+        id: c.id,
+        code: c.suitNumber || c.firmRefNumber || c.case_number || c.id || 'MK-MATTER',
+        title: c.title || primaryClient,
+        client: primaryClient,
+        practice,
+        practiceLabel: c.case_type || practice,
+        branch: c.branchName || c.branch || matchedBranch?.name || activeBranchLabel,
         branchCode,
-        stage: m.status || m.perfection_status || 'In Perfection',
-        nextDateLabel: m.date_of_receipt ? dt.formatted : 'Ongoing',
-        sortTs: dt.sortTs,
-        rawCase: undefined as CaseItem | undefined,
-        isMortgage: true,
+        stage: c.nextHearingPurpose || c.stage || c.status || 'Active',
+        nextDateLabel: hearing.formatted,
+        rawCase: c,
+        isMortgage: practice === 'Mortgages',
       };
     });
-
-    const combined =
-      activeCaseFilter === 'Mortgages'
-        ? [...mortgageRows, ...caseRows.filter((r) => r.practice === 'Mortgages')]
-        : caseRows.filter((r) => r.practice !== 'Mortgages');
-
-    const sorted = combined.sort((a, b) => a.sortTs - b.sortTs);
-    return sorted.slice(0, isGlobalSearchActive ? 12 : 7);
-  }, [
-    searchMatchedCases,
-    searchMatchedMortgages,
-    branches,
-    activeCaseFilter,
-    isGlobalSearchActive,
-    activeBranchLabel,
-  ]);
+  }, [searchMatchedCases, branches, activeCaseFilter, activeBranchLabel]);
 
   // Live matter search results banner (top matched cases with match-dimension badges)
   const matchingCases = useMemo(() => {
@@ -1872,7 +1672,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               {upcomingCasesRows.length === 0 ? (
                 <div className="px-6 py-10 text-center space-y-2.5">
                   <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
-                    No upcoming cases found for {activeBranchLabel}.
+                    No upcoming hearing dates scheduled for {activeBranchLabel}.
                   </p>
                   <button
                     type="button"
@@ -1890,7 +1690,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       <th className="py-2.5 pl-5 pr-3">Case ID &amp; Matter</th>
                       <th className="py-2.5 px-3">Practice / Branch</th>
                       <th className="py-2.5 px-3">Stage / Purpose</th>
-                      <th className="py-2.5 pl-3 pr-5 text-right">Next Date</th>
+                      <th className="py-2.5 pl-3 pr-5 text-right">Hearing Date</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] text-xs">
