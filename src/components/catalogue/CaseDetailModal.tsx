@@ -816,22 +816,22 @@ export const CaseDetailModal: React.FC = () => {
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-2 sm:p-6">
       <div className="relative w-full max-w-4xl bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200/80 dark:border-slate-800 overflow-hidden flex flex-col max-h-[96vh] sm:max-h-[92vh]">
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 sm:gap-4">
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 sm:gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs flex-wrap">
+            <div className="flex items-center gap-2 text-sm leading-tight flex-wrap">
               {selectedCase.case_number || selectedCase.suitNumber ? (
-                <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full" title="MK Case No.">
+                <span className="font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full" title="MK Case No.">
                   MK: {selectedCase.case_number || selectedCase.suitNumber}
                 </span>
               ) : (
-                <span className="text-[11px] italic text-slate-400 bg-slate-50 dark:bg-slate-800 px-2 py-0.5 rounded-full border border-slate-200 dark:border-slate-700">
+                <span className="text-sm italic text-[#556B82] dark:text-[#8A9DB2] bg-slate-50 dark:bg-slate-800 px-2 py-0.5 rounded-full border border-slate-200 dark:border-slate-700">
                   No MK file number assigned
                 </span>
               )}
               {selectedCase.suit_no && (
                 <>
                   <span className="text-slate-300 dark:text-slate-600">·</span>
-                  <span className="font-mono tabular-nums font-semibold text-blue-900 dark:text-blue-200 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/60 px-2 py-0.5 rounded-full text-[11px]" title="Court Registry Identifier">
+                  <span className="font-mono tabular-nums font-semibold text-blue-900 dark:text-blue-200 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/60 px-2 py-0.5 rounded-full text-sm leading-tight" title="Court Registry Identifier">
                     Court Suit No: {selectedCase.suit_no}
                   </span>
                 </>
@@ -839,19 +839,19 @@ export const CaseDetailModal: React.FC = () => {
               {selectedCase.firmRefNumber && selectedCase.firmRefNumber !== (selectedCase.case_number || selectedCase.suitNumber) && (
                 <>
                   <span className="text-slate-300 dark:text-slate-600">·</span>
-                  <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">{selectedCase.firmRefNumber}</span>
+                  <span className="text-[#556B82] dark:text-[#8A9DB2] font-mono tabular-nums">{selectedCase.firmRefNumber}</span>
                 </>
               )}
               <span className="text-slate-300 dark:text-slate-600">·</span>
               <span className="text-blue-700 dark:text-blue-400 font-medium">{selectedCase.branchName || selectedCase.branch}</span>
               {isLoadingRecord && (
-                <span className="inline-flex items-center gap-1 text-[10px] text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 px-2.5 py-0.5 rounded-full font-medium border border-blue-200 dark:border-blue-800/60">
+                <span className="inline-flex items-center gap-1 text-xs text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 px-2.5 py-0.5 rounded-full font-medium border border-blue-200 dark:border-blue-800/60">
                   <Loader2 className="w-3 h-3 animate-spin" />
                   <span>Syncing Supabase...</span>
                 </span>
               )}
             </div>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 leading-snug">
+            <h2 className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
               {selectedCase.title || 'Untitled Matter'}
             </h2>
           </div>
@@ -1445,123 +1445,123 @@ export const CaseDetailModal: React.FC = () => {
             </div>
 
             {/* Tab Content */}
-            <div className="p-5 overflow-y-auto flex-1 space-y-4 text-xs">
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-3 text-sm leading-snug">
               {activeTab === 'overview' && (
-                <div className="space-y-4">
+                <div className="space-y-3">
                   {/* Card: Suit No. */}
-                  <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 bg-white dark:bg-slate-900 shadow-xs space-y-2">
+                  <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 bg-white dark:bg-slate-900 shadow-xs space-y-2">
                     <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
                       <div>
-                        <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-bold text-xs uppercase tracking-wider">
+                        <div className="flex items-center gap-2 text-[#1D2D3E] dark:text-[#EAECEE] font-bold text-sm uppercase tracking-wider">
                           <Gavel className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                           <span>Suit No.</span>
                         </div>
-                        <p className="text-[11px] text-slate-400 mt-1">
+                        <p className="text-sm text-[#556B82] dark:text-[#8A9DB2] mt-0.5 leading-snug">
                           Unique identifier assigned by the court registry
                         </p>
                       </div>
-                      <span className="text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-medium px-2.5 py-0.5 rounded-full">
+                      <span className="text-xs bg-slate-100 dark:bg-slate-800 text-[#556B82] dark:text-[#8A9DB2] font-medium px-2.5 py-0.5 rounded-full">
                         Court Registry Assigned
                       </span>
                     </div>
 
-                    <div className="pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="pt-0.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         {selectedCase.suit_no ? (
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono tabular-nums font-bold text-sm sm:text-base text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1 rounded-lg tracking-wider">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono tabular-nums font-bold text-sm text-[#1D2D3E] dark:text-[#EAECEE] bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-0.5 rounded-lg tracking-wider">
                               {selectedCase.suit_no}
                             </span>
-                            <span className="text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 px-2.5 py-0.5 rounded-full font-medium flex items-center gap-1">
+                            <span className="text-sm text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 px-2.5 py-0.5 rounded-full font-medium flex items-center gap-1 leading-tight">
                               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                               Official Registry Identifier
                             </span>
                           </div>
                         ) : (
-                          <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400 italic text-xs py-1">
+                          <div className="flex items-center gap-2 text-[#556B82] dark:text-[#8A9DB2] italic text-sm py-0.5">
                             <span className="inline-block w-2 h-2 rounded-full bg-amber-400"></span>
                             <span>Not yet assigned by registry</span>
                           </div>
                         )}
                       </div>
 
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Registry: <span className="text-slate-800 dark:text-slate-200 font-medium">{selectedCase.court || 'High Court of Uganda'}</span>
+                      <div className="text-sm text-[#556B82] dark:text-[#8A9DB2]">
+                        Registry: <span className="text-[#1D2D3E] dark:text-[#EAECEE] font-medium">{selectedCase.court || 'High Court of Uganda'}</span>
                       </div>
                     </div>
                   </div>
 
                   {/* Card 1: Case details */}
-                  <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 bg-white dark:bg-slate-900 shadow-xs space-y-3">
+                  <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 bg-white dark:bg-slate-900 shadow-xs space-y-2.5">
                     <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
-                      <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-bold text-xs uppercase tracking-wider">
+                      <div className="flex items-center gap-2 text-[#1D2D3E] dark:text-[#EAECEE] font-bold text-sm uppercase tracking-wider">
                         <Scale className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                         <span>Case details</span>
                       </div>
-                      <span className="text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-2.5 py-0.5 rounded-full font-mono">
+                      <span className="text-xs bg-slate-100 dark:bg-slate-800 text-[#556B82] dark:text-[#8A9DB2] px-2.5 py-0.5 rounded-full font-mono">
                         {selectedCase.case_type || selectedCase.division}
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-3 gap-y-2 pt-0.5">
                       {/* 1. Branch */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('branch', 'Branch').label}</span>
-                        <span className="font-medium text-blue-700 dark:text-blue-400">{selectedCase.branch || selectedCase.branchName}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('branch', 'Branch').label}</span>
+                        <span className="text-sm font-medium text-blue-700 dark:text-blue-400 leading-snug">{selectedCase.branch || selectedCase.branchName}</span>
                       </div>
 
                       {/* 2. MK Case No. */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('caseNumber', 'MK Case No.').label}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('caseNumber', 'MK Case No.').label}</span>
                         {selectedCase.case_number || selectedCase.suitNumber ? (
-                          <span className="font-mono tabular-nums font-medium text-slate-800 dark:text-slate-200">
+                          <span className="text-sm font-mono tabular-nums font-medium text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
                             {selectedCase.case_number || selectedCase.suitNumber}
                           </span>
                         ) : (
-                          <span className="text-slate-400 italic text-xs font-sans">No MK file number</span>
+                          <span className="text-[#556B82] dark:text-[#8A9DB2] italic text-sm font-sans leading-snug">No MK file number</span>
                         )}
                       </div>
 
                       {/* Suit No. */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">Suit No.</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">Suit No.</span>
                         {selectedCase.suit_no ? (
-                          <span className="font-mono tabular-nums font-medium text-blue-900 dark:text-blue-200 bg-blue-50 dark:bg-blue-950/50 px-2 py-0.5 rounded-full border border-blue-200 dark:border-blue-800/60">
+                          <span className="text-sm font-mono tabular-nums font-medium text-blue-900 dark:text-blue-200 bg-blue-50 dark:bg-blue-950/50 px-2 py-0.5 rounded-full border border-blue-200 dark:border-blue-800/60 leading-tight inline-block">
                             {selectedCase.suit_no}
                           </span>
                         ) : (
-                          <span className="text-slate-400 italic text-xs font-sans">Not yet assigned by registry</span>
+                          <span className="text-[#556B82] dark:text-[#8A9DB2] italic text-sm font-sans leading-snug">Not yet assigned by registry</span>
                         )}
                       </div>
 
                       {/* 3. Client Full Name/Entity */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('clientName', 'Client Full Name / Entity').label}</span>
-                        <span className="font-medium text-slate-900 dark:text-slate-100">{selectedCase.client || selectedCase.clientName}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('clientName', 'Client Full Name / Entity').label}</span>
+                        <span className="text-sm font-medium text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">{selectedCase.client || selectedCase.clientName}</span>
                       </div>
 
                       {/* 4. Case Title */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('title', 'Case Title').label}</span>
-                        <span className="font-semibold text-slate-900 dark:text-slate-100">{selectedCase.title}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('title', 'Case Title').label}</span>
+                        <span className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">{selectedCase.title}</span>
                       </div>
 
                       {/* 5. Nature of case */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('caseType', 'Nature of case').label}</span>
-                        <span className="font-medium text-slate-800 dark:text-slate-200">{selectedCase.case_type || selectedCase.division || 'General'}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('caseType', 'Nature of case').label}</span>
+                        <span className="text-sm font-medium text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">{selectedCase.case_type || selectedCase.division || 'General'}</span>
                       </div>
 
                       {/* 6. Status */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('status', 'Status').label}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('status', 'Status').label}</span>
                         {canModifyThisCase ? (
                           <select
                             value={selectedCase.status || 'Active'}
                             disabled={isUpdatingStatus}
                             onChange={(e) => handleQuickStatusChange(e.target.value)}
                             aria-label="Update case status"
-                            className="mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-600 disabled:opacity-50"
+                            className="mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-0.5 text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-blue-600 disabled:opacity-50 leading-tight"
                           >
                             {CASE_STATUSES.map((s) => (
                               <option key={s.value} value={s.value}>
@@ -1570,77 +1570,77 @@ export const CaseDetailModal: React.FC = () => {
                             ))}
                           </select>
                         ) : (
-                          <div className="mt-1">
-                            <StatusBadge status={selectedCase.status || 'Active'} size="xs" />
+                          <div className="mt-0.5">
+                            <StatusBadge status={selectedCase.status || 'Active'} size="sm" className="text-sm" />
                           </div>
                         )}
                       </div>
 
                       {/* 7. Date of instructions */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('dateOfInstructions', 'Date of instructions').label}</span>
-                        <span className="text-slate-800 dark:text-slate-200 tabular-nums">{selectedCase.date_of_instructions || selectedCase.filingDate || '—'}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('dateOfInstructions', 'Date of instructions').label}</span>
+                        <span className="text-sm text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums leading-snug">{selectedCase.date_of_instructions || selectedCase.filingDate || '—'}</span>
                       </div>
 
                       {/* 8. Hearing date */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('nextHearingDate', 'Hearing date').label}</span>
-                        <span className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums">{selectedCase.hearing_date || selectedCase.nextHearingDate || 'Not set'}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('nextHearingDate', 'Hearing date').label}</span>
+                        <span className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums leading-snug">{selectedCase.hearing_date || selectedCase.nextHearingDate || 'Not set'}</span>
                       </div>
 
                       {/* 9. Court */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('court', 'Court').label}</span>
-                        <span className="text-slate-800 dark:text-slate-200">{selectedCase.court || '—'}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('court', 'Court').label}</span>
+                        <span className="text-sm text-[#556B82] dark:text-[#8A9DB2] leading-snug">{selectedCase.court || '—'}</span>
                       </div>
 
                       {/* 10. District */}
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('district', 'District').label}</span>
-                        <span className="text-slate-800 dark:text-slate-200">{selectedCase.district || selectedCase.courtStation || '—'}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('district', 'District').label}</span>
+                        <span className="text-sm text-[#556B82] dark:text-[#8A9DB2] leading-snug">{selectedCase.district || selectedCase.courtStation || '—'}</span>
                       </div>
                     </div>
                   </div>
 
                   {/* Card 2: Client & file */}
-                  <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 bg-white dark:bg-slate-900 shadow-xs space-y-3">
-                    <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-bold border-b border-slate-100 dark:border-slate-800 pb-2 text-xs uppercase tracking-wider">
+                  <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 bg-white dark:bg-slate-900 shadow-xs space-y-2.5">
+                    <div className="flex items-center gap-2 text-[#1D2D3E] dark:text-[#EAECEE] font-bold border-b border-slate-100 dark:border-slate-800 pb-2 text-sm uppercase tracking-wider">
                       <FolderOpen className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                       <span>Client & file</span>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-0.5">
                       {(() => {
                         const persons = extractCaseAdvocateNames(selectedCase);
                         return (
                           <div className={persons.length > 2 ? 'sm:col-span-3' : undefined}>
                             <div className="flex items-center gap-1.5 mb-1">
-                              <span className="text-slate-400 text-[10px] uppercase">
+                              <span className="text-[#556B82] dark:text-[#8A9DB2] text-xs font-medium uppercase tracking-wide leading-tight">
                                 {getField('personInConduct', 'Person(s) in conduct').label}
                               </span>
                               {persons.length > 1 && (
-                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                                <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                                   ({persons.length} advocates)
                                 </span>
                               )}
                             </div>
                             <div className="flex flex-wrap gap-1.5">
                               {persons.length === 0 ? (
-                                <span className="font-semibold text-slate-900 dark:text-slate-100">—</span>
+                                <span className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">—</span>
                               ) : (
                                 persons.map((p: string, idx: number) => (
                                   <span
                                     key={`${p}-${idx}`}
-                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border ${
+                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-sm leading-tight font-medium border ${
                                       idx === 0
                                         ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800/60'
-                                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                        : 'bg-slate-50 dark:bg-slate-800 text-[#1D2D3E] dark:text-[#EAECEE] border-slate-200 dark:border-slate-700'
                                     }`}
                                   >
-                                    <User className={`w-3 h-3 shrink-0 ${idx === 0 ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'}`} />
+                                    <User className={`w-3.5 h-3.5 shrink-0 ${idx === 0 ? 'text-blue-600 dark:text-blue-400' : 'text-[#556B82] dark:text-[#8A9DB2]'}`} />
                                     <span>{p}</span>
                                     {idx === 0 && (
-                                      <span className="text-[9px] bg-blue-200 dark:bg-blue-900 text-blue-900 dark:text-blue-200 font-bold px-1.5 rounded-full ml-0.5">
+                                      <span className="text-[10px] bg-blue-200 dark:bg-blue-900 text-blue-900 dark:text-blue-200 font-bold px-1.5 rounded-full ml-0.5">
                                         Lead
                                       </span>
                                     )}
@@ -1653,26 +1653,26 @@ export const CaseDetailModal: React.FC = () => {
                       })()}
 
                       {/* Enriched Physical File Custody block */}
-                      <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500 dark:text-slate-400 font-semibold text-[10px] uppercase flex items-center gap-1">
+                      <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 space-y-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[#556B82] dark:text-[#8A9DB2] font-semibold text-xs uppercase flex items-center gap-1 leading-tight">
                             <MapPin className="w-3 h-3 text-blue-600 dark:text-blue-400" />
                             {getField('fileLocation', 'Location of physical file').label}
                           </span>
                           <span
-                            className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${
+                            className={`text-xs font-medium px-2 py-0.5 rounded-full border shrink-0 ${
                               selectedCase.fileMovementHistory?.[0]?.status
                                 ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800/60'
-                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                                : 'bg-slate-100 dark:bg-slate-800 text-[#556B82] dark:text-[#8A9DB2] border-slate-200 dark:border-slate-700'
                             }`}
                           >
                             {selectedCase.fileMovementHistory?.[0]?.status || 'No movements logged'}
                           </span>
                         </div>
-                        <div className="font-mono font-medium text-slate-900 dark:text-slate-100 text-xs">
+                        <div className="font-mono font-medium text-[#1D2D3E] dark:text-[#EAECEE] text-sm leading-snug">
                           {selectedCase.file_location || (selectedCase as any).physical_file_location || 'Not recorded'}
                         </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <div className="text-sm leading-tight text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                           {selectedCase.fileMovementHistory?.[0]
                             ? `Last moved: ${new Date(selectedCase.fileMovementHistory[0].timestamp).toLocaleDateString()} (${selectedCase.fileMovementHistory[0].movedBy})`
                             : '0 movements logged'}
@@ -1685,7 +1685,7 @@ export const CaseDetailModal: React.FC = () => {
                                 setActiveTab('movement');
                                 setIsRecordingMovement(true);
                               }}
-                              className="text-[10px] px-2 py-0.5 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-[4px] font-semibold transition-colors flex items-center gap-1"
+                              className="text-xs px-2 py-0.5 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-[4px] font-semibold transition-colors flex items-center gap-1"
                             >
                               <ArrowRightLeft className="w-2.5 h-2.5" />
                               <span>Log Movement</span>
@@ -1694,40 +1694,40 @@ export const CaseDetailModal: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setActiveTab('movement')}
-                            className="text-[10px] px-2 py-0.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-md font-medium transition-colors flex items-center gap-1"
+                            className="text-xs px-2 py-0.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#1D2D3E] dark:text-[#EAECEE] border border-slate-300 dark:border-slate-700 rounded-md font-medium transition-colors flex items-center gap-1"
                           >
-                            <History className="w-2.5 h-2.5 text-slate-500 dark:text-slate-400" />
+                            <History className="w-2.5 h-2.5 text-[#556B82] dark:text-[#8A9DB2]" />
                             <span>History ({(selectedCase.fileMovementHistory || []).length})</span>
                           </button>
                         </div>
                       </div>
 
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('target', 'Target').label}</span>
-                        <span className="text-slate-800 dark:text-slate-200">{selectedCase.target || 'Obtain final decree with costs.'}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('target', 'Target').label}</span>
+                        <span className="text-sm text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">{selectedCase.target || 'Obtain final decree with costs.'}</span>
                       </div>
                     </div>
                   </div>
 
                   {/* Card 3: Matter details & Continuous Notes Trail */}
-                  <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 bg-white dark:bg-slate-900 shadow-xs space-y-3">
-                    <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-bold border-b border-slate-100 dark:border-slate-800 pb-2 text-xs uppercase tracking-wider">
+                  <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 bg-white dark:bg-slate-900 shadow-xs space-y-2.5">
+                    <div className="flex items-center gap-2 text-[#1D2D3E] dark:text-[#EAECEE] font-bold border-b border-slate-100 dark:border-slate-800 pb-2 text-sm uppercase tracking-wider">
                       <FileText className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                       <span>Matter details & Progressive Tracking</span>
                     </div>
 
-                    <div className="space-y-3 pt-1">
+                    <div className="space-y-2.5 pt-0.5">
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase mb-0.5">{getField('subjectMatter', 'Subject matter').label}</span>
-                        <p className="text-slate-800 dark:text-slate-200 leading-relaxed bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800">
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide mb-0.5">{getField('subjectMatter', 'Subject matter').label}</span>
+                        <p className="text-sm text-[#1D2D3E] dark:text-[#EAECEE] leading-snug bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800">
                           {selectedCase.subject_matter || selectedCase.briefSummary}
                         </p>
                       </div>
 
                       {selectedCase.notes && (
                         <div>
-                          <span className="text-slate-400 block text-[10px] uppercase mb-0.5">{getField('notes', 'Notes').label}</span>
-                          <p className="text-slate-700 dark:text-slate-300 leading-relaxed bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800">
+                          <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide mb-0.5">{getField('notes', 'Notes').label}</span>
+                          <p className="text-sm text-[#556B82] dark:text-[#8A9DB2] leading-snug bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800">
                             {selectedCase.notes}
                           </p>
                         </div>
@@ -1738,17 +1738,17 @@ export const CaseDetailModal: React.FC = () => {
                         <div className="flex items-center justify-between mb-2">
                           <div className="flex items-center gap-1.5">
                             <StickyNote className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                            <span className="text-slate-900 dark:text-slate-100 font-bold text-xs uppercase tracking-wider">
+                            <span className="text-[#1D2D3E] dark:text-[#EAECEE] font-bold text-sm uppercase tracking-wider">
                               Continuous Progressive Notes Trail
                             </span>
-                            <span className="text-[10px] bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-mono tabular-nums font-bold px-2 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-800/60">
+                            <span className="text-xs bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-mono tabular-nums font-bold px-2 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-800/60">
                               {(selectedCase.progressiveNotes || []).length} recorded
                             </span>
                           </div>
                           <button
                             type="button"
                             onClick={() => setActiveTab('notes')}
-                            className="text-[11px] text-blue-700 dark:text-blue-400 hover:text-blue-900 dark:hover:text-blue-300 font-medium hover:underline flex items-center gap-1"
+                            className="text-sm text-blue-700 dark:text-blue-400 hover:text-blue-900 dark:hover:text-blue-300 font-medium hover:underline flex items-center gap-1"
                           >
                             <span>Open Full Notes Trail</span>
                             <ArrowRight className="w-3 h-3" />
@@ -1757,13 +1757,13 @@ export const CaseDetailModal: React.FC = () => {
 
                         {/* Quick Add Note Form */}
                         {canModifyThisCase && (
-                          <form onSubmit={handleQuickNoteSubmit} className="mb-3 bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-2">
+                          <form onSubmit={handleQuickNoteSubmit} className="mb-2.5 bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-2">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] text-slate-600 dark:text-slate-300 font-medium">Quick progressive update:</span>
+                              <span className="text-sm text-[#556B82] dark:text-[#8A9DB2] font-medium">Quick progressive update:</span>
                               <select
                                 value={quickNoteCategory}
                                 onChange={(e) => setQuickNoteCategory(e.target.value as any)}
-                                className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-[11px] px-2 py-0.5 font-medium text-slate-700 dark:text-slate-200"
+                                className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs px-2 py-0.5 font-medium text-[#1D2D3E] dark:text-[#EAECEE]"
                               >
                                 <option value="Court Milestone">Court Milestone</option>
                                 <option value="Client Communication">Client Communication</option>
@@ -1779,14 +1779,14 @@ export const CaseDetailModal: React.FC = () => {
                                 value={quickNoteContent}
                                 onChange={(e) => setQuickNoteContent(e.target.value)}
                                 placeholder="Type brief progressive tracking note (e.g. Ruling delivered, witness summoned, client deposited fee)..."
-                                className="flex-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                                className="flex-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1 text-sm text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-blue-600"
                               />
                               <button
                                 type="submit"
                                 disabled={!quickNoteContent.trim() || isSubmittingTrail}
-                                className="px-3 py-1 bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 disabled:opacity-50 text-white dark:text-slate-950 rounded-lg text-xs font-medium flex items-center gap-1"
+                                className="px-3 py-1 bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 disabled:opacity-50 text-white dark:text-slate-950 rounded-lg text-sm font-medium flex items-center gap-1"
                               >
-                                <Send className="w-3 h-3" />
+                                <Send className="w-3.5 h-3.5" />
                                 <span>{isSubmittingTrail ? 'Saving...' : 'Add'}</span>
                               </button>
                             </div>
@@ -1795,16 +1795,16 @@ export const CaseDetailModal: React.FC = () => {
 
                         {/* Recent Notes Preview */}
                         {(!selectedCase.progressiveNotes || selectedCase.progressiveNotes.length === 0) ? (
-                          <div className="text-slate-400 italic text-[11px] py-1">
+                          <div className="text-[#556B82] dark:text-[#8A9DB2] italic text-sm py-0.5 leading-snug">
                             No progressive notes added yet. Use the quick entry above or open the notes trail.
                           </div>
                         ) : (
                           <div className="space-y-2">
                             {selectedCase.progressiveNotes.slice(0, 3).map((note: ProgressiveNote) => (
                               <div key={note.id} className="bg-slate-50/80 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800 space-y-1">
-                                <div className="flex items-center justify-between text-[11px]">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                <div className="flex items-center justify-between text-sm">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
                                       note.category === 'Court Milestone' ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300' :
                                       note.category === 'Client Communication' ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF]' :
                                       note.category === 'Strategy' ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300' :
@@ -1813,12 +1813,12 @@ export const CaseDetailModal: React.FC = () => {
                                     }`}>
                                       {note.category}
                                     </span>
-                                    <span className="font-medium text-slate-800 dark:text-slate-200">{note.author}</span>
-                                    {note.authorRole && <span className="text-slate-400 text-[10px]">({note.authorRole})</span>}
+                                    <span className="font-medium text-[#1D2D3E] dark:text-[#EAECEE]">{note.author}</span>
+                                    {note.authorRole && <span className="text-[#556B82] dark:text-[#8A9DB2] text-xs">({note.authorRole})</span>}
                                   </div>
-                                  <span className="text-slate-400 text-[10px] tabular-nums">{new Date(note.timestamp).toLocaleDateString()}</span>
+                                  <span className="text-[#556B82] dark:text-[#8A9DB2] text-xs tabular-nums">{new Date(note.timestamp).toLocaleDateString()}</span>
                                 </div>
-                                <p className="text-slate-700 dark:text-slate-300 text-xs line-clamp-2 leading-relaxed">
+                                <p className="text-[#556B82] dark:text-[#8A9DB2] text-sm line-clamp-2 leading-snug">
                                   {note.content}
                                 </p>
                               </div>
@@ -1830,34 +1830,34 @@ export const CaseDetailModal: React.FC = () => {
                   </div>
 
                   {/* Card 4: Closure & billing */}
-                  <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 bg-white dark:bg-slate-900 shadow-xs space-y-3">
-                    <div className="text-slate-900 dark:text-slate-100 font-bold border-b border-slate-100 dark:border-slate-800 pb-2 text-xs uppercase tracking-wider">
+                  <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 bg-white dark:bg-slate-900 shadow-xs space-y-2.5">
+                    <div className="text-[#1D2D3E] dark:text-[#EAECEE] font-bold border-b border-slate-100 dark:border-slate-800 pb-2 text-sm uppercase tracking-wider">
                       <span>Closure & billing</span>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-0.5">
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('yearOfClosure', 'Year of closure').label}</span>
-                        <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">{selectedCase.year_of_closure || '— (Active)'}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('yearOfClosure', 'Year of closure').label}</span>
+                        <span className="text-sm font-mono tabular-nums text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">{selectedCase.year_of_closure || '— (Active)'}</span>
                       </div>
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('billingStatus', 'Billing status').label}</span>
-                        <span className="text-slate-800 dark:text-slate-200">{selectedCase.billing_status || 'Retainer Account'}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('billingStatus', 'Billing status').label}</span>
+                        <span className="text-sm text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">{selectedCase.billing_status || 'Retainer Account'}</span>
                       </div>
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">{getField('paymentStatus', 'Payment status').label}</span>
-                        <span className="text-slate-800 dark:text-slate-200">{selectedCase.payment_status || 'Regular / Active'}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('paymentStatus', 'Payment status').label}</span>
+                        <span className="text-sm text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">{selectedCase.payment_status || 'Regular / Active'}</span>
                       </div>
                       <div>
-                        <span className="text-slate-400 block text-[10px] uppercase">Claim UGX</span>
-                        <span className="font-mono tabular-nums font-medium text-slate-800 dark:text-slate-200">UGX {selectedCase.claimValueUGX ? selectedCase.claimValueUGX.toLocaleString() : '—'}</span>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">Claim UGX</span>
+                        <span className="text-sm font-mono tabular-nums font-medium text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">UGX {selectedCase.claimValueUGX ? selectedCase.claimValueUGX.toLocaleString() : '—'}</span>
                       </div>
                     </div>
 
                     {selectedCase.verdict && (
                       <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                        <span className="text-slate-400 block text-[10px] uppercase mb-0.5">{getField('verdict', 'Verdict').label}</span>
-                        <p className="text-slate-800 dark:text-emerald-200 bg-emerald-50/50 dark:bg-emerald-950/30 p-2.5 rounded-lg border border-emerald-100 dark:border-emerald-800/50">
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide mb-0.5">{getField('verdict', 'Verdict').label}</span>
+                        <p className="text-sm text-[#1D2D3E] dark:text-emerald-200 leading-snug bg-emerald-50/50 dark:bg-emerald-950/30 p-2.5 rounded-lg border border-emerald-100 dark:border-emerald-800/50">
                           {selectedCase.verdict}
                         </p>
                       </div>
@@ -2522,15 +2522,15 @@ export const CaseDetailModal: React.FC = () => {
                   ) : (
                     <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden">
                       {caseHearings.map((h) => (
-                        <div key={h.id} className="p-4 bg-white dark:bg-slate-900 flex items-center justify-between hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors">
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums">{h.hearingDate}</span>
-                              <span className="text-slate-400 tabular-nums">at {h.hearingTime}</span>
+                        <div key={h.id} className="p-3.5 bg-white dark:bg-slate-900 flex items-center justify-between hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2 text-sm">
+                              <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">{h.hearingDate}</span>
+                              <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">at {h.hearingTime}</span>
                               <StatusBadge status={h.status || 'Scheduled'} size="xs" />
                             </div>
-                            <div className="font-medium text-slate-800 dark:text-slate-200">{h.hearingPurpose}</div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">{h.courtName} · {h.presidingJudge}</div>
+                            <div className="text-sm font-medium text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">{h.hearingPurpose}</div>
+                            <div className="text-sm text-[#556B82] dark:text-[#8A9DB2] leading-snug">{h.courtName} · {h.presidingJudge}</div>
                           </div>
                         </div>
                       ))}
@@ -2591,20 +2591,20 @@ export const CaseDetailModal: React.FC = () => {
                   )}
 
                   {caseDocs.length === 0 ? (
-                    <div className="text-center py-8 text-slate-400">
+                    <div className="text-center py-8 text-sm text-[#556B82] dark:text-[#8A9DB2]">
                       No documents indexed for this case yet.
                     </div>
                   ) : (
                     <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden">
                       {caseDocs.map((d) => (
-                        <div key={d.id} className="p-4 bg-white dark:bg-slate-900 flex items-center justify-between hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors">
-                          <div className="space-y-1">
-                            <div className="font-semibold text-slate-900 dark:text-slate-100">{d.title}</div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <div key={d.id} className="p-3.5 bg-white dark:bg-slate-900 flex items-center justify-between hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors">
+                          <div className="space-y-0.5">
+                            <div className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">{d.title}</div>
+                            <div className="text-sm text-[#556B82] dark:text-[#8A9DB2] tabular-nums leading-snug">
                               {d.documentType} · Filed {d.filingDate} by {d.filedBy}
                             </div>
                           </div>
-                          <span className="font-mono tabular-nums text-[11px] text-slate-400">{d.fileSize}</span>
+                          <span className="font-mono tabular-nums text-sm text-[#556B82] dark:text-[#8A9DB2]">{d.fileSize}</span>
                         </div>
                       ))}
                     </div>
