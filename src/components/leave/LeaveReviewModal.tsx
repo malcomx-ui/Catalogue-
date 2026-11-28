@@ -29,7 +29,7 @@ import {
   isLeaveLevel1Approver,
   isLeaveRequester,
   loadUnifiedStaffDirectorySafe,
-  resolveLeaveAttachment,
+  resolveLeaveAttachments,
   routeLevel1ApprovedLeave,
   type LeaveFinalRouteType,
 } from '../../lib/leaveWorkflow';
@@ -483,40 +483,48 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                 </p>
               )}
               {(() => {
-                const attachment = resolveLeaveAttachment(leave, displayInfo.meta);
-                if (!attachment) return null;
+                const attachments = resolveLeaveAttachments(leave, displayInfo.meta);
+                if (attachments.length === 0) return null;
                 return (
-                  <div className="pt-1 flex items-center gap-2 text-[11px]">
+                  <div className="pt-1 flex flex-wrap items-center gap-2 text-[11px]">
                     <span className="font-semibold text-[#1D2D3E]/90 dark:text-slate-300 shrink-0">
-                      Supporting Document:
+                      Staff Leave Report{attachments.length > 1 ? ` (${attachments.length})` : ''}:
                     </span>
-                    {attachment.url ? (
-                      <a
-                        href={attachment.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] text-[#0070F2] dark:text-[#4DB1FF] font-medium hover:underline min-w-0"
-                      >
-                        <Paperclip className="w-3 h-3 shrink-0" />
-                        <span className="truncate max-w-[220px]">{attachment.name}</span>
-                        {attachment.size ? (
-                          <span className="text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
-                            ({formatLeaveAttachmentSize(attachment.size)})
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      {attachments.map((attachment, idx) =>
+                        attachment.url ? (
+                          <a
+                            key={`${attachment.name}-${idx}`}
+                            href={attachment.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] text-[#0070F2] dark:text-[#4DB1FF] font-medium hover:underline min-w-0"
+                          >
+                            <Paperclip className="w-3 h-3 shrink-0" />
+                            <span className="truncate max-w-[200px]">{attachment.name}</span>
+                            {attachment.size ? (
+                              <span className="text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
+                                ({formatLeaveAttachmentSize(attachment.size)})
+                              </span>
+                            ) : null}
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                          </a>
+                        ) : (
+                          <span
+                            key={`${attachment.name}-${idx}`}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-200 min-w-0"
+                          >
+                            <Paperclip className="w-3 h-3 shrink-0 text-[#556B82]" />
+                            <span className="truncate max-w-[200px]">{attachment.name}</span>
+                            {attachment.size ? (
+                              <span className="text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
+                                ({formatLeaveAttachmentSize(attachment.size)})
+                              </span>
+                            ) : null}
                           </span>
-                        ) : null}
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                      </a>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-200 min-w-0">
-                        <Paperclip className="w-3 h-3 shrink-0 text-[#556B82]" />
-                        <span className="truncate max-w-[220px]">{attachment.name}</span>
-                        {attachment.size ? (
-                          <span className="text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
-                            ({formatLeaveAttachmentSize(attachment.size)})
-                          </span>
-                        ) : null}
-                      </span>
-                    )}
+                        )
+                      )}
+                    </div>
                   </div>
                 );
               })()}

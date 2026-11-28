@@ -24,6 +24,8 @@ import {
   getCurrentEatYear,
   getMatchingLeaveAdjustments,
   isAnnualLeaveType,
+  loadInitialLeaveAllocations,
+  loadLeaveBalanceAdjustments,
   loadLeaveTypes,
   loadLeaveYearSnapshots,
   readCachedInitialLeaveAllocations,
@@ -1035,12 +1037,15 @@ export async function submitLeaveRequest(
       const cleanEmail = input.employee_email ? String(input.employee_email).trim() : '';
       let existingEmp: any = null;
       if (isValidId(employeeId)) {
-        existingEmp = await pb.collection('employees').getOne(employeeId).catch(() => null);
+        existingEmp = await pb
+          .collection('employees')
+          .getOne(employeeId, { requestKey: null })
+          .catch(() => null);
       }
       if (!existingEmp && cleanEmail) {
         existingEmp = await pb
           .collection('employees')
-          .getFirstListItem(`email="${escapePbFilterValue(cleanEmail)}"`)
+          .getFirstListItem(`email="${escapePbFilterValue(cleanEmail)}"`, { requestKey: null })
           .catch(() => null);
       }
       if (existingEmp?.id) {
@@ -1055,15 +1060,18 @@ export async function submitLeaveRequest(
         });
         const createdEmp = await pb
           .collection('employees')
-          .create({
-            full_name: resolvedFullName,
-            first_name,
-            last_name,
-            email: cleanEmail || null,
-            job_title: input.job_title ? String(input.job_title).trim() : 'Firm Staff',
-            department: input.department ? String(input.department).trim() : 'Kampala Central (Head Office)',
-            status: 'Active',
-          })
+          .create(
+            {
+              full_name: resolvedFullName,
+              first_name,
+              last_name,
+              email: cleanEmail || null,
+              job_title: input.job_title ? String(input.job_title).trim() : 'Firm Staff',
+              department: input.department ? String(input.department).trim() : 'Kampala Central (Head Office)',
+              status: 'Active',
+            },
+            { requestKey: null }
+          )
           .catch(() => null);
         if (createdEmp?.id) {
           resolvedEmployeeId = String(createdEmp.id);
@@ -1078,7 +1086,7 @@ export async function submitLeaveRequest(
       leave_type: leaveType,
       start_date: startDate,
       end_date: endDate,
-      reason,
+      reason: reason ?? '',
       status,
     };
 
@@ -1087,51 +1095,84 @@ export async function submitLeaveRequest(
 
     let created: any = null;
     if (normalizedFiles.length > 0 && typeof FormData !== 'undefined') {
-      const buildLeaveFormData = (filesToAttach: File[]) => {
+      const buildCleanLeaveFormData = (
+        filesToAttach: File[],
+        fileFieldName: 'supporting_document' | 'attachment'
+      ) => {
         const fd = new FormData();
         fd.append('employee_id', resolvedEmployeeId);
         fd.append('leave_type', leaveType);
         fd.append('start_date', startDate);
         fd.append('end_date', endDate);
-        if (reason !== null) fd.append('reason', reason);
+        fd.append('reason', reason ?? '');
         fd.append('status', status);
         for (const f of filesToAttach) {
-          fd.append('supporting_document', f, f.name);
-          fd.append('attachment', f, f.name);
+          fd.append(fileFieldName, f, f.name);
         }
-        fd.append('attachment_name', combinedNames);
-        fd.append('attachment_size', String(combinedSize));
-        fd.append(
-          'attachment_type',
-          primaryFile?.type || 'application/octet-stream'
-        );
-        fd.append('max_file_size', String(LEAVE_ATTACHMENT_MAX_BYTES));
         return fd;
       };
 
       try {
-        created = await pb.collection('leave_requests').create(buildLeaveFormData(normalizedFiles));
+        // Primary PocketBase file field: supporting_document (maxSelect: 5, maxSize: 52428800 bytes)
+        created = await pb
+          .collection('leave_requests')
+          .create(buildCleanLeaveFormData(normalizedFiles, 'supporting_document'), {
+            requestKey: null,
+          });
       } catch (uploadErr: any) {
         const uploadStatus = Number(uploadErr?.status ?? uploadErr?.response?.code ?? 0);
-        if ((uploadStatus === 400 || uploadStatus === 413) && normalizedFiles.length > 1 && primaryFile) {
-          try {
-            // If collection file field has maxSelect = 1, retry with primary file in FormData
-            created = await pb.collection('leave_requests').create(buildLeaveFormData([primaryFile]));
-          } catch {
-            created = await pb.collection('leave_requests').create(baseJsonPayload);
+        if (uploadStatus === 400 || uploadStatus === 413) {
+          if (normalizedFiles.length > 1 && primaryFile) {
+            try {
+              // Fallback 1: if collection schema has maxSelect=1 on supporting_document
+              created = await pb
+                .collection('leave_requests')
+                .create(buildCleanLeaveFormData([primaryFile], 'supporting_document'), {
+                  requestKey: null,
+                });
+            } catch {
+              // continue to next fallback
+            }
           }
-        } else if (uploadStatus === 400 || uploadStatus === 413) {
-          // If PocketBase rejects multipart/extra fields or bucket file-size config on leave_requests, retry core JSON payload so submission never fails
-          created = await pb.collection('leave_requests').create(baseJsonPayload);
+          if (!created) {
+            try {
+              // Fallback 2: if collection file field is named `attachment`
+              created = await pb
+                .collection('leave_requests')
+                .create(buildCleanLeaveFormData(normalizedFiles, 'attachment'), {
+                  requestKey: null,
+                });
+            } catch {
+              if (normalizedFiles.length > 1 && primaryFile) {
+                try {
+                  created = await pb
+                    .collection('leave_requests')
+                    .create(buildCleanLeaveFormData([primaryFile], 'attachment'), {
+                      requestKey: null,
+                    });
+                } catch {
+                  // continue to JSON fallback
+                }
+              }
+            }
+          }
+          if (!created) {
+            created = await pb
+              .collection('leave_requests')
+              .create(baseJsonPayload, { requestKey: null });
+          }
         } else {
           throw uploadErr;
         }
       }
     } else {
-      created = await pb.collection('leave_requests').create(baseJsonPayload);
+      created = await pb
+        .collection('leave_requests')
+        .create(baseJsonPayload, { requestKey: null });
     }
 
     invalidatePbCache('pb:list:leave_requests');
+    invalidatePbCache('pb:page:leave_requests');
 
     const storedFilenameRaw = created?.supporting_document || created?.attachment;
     const storedFilenames: string[] = Array.isArray(storedFilenameRaw)
@@ -1142,16 +1183,27 @@ export async function submitLeaveRequest(
     const storedFilename = storedFilenames[0] || '';
     const attachmentStoredInPocketBase = Boolean(storedFilename && created?.id);
 
+    const resolvePbFileUrl = (rec: any, filename: string): string | null => {
+      if (!rec?.id || !filename) return null;
+      const targetRec = { ...rec, collectionName: rec.collectionName || 'leave_requests' };
+      try {
+        const filesApi = pb.files as any;
+        if (typeof filesApi?.getURL === 'function') {
+          return filesApi.getURL(targetRec, filename) || null;
+        }
+        if (typeof filesApi?.getUrl === 'function') {
+          return filesApi.getUrl(targetRec, filename) || null;
+        }
+      } catch {
+        // ignore URL resolution error
+      }
+      return null;
+    };
+
     const attachmentsMeta: LeaveAttachmentMetaItem[] = await Promise.all(
       normalizedFiles.map(async (file, idx) => {
         const pbFilename = storedFilenames[idx] || (idx === 0 ? storedFilename : '');
-        const pbUrl =
-          pbFilename && created?.id
-            ? pb.files.getURL(
-                { ...created, collectionName: created.collectionName || 'leave_requests' },
-                pbFilename
-              )
-            : null;
+        const pbUrl = pbFilename ? resolvePbFileUrl(created, pbFilename) : null;
         const dataUrl = !pbUrl ? await readLeaveFileAsCompactDataUrl(file) : null;
         return {
           name: file.name,
@@ -1340,6 +1392,8 @@ export async function getStaffLeaveBalances(
         allowCarryOver
           ? loadLeaveYearSnapshots({ year: targetYear - 1 }).catch(() => ({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const }))
           : Promise.resolve({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const }),
+        loadInitialLeaveAllocations({ year: targetYear }).catch(() => []),
+        loadLeaveBalanceAdjustments({ year: targetYear }).catch(() => []),
       ]);
 
     const profilesRes = { data: usersRes.data, error: usersRes.error };

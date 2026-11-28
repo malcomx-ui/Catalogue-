@@ -1,4 +1,11 @@
-import { pb, safePbCreate, safePbGetFullList, safePbUpdate, invalidatePbCache } from './pocketbase';
+import {
+  pb,
+  isValidPocketBaseId,
+  safePbCreate,
+  safePbGetFullList,
+  safePbUpdate,
+  invalidatePbCache,
+} from './pocketbase';
 import {
   loadUnifiedDirectory,
   type UnifiedStaffMember,
@@ -63,6 +70,7 @@ export interface LeaveWorkflowMetadata {
   attachmentType?: string | null;
   attachmentUrl?: string | null;
   attachmentStoredInPocketBase?: boolean;
+  attachments?: ResolvedLeaveAttachment[] | null;
   updatedAt?: string;
 }
 
@@ -268,59 +276,110 @@ export function getLeaveWorkflowMeta(
       stored?.attachmentStoredInPocketBase ??
         (row?.supporting_document || row?.attachment)
     ),
+    attachments: stored?.attachments ?? row?.attachments ?? null,
     updatedAt: stored?.updatedAt ?? row?.updated ?? row?.created,
   };
+}
+
+function resolvePbAttachmentUrl(leave: Record<string, any>, filename: string): string | null {
+  if (!leave?.id || !filename || !isValidPocketBaseId(String(leave.id))) return null;
+  const targetRec = { ...leave, collectionName: leave.collectionName || 'leave_requests' };
+  try {
+    const filesApi = pb.files as any;
+    if (typeof filesApi?.getURL === 'function') {
+      return filesApi.getURL(targetRec, filename) || null;
+    }
+    if (typeof filesApi?.getUrl === 'function') {
+      return filesApi.getUrl(targetRec, filename) || null;
+    }
+  } catch {
+    // ignore URL resolution failure
+  }
+  return null;
+}
+
+export function resolveLeaveAttachments(
+  leave?: Record<string, any> | null,
+  meta?: LeaveWorkflowMetadata | null
+): ResolvedLeaveAttachment[] {
+  if (!leave && !meta) return [];
+  const resolvedMeta = meta || (leave?.id ? getLeaveWorkflowMeta(String(leave.id), leave) : null);
+
+  const rawPbFile = leave?.supporting_document ?? leave?.attachment;
+  const pbFileNames: string[] = Array.isArray(rawPbFile)
+    ? rawPbFile.map((f) => String(f || '').trim()).filter(Boolean)
+    : rawPbFile
+    ? [String(rawPbFile).trim()].filter(Boolean)
+    : [];
+
+  const metaAttachments: any[] = Array.isArray(resolvedMeta?.attachments)
+    ? resolvedMeta.attachments
+    : Array.isArray(leave?.attachments)
+    ? leave.attachments
+    : [];
+
+  if (pbFileNames.length > 0 && leave) {
+    return pbFileNames.slice(0, 5).map((pbName, idx) => {
+      const pbUrl = resolvePbAttachmentUrl(leave, pbName);
+      const matchedMeta = metaAttachments[idx];
+      return {
+        name: String(matchedMeta?.name || pbName || `Staff Leave Report ${idx + 1}`).trim(),
+        size: typeof matchedMeta?.size === 'number' ? matchedMeta.size : null,
+        type: matchedMeta?.type || null,
+        url: pbUrl || matchedMeta?.url || matchedMeta?.dataUrl || null,
+        storedInPocketBase: Boolean(pbUrl || matchedMeta?.storedInPocketBase),
+      };
+    });
+  }
+
+  if (metaAttachments.length > 0) {
+    return metaAttachments
+      .slice(0, 5)
+      .map((item, idx) => ({
+        name: String(item?.name || `Staff Leave Report ${idx + 1}`).trim(),
+        size: typeof item?.size === 'number' ? item.size : null,
+        type: item?.type || null,
+        url: String(item?.url || item?.dataUrl || '').trim() || null,
+        storedInPocketBase: Boolean(item?.storedInPocketBase),
+      }))
+      .filter((item) => Boolean(item.name || item.url));
+  }
+
+  const singleName = String(
+    resolvedMeta?.attachmentName ||
+      leave?.attachment_name ||
+      leave?.attachmentName ||
+      ''
+  ).trim();
+  const singleUrl =
+    String(
+      leave?.attachment_url ||
+        leave?.attachmentUrl ||
+        resolvedMeta?.attachmentUrl ||
+        ''
+    ).trim() || null;
+
+  if (!singleName && !singleUrl) return [];
+
+  return [
+    {
+      name: singleName || 'Staff Leave Report',
+      size:
+        resolvedMeta?.attachmentSize ??
+        (typeof leave?.attachment_size === 'number' ? leave.attachment_size : null),
+      type: resolvedMeta?.attachmentType ?? leave?.attachment_type ?? null,
+      url: singleUrl,
+      storedInPocketBase: Boolean(resolvedMeta?.attachmentStoredInPocketBase),
+    },
+  ];
 }
 
 export function resolveLeaveAttachment(
   leave?: Record<string, any> | null,
   meta?: LeaveWorkflowMetadata | null
 ): ResolvedLeaveAttachment | null {
-  if (!leave && !meta) return null;
-  const resolvedMeta = meta || (leave?.id ? getLeaveWorkflowMeta(String(leave.id), leave) : null);
-  const rawPbFile = leave?.supporting_document ?? leave?.attachment;
-  const pbFileName = Array.isArray(rawPbFile)
-    ? String(rawPbFile[0] || '').trim()
-    : String(rawPbFile || '').trim();
-
-  let pbUrl: string | null = null;
-  if (pbFileName && leave?.id && !String(leave.id).startsWith('local_') && !String(leave.id).startsWith('lv-')) {
-    try {
-      pbUrl = pb.files.getURL(
-        { ...leave, collectionName: leave.collectionName || 'leave_requests' },
-        pbFileName
-      );
-    } catch {
-      pbUrl = null;
-    }
-  }
-
-  const name = String(
-    resolvedMeta?.attachmentName ||
-      leave?.attachment_name ||
-      leave?.attachmentName ||
-      pbFileName ||
-      ''
-  ).trim();
-  const url = String(
-    pbUrl ||
-      leave?.attachment_url ||
-      leave?.attachmentUrl ||
-      resolvedMeta?.attachmentUrl ||
-      ''
-  ).trim() || null;
-
-  if (!name && !url) return null;
-
-  return {
-    name: name || 'Supporting Document',
-    size:
-      resolvedMeta?.attachmentSize ??
-      (typeof leave?.attachment_size === 'number' ? leave.attachment_size : null),
-    type: resolvedMeta?.attachmentType ?? leave?.attachment_type ?? null,
-    url,
-    storedInPocketBase: Boolean(pbUrl || resolvedMeta?.attachmentStoredInPocketBase),
-  };
+  const list = resolveLeaveAttachments(leave, meta);
+  return list[0] || null;
 }
 
 export function isApprovedLeaveStatus(
@@ -945,16 +1004,28 @@ async function persistLeaveFieldsToPocketBase(
   }
 
   // Try updating PocketBase with full metadata; retry core fields if PB rejects unknown columns or status enum
-  if (leaveId.startsWith('local_') || leaveId.startsWith('leave_')) {
+  if (!isValidPocketBaseId(leaveId)) {
     return;
   }
-  const firstRes = await safePbUpdate('leave_requests', leaveId, fullPayload);
+
+  const sanitizeForPb = (payload: Record<string, any>) => {
+    const clean: Record<string, any> = { ...payload };
+    if ('approved_by' in clean && clean.approved_by && !isValidPocketBaseId(String(clean.approved_by))) {
+      delete clean.approved_by;
+    }
+    return clean;
+  };
+
+  const firstRes = await safePbUpdate('leave_requests', leaveId, sanitizeForPb(fullPayload));
   if (firstRes.error) {
     const code = Number(firstRes.error?.status ?? firstRes.error?.response?.code ?? 0);
     if (code === 400) {
-      const retryRes = await safePbUpdate('leave_requests', leaveId, coreFallbackPayload);
-      if (retryRes.error) {
-        console.warn('[LeaveWorkflow] PocketBase core fallback update failed:', retryRes.error);
+      const retryPayload = sanitizeForPb(coreFallbackPayload);
+      const retryRes = await safePbUpdate('leave_requests', leaveId, retryPayload);
+      if (retryRes.error && retryPayload.approved_by) {
+        // If approved_by relation target doesn't exist in `users`, update status without approved_by
+        const { approved_by: _omitted, ...statusOnly } = retryPayload;
+        await safePbUpdate('leave_requests', leaveId, statusOnly);
       }
     } else if (code !== 404) {
       console.warn('[LeaveWorkflow] PocketBase update notice:', firstRes.error);
@@ -1036,6 +1107,18 @@ export async function submitLeaveWorkflowSubmission(params: {
       requestRecord.attachment
   );
 
+  const rawAttachmentsList: ResolvedLeaveAttachment[] | null = Array.isArray(
+    requestRecord.attachments
+  )
+    ? requestRecord.attachments.map((item: any, idx: number) => ({
+        name: String(item?.name || `Staff Leave Report ${idx + 1}`).trim(),
+        size: typeof item?.size === 'number' ? item.size : null,
+        type: item?.type || null,
+        url: item?.url || item?.dataUrl || null,
+        storedInPocketBase: Boolean(item?.storedInPocketBase),
+      }))
+    : null;
+
   const meta = saveLeaveWorkflowMeta(leaveId, {
     workflowStage: 'pending_level1',
     requesterUserId: requester.userId || requester.id || null,
@@ -1053,6 +1136,7 @@ export async function submitLeaveWorkflowSubmission(params: {
     attachmentType: resolvedAttachmentType,
     attachmentUrl: resolvedAttachmentUrl,
     attachmentStoredInPocketBase: resolvedAttachmentStored,
+    attachments: rawAttachmentsList,
   });
 
   await persistLeaveFieldsToPocketBase(

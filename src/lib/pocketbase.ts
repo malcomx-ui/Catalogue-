@@ -34,7 +34,29 @@ export function getPbCurrentRecord(): Record<string, any> | null {
   }
 }
 
-const SYNTHETIC_ID_PREFIXES = ['local-', 'case-', 'mort-', 'user-', 'br-', 'hr-', 'ann-', 'req-'];
+const SYNTHETIC_ID_PREFIXES = [
+  'local-',
+  'local_',
+  'case-',
+  'mort-',
+  'user-',
+  'br-',
+  'hr-',
+  'ann-',
+  'req-',
+  'lt-',
+  'lv-',
+  'leave_',
+  'leave-',
+  'init-alloc-',
+  'adj-',
+  'snap-',
+  'emp-',
+  'seed-',
+  'policy-',
+  'default-',
+  'ln-',
+];
 
 export function isValidPocketBaseId(val?: string | null): boolean {
   if (!val) return false;

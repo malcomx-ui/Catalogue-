@@ -129,10 +129,10 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     source: 'default',
   },
   {
-    id: 'lt-maternity-paternity',
-    code: 'maternity_paternity',
-    name: 'Maternity / Paternity',
-    aliases: ['Maternity / Paternity Leave', 'Maternity Leave', 'Paternity Leave'],
+    id: 'lt-maternity',
+    code: 'maternity',
+    name: 'Maternity Leave',
+    aliases: ['Maternity', 'Maternity Leave'],
     permittedDays: 60,
     isPaid: true,
     allowCarryOver: false,
@@ -141,8 +141,25 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     enforceLimit: true,
     isActive: true,
     sortOrder: 3,
-    notes: 'Statutory parental leave per Uganda Employment Act guidelines.',
-    description: 'Statutory parental leave per Uganda Employment Act guidelines.',
+    notes: 'Statutory paid maternity leave per Uganda Employment Act guidelines.',
+    description: 'Statutory paid maternity leave per Uganda Employment Act guidelines.',
+    source: 'default',
+  },
+  {
+    id: 'lt-paternity',
+    code: 'paternity',
+    name: 'Paternity Leave',
+    aliases: ['Paternity', 'Paternity Leave'],
+    permittedDays: 6,
+    isPaid: true,
+    allowCarryOver: false,
+    maxCarryOverDays: 0,
+    resetOnDec31: true,
+    enforceLimit: true,
+    isActive: true,
+    sortOrder: 4,
+    notes: 'Statutory paid paternity leave (6 working days).',
+    description: 'Statutory paid paternity leave (6 working days).',
     source: 'default',
   },
   {
@@ -157,7 +174,7 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     resetOnDec31: true,
     enforceLimit: true,
     isActive: true,
-    sortOrder: 4,
+    sortOrder: 5,
     notes: 'Paid compassionate or bereavement leave for immediate family emergencies.',
     description: 'Paid compassionate or bereavement leave for immediate family emergencies.',
     source: 'default',
@@ -174,7 +191,7 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     resetOnDec31: true,
     enforceLimit: true,
     isActive: true,
-    sortOrder: 5,
+    sortOrder: 6,
     notes: 'Leave for LDC Bar Course, professional examinations, or approved training.',
     description: 'Leave for LDC Bar Course, professional examinations, or approved training.',
     source: 'default',
@@ -191,7 +208,7 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     resetOnDec31: true,
     enforceLimit: true,
     isActive: true,
-    sortOrder: 6,
+    sortOrder: 7,
     notes: 'Approved leave without pay subject to Managing Partner authorization.',
     description: 'Approved leave without pay subject to Managing Partner authorization.',
     source: 'default',
@@ -324,6 +341,116 @@ function normalizeLeaveTypeRecord(
   };
 }
 
+function isLegacyCombinedParentalLeave(row: {
+  id?: string | null;
+  code?: string | null;
+  name?: string | null;
+}): boolean {
+  const idLower = String(row?.id || '').trim().toLowerCase();
+  const codeLower = String(row?.code || '').trim().toLowerCase();
+  const nameLower = String(row?.name || '').trim().toLowerCase();
+  return (
+    idLower === 'lt-maternity-paternity' ||
+    codeLower === 'maternity_paternity' ||
+    (nameLower.includes('maternity') && nameLower.includes('paternity'))
+  );
+}
+
+/**
+ * Ensures any legacy combined "Maternity / Paternity" (`maternity_paternity`) record
+ * is automatically split into separate "Maternity Leave" (`maternity`) and
+ * "Paternity Leave" (`paternity`, 6 days default) records, and ensures both distinct
+ * leave types exist with independent entitlements and no cross-aliasing.
+ */
+function ensureSeparateMaternityAndPaternityPolicies(
+  list: LeaveTypePolicy[]
+): LeaveTypePolicy[] {
+  const defaultMaternity =
+    DEFAULT_LEAVE_TYPES.find((d) => d.code === 'maternity') || DEFAULT_LEAVE_TYPES[2];
+  const defaultPaternity =
+    DEFAULT_LEAVE_TYPES.find((d) => d.code === 'paternity') || DEFAULT_LEAVE_TYPES[3];
+
+  const expanded: LeaveTypePolicy[] = [];
+
+  for (const item of list) {
+    if (isLegacyCombinedParentalLeave(item)) {
+      // Convert legacy combined record into Maternity Leave (keeping its PB id if valid so it updates cleanly)
+      const matDays =
+        Number.isFinite(item.permittedDays) && item.permittedDays > 0 && item.permittedDays !== 6
+          ? item.permittedDays
+          : defaultMaternity.permittedDays;
+      expanded.push({
+        ...defaultMaternity,
+        id: isValidPocketBaseId(item.id) ? item.id : defaultMaternity.id,
+        code: 'maternity',
+        name: 'Maternity Leave',
+        aliases: ['Maternity', 'Maternity Leave'],
+        permittedDays: matDays,
+        isPaid: item.isPaid,
+        enforceLimit: item.enforceLimit,
+        isActive: item.isActive,
+        sortOrder: defaultMaternity.sortOrder,
+        source: item.source,
+      });
+      continue;
+    }
+
+    // Sanitize aliases on any existing Maternity or Paternity record so they never cross-match
+    if (item.code === 'maternity' || item.name.toLowerCase().includes('maternity')) {
+      expanded.push({
+        ...item,
+        code: 'maternity',
+        name: item.name.toLowerCase().includes('paternity') ? 'Maternity Leave' : item.name,
+        aliases: (item.aliases || []).filter(
+          (a) => !a.toLowerCase().includes('paternity')
+        ),
+      });
+      continue;
+    }
+
+    if (item.code === 'paternity' || item.name.toLowerCase().includes('paternity')) {
+      expanded.push({
+        ...item,
+        code: 'paternity',
+        name: item.name.toLowerCase().includes('maternity') ? 'Paternity Leave' : item.name,
+        aliases: (item.aliases || []).filter(
+          (a) => !a.toLowerCase().includes('maternity')
+        ),
+      });
+      continue;
+    }
+
+    expanded.push(item);
+  }
+
+  const hadLegacyCombined = list.some((p) => isLegacyCombinedParentalLeave(p));
+
+  const hasMaternity = expanded.some(
+    (p) => p.code === 'maternity' || p.name.toLowerCase().includes('maternity')
+  );
+  if (hadLegacyCombined && !hasMaternity) {
+    expanded.push({ ...defaultMaternity });
+  }
+
+  const hasPaternity = expanded.some(
+    (p) => p.code === 'paternity' || p.name.toLowerCase().includes('paternity')
+  );
+  if (hadLegacyCombined && !hasPaternity) {
+    expanded.push({ ...defaultPaternity });
+  }
+
+  // Deduplicate by code
+  const byCode = new Map<string, LeaveTypePolicy>();
+  for (const policy of expanded) {
+    const key = policy.code.trim().toLowerCase();
+    if (!byCode.has(key)) {
+      byCode.set(key, policy);
+    }
+  }
+
+  return sortLeaveTypePolicies(Array.from(byCode.values()));
+}
+
 function readLocalLeaveTypes(): LeaveTypePolicy[] | null {
   if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
@@ -333,15 +460,14 @@ function readLocalLeaveTypes(): LeaveTypePolicy[] | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return null;
-    return sortLeaveTypePolicies(
-      parsed.map((item, idx) =>
-        normalizeLeaveTypeRecord(
-          item,
-          item?.source === 'pocketbase' ? 'pocketbase' : 'local',
-          idx + 1
-        )
+    const normalized = parsed.map((item, idx) =>
+      normalizeLeaveTypeRecord(
+        item,
+        item?.source === 'pocketbase' ? 'pocketbase' : 'local',
+        idx + 1
       )
     );
+    return ensureSeparateMaternityAndPaternityPolicies(normalized);
   } catch {
     return null;
   }
@@ -418,21 +544,80 @@ export async function loadLeaveTypes(options?: {
       const localByCode = new Map(
         (readLocalLeaveTypes() || []).map((p) => [p.code.toLowerCase(), p])
       );
-      const normalized = sortLeaveTypePolicies(
-        res.data.map((row, idx) => {
-          const item = normalizeLeaveTypeRecord(row, 'pocketbase', idx + 1);
-          // Preserve local enforceLimit flag if PocketBase schema doesn't define enforce_limit
-          if (row?.enforce_limit === undefined && row?.enforceLimit === undefined) {
-            const localMatch = localByCode.get(item.code.toLowerCase());
-            if (localMatch) {
-              item.enforceLimit = localMatch.enforceLimit;
-            }
+      const rawNormalized = res.data.map((row, idx) => {
+        const item = normalizeLeaveTypeRecord(row, 'pocketbase', idx + 1);
+        // Preserve local enforceLimit flag if PocketBase schema doesn't define enforce_limit
+        if (row?.enforce_limit === undefined && row?.enforceLimit === undefined) {
+          const localMatch = localByCode.get(item.code.toLowerCase());
+          if (localMatch) {
+            item.enforceLimit = localMatch.enforceLimit;
           }
-          return item;
-        })
+        }
+        return item;
+      });
+
+      const hadLegacyCombinedInPb = res.data.some((row) => isLegacyCombinedParentalLeave(row));
+      const hadPaternityInPb = rawNormalized.some(
+        (p) => p.code === 'paternity' || p.name.toLowerCase().includes('paternity')
       );
-      writeLocalLeaveTypes(normalized);
-      return { policies: normalized, source: 'pocketbase' };
+      const separated = ensureSeparateMaternityAndPaternityPolicies(rawNormalized);
+
+      // Sync separated Maternity Leave and Paternity Leave (6 days) to PocketBase in the background if PB still had legacy combined record
+      if (hadLegacyCombinedInPb) {
+        const matPolicy = separated.find((p) => p.code === 'maternity');
+        const patPolicy = separated.find((p) => p.code === 'paternity');
+        if (matPolicy && isValidPocketBaseId(matPolicy.id)) {
+          void pb
+            .collection('leave_types')
+            .update(
+              matPolicy.id,
+              {
+                name: matPolicy.name,
+                code: 'maternity',
+                permitted_days: matPolicy.permittedDays,
+                is_paid: matPolicy.isPaid,
+                resets_on_dec_31: true,
+                allow_carry_over: false,
+                max_carry_over_days: 0,
+                is_active: matPolicy.isActive,
+                sort_order: matPolicy.sortOrder,
+                notes: matPolicy.notes || '',
+              },
+              { requestKey: null }
+            )
+            .catch(() => null);
+        }
+        if (!hadPaternityInPb && patPolicy) {
+          void pb
+            .collection('leave_types')
+            .create(
+              {
+                name: patPolicy.name,
+                code: 'paternity',
+                permitted_days: patPolicy.permittedDays,
+                is_paid: patPolicy.isPaid,
+                resets_on_dec_31: true,
+                allow_carry_over: false,
+                max_carry_over_days: 0,
+                is_active: patPolicy.isActive,
+                sort_order: patPolicy.sortOrder,
+                notes: patPolicy.notes || '',
+              },
+              { requestKey: null }
+            )
+            .then((created) => {
+              if (created?.id) {
+                patPolicy.id = String(created.id);
+                patPolicy.source = 'pocketbase';
+                writeLocalLeaveTypes(separated);
+              }
+            })
+            .catch(() => null);
+        }
+      }
+
+      writeLocalLeaveTypes(separated);
+      return { policies: separated, source: 'pocketbase' };
     }
   } catch {
     // Graceful fallback when `leave_types` collection is not yet provisioned
@@ -516,7 +701,7 @@ export async function saveLeaveTypePolicy(input: SaveLeaveTypeInput): Promise<{
     if (!targetPbId) {
       const existingByCode = await pb
         .collection('leave_types')
-        .getFirstListItem(`code="${escapePbFilterValue(code)}"`)
+        .getFirstListItem(`code="${escapePbFilterValue(code)}"`, { requestKey: null })
         .catch(() => null);
       if (existingByCode?.id && isValidPocketBaseId(String(existingByCode.id))) {
         targetPbId = String(existingByCode.id);
@@ -524,7 +709,9 @@ export async function saveLeaveTypePolicy(input: SaveLeaveTypeInput): Promise<{
     }
 
     if (targetPbId) {
-      const updated = await pb.collection('leave_types').update(targetPbId, pbPayload);
+      const updated = await pb
+        .collection('leave_types')
+        .update(targetPbId, pbPayload, { requestKey: null });
       persistedToPocketBase = true;
       savedPolicy = normalizeLeaveTypeRecord(
         {
@@ -536,7 +723,9 @@ export async function saveLeaveTypePolicy(input: SaveLeaveTypeInput): Promise<{
         sortOrder
       );
     } else {
-      const created = await pb.collection('leave_types').create(pbPayload);
+      const created = await pb
+        .collection('leave_types')
+        .create(pbPayload, { requestKey: null });
       persistedToPocketBase = true;
       savedPolicy = normalizeLeaveTypeRecord(
         {
@@ -611,7 +800,10 @@ export async function deleteLeaveTypePolicy(
     try {
       const existingByCode = await pb
         .collection('leave_types')
-        .getFirstListItem(`code="${escapePbFilterValue(policyCode.trim().toLowerCase())}"`)
+        .getFirstListItem(
+          `code="${escapePbFilterValue(policyCode.trim().toLowerCase())}"`,
+          { requestKey: null }
+        )
         .catch(() => null);
       if (existingByCode?.id && isValidPocketBaseId(String(existingByCode.id))) {
         targetPbId = String(existingByCode.id);
@@ -623,7 +815,7 @@ export async function deleteLeaveTypePolicy(
 
   if (targetPbId) {
     try {
-      await pb.collection('leave_types').delete(targetPbId);
+      await pb.collection('leave_types').delete(targetPbId, { requestKey: null });
       persistedToPocketBase = true;
       invalidatePbCache('pb:list:leave_types');
       invalidatePbCache('pb:page:leave_types');
@@ -667,15 +859,22 @@ export function matchLeaveTypePolicy(
   );
   if (byAlias) return byAlias;
 
-  // 3. Substring heuristic for legacy labels
+  // 3. Substring heuristic for legacy labels (Paternity and Maternity strictly separated)
   if (token.includes('annual')) return policies.find((p) => p.code === 'annual') || null;
   if (token.includes('sick') || token.includes('medical')) {
     return policies.find((p) => p.code === 'sick') || null;
   }
-  if (token.includes('maternity') || token.includes('paternity')) {
+  if (token.includes('paternity') && !token.includes('maternity')) {
     return (
       policies.find(
-        (p) => p.code === 'maternity_paternity' || p.name.toLowerCase().includes('maternity')
+        (p) => p.code === 'paternity' || p.name.toLowerCase().includes('paternity')
+      ) || null
+    );
+  }
+  if (token.includes('maternity')) {
+    return (
+      policies.find(
+        (p) => p.code === 'maternity' || p.name.toLowerCase().includes('maternity')
       ) || null
     );
   }
@@ -879,6 +1078,47 @@ export function readCachedInitialLeaveAllocations(): StaffInitialLeaveAllocation
   return local;
 }
 
+export async function loadInitialLeaveAllocations(options?: {
+  year?: number;
+  employeeId?: string;
+  forceRefresh?: boolean;
+}): Promise<StaffInitialLeaveAllocationRecord[]> {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  try {
+    const res = await safePbGetFullList<any>('leave_initial_allocations', {
+      pageSize: 250,
+      cacheTtlMs: 30000,
+      skipCache: forceRefresh,
+    });
+    if (!res.error && Array.isArray(res.data) && res.data.length > 0) {
+      const pbRecords = res.data
+        .map((r) => normalizeInitialAllocationRecord(r, 'pocketbase'))
+        .filter((r): r is StaffInitialLeaveAllocationRecord => Boolean(r));
+      const localRecords = readLocalInitialAllocations();
+      const byComposite = new Map<string, StaffInitialLeaveAllocationRecord>();
+      const makeKey = (rec: StaffInitialLeaveAllocationRecord) =>
+        `${rec.employee_id.trim().toLowerCase()}::${rec.year}::${rec.leave_type_code.trim().toLowerCase()}`;
+      localRecords.forEach((r) => byComposite.set(makeKey(r), r));
+      pbRecords.forEach((r) => byComposite.set(makeKey(r), r));
+      writeLocalInitialAllocations(Array.from(byComposite.values()));
+    }
+  } catch {
+    // Graceful local fallback when collection is not present
+  }
+
+  const all = readCachedInitialLeaveAllocations();
+  return all.filter((r) => {
+    if (options?.year && r.year !== Math.round(options.year)) return false;
+    if (
+      options?.employeeId &&
+      r.employee_id.trim().toLowerCase() !== String(options.employeeId).trim().toLowerCase()
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
 export function findMatchingInitialAllocation(
   allocations: StaffInitialLeaveAllocationRecord[] | undefined,
   employeeKeys: string[],
@@ -929,7 +1169,7 @@ export async function saveStaffInitialLeaveAllocations(params: {
   const empId = String(params.employeeId || params.employeeEmail || '').trim();
   const empEmail = params.employeeEmail ? String(params.employeeEmail).trim().toLowerCase() : null;
   const empName = params.employeeName ? String(params.employeeName).trim() : null;
-  const targetYear = params.year || getCurrentEatYear();
+  const targetYear = Math.round(Number(params.year) || getCurrentEatYear());
   const nowIso = new Date().toISOString();
   const actorName = String(params.actorName || 'Super Admin / HR').trim();
   const actorEmail = params.actorEmail ? String(params.actorEmail).trim() : null;
@@ -977,23 +1217,27 @@ export async function saveStaffInitialLeaveAllocations(params: {
     };
 
     try {
-      const created = await pb.collection('leave_initial_allocations').create({
-        employee_id: record.employee_id,
-        employee_email: record.employee_email || '',
-        employee_name: record.employee_name || '',
-        year: record.year,
-        leave_type_code: record.leave_type_code,
-        leave_type_name: record.leave_type_name,
-        allocated_days: record.allocated_days,
-        standard_days: record.standard_days,
-        created_by_name: record.created_by_name,
-        created_by_email: record.created_by_email || '',
-        notes: record.notes || '',
-      });
+      const created = await pb.collection('leave_initial_allocations').create(
+        {
+          employee_id: record.employee_id,
+          employee_email: record.employee_email || '',
+          employee_name: record.employee_name || '',
+          year: record.year,
+          leave_type_code: record.leave_type_code,
+          leave_type_name: record.leave_type_name,
+          allocated_days: record.allocated_days,
+          standard_days: record.standard_days,
+          created_by_name: record.created_by_name,
+          created_by_email: record.created_by_email || '',
+          notes: record.notes || '',
+        },
+        { requestKey: null }
+      );
       if (created?.id) {
         record.id = String(created.id);
         record.source = 'pocketbase';
       }
+      invalidatePbCache('pb:list:leave_initial_allocations');
     } catch {
       // Graceful local storage fallback when collection is not present
     }
@@ -1198,7 +1442,7 @@ export async function recordSuperAdminLeaveAdjustment(input: {
     };
   }
 
-  const targetYear = input.year || getCurrentEatYear();
+  const targetYear = Math.round(Number(input.year) || getCurrentEatYear());
   const code = slugifyLeaveCode(input.leaveTypeCode || input.leaveTypeName);
   const nowIso = new Date().toISOString();
 
@@ -1221,20 +1465,23 @@ export async function recordSuperAdminLeaveAdjustment(input: {
 
   let persistedToPocketBase = false;
   try {
-    const created = await pb.collection('leave_balance_adjustments').create({
-      employee_id: record.employee_id,
-      employee_email: record.employee_email || '',
-      employee_name: record.employee_name,
-      year: record.year,
-      leave_type_code: record.leave_type_code,
-      leave_type_name: record.leave_type_name,
-      delta_days: record.delta_days,
-      reason: record.reason,
-      adjusted_by_id: record.adjusted_by_id || '',
-      adjusted_by_name: record.adjusted_by_name,
-      adjusted_by_email: record.adjusted_by_email || '',
-      created_at: record.created_at,
-    });
+    const created = await pb.collection('leave_balance_adjustments').create(
+      {
+        employee_id: record.employee_id,
+        employee_email: record.employee_email || '',
+        employee_name: record.employee_name,
+        year: record.year,
+        leave_type_code: record.leave_type_code,
+        leave_type_name: record.leave_type_name,
+        delta_days: record.delta_days,
+        reason: record.reason,
+        adjusted_by_id: record.adjusted_by_id || '',
+        adjusted_by_name: record.adjusted_by_name,
+        adjusted_by_email: record.adjusted_by_email || '',
+        created_at: record.created_at,
+      },
+      { requestKey: null }
+    );
     if (created?.id) {
       record.id = String(created.id);
       record.source = 'pocketbase';
@@ -2086,14 +2333,18 @@ export async function archiveLeaveYearSnapshot(
       const existingId = existingByComposite.get(composite);
 
       if (existingId && isValidPocketBaseId(existingId)) {
-        const updated = await pb.collection('leave_year_snapshots').update(existingId, payload);
+        const updated = await pb
+          .collection('leave_year_snapshots')
+          .update(existingId, payload, { requestKey: null });
         savedRecords.push({
           ...rec,
           id: String(updated?.id || existingId),
           source: 'pocketbase',
         });
       } else {
-        const created = await pb.collection('leave_year_snapshots').create(payload);
+        const created = await pb
+          .collection('leave_year_snapshots')
+          .create(payload, { requestKey: null });
         savedRecords.push({
           ...rec,
           id: created?.id ? String(created.id) : undefined,

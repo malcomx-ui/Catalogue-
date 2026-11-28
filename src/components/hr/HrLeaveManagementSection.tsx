@@ -34,6 +34,7 @@ import {
   exportLeaveReportToCsv,
   getAvailableLeaveReportYears,
   getCurrentEatYear,
+  loadInitialLeaveAllocations,
   loadLeaveBalanceAdjustments,
   loadLeaveYearSnapshots,
   readCachedInitialLeaveAllocations,
@@ -60,7 +61,7 @@ import {
   getLeaveDisplayStatus,
   isLeaveRequester,
   LEAVE_WORKFLOW_UPDATED_EVENT,
-  resolveLeaveAttachment,
+  resolveLeaveAttachments,
 } from '../../lib/leaveWorkflow';
 
 export interface HrLeaveSectionEmployee {
@@ -172,14 +173,15 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   useEffect(() => {
     let active = true;
     const hydrateSnapshots = async (forceRefresh = false) => {
-      const [snapRes, adjList] = await Promise.all([
+      const [snapRes, adjList, allocList] = await Promise.all([
         loadLeaveYearSnapshots({ forceRefresh }),
         loadLeaveBalanceAdjustments({ forceRefresh }),
+        loadInitialLeaveAllocations({ forceRefresh }),
       ]);
       if (active) {
         setLeaveSnapshots(snapRes.snapshots);
         setLeaveAdjustments(adjList);
-        setInitialAllocations(readCachedInitialLeaveAllocations());
+        setInitialAllocations(allocList);
       }
     };
     void hydrateSnapshots(false);
@@ -821,35 +823,41 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                         <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 max-w-xs">
                           <div>{leave.reason || <span className="italic text-slate-400">No notes</span>}</div>
                           {(() => {
-                            const attachment = resolveLeaveAttachment(leave, display.meta);
-                            if (!attachment) return null;
+                            const attachments = resolveLeaveAttachments(leave, display.meta);
+                            if (attachments.length === 0) return null;
                             return (
-                              <div className="mt-1">
-                                {attachment.url ? (
-                                  <a
-                                    href={attachment.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
-                                  >
-                                    <Paperclip className="w-3 h-3 shrink-0" />
-                                    <span className="truncate max-w-[180px]">{attachment.name}</span>
-                                    {attachment.size ? (
-                                      <span className="text-slate-400 dark:text-slate-500 tabular-nums">
-                                        ({formatLeaveAttachmentSize(attachment.size)})
-                                      </span>
-                                    ) : null}
-                                  </a>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
-                                    <Paperclip className="w-3 h-3 shrink-0" />
-                                    <span className="truncate max-w-[180px]">{attachment.name}</span>
-                                    {attachment.size ? (
-                                      <span className="tabular-nums">
-                                        ({formatLeaveAttachmentSize(attachment.size)})
-                                      </span>
-                                    ) : null}
-                                  </span>
+                              <div className="mt-1 flex flex-col gap-1">
+                                {attachments.map((attachment, idx) =>
+                                  attachment.url ? (
+                                    <a
+                                      key={`${attachment.name}-${idx}`}
+                                      href={attachment.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                                    >
+                                      <Paperclip className="w-3 h-3 shrink-0" />
+                                      <span className="truncate max-w-[180px]">{attachment.name}</span>
+                                      {attachment.size ? (
+                                        <span className="text-slate-400 dark:text-slate-500 tabular-nums">
+                                          ({formatLeaveAttachmentSize(attachment.size)})
+                                        </span>
+                                      ) : null}
+                                    </a>
+                                  ) : (
+                                    <span
+                                      key={`${attachment.name}-${idx}`}
+                                      className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400"
+                                    >
+                                      <Paperclip className="w-3 h-3 shrink-0" />
+                                      <span className="truncate max-w-[180px]">{attachment.name}</span>
+                                      {attachment.size ? (
+                                        <span className="tabular-nums">
+                                          ({formatLeaveAttachmentSize(attachment.size)})
+                                        </span>
+                                      ) : null}
+                                    </span>
+                                  )
                                 )}
                               </div>
                             );
