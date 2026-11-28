@@ -1,6 +1,7 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
 import { Printer, X, Scale } from 'lucide-react';
+import { extractCaseAdvocateNames } from '../../utils/staffCaseMatching';
 
 export const PrintableCauseSheet: React.FC = () => {
   const { printableCauseDate, setPrintableCauseDate, hearings, cases } = useApp();
@@ -123,12 +124,29 @@ export const PrintableCauseSheet: React.FC = () => {
                       {h.hearingPurpose}
                     </td>
                     <td className="p-2 border-r border-slate-300 text-[11px]">
-                      <div className="font-semibold text-slate-900">{h.leadCounsel}</div>
-                      {c?.assistingAdvocates && (
-                        <div className="text-[10px] text-slate-500 mt-0.5">
-                          {c.assistingAdvocates.join(', ')}
-                        </div>
-                      )}
+                      {(() => {
+                        const allAdvocates = Array.from(
+                          new Set([
+                            ...(h.leadCounsel ? [String(h.leadCounsel).trim()] : []),
+                            ...(Array.isArray(h.assignedAdvocates)
+                              ? h.assignedAdvocates.map((a) => String(a || '').trim())
+                              : []),
+                            ...(c ? extractCaseAdvocateNames(c) : []),
+                          ].filter(Boolean))
+                        );
+                        const lead = allAdvocates[0] || h.leadCounsel || '—';
+                        const others = allAdvocates.slice(1);
+                        return (
+                          <>
+                            <div className="font-semibold text-slate-900">{lead}</div>
+                            {others.length > 0 && (
+                              <div className="text-[10px] text-slate-500 mt-0.5">
+                                {others.join(', ')}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </td>
                     <td className="p-2 text-[10px] text-slate-400 italic">
                       {h.courtNotes ? (

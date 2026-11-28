@@ -38,7 +38,12 @@ import {
   escapePbFilterValue,
 } from '../lib/pocketbase';
 import { STAFF_EMPLOYEES_UPDATED_EVENT } from '../lib/staffEmployeeLink';
-import { caseMatchesStaffMember, type StaffCaseIdentity } from '../utils/staffCaseMatching';
+import {
+  caseMatchesStaffMember,
+  extractCaseAdvocateIds,
+  extractCaseAdvocateNames,
+  type StaffCaseIdentity,
+} from '../utils/staffCaseMatching';
 import {
   SupabaseService,
   isSupabaseConfigured,
@@ -2342,12 +2347,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         if (lawyerLower) {
-          const leadMatch = (c.leadAdvocate || '').toLowerCase().includes(lawyerLower);
-          const assistingMatch = (c.assistingAdvocates || []).some((a) => a.toLowerCase().includes(lawyerLower));
-          const personConductMatch = (c.person_in_conduct || '').toLowerCase().includes(lawyerLower);
-          const personsConductMatch = (c.persons_in_conduct || []).some((p) => p.toLowerCase().includes(lawyerLower));
-
-          if (!leadMatch && !assistingMatch && !personConductMatch && !personsConductMatch) {
+          if (!caseMatchesStaffMember(c, { name: selectedLawyerFilter })) {
             return false;
           }
         }
@@ -2359,9 +2359,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const matchFirmRef = (c.firmRefNumber || '').toLowerCase().includes(q);
         const matchTitle = (c.title || (c as any).case_title || '').toLowerCase().includes(q);
         const matchClient = (c.clientName || (c as any).client || (c as any).client_name || '').toLowerCase().includes(q);
-        const matchLawyer =
-          (c.leadAdvocate || (c as any).lawyer || (c as any).person_in_conduct || '').toLowerCase().includes(q) ||
-          (c.assistingAdvocates || []).some((a) => a.toLowerCase().includes(q));
+        const matchLawyer = extractCaseAdvocateNames(c).some((name) =>
+          name.toLowerCase().includes(q)
+        );
         const matchBranch = (c.branchName || (c as any).branch || '').toLowerCase().includes(q);
         const statusLower = (c.status || '').toLowerCase();
         const matchStatus =
@@ -2585,16 +2585,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       billing_status: caseData.billing_status || '',
       payment_status: caseData.payment_status || '',
       verdict: caseData.verdict || '',
-      person_in_conduct: caseData.person_in_conduct || caseData.leadAdvocate || currentUser.name,
-      persons_in_conduct: caseData.persons_in_conduct?.length ? caseData.persons_in_conduct : [caseData.person_in_conduct || currentUser.name],
-      person_in_conduct_id: caseData.person_in_conduct_id ?? caseData.employee_id ?? caseData.lead_advocate_id ?? null,
-      person_in_conduct_ids: Array.isArray(caseData.person_in_conduct_ids)
-        ? caseData.person_in_conduct_ids.filter(Boolean)
-        : (caseData.person_in_conduct_id ? [caseData.person_in_conduct_id] : []),
-      employee_id: caseData.employee_id ?? caseData.person_in_conduct_id ?? null,
-      lead_advocate_id: caseData.lead_advocate_id ?? caseData.person_in_conduct_id ?? null,
-      leadAdvocate: caseData.leadAdvocate || caseData.person_in_conduct || currentUser.name,
-      assistingAdvocates: caseData.assistingAdvocates?.length ? caseData.assistingAdvocates : [],
+      ...(() => {
+        const normalizedAdvocates = extractCaseAdvocateNames(caseData);
+        const finalAdvocates =
+          normalizedAdvocates.length > 0
+            ? normalizedAdvocates
+            : [currentUser.name].filter(Boolean);
+        const finalAdvocateIds = extractCaseAdvocateIds(caseData);
+        const primaryId =
+          caseData.person_in_conduct_id ??
+          caseData.employee_id ??
+          caseData.lead_advocate_id ??
+          finalAdvocateIds[0] ??
+          null;
+        return {
+          person_in_conduct: finalAdvocates.join(', '),
+          persons_in_conduct: finalAdvocates,
+          person_in_conduct_id: primaryId,
+          person_in_conduct_ids:
+            finalAdvocateIds.length > 0
+              ? finalAdvocateIds
+              : primaryId
+              ? [primaryId]
+              : [],
+          employee_id: primaryId,
+          lead_advocate_id: primaryId,
+          leadAdvocate: finalAdvocates[0] || currentUser.name,
+          assistingAdvocates: finalAdvocates.slice(1),
+        };
+      })(),
       parties: caseData.parties || [
         { name: clientTitle, type: 'Plaintiff / Claimant', representedByFirm: true },
         { name: caseData.opposingParty || 'Opposing Party', type: 'Defendant / Respondent', representedByFirm: false }
@@ -2667,7 +2686,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         presidingJudge: savedCase.presidingJudge,
         hearingPurpose: caseData.nextHearingPurpose || 'Hearing / Scheduling',
         leadCounsel: savedCase.leadAdvocate,
-        assignedAdvocates: [savedCase.leadAdvocate],
+        assignedAdvocates: extractCaseAdvocateNames(savedCase).length > 0
+          ? extractCaseAdvocateNames(savedCase)
+          : [savedCase.leadAdvocate].filter(Boolean),
         status: 'Scheduled',
         branchId: savedCase.branchId,
       };
@@ -2810,28 +2831,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         subject_matter: resolvedSummary,
         nextHearingDate: resolvedHearingDate,
         hearing_date: resolvedHearingDate,
-        person_in_conduct_id:
-          updatedData.person_in_conduct_id !== undefined
-            ? updatedData.person_in_conduct_id
-            : updatedData.employee_id !== undefined
-            ? updatedData.employee_id
-            : base.person_in_conduct_id ?? base.employee_id ?? null,
-        employee_id:
-          updatedData.employee_id !== undefined
-            ? updatedData.employee_id
-            : updatedData.person_in_conduct_id !== undefined
-            ? updatedData.person_in_conduct_id
-            : base.employee_id ?? base.person_in_conduct_id ?? null,
-        lead_advocate_id:
-          updatedData.lead_advocate_id !== undefined
-            ? updatedData.lead_advocate_id
-            : updatedData.person_in_conduct_id !== undefined
-            ? updatedData.person_in_conduct_id
-            : base.lead_advocate_id ?? base.person_in_conduct_id ?? null,
-        person_in_conduct_ids:
-          updatedData.person_in_conduct_ids !== undefined
-            ? updatedData.person_in_conduct_ids
-            : base.person_in_conduct_ids,
+        ...(() => {
+          const advocatesTouched =
+            updatedData.persons_in_conduct !== undefined ||
+            updatedData.person_in_conduct !== undefined ||
+            updatedData.leadAdvocate !== undefined ||
+            updatedData.assistingAdvocates !== undefined;
+          const resolvedAdvocates = advocatesTouched
+            ? extractCaseAdvocateNames(updatedData)
+            : extractCaseAdvocateNames(base);
+          const mergedAdvocateIds =
+            updatedData.person_in_conduct_ids !== undefined
+              ? updatedData.person_in_conduct_ids.filter(Boolean)
+              : extractCaseAdvocateIds(base);
+          const resolvedPrimaryId =
+            updatedData.person_in_conduct_id !== undefined
+              ? updatedData.person_in_conduct_id
+              : updatedData.employee_id !== undefined
+              ? updatedData.employee_id
+              : updatedData.lead_advocate_id !== undefined
+              ? updatedData.lead_advocate_id
+              : mergedAdvocateIds[0] ?? base.person_in_conduct_id ?? base.employee_id ?? null;
+
+          return {
+            leadAdvocate:
+              resolvedAdvocates[0] ??
+              updatedData.leadAdvocate ??
+              base.leadAdvocate ??
+              '',
+            persons_in_conduct: resolvedAdvocates,
+            person_in_conduct:
+              resolvedAdvocates.join(', ') ||
+              updatedData.person_in_conduct ||
+              base.person_in_conduct ||
+              '',
+            assistingAdvocates: resolvedAdvocates.slice(1),
+            person_in_conduct_id: resolvedPrimaryId,
+            employee_id: resolvedPrimaryId,
+            lead_advocate_id: resolvedPrimaryId,
+            person_in_conduct_ids: mergedAdvocateIds,
+          };
+        })(),
         lastUpdated: nowIso,
       };
     };
@@ -3565,18 +3605,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (matched) foundBranch = matched;
       }
 
-      // Parse persons in conduct
-      let persons: string[] = [];
-      if (Array.isArray(raw.persons_in_conduct) && raw.persons_in_conduct.length > 0) {
-        persons = raw.persons_in_conduct.map((p: any) => String(p).trim()).filter(Boolean);
-      } else if (raw.person_in_conduct) {
-        persons = String(raw.person_in_conduct)
-          .split(/[,;\n]+/)
-          .map((s: string) => s.trim())
-          .filter(Boolean);
-      } else if (raw.leadAdvocate) {
-        persons = [String(raw.leadAdvocate).trim()];
-      }
+      // Parse all persons in conduct (lead + all co-counsel/assisting advocates)
+      let persons = extractCaseAdvocateNames(raw);
       if (persons.length === 0) persons = [currentUser.name || 'Advocate In Conduct'];
 
       const leadAdvocate = persons[0];

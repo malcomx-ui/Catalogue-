@@ -29,6 +29,7 @@ import {
 import { StatusBadge } from '../common/StatusBadge';
 import { RowActionMenu } from '../common/RowActionMenu';
 import { showCleanMessage } from '../../utils/notification';
+import { extractCaseAdvocateNames } from '../../utils/staffCaseMatching';
 
 export const CaseList: React.FC = () => {
   const {
@@ -113,23 +114,9 @@ export const CaseList: React.FC = () => {
           );
         });
 
-    // Count appearances in matters (lead counsel, assisting, persons in conduct)
+    // Count appearances in matters across ALL advocates (lead, co-counsel, assisting, nested)
     visibleCases.forEach((c) => {
-      const caseLawyers = new Set<string>();
-
-      if (c.leadAdvocate) {
-        c.leadAdvocate.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean).forEach((l) => caseLawyers.add(l));
-      }
-      (c.assistingAdvocates || []).forEach((l) => {
-        if (l && l.trim()) caseLawyers.add(l.trim());
-      });
-      if (c.person_in_conduct) {
-        c.person_in_conduct.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean).forEach((l) => caseLawyers.add(l));
-      }
-      (c.persons_in_conduct || []).forEach((l) => {
-        if (l && l.trim()) caseLawyers.add(l.trim());
-      });
-
+      const caseLawyers = extractCaseAdvocateNames(c);
       caseLawyers.forEach((lawyer) => {
         lawyerMap.set(lawyer, (lawyerMap.get(lawyer) || 0) + 1);
       });
@@ -687,28 +674,44 @@ export const CaseList: React.FC = () => {
                         )}
                       </td>
 
-                      <td className="py-3.5 px-4 whitespace-nowrap text-slate-700 dark:text-slate-300">
-                        {caseItem.leadAdvocate ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const counselName = caseItem.leadAdvocate.split(',')[0].trim();
-                              setSelectedLawyerFilter(counselName);
-                            }}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs transition-colors group ${
-                              selectedLawyerFilter.toLowerCase() === caseItem.leadAdvocate.split(',')[0].trim().toLowerCase()
-                                ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-300 font-bold border border-indigo-300 dark:border-indigo-700 shadow-2xs'
-                                : 'hover:bg-indigo-50 dark:hover:bg-indigo-950/40 hover:text-indigo-700 dark:hover:text-indigo-300 text-slate-700 dark:text-slate-300'
-                            }`}
-                            title={`Filter catalogue by ${caseItem.leadAdvocate.split(',')[0].trim()}`}
-                          >
-                            <UserCheck className="w-3 h-3 text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400" />
-                            <span>{caseItem.leadAdvocate.split(',')[0]}</span>
-                          </button>
-                        ) : (
-                          <span className="text-slate-400 dark:text-slate-500">—</span>
-                        )}
+                      <td className="py-3.5 px-4 text-slate-700 dark:text-slate-300">
+                        {(() => {
+                          const caseAdvocates = extractCaseAdvocateNames(caseItem);
+                          if (caseAdvocates.length === 0) {
+                            return <span className="text-slate-400 dark:text-slate-500">—</span>;
+                          }
+                          return (
+                            <div className="flex flex-wrap items-center gap-1 max-w-[240px]">
+                              {caseAdvocates.map((counselName, idx) => {
+                                const isActiveFilter =
+                                  selectedLawyerFilter.toLowerCase() === counselName.toLowerCase();
+                                return (
+                                  <button
+                                    key={`${counselName}-${idx}`}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedLawyerFilter(counselName);
+                                    }}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs transition-colors group ${
+                                      isActiveFilter
+                                        ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-300 font-bold border border-indigo-300 dark:border-indigo-700 shadow-2xs'
+                                        : idx === 0
+                                        ? 'hover:bg-indigo-50 dark:hover:bg-indigo-950/40 hover:text-indigo-700 dark:hover:text-indigo-300 text-slate-700 dark:text-slate-300'
+                                        : 'bg-slate-100/80 dark:bg-slate-800/80 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 hover:text-indigo-700 dark:hover:text-indigo-300 text-slate-600 dark:text-slate-300'
+                                    }`}
+                                    title={`Filter catalogue by ${counselName}`}
+                                  >
+                                    {idx === 0 && (
+                                      <UserCheck className="w-3 h-3 text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 shrink-0" />
+                                    )}
+                                    <span className="truncate max-w-[160px]">{counselName}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
@@ -857,28 +860,43 @@ export const CaseList: React.FC = () => {
                     <span>Branch:</span>
                     <span className="text-slate-700 dark:text-slate-300">{caseItem.branchName}</span>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span>Lead Counsel:</span>
-                    {caseItem.leadAdvocate ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedLawyerFilter(caseItem.leadAdvocate.split(',')[0].trim());
-                        }}
-                        className={`text-xs font-medium flex items-center gap-1 transition-colors ${
-                          selectedLawyerFilter.toLowerCase() === caseItem.leadAdvocate.split(',')[0].trim().toLowerCase()
-                            ? 'text-indigo-700 dark:text-indigo-300 font-bold bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-700 shadow-2xs'
-                            : 'text-slate-700 dark:text-slate-300 hover:text-indigo-700 dark:hover:text-indigo-300 hover:underline'
-                        }`}
-                        title={`Filter catalogue by ${caseItem.leadAdvocate.split(',')[0].trim()}`}
-                      >
-                        <UserCheck className="w-3 h-3 text-slate-400" />
-                        <span>{caseItem.leadAdvocate}</span>
-                      </button>
-                    ) : (
-                      <span className="text-slate-400 dark:text-slate-500">—</span>
-                    )}
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="shrink-0">Counsel:</span>
+                    {(() => {
+                      const caseAdvocates = extractCaseAdvocateNames(caseItem);
+                      if (caseAdvocates.length === 0) {
+                        return <span className="text-slate-400 dark:text-slate-500">—</span>;
+                      }
+                      return (
+                        <div className="flex flex-wrap justify-end gap-1">
+                          {caseAdvocates.map((counselName, idx) => {
+                            const isActiveFilter =
+                              selectedLawyerFilter.toLowerCase() === counselName.toLowerCase();
+                            return (
+                              <button
+                                key={`${counselName}-${idx}`}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedLawyerFilter(counselName);
+                                }}
+                                className={`text-xs font-medium inline-flex items-center gap-1 transition-colors ${
+                                  isActiveFilter
+                                    ? 'text-indigo-700 dark:text-indigo-300 font-bold bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-700 shadow-2xs'
+                                    : idx === 0
+                                    ? 'text-slate-700 dark:text-slate-300 hover:text-indigo-700 dark:hover:text-indigo-300 hover:underline'
+                                    : 'text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded-full hover:text-indigo-700 dark:hover:text-indigo-300'
+                                }`}
+                                title={`Filter catalogue by ${counselName}`}
+                              >
+                                {idx === 0 && <UserCheck className="w-3 h-3 text-slate-400 shrink-0" />}
+                                <span>{counselName}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>

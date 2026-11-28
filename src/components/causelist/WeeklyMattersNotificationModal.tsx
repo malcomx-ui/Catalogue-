@@ -16,6 +16,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
+import { extractCaseAdvocateNames } from '../../utils/staffCaseMatching';
 
 export interface WeeklyMatterItem {
   id: string;
@@ -96,7 +97,20 @@ export const WeeklyMattersNotificationModal: React.FC<WeeklyMattersNotificationM
           suitNo: matchedCase?.suit_no,
           court: h.courtName || matchedCase?.court || 'High Court of Uganda',
           judge: h.presidingJudge || matchedCase?.presidingJudge,
-          counsel: h.leadCounsel || matchedCase?.leadAdvocate,
+          counsel: (() => {
+            const hearingAdvocates = Array.isArray(h.assignedAdvocates)
+              ? h.assignedAdvocates.map((a) => String(a || '').trim()).filter(Boolean)
+              : [];
+            const caseAdvocates = matchedCase ? extractCaseAdvocateNames(matchedCase) : [];
+            const merged = Array.from(
+              new Set([
+                ...(h.leadCounsel ? [String(h.leadCounsel).trim()] : []),
+                ...hearingAdvocates,
+                ...caseAdvocates,
+              ].filter(Boolean))
+            );
+            return merged.join(', ') || h.leadCounsel || matchedCase?.leadAdvocate;
+          })(),
           branchName: branches.find((b) => b.id === h.branchId)?.name || matchedCase?.branchName,
           purpose: h.hearingPurpose || 'Court Appearance',
           daysRemaining: diffDays,
@@ -138,7 +152,7 @@ export const WeeklyMattersNotificationModal: React.FC<WeeklyMattersNotificationM
             suitNo: c.suit_no,
             court: c.court || 'High Court of Uganda',
             judge: c.presidingJudge,
-            counsel: c.leadAdvocate || c.person_in_conduct,
+            counsel: extractCaseAdvocateNames(c).join(', ') || c.leadAdvocate || c.person_in_conduct,
             branchName: c.branchName || c.branch,
             purpose,
             daysRemaining: diffDays,

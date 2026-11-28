@@ -34,6 +34,10 @@ import {
   patchCachedUnifiedDirectoryEntry,
   writeLocalHrOverride,
 } from './staffDirectory';
+import {
+  extractCaseAdvocateIds,
+  extractCaseAdvocateNames,
+} from '../utils/staffCaseMatching';
 import { emitStaffBirthdaysUpdated } from '../utils/birthdayAlerts';
 import { patchMonthlyStaffBirthdaysCacheFromEmployee } from '../utils/monthlyBirthdayCache';
 import {
@@ -396,24 +400,19 @@ export async function safeProfilesUpsert(
   }
 }
 
-function normalizePersonsArray(val: any, leadFallback?: any, assistingFallback?: any): string[] {
-  if (Array.isArray(val) && val.length > 0) {
-    return val.map((p) => String(p || '').trim()).filter(Boolean);
-  }
-  if (typeof val === 'string' && val.trim()) {
-    return val.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
-  }
-  const combined: string[] = [];
-  if (leadFallback && String(leadFallback).trim()) {
-    combined.push(...String(leadFallback).split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean));
-  }
-  if (Array.isArray(assistingFallback)) {
-    assistingFallback.forEach((a) => {
-      const clean = String(a || '').trim();
-      if (clean && !combined.includes(clean)) combined.push(clean);
-    });
-  }
-  return combined;
+function normalizePersonsArray(
+  val: any,
+  leadFallback?: any,
+  assistingFallback?: any,
+  extraRow?: Record<string, any>
+): string[] {
+  return extractCaseAdvocateNames({
+    ...(extraRow || {}),
+    lead_advocate: leadFallback,
+    persons_in_conduct: Array.isArray(val) ? val : undefined,
+    person_in_conduct: typeof val === 'string' ? val : undefined,
+    assisting_advocates: assistingFallback,
+  });
 }
 
 export function mapRowToCase(row: any): CaseItem {
@@ -421,27 +420,23 @@ export function mapRowToCase(row: any): CaseItem {
   const resolvedBranchName =
     row.assigned_branch || row.branch_name || row.branch || 'Kampala Central (Head Office)';
   const resolvedBranchId = resolveBranchId(row.branch_id || row.branchId, resolvedBranchName);
-  const personsArr = normalizePersonsArray(
-    row.lead_advocates || row.persons_in_conduct || row.person_in_conduct,
-    row.lead_advocate || row.leadAdvocate,
-    row.assisting_advocates || row.assistingAdvocates
-  );
-  const lead = row.lead_advocate || row.leadAdvocate || personsArr[0] || '';
-  const assisting =
-    Array.isArray(row.assisting_advocates) && row.assisting_advocates.length > 0
-      ? row.assisting_advocates
-      : personsArr.slice(1);
-  const personConductStr = row.lead_advocates || row.person_in_conduct || personsArr.join(', ') || lead;
+  const personsArr = extractCaseAdvocateNames(row);
+  const lead = personsArr[0] || String(row.lead_advocate || row.leadAdvocate || '').trim();
+  const assisting = personsArr.slice(1);
+  const personConductStr = personsArr.length > 0
+    ? personsArr.join(', ')
+    : String(row.lead_advocates || row.person_in_conduct || lead || '').trim();
+  const extractedIds = extractCaseAdvocateIds(row);
   const resolvedPersonInConductId =
     String(
       row.person_in_conduct_id ||
         row.employee_id ||
         row.lead_advocate_id ||
-        (Array.isArray(row.person_in_conduct_ids) && row.person_in_conduct_ids[0]) ||
+        extractedIds[0] ||
         ''
     ).trim() || null;
-  const resolvedPersonInConductIds = Array.isArray(row.person_in_conduct_ids)
-    ? row.person_in_conduct_ids.map((id: any) => String(id || '').trim()).filter(Boolean)
+  const resolvedPersonInConductIds = extractedIds.length > 0
+    ? extractedIds
     : resolvedPersonInConductId
     ? [resolvedPersonInConductId]
     : [];
@@ -534,19 +529,15 @@ export function mapCaseToRow(c: Partial<CaseItem>, isInsert = false): any {
   const personsArr = normalizePersonsArray(
     (c as any).persons_in_conduct || (c as any).person_in_conduct,
     c.leadAdvocate,
-    c.assistingAdvocates
+    c.assistingAdvocates,
+    c as any
   );
-  const leadAdv = c.leadAdvocate || personsArr[0] || '';
-  const assistingAdv =
-    Array.isArray(c.assistingAdvocates) && c.assistingAdvocates.length > 0
-      ? c.assistingAdvocates
-      : personsArr.slice(1);
-  const personConductStr = (c as any).person_in_conduct || personsArr.join(', ') || leadAdv;
-  const rawPersonIds = Array.isArray((c as any).person_in_conduct_ids)
-    ? (c as any).person_in_conduct_ids
-        .map((id: any) => String(id || '').trim())
-        .filter((id: string) => isValidPocketBaseId(id))
-    : [];
+  const leadAdv = personsArr[0] || String(c.leadAdvocate || '').trim();
+  const assistingAdv = personsArr.slice(1);
+  const personConductStr = personsArr.length > 0
+    ? personsArr.join(', ')
+    : String((c as any).person_in_conduct || leadAdv || '').trim();
+  const rawPersonIds = extractCaseAdvocateIds(c).filter((id: string) => isValidPocketBaseId(id));
   const rawPrimaryPersonId = String(
     (c as any).person_in_conduct_id ??
       (c as any).employee_id ??
@@ -692,21 +683,33 @@ export function mapPartialCaseToRow(c: Partial<CaseItem>): any {
     row.branch_name = bName;
     row.branch = bName;
   }
-  if (c.leadAdvocate !== undefined || (c as any).person_in_conduct !== undefined || (c as any).persons_in_conduct !== undefined) {
-    const personsArr = normalizePersonsArray(
-      (c as any).persons_in_conduct ?? (c as any).person_in_conduct,
-      c.leadAdvocate,
-      c.assistingAdvocates
-    );
-    const leadVal = c.leadAdvocate ?? personsArr[0] ?? '';
-    const condStr = (c as any).person_in_conduct ?? (personsArr.length ? personsArr.join(', ') : leadVal);
+  if (
+    c.leadAdvocate !== undefined ||
+    (c as any).person_in_conduct !== undefined ||
+    (c as any).persons_in_conduct !== undefined ||
+    c.assistingAdvocates !== undefined
+  ) {
+    // Respect explicit persons_in_conduct array when supplied (e.g. from multi-advocate editor)
+    // while still merging leadAdvocate + assistingAdvocates when edited via other paths
+    const personsArr =
+      Array.isArray((c as any).persons_in_conduct)
+        ? normalizePersonsArray(
+            (c as any).persons_in_conduct,
+            c.leadAdvocate,
+            c.assistingAdvocates
+          )
+        : normalizePersonsArray(
+            (c as any).person_in_conduct,
+            c.leadAdvocate,
+            c.assistingAdvocates
+          );
+    const leadVal = personsArr[0] ?? c.leadAdvocate ?? '';
+    const condStr = personsArr.length > 0 ? personsArr.join(', ') : ((c as any).person_in_conduct ?? leadVal);
     row.lead_advocate = leadVal;
     row.lead_advocates = condStr;
     row.person_in_conduct = condStr;
-    if ((c as any).persons_in_conduct !== undefined) row.persons_in_conduct = personsArr;
-    if (c.assistingAdvocates !== undefined) row.assisting_advocates = c.assistingAdvocates;
-  } else if (c.assistingAdvocates !== undefined) {
-    row.assisting_advocates = c.assistingAdvocates;
+    row.persons_in_conduct = personsArr;
+    row.assisting_advocates = personsArr.slice(1);
   }
   if (
     (c as any).person_in_conduct_id !== undefined ||
@@ -1099,7 +1102,33 @@ export const PocketBaseService = {
       }
       invalidatePbCache('pb:list:cases');
       invalidatePbCache('pb:page:cases');
-      return mapRowToCase(updated);
+      const mapped = mapRowToCase(updated);
+      const fallbackPersons = extractCaseAdvocateNames(updates);
+      const mergedPersons = mapped.persons_in_conduct?.length
+        ? mapped.persons_in_conduct
+        : fallbackPersons;
+      const mergedIds = mapped.person_in_conduct_ids?.length
+        ? mapped.person_in_conduct_ids
+        : extractCaseAdvocateIds(updates);
+      return {
+        ...mapped,
+        leadAdvocate: mergedPersons[0] || mapped.leadAdvocate || updates.leadAdvocate || '',
+        persons_in_conduct: mergedPersons,
+        person_in_conduct: mergedPersons.join(', ') || mapped.person_in_conduct || '',
+        assistingAdvocates: mergedPersons.slice(1),
+        person_in_conduct_id:
+          mapped.person_in_conduct_id ||
+          updates.person_in_conduct_id ||
+          mergedIds[0] ||
+          null,
+        employee_id:
+          mapped.employee_id ||
+          updates.employee_id ||
+          updates.person_in_conduct_id ||
+          mergedIds[0] ||
+          null,
+        person_in_conduct_ids: mergedIds,
+      };
     } catch (pbErr: any) {
       if (isMissingCollectionError(pbErr)) {
         const apiRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {

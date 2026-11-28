@@ -42,6 +42,10 @@ import { PersonsInConductField } from './PersonsInConductField';
 import { UgxCurrencyIcon } from '../common/UgxCurrencyIcon';
 import { StatusBadge } from '../common/StatusBadge';
 import {
+  extractCaseAdvocateIds,
+  extractCaseAdvocateNames,
+} from '../../utils/staffCaseMatching';
+import {
   supabase,
   mapRowToCase,
   resolveBranchId,
@@ -210,58 +214,90 @@ export const CaseDetailModal: React.FC = () => {
 
   // Combined active case record: rawSelectedCase (live context state) takes precedence over stale fetchedRecord
   const activeCase: any = rawSelectedCase
-    ? {
-        ...(fetchedRecord || {}),
-        ...rawSelectedCase,
-        suitNumber: rawSelectedCase.suitNumber || rawSelectedCase.case_number || fetchedRecord?.suit_number || fetchedRecord?.case_number || '',
-        case_number: rawSelectedCase.case_number || rawSelectedCase.suitNumber || fetchedRecord?.case_number || fetchedRecord?.suit_number || '',
-        suit_no: rawSelectedCase.suit_no || (rawSelectedCase as any).suitNo || fetchedRecord?.suit_no || '',
-        clientName: rawSelectedCase.clientName || (rawSelectedCase as any).client || fetchedRecord?.client_name || '',
-        client: (rawSelectedCase as any).client || rawSelectedCase.clientName || fetchedRecord?.client_name || '',
-        branchName: rawSelectedCase.branchName || (rawSelectedCase as any).branch || fetchedRecord?.branch_name || '',
-        branch: (rawSelectedCase as any).branch || rawSelectedCase.branchName || fetchedRecord?.branch_name || '',
-        leadAdvocate: rawSelectedCase.leadAdvocate || (rawSelectedCase as any).person_in_conduct || fetchedRecord?.lead_advocate || '',
-        person_in_conduct_id:
-          rawSelectedCase.person_in_conduct_id ||
-          (rawSelectedCase as any).employee_id ||
-          rawSelectedCase.lead_advocate_id ||
-          fetchedRecord?.person_in_conduct_id ||
-          fetchedRecord?.employee_id ||
-          fetchedRecord?.lead_advocate_id ||
-          null,
-        person_in_conduct_ids:
-          rawSelectedCase.person_in_conduct_ids && rawSelectedCase.person_in_conduct_ids.length > 0
-            ? rawSelectedCase.person_in_conduct_ids
-            : fetchedRecord?.person_in_conduct_ids || [],
-        courtStation: rawSelectedCase.courtStation || (rawSelectedCase as any).district || fetchedRecord?.court_station || '',
-        district: (rawSelectedCase as any).district || rawSelectedCase.courtStation || fetchedRecord?.court_station || '',
-        briefSummary: rawSelectedCase.briefSummary || (rawSelectedCase as any).subject_matter || fetchedRecord?.brief_summary || '',
-        subject_matter: (rawSelectedCase as any).subject_matter || rawSelectedCase.briefSummary || fetchedRecord?.brief_summary || '',
-        filingDate: rawSelectedCase.filingDate || (rawSelectedCase as any).date_of_instructions || fetchedRecord?.filing_date || '',
-        date_of_instructions: (rawSelectedCase as any).date_of_instructions || rawSelectedCase.filingDate || fetchedRecord?.filing_date || '',
-        hearing_date: (rawSelectedCase as any).hearing_date || rawSelectedCase.nextHearingDate || fetchedRecord?.hearing_date || fetchedRecord?.next_hearing_date || '',
-        nextHearingDate: rawSelectedCase.nextHearingDate || (rawSelectedCase as any).hearing_date || fetchedRecord?.next_hearing_date || fetchedRecord?.hearing_date || '',
-        file_location: (rawSelectedCase as any).file_location || (rawSelectedCase as any).fileLocation || fetchedRecord?.file_location || '',
-        target: (rawSelectedCase as any).target ?? fetchedRecord?.target ?? '',
-        verdict: (rawSelectedCase as any).verdict ?? fetchedRecord?.verdict ?? '',
-        notes: (rawSelectedCase as any).notes ?? fetchedRecord?.notes ?? '',
-        billing_status: (rawSelectedCase as any).billing_status ?? fetchedRecord?.billing_status ?? '',
-        payment_status: (rawSelectedCase as any).payment_status ?? fetchedRecord?.payment_status ?? '',
-        year_of_closure: (rawSelectedCase as any).year_of_closure ?? fetchedRecord?.year_of_closure ?? null,
-        progressiveNotes:
-          rawSelectedCase.progressiveNotes && rawSelectedCase.progressiveNotes.length > 0
-            ? rawSelectedCase.progressiveNotes
-            : fetchedRecord?.progressiveNotes || rawSelectedCase.progressiveNotes || [],
-        fileMovementHistory:
-          rawSelectedCase.fileMovementHistory && rawSelectedCase.fileMovementHistory.length > 0
-            ? rawSelectedCase.fileMovementHistory
-            : fetchedRecord?.fileMovementHistory || rawSelectedCase.fileMovementHistory || [],
-        transferHistory:
-          rawSelectedCase.transferHistory && rawSelectedCase.transferHistory.length > 0
-            ? rawSelectedCase.transferHistory
-            : fetchedRecord?.transferHistory || rawSelectedCase.transferHistory || [],
-        parties: rawSelectedCase.parties || fetchedRecord?.parties || [],
-      }
+    ? (() => {
+        const rawAdvocates = extractCaseAdvocateNames(rawSelectedCase);
+        const fetchedAdvocates = fetchedRecord ? extractCaseAdvocateNames(fetchedRecord) : [];
+        // Prefer rawSelectedCase when it has all advocates or was just edited; union with fetchedRecord
+        // when fetchedRecord carries additional advocates not present on a slim list object
+        const rawUpdatedMs = rawSelectedCase.lastUpdated ? Date.parse(rawSelectedCase.lastUpdated) : 0;
+        const fetchedUpdatedMs = fetchedRecord?.lastUpdated ? Date.parse(fetchedRecord.lastUpdated) : 0;
+        const rawIsStrictlyNewer = Boolean(rawUpdatedMs && fetchedUpdatedMs && rawUpdatedMs > fetchedUpdatedMs);
+
+        const resolvedAdvocates: string[] = rawIsStrictlyNewer
+          ? (rawAdvocates.length > 0 ? rawAdvocates : fetchedAdvocates)
+          : (() => {
+              const merged = [...rawAdvocates];
+              const seen = new Set(merged.map((n) => n.toLowerCase()));
+              fetchedAdvocates.forEach((name) => {
+                const key = name.toLowerCase();
+                if (!seen.has(key)) {
+                  seen.add(key);
+                  merged.push(name);
+                }
+              });
+              return merged;
+            })();
+
+        const rawIds = extractCaseAdvocateIds(rawSelectedCase);
+        const fetchedIds = fetchedRecord ? extractCaseAdvocateIds(fetchedRecord) : [];
+        const resolvedAdvocateIds = rawIsStrictlyNewer
+          ? (rawIds.length > 0 ? rawIds : fetchedIds)
+          : Array.from(new Set([...rawIds, ...fetchedIds]));
+
+        return {
+          ...(fetchedRecord || {}),
+          ...rawSelectedCase,
+          suitNumber: rawSelectedCase.suitNumber || rawSelectedCase.case_number || fetchedRecord?.suit_number || fetchedRecord?.case_number || '',
+          case_number: rawSelectedCase.case_number || rawSelectedCase.suitNumber || fetchedRecord?.case_number || fetchedRecord?.suit_number || '',
+          suit_no: rawSelectedCase.suit_no || (rawSelectedCase as any).suitNo || fetchedRecord?.suit_no || '',
+          clientName: rawSelectedCase.clientName || (rawSelectedCase as any).client || fetchedRecord?.client_name || '',
+          client: (rawSelectedCase as any).client || rawSelectedCase.clientName || fetchedRecord?.client_name || '',
+          branchName: rawSelectedCase.branchName || (rawSelectedCase as any).branch || fetchedRecord?.branch_name || '',
+          branch: (rawSelectedCase as any).branch || rawSelectedCase.branchName || fetchedRecord?.branch_name || '',
+          leadAdvocate: resolvedAdvocates[0] || rawSelectedCase.leadAdvocate || (rawSelectedCase as any).person_in_conduct || fetchedRecord?.lead_advocate || '',
+          persons_in_conduct: resolvedAdvocates,
+          person_in_conduct: resolvedAdvocates.join(', ') || (rawSelectedCase as any).person_in_conduct || fetchedRecord?.person_in_conduct || '',
+          assistingAdvocates: resolvedAdvocates.slice(1),
+          person_in_conduct_id:
+            rawSelectedCase.person_in_conduct_id ||
+            (rawSelectedCase as any).employee_id ||
+            rawSelectedCase.lead_advocate_id ||
+            resolvedAdvocateIds[0] ||
+            fetchedRecord?.person_in_conduct_id ||
+            fetchedRecord?.employee_id ||
+            fetchedRecord?.lead_advocate_id ||
+            null,
+          person_in_conduct_ids: resolvedAdvocateIds,
+          courtStation: rawSelectedCase.courtStation || (rawSelectedCase as any).district || fetchedRecord?.court_station || '',
+          district: (rawSelectedCase as any).district || rawSelectedCase.courtStation || fetchedRecord?.court_station || '',
+          briefSummary: rawSelectedCase.briefSummary || (rawSelectedCase as any).subject_matter || fetchedRecord?.brief_summary || '',
+          subject_matter: (rawSelectedCase as any).subject_matter || rawSelectedCase.briefSummary || fetchedRecord?.brief_summary || '',
+          filingDate: rawSelectedCase.filingDate || (rawSelectedCase as any).date_of_instructions || fetchedRecord?.filing_date || '',
+          date_of_instructions: (rawSelectedCase as any).date_of_instructions || rawSelectedCase.filingDate || fetchedRecord?.filing_date || '',
+          hearing_date: (rawSelectedCase as any).hearing_date || rawSelectedCase.nextHearingDate || fetchedRecord?.hearing_date || fetchedRecord?.next_hearing_date || '',
+          nextHearingDate: rawSelectedCase.nextHearingDate || (rawSelectedCase as any).hearing_date || fetchedRecord?.next_hearing_date || fetchedRecord?.hearing_date || '',
+          file_location: (rawSelectedCase as any).file_location || (rawSelectedCase as any).fileLocation || fetchedRecord?.file_location || '',
+          target: (rawSelectedCase as any).target ?? fetchedRecord?.target ?? '',
+          verdict: (rawSelectedCase as any).verdict ?? fetchedRecord?.verdict ?? '',
+          notes: (rawSelectedCase as any).notes ?? fetchedRecord?.notes ?? '',
+          billing_status: (rawSelectedCase as any).billing_status ?? fetchedRecord?.billing_status ?? '',
+          payment_status: (rawSelectedCase as any).payment_status ?? fetchedRecord?.payment_status ?? '',
+          year_of_closure: (rawSelectedCase as any).year_of_closure ?? fetchedRecord?.year_of_closure ?? null,
+          progressiveNotes:
+            rawSelectedCase.progressiveNotes && rawSelectedCase.progressiveNotes.length > 0
+              ? rawSelectedCase.progressiveNotes
+              : fetchedRecord?.progressiveNotes || rawSelectedCase.progressiveNotes || [],
+          fileMovementHistory:
+            rawSelectedCase.fileMovementHistory && rawSelectedCase.fileMovementHistory.length > 0
+              ? rawSelectedCase.fileMovementHistory
+              : fetchedRecord?.fileMovementHistory || rawSelectedCase.fileMovementHistory || [],
+          transferHistory:
+            rawSelectedCase.transferHistory && rawSelectedCase.transferHistory.length > 0
+              ? rawSelectedCase.transferHistory
+              : fetchedRecord?.transferHistory || rawSelectedCase.transferHistory || [],
+          parties: rawSelectedCase.parties || fetchedRecord?.parties || [],
+        };
+      })()
     : null;
 
   // Single authoritative reference for both Supabase fields and camelCase frontend props
@@ -270,17 +306,8 @@ export const CaseDetailModal: React.FC = () => {
   // Initialize / resync edit form when activeCase changes (without clobbering active typing)
   useEffect(() => {
     if (activeCase && !isEditing) {
-      let initialPersons: string[] = [];
-      if (activeCase.persons_in_conduct && activeCase.persons_in_conduct.length > 0) {
-        initialPersons = [...activeCase.persons_in_conduct];
-      } else if (activeCase.person_in_conduct) {
-        initialPersons = String(activeCase.person_in_conduct).split(/[,;\n]+/).map((s: string) => s.trim()).filter(Boolean);
-      } else if (activeCase.lead_advocate || activeCase.leadAdvocate) {
-        const lead = activeCase.lead_advocate || activeCase.leadAdvocate;
-        const assisting = activeCase.assisting_advocates || activeCase.assistingAdvocates || [];
-        initialPersons = [lead, ...assisting].filter(Boolean);
-      }
-      if (initialPersons.length === 0) initialPersons = [''];
+      const extractedPersons = extractCaseAdvocateNames(activeCase);
+      const initialPersons: string[] = extractedPersons.length > 0 ? extractedPersons : [''];
 
       const rawPersonIds: (string | null)[] = Array.isArray(activeCase.person_in_conduct_ids)
         ? activeCase.person_in_conduct_ids.map((id: any) => (id ? String(id).trim() : null))
@@ -604,6 +631,7 @@ export const CaseDetailModal: React.FC = () => {
 
     setIsSubmittingTrail(true);
     try {
+      const allCaseAdvocates = extractCaseAdvocateNames(selectedCase);
       await addHearing({
         caseId: selectedCase.id,
         suitNumber: selectedCase.suitNumber,
@@ -615,8 +643,8 @@ export const CaseDetailModal: React.FC = () => {
         courtRoom: 'Courtroom / Chamber',
         presidingJudge: newHearingJudge || selectedCase.presidingJudge,
         hearingPurpose: newHearingPurpose,
-        leadCounsel: selectedCase.leadAdvocate,
-        assignedAdvocates: [selectedCase.leadAdvocate],
+        leadCounsel: allCaseAdvocates[0] || selectedCase.leadAdvocate,
+        assignedAdvocates: allCaseAdvocates.length > 0 ? allCaseAdvocates : [selectedCase.leadAdvocate].filter(Boolean),
         status: 'Scheduled',
         branchId: selectedCase.branchId,
       });
@@ -1577,40 +1605,47 @@ export const CaseDetailModal: React.FC = () => {
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                      <div>
-                        <span className="text-slate-400 block text-[10px] uppercase mb-1">{getField('personInConduct', 'Person(s) in conduct').label}</span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {(() => {
-                            const persons = selectedCase.persons_in_conduct && selectedCase.persons_in_conduct.length > 0
-                              ? selectedCase.persons_in_conduct
-                              : (selectedCase.person_in_conduct || selectedCase.leadAdvocate || '')
-                                  .split(/[,;\n]+/)
-                                  .map((s: string) => s.trim())
-                                  .filter(Boolean);
-                            if (persons.length === 0) {
-                              return <span className="font-semibold text-slate-900 dark:text-slate-100">—</span>;
-                            }
-                            return persons.map((p: string, idx: number) => (
-                              <span
-                                key={idx}
-                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border ${
-                                  idx === 0
-                                    ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800/60'
-                                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                                }`}
-                              >
-                                <User className={`w-3 h-3 ${idx === 0 ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'}`} />
-                                <span>{p}</span>
-                                {idx === 0 && (
-                                  <span className="text-[9px] bg-blue-200 dark:bg-blue-900 text-blue-900 dark:text-blue-200 font-bold px-1.5 rounded-full ml-0.5">
-                                    Lead
-                                  </span>
-                                )}
+                      {(() => {
+                        const persons = extractCaseAdvocateNames(selectedCase);
+                        return (
+                          <div className={persons.length > 2 ? 'sm:col-span-3' : undefined}>
+                            <div className="flex items-center gap-1.5 mb-1">
+                              <span className="text-slate-400 text-[10px] uppercase">
+                                {getField('personInConduct', 'Person(s) in conduct').label}
                               </span>
-                            ));
-                          })()}
-                        </div>
-                      </div>
+                              {persons.length > 1 && (
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                                  ({persons.length} advocates)
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {persons.length === 0 ? (
+                                <span className="font-semibold text-slate-900 dark:text-slate-100">—</span>
+                              ) : (
+                                persons.map((p: string, idx: number) => (
+                                  <span
+                                    key={`${p}-${idx}`}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border ${
+                                      idx === 0
+                                        ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800/60'
+                                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                    }`}
+                                  >
+                                    <User className={`w-3 h-3 shrink-0 ${idx === 0 ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'}`} />
+                                    <span>{p}</span>
+                                    {idx === 0 && (
+                                      <span className="text-[9px] bg-blue-200 dark:bg-blue-900 text-blue-900 dark:text-blue-200 font-bold px-1.5 rounded-full ml-0.5">
+                                        Lead
+                                      </span>
+                                    )}
+                                  </span>
+                                ))
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {/* Enriched Physical File Custody block */}
                       <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 space-y-1.5">

@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { CaseItem } from '../../types';
 import { getEffectiveUser } from '../../lib/supabase';
 import { isCaseClosedOrArchived } from '../../utils/legalTeam';
+import { extractCaseAdvocateNames } from '../../utils/staffCaseMatching';
 import {
   Users,
   Search,
@@ -113,10 +114,11 @@ export const ClientsDirectory: React.FC = () => {
       if (br && !summary.branches.includes(br)) {
         summary.branches.push(br);
       }
-      const lead = (c.leadAdvocate || '').trim();
-      if (lead && !summary.leadCounsel.includes(lead)) {
-        summary.leadCounsel.push(lead);
-      }
+      extractCaseAdvocateNames(c).forEach((advName) => {
+        if (advName && !summary.leadCounsel.includes(advName)) {
+          summary.leadCounsel.push(advName);
+        }
+      });
     };
 
     branchScopedCases.forEach((c) => {

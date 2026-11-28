@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
+import { extractCaseAdvocateNames } from '../../utils/staffCaseMatching';
 
 export type ScheduleViewMode = 'agenda' | 'month' | 'week' | 'day';
 export type CalendarCategoryKey = 'hearing' | 'deadline' | 'meeting';
@@ -388,7 +389,20 @@ export const CauseListCalendar: React.FC = () => {
         court: h.courtName || matchedCase?.court || 'High Court of Uganda',
         courtRoom: h.courtRoom || 'Court Room 1',
         judge: h.presidingJudge || matchedCase?.presidingJudge,
-        counsel: h.leadCounsel || matchedCase?.leadAdvocate,
+        counsel: (() => {
+          const hearingAdvocates = Array.isArray(h.assignedAdvocates)
+            ? h.assignedAdvocates.map((a) => String(a || '').trim()).filter(Boolean)
+            : [];
+          const caseAdvocates = matchedCase ? extractCaseAdvocateNames(matchedCase) : [];
+          const merged = Array.from(
+            new Set([
+              ...(h.leadCounsel ? [String(h.leadCounsel).trim()] : []),
+              ...hearingAdvocates,
+              ...caseAdvocates,
+            ].filter(Boolean))
+          );
+          return merged.join(', ') || h.leadCounsel || matchedCase?.leadAdvocate;
+        })(),
         purpose: h.hearingPurpose || 'Court Appearance',
         notes: h.courtNotes,
         status: h.status || 'Scheduled',
@@ -427,7 +441,7 @@ export const CauseListCalendar: React.FC = () => {
         court: c.court || 'High Court of Uganda',
         courtRoom: c.courtStation || 'Main Registry / Chambers',
         judge: c.presidingJudge || c.nextHearingJudge,
-        counsel: c.leadAdvocate || c.person_in_conduct,
+        counsel: extractCaseAdvocateNames(c).join(', ') || c.leadAdvocate || c.person_in_conduct,
         purpose,
         notes: c.notes,
         status: c.status || 'Scheduled',

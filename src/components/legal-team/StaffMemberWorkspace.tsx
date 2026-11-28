@@ -32,10 +32,13 @@ import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import { formatCalendarDateReadable } from '../../utils/personalTasks';
 import {
   caseMatchesStaffMember,
+  hearingMatchesStaffMember,
   isCaseConcludedOrClosed,
+  personNameMatchesStrict,
   sortCasesForStaffWorkspace,
   type StaffCaseIdentity,
 } from '../../utils/staffCaseMatching';
+import { getTodayEatDateKey } from '../../utils/upcomingCases';
 import {
   formatRequisitionMoney,
   getRequisitionApprovalSummary,
@@ -180,25 +183,7 @@ function matchesPerson(
   staffName: string,
   staffEmail?: string
 ): boolean {
-  const target = normalizeToken(candidate);
-  if (!target) return false;
-
-  const full = normalizeToken(staffName);
-  const email = normalizeToken(staffEmail);
-  if (full && (target === full || target.includes(full) || full.includes(target))) {
-    return true;
-  }
-  if (email && (target === email || target.includes(email))) {
-    return true;
-  }
-
-  // Match on multi-part names (first + last name tokens) when middle names or honorifics differ
-  const nameTokens = full.split(' ').filter((t) => t.length >= 3);
-  if (nameTokens.length >= 2) {
-    const matchedTokens = nameTokens.filter((tok) => target.includes(tok));
-    if (matchedTokens.length >= 2) return true;
-  }
-  return false;
+  return personNameMatchesStrict(candidate, staffName, staffEmail);
 }
 
 function formatReadableDate(raw?: string | null): string {
@@ -415,19 +400,11 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
 
   // 4 & 5. Hearings split into Upcoming vs Completed / Closed
   const { upcomingHearings, completedHearings } = useMemo(() => {
-    const staffHearings: CourtHearing[] = hearings.filter((h) => {
-      if (matchesPerson(h.leadCounsel, staff.name, staff.email)) return true;
-      if (
-        Array.isArray(h.assignedAdvocates) &&
-        h.assignedAdvocates.some((a) => matchesPerson(a, staff.name, staff.email))
-      ) {
-        return true;
-      }
-      if (h.caseId && staffCaseIdSet.has(h.caseId)) return true;
-      return false;
-    });
+    const staffHearings: CourtHearing[] = hearings.filter((h) =>
+      hearingMatchesStaffMember(h, staffCaseIdentity, staffCaseIdSet)
+    );
 
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getTodayEatDateKey();
     const upcoming: Array<{
       id: string;
       suitNumber: string;
@@ -525,7 +502,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     completed.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 
     return { upcomingHearings: upcoming, completedHearings: completed };
-  }, [hearings, cases, activeStaffCases, closedStaffCases, staff.name, staff.email, staffCaseIdSet]);
+  }, [hearings, cases, activeStaffCases, closedStaffCases, staffCaseIdentity, staffCaseIdSet]);
 
   // 2. Staff-specific Leave Requests & Workflow Approvals
   const staffLeaves = useMemo(() => {

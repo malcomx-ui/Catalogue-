@@ -374,37 +374,42 @@ async function ensureCasesTable(pool: Pool): Promise<void> {
 }
 
 function normalizeLeadAdvocatesText(rawBody: Record<string, any>): string {
-  const explicit = rawBody.lead_advocates ?? rawBody.leadAdvocates;
-  if (Array.isArray(explicit)) {
-    return explicit.map((v) => String(v || '').trim()).filter(Boolean).join(', ');
-  }
-  if (typeof explicit === 'string' && explicit.trim()) {
-    return explicit.trim();
-  }
-
-  const personsArr = rawBody.persons_in_conduct ?? rawBody.personsInConduct;
-  if (Array.isArray(personsArr) && personsArr.length > 0) {
-    const cleaned = personsArr.map((v) => String(v || '').trim()).filter(Boolean);
-    if (cleaned.length > 0) return cleaned.join(', ');
-  }
-
-  const personInConduct = rawBody.person_in_conduct ?? rawBody.personInConduct;
-  if (typeof personInConduct === 'string' && personInConduct.trim()) {
-    return personInConduct.trim();
-  }
-
   const combined: string[] = [];
-  const lead = rawBody.leadAdvocate ?? rawBody.lead_advocate;
-  if (lead && String(lead).trim()) {
-    combined.push(...String(lead).split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean));
-  }
-  const assisting = rawBody.assistingAdvocates ?? rawBody.assisting_advocates;
-  if (Array.isArray(assisting)) {
-    assisting.forEach((a) => {
-      const clean = String(a || '').trim();
-      if (clean && !combined.includes(clean)) combined.push(clean);
-    });
-  }
+  const seen = new Set<string>();
+
+  const pushName = (raw: unknown) => {
+    if (!raw) return;
+    if (Array.isArray(raw)) {
+      raw.forEach((item) => pushName(item));
+      return;
+    }
+    if (typeof raw === 'object') {
+      const obj = raw as Record<string, unknown>;
+      const name = obj.full_name ?? obj.fullName ?? obj.name ?? obj.label ?? obj.email;
+      if (name) pushName(name);
+      return;
+    }
+    const text = String(raw).trim();
+    if (!text) return;
+    text
+      .split(/[,;\n/&]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .forEach((part) => {
+        const key = part.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          combined.push(part);
+        }
+      });
+  };
+
+  pushName(rawBody.leadAdvocate ?? rawBody.lead_advocate);
+  pushName(rawBody.persons_in_conduct ?? rawBody.personsInConduct);
+  pushName(rawBody.person_in_conduct ?? rawBody.personInConduct);
+  pushName(rawBody.lead_advocates ?? rawBody.leadAdvocates);
+  pushName(rawBody.assistingAdvocates ?? rawBody.assisting_advocates);
+
   return combined.join(', ');
 }
 

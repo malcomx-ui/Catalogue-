@@ -45,6 +45,7 @@ import {
   StaffMemberWorkspace,
   type WorkspaceStaffProfile,
 } from './StaffMemberWorkspace';
+import { caseMatchesStaffMember } from '../../utils/staffCaseMatching';
 import { INITIAL_APPROVAL_ITEMS, type ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import {
   CalendarDays,
@@ -774,32 +775,22 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       const joinedAt =
         employeeJoinedMap[idStr.toLowerCase()] || (em ? employeeJoinedMap[em] : undefined) || null;
 
-      const staffNameNorm = String(u.name || '')
-        .trim()
-        .toLowerCase();
-      const assignedCasesCount = cases.filter((c) => {
-        const lead = String(c.leadAdvocate || '')
-          .trim()
-          .toLowerCase();
-        if (staffNameNorm && lead && (lead === staffNameNorm || lead.includes(staffNameNorm) || staffNameNorm.includes(lead))) {
-          return true;
-        }
-        if (
-          Array.isArray(c.assistingAdvocates) &&
-          c.assistingAdvocates.some((a) => {
-            const an = String(a || '')
-              .trim()
-              .toLowerCase();
-            return Boolean(staffNameNorm && an && (an === staffNameNorm || an.includes(staffNameNorm)));
-          })
-        ) {
-          return true;
-        }
-        return false;
-      }).length;
+      const resolvedEmpId = String((u as any).employeeId || (u as any).employee_id || '').trim() || undefined;
+      const resolvedUid = String((u as any).userId || (u as any).user_id || u.id || '').trim() || undefined;
+      const assignedCasesCount = cases.filter((c) =>
+        caseMatchesStaffMember(c, {
+          id: idStr,
+          employeeId: resolvedEmpId,
+          userId: resolvedUid,
+          name: u.name,
+          email: u.email,
+        })
+      ).length;
 
       return {
         id: idStr,
+        employeeId: resolvedEmpId,
+        userId: resolvedUid,
         name: u.name || 'Firm Staff',
         email: u.email || 'staff@mkadvocates.ug',
         phone,
@@ -1219,6 +1210,8 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     if (!selectedStaff) return null;
     return {
       id: selectedStaff.id,
+      employeeId: (selectedStaff as any).employeeId,
+      userId: (selectedStaff as any).userId,
       name: selectedStaff.name,
       email: selectedStaff.email,
       phone: selectedStaff.phone,

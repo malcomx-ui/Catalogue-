@@ -1,8 +1,19 @@
 import { Branch, CaseItem, CourtHearing, User, CANONICAL_ROLE_TITLES, resolveRoleDisplayTitle } from '../types';
+import {
+  caseMatchesStaffMember,
+  extractCaseAdvocateNames,
+  hearingMatchesStaffMember,
+  isCaseConcludedOrClosed,
+  personNameMatchesStrict,
+  type StaffCaseIdentity,
+} from './staffCaseMatching';
+import { getTodayEatDateKey } from './upcomingCases';
 
 export interface LegalTeamMember {
   key: string; // deterministic slug or user id used in /legal-team/:key
   id?: string;
+  employeeId?: string;
+  userId?: string;
   name: string;
   email?: string;
   role: string;
@@ -34,50 +45,25 @@ export function normalizePersonName(name?: string | null): string {
 }
 
 export function isCaseClosedOrArchived(c: CaseItem): boolean {
-  const s = (c.status || '').toLowerCase();
-  return (
-    s === 'closed' ||
-    s === 'archived' ||
-    s.includes('closed') ||
-    s.includes('concluded') ||
-    s.includes('disposed') ||
-    s.includes('resolved') ||
-    Boolean(c.year_of_closure)
-  );
+  return isCaseConcludedOrClosed(c);
 }
 
 export function extractCaseCounselNames(c: CaseItem): string[] {
-  const names = new Set<string>();
-  const addTokens = (raw?: string | null) => {
-    if (!raw) return;
-    raw
-      .split(/[,;\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .forEach((n) => names.add(n));
-  };
-
-  addTokens(c.leadAdvocate);
-  (c.assistingAdvocates || []).forEach((n) => {
-    if (n && n.trim()) names.add(n.trim());
-  });
-  addTokens(c.person_in_conduct);
-  (c.persons_in_conduct || []).forEach((n) => {
-    if (n && n.trim()) names.add(n.trim());
-  });
-
-  return Array.from(names);
+  return extractCaseAdvocateNames(c);
 }
 
-export function doesCaseMatchMember(c: CaseItem, member: Pick<LegalTeamMember, 'name'>): boolean {
-  const targetNorm = normalizePersonName(member.name);
-  if (!targetNorm) return false;
-
-  const caseCounsel = extractCaseCounselNames(c);
-  return caseCounsel.some((n) => {
-    const norm = normalizePersonName(n);
-    return norm === targetNorm || norm.includes(targetNorm) || targetNorm.includes(norm);
-  });
+export function doesCaseMatchMember(
+  c: CaseItem,
+  member: Pick<LegalTeamMember, 'name'> & Partial<Pick<LegalTeamMember, 'id' | 'employeeId' | 'userId' | 'email'>>
+): boolean {
+  const identity: StaffCaseIdentity = {
+    id: member.id,
+    employeeId: member.employeeId,
+    userId: member.userId,
+    name: member.name,
+    email: member.email,
+  };
+  return caseMatchesStaffMember(c, identity);
 }
 
 export function buildLegalTeamDirectory(params: {
@@ -99,7 +85,7 @@ export function buildLegalTeamDirectory(params: {
     userBranchName,
   } = params;
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayEatDateKey();
 
   const scopedCases = canViewAllBranches
     ? cases
@@ -133,6 +119,8 @@ export function buildLegalTeamDirectory(params: {
     byNormalizedName.set(norm, {
       key: slugifyStaffKey(u.name),
       id: u.id,
+      employeeId: (u as any).employeeId || (u as any).employee_id,
+      userId: (u as any).userId || u.id,
       name: u.name.trim(),
       email: u.email,
       role: String(u.role || 'lawyer'),
@@ -157,6 +145,7 @@ export function buildLegalTeamDirectory(params: {
       byNormalizedName.set(norm, {
         key: slugifyStaffKey(s.name),
         id: s.id,
+        employeeId: s.employeeId || s.id,
         name: s.name.trim(),
         email: s.email,
         role: s.role,
@@ -172,59 +161,55 @@ export function buildLegalTeamDirectory(params: {
     });
   });
 
-  // 3. Merge counsel names appearing on scoped cases
+  // 3. Ensure any counsel listed on scoped cases (including 2nd, 3rd, 4th+ advocates) who aren't in users/branches yet get a directory entry
   scopedCases.forEach((c) => {
     const counselNames = extractCaseCounselNames(c);
-    const closed = isCaseClosedOrArchived(c);
     counselNames.forEach((rawName) => {
       const norm = normalizePersonName(rawName);
-      if (!norm) return;
+      if (!norm || byNormalizedName.has(norm)) return;
 
-      let existing = byNormalizedName.get(norm);
-      if (!existing) {
-        // Check partial match against existing members so "M. Kiiza" or full names reconcile cleanly if identical norm
-        existing = {
-          key: slugifyStaffKey(rawName),
-          name: rawName.trim(),
-          role: 'lawyer',
-          roleTitle: CANONICAL_ROLE_TITLES.lawyer,
-          branchId: c.branchId,
-          branchName: c.branchName || c.branch || 'Kampala Central (Head Office)',
-          totalCasesCount: 0,
-          activeCasesCount: 0,
-          closedCasesCount: 0,
-          upcomingHearingsCount: 0,
-        };
-        byNormalizedName.set(norm, existing);
-      }
+      // Avoid duplicating an existing member whose strict name already matches
+      const alreadyMatched = Array.from(byNormalizedName.values()).some((m) =>
+        personNameMatchesStrict(rawName, m.name, m.email)
+      );
+      if (alreadyMatched) return;
 
-      existing.totalCasesCount += 1;
-      if (closed) {
-        existing.closedCasesCount += 1;
-      } else {
-        existing.activeCasesCount += 1;
-      }
+      byNormalizedName.set(norm, {
+        key: slugifyStaffKey(rawName),
+        name: rawName.trim(),
+        role: 'lawyer',
+        roleTitle: CANONICAL_ROLE_TITLES.lawyer,
+        branchId: c.branchId,
+        branchName: c.branchName || c.branch || 'Kampala Central (Head Office)',
+        totalCasesCount: 0,
+        activeCasesCount: 0,
+        closedCasesCount: 0,
+        upcomingHearingsCount: 0,
+      });
     });
   });
 
-  // 4. Count upcoming hearings per member
+  // 4. Compute exact case counts & upcoming hearings per member using canonical multi-advocate + ID matching
   const members = Array.from(byNormalizedName.values());
   members.forEach((m) => {
-    const targetNorm = normalizePersonName(m.name);
+    const identity: StaffCaseIdentity = {
+      id: m.id,
+      employeeId: m.employeeId,
+      userId: m.userId,
+      name: m.name,
+      email: m.email,
+    };
+
+    const matchedCases = scopedCases.filter((c) => caseMatchesStaffMember(c, identity));
+    const matchedCaseIds = new Set(matchedCases.map((c) => c.id));
+    m.totalCasesCount = matchedCases.length;
+    m.closedCasesCount = matchedCases.filter((c) => isCaseConcludedOrClosed(c)).length;
+    m.activeCasesCount = m.totalCasesCount - m.closedCasesCount;
+
     const hearingIds = new Set<string>();
     hearings.forEach((h) => {
       if (h.hearingDate && h.hearingDate >= todayStr && h.status === 'Scheduled') {
-        const leadNorm = normalizePersonName(h.leadCounsel);
-        const assignedMatch = (h.assignedAdvocates || []).some((a) => {
-          const an = normalizePersonName(a);
-          return an === targetNorm || an.includes(targetNorm) || targetNorm.includes(an);
-        });
-        const matchedCase = scopedCases.find((c) => c.id === h.caseId);
-        if (
-          (leadNorm && (leadNorm === targetNorm || leadNorm.includes(targetNorm) || targetNorm.includes(leadNorm))) ||
-          assignedMatch ||
-          (matchedCase && doesCaseMatchMember(matchedCase, m))
-        ) {
+        if (hearingMatchesStaffMember(h, identity, matchedCaseIds)) {
           hearingIds.add(h.id);
         }
       }
