@@ -56,41 +56,7 @@ export interface ApprovalWorkflowItem {
   status: 'Pending' | 'Approved' | 'Rejected';
 }
 
-export const INITIAL_APPROVAL_ITEMS: ApprovalWorkflowItem[] = [
-  {
-    id: 'apr-01',
-    code: 'APR-2026-041',
-    title: 'Physical Title Deed Release — Centenary Bank Mortgage Perfection',
-    category: 'Vault Release',
-    requester: 'Lilian Kobusinge',
-    branch: 'Kampala Central (Head Office)',
-    submittedAt: 'Today, 09:20 AM',
-    amountOrDetail: 'Original Mailo Certificate • Vault Shelf B-14',
-    status: 'Pending',
-  },
-  {
-    id: 'apr-02',
-    code: 'APR-2026-042',
-    title: 'Interim Counsel Fee Note & Court Filing Disbursements',
-    category: 'Fee Note',
-    requester: 'Bright Arinaitwe Bujara',
-    branch: 'Kampala Central (Head Office)',
-    submittedAt: 'Today, 10:05 AM',
-    amountOrDetail: 'UGX 4,850,000 • Commercial Division Suit',
-    status: 'Pending',
-  },
-  {
-    id: 'apr-03',
-    code: 'APR-2026-043',
-    title: 'Urgent Chamber Summons & Injunction Filing Clearance',
-    category: 'Filing Clearance',
-    requester: 'Martin Twomo',
-    branch: 'Fort Portal Branch',
-    submittedAt: 'Yesterday, 04:45 PM',
-    amountOrDetail: 'High Court Civil Registry • Deadline Tomorrow',
-    status: 'Pending',
-  },
-];
+export const INITIAL_APPROVAL_ITEMS: ApprovalWorkflowItem[] = [];
 
 interface ChatMessage {
   id: string;
@@ -102,35 +68,7 @@ interface ChatMessage {
   unread?: boolean;
 }
 
-const INITIAL_MESSAGES: ChatMessage[] = [
-  {
-    id: 'msg-1',
-    channel: 'Litigation Registry',
-    sender: 'Lilian Kobusinge',
-    role: 'Senior Associate',
-    body: 'Please confirm if the amended plaint for the Commercial Court matter has been stamped and uploaded to Documents & Custody.',
-    timestamp: '09:42 AM',
-    unread: true,
-  },
-  {
-    id: 'msg-2',
-    channel: 'Mortgages & Vault',
-    sender: 'Phionah Adoch',
-    role: 'Admin & Finance Assistant',
-    body: 'Centenary Bank batch schedules for this week are reconciled. Ready for Partner sign-off in Approvals.',
-    timestamp: '10:18 AM',
-    unread: true,
-  },
-  {
-    id: 'msg-3',
-    channel: 'Firm Announcements',
-    sender: 'Firm Administrator',
-    role: 'Managing Chambers',
-    body: 'All regional branches should update Friday cause list outcomes before 4:30 PM EAT.',
-    timestamp: 'Yesterday',
-    unread: false,
-  },
-];
+const INITIAL_MESSAGES: ChatMessage[] = [];
 
 export const ApprovalsQueueView: React.FC<{
   approvals: ApprovalWorkflowItem[];
@@ -312,7 +250,17 @@ export const ApprovalsQueueView: React.FC<{
           </div>
 
           <div className="space-y-2.5">
-            {visible.map((item) => (
+            {visible.length === 0 ? (
+              <div className="bg-white dark:bg-[#1D232A] border border-dashed border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-8 text-center">
+                <p className="text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                  No general approval items in this queue.
+                </p>
+                <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
+                  Vault release requests, fee notes, and filing clearances will appear here once submitted.
+                </p>
+              </div>
+            ) : (
+            visible.map((item) => (
               <div
                 key={item.id}
                 className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]"
@@ -381,7 +329,8 @@ export const ApprovalsQueueView: React.FC<{
                   )}
                 </div>
               </div>
-            ))}
+            ))
+            )}
           </div>
         </section>
       )}
@@ -491,7 +440,17 @@ export const TeamMessengerView: React.FC<{
           </div>
 
           <div className="flex-1 p-5 space-y-4 overflow-y-auto">
-            {channelMessages.map((msg) => (
+            {channelMessages.length === 0 ? (
+              <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center px-4">
+                <p className="text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                  No messages in {activeChannel} yet.
+                </p>
+                <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
+                  Send a message below to start a conversation in this channel.
+                </p>
+              </div>
+            ) : (
+            channelMessages.map((msg) => (
               <div
                 key={msg.id}
                 className="space-y-1 pb-3 border-b border-[#E5E8EC] dark:border-[#2E3742] last:border-0"
@@ -512,7 +471,8 @@ export const TeamMessengerView: React.FC<{
                   {msg.body}
                 </p>
               </div>
-            ))}
+            ))
+            )}
           </div>
 
           <form

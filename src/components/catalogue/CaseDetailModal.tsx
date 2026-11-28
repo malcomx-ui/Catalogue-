@@ -1619,17 +1619,23 @@ export const CaseDetailModal: React.FC = () => {
                             <MapPin className="w-3 h-3 text-blue-600 dark:text-blue-400" />
                             {getField('fileLocation', 'Location of physical file').label}
                           </span>
-                          <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800/60">
-                            {selectedCase.fileMovementHistory?.[0]?.status || 'At Registry'}
+                          <span
+                            className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${
+                              selectedCase.fileMovementHistory?.[0]?.status
+                                ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800/60'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            {selectedCase.fileMovementHistory?.[0]?.status || 'No movements logged'}
                           </span>
                         </div>
                         <div className="font-mono font-medium text-slate-900 dark:text-slate-100 text-xs">
-                          {selectedCase.file_location || `${selectedCase.branchName?.split(' ')[0]?.toUpperCase() || 'KAMPALA'} OFFICE - Central Cabinet`}
+                          {selectedCase.file_location || (selectedCase as any).physical_file_location || 'Not recorded'}
                         </div>
                         <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                           {selectedCase.fileMovementHistory?.[0]
                             ? `Last moved: ${new Date(selectedCase.fileMovementHistory[0].timestamp).toLocaleDateString()} (${selectedCase.fileMovementHistory[0].movedBy})`
-                            : 'Registry catalogued'}
+                            : '0 movements logged'}
                         </div>
                         <div className="pt-1.5 border-t border-slate-200 dark:border-slate-700 flex items-center gap-1.5">
                           {canModifyThisCase && (
@@ -2114,14 +2120,20 @@ export const CaseDetailModal: React.FC = () => {
                       <div className="bg-white/80 dark:bg-slate-900/80 p-2.5 rounded-xl border border-amber-200/80 dark:border-amber-800/60">
                         <span className="text-[10px] uppercase text-amber-700 dark:text-amber-400 font-bold block">Current Location</span>
                         <span className="font-mono font-bold text-slate-900 dark:text-slate-100 truncate block mt-0.5">
-                          {selectedCase.file_location || `${selectedCase.branchName || 'Kampala Central'} Registry`}
+                          {selectedCase.file_location || (selectedCase as any).physical_file_location || 'Not recorded'}
                         </span>
                       </div>
 
                       <div className="bg-white/80 dark:bg-slate-900/80 p-2.5 rounded-xl border border-amber-200/80 dark:border-amber-800/60">
                         <span className="text-[10px] uppercase text-amber-700 dark:text-amber-400 font-bold block">Status</span>
-                        <span className="inline-block mt-0.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-800/60">
-                          {selectedCase.fileMovementHistory?.[0]?.status || 'At Registry'}
+                        <span
+                          className={`inline-block mt-0.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                            selectedCase.fileMovementHistory?.[0]?.status
+                              ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-800/60'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {selectedCase.fileMovementHistory?.[0]?.status || 'No movements logged'}
                         </span>
                       </div>
 

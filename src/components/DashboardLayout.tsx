@@ -44,6 +44,7 @@ import {
   Check,
   ArrowRight,
   Clock,
+  UserCircle2,
 } from 'lucide-react';
 
 export interface DashboardLayoutProps {
@@ -76,6 +77,7 @@ interface SidebarNavGroup {
 
 const VIEW_TITLES: Record<NavigationTab, string> = {
   dashboard: 'Firm Workspace',
+  my_workspace: 'My Workspace',
   catalogue: 'Cases & Matters',
   clients: 'Clients Directory',
   causelist: 'Calendar & Deadlines',
@@ -112,9 +114,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   currentUser: propUser,
   searchQuery = '',
   onSearchChange,
-  approvalsBadgeCount = 3,
-  cashRequisitionsBadgeCount = 2,
-  messengerBadgeCount = 2,
+  approvalsBadgeCount = 0,
+  cashRequisitionsBadgeCount = 0,
+  messengerBadgeCount = 0,
   decisionNotifications = [],
   onMarkAllDecisionNotificationsRead,
   onMarkDecisionNotificationRead,
@@ -390,6 +392,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const navGroups: SidebarNavGroup[] = useMemo(() => {
     const practiceItems: SidebarNavItem[] = [
       { id: 'workspace', label: 'Firm Workspace', icon: LayoutGrid, tab: 'dashboard' },
+      { id: 'my_workspace', label: 'My Workspace', icon: UserCircle2, tab: 'my_workspace' },
       { id: 'cases', label: 'Cases & Matters', icon: Briefcase, tab: 'catalogue' },
       {
         id: 'litigation_form',

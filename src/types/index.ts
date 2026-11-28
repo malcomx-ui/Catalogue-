@@ -575,13 +575,15 @@ export interface PleadingDocument {
   title: string;
   documentType: 'Plaint' | 'Written Statement of Defense' | 'Affidavit' | 'Chamber Summons' | 'Notice of Motion' | 'Legal Submissions' | 'Court Order' | 'Decree' | 'Trial Bundle' | 'Exhibit' | 'Correspondence';
   fileFormat: 'pdf' | 'docx' | 'xlsx' | 'scan';
-  fileSize: string;
+  fileSize?: string;
   filingDate: string;
   filedBy: string;
   courtRegistryStamp?: boolean;
   downloadUrl?: string;
   summary?: string;
   version: number;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface CaseActivity {

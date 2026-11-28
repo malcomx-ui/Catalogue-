@@ -174,53 +174,7 @@ const DEFAULT_BRANCH_OPTIONS = [
   { id: 'glu', name: 'Gulu Branch' },
 ];
 
-const DEFAULT_TASKS: StaffWorkflowTask[] = [
-  {
-    id: 'tsk-1',
-    priority: 'URGENT',
-    title: 'File Written Submissions & Index of Authorities before Commercial Court',
-    caseCode: 'LF-2026-0142',
-    assignee: 'Lilian Kobusinge',
-    dueDate: 'Today, 04:00 PM',
-    status: 'In Progress',
-  },
-  {
-    id: 'tsk-2',
-    priority: 'HIGH',
-    title: 'Verify Original Mailo Certificate & Mortgage Deed Registration',
-    caseCode: 'DOC-PLD-0891',
-    assignee: 'Phionah Adoch',
-    dueDate: 'Tomorrow, 11:00 AM',
-    status: 'Todo',
-  },
-  {
-    id: 'tsk-3',
-    priority: 'HIGH',
-    title: 'Prepare Witness Statement Bundle & Serve Opposing Counsel',
-    caseCode: 'LF-2026-0118',
-    assignee: 'Bright Arinaitwe Bujara',
-    dueDate: 'Nov 21, 2026',
-    status: 'In Progress',
-  },
-  {
-    id: 'tsk-4',
-    priority: 'MEDIUM',
-    title: 'Reconcile Centenary Bank Disbursement Fee Note & Client Ledger',
-    caseCode: 'DOC-FEE-0442',
-    assignee: 'Martin Twomo',
-    dueDate: 'Nov 23, 2026',
-    status: 'Todo',
-  },
-  {
-    id: 'tsk-5',
-    priority: 'MEDIUM',
-    title: 'Archive Concluded Consent Decree & Update Physical Vault Register',
-    caseCode: 'LF-2025-0904',
-    assignee: 'Janet Kemigisa',
-    dueDate: 'Nov 24, 2026',
-    status: 'Completed',
-  },
-];
+const DEFAULT_TASKS: StaffWorkflowTask[] = [];
 
 function getInitials(name?: string | null): string {
   const parts = String(name || 'MK')
@@ -386,7 +340,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   activeBranchLabel: controlledBranchLabel,
   branchOptions: controlledBranchOptions,
   onBranchChange,
-  pendingApprovalsCount = 3,
+  pendingApprovalsCount = 0,
   onOpenNewCase,
   onOpenApprovals,
   onOpenCashRequisitions,
@@ -552,6 +506,55 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     return mortgages.filter((m) => matchesMortgageGlobalSearch(m, trimmedSearchQuery, branches));
   }, [isGlobalSearchActive, branchScopedMortgages, mortgages, trimmedSearchQuery, branches]);
 
+  // Branch-scoped and search-matched real Vault / Registry documents
+  const branchScopedDocuments = useMemo(() => {
+    if (!Array.isArray(documents) || documents.length === 0) return [];
+    const normalizedBranchId = String(activeBranchId || '').trim().toLowerCase();
+    if (
+      !normalizedBranchId ||
+      normalizedBranchId === 'all' ||
+      normalizedBranchId === 'all firm branches' ||
+      normalizedBranchId === '(all firm branches)'
+    ) {
+      return documents;
+    }
+
+    const targetBranch = branches.find((b) => b.id.toLowerCase() === normalizedBranchId);
+    const branchCaseIds = new Set(branchScopedCases.map((c) => c.id));
+    const caseById = new Map(cases.map((c) => [c.id, c]));
+
+    return documents.filter((doc) => {
+      if (doc.caseId && branchCaseIds.has(doc.caseId)) return true;
+      const linkedCase = doc.caseId ? caseById.get(doc.caseId) : undefined;
+      const docBranchId = doc.branchId || linkedCase?.branchId;
+      const docBranchName = doc.branchName || linkedCase?.branch || linkedCase?.branchName;
+      if (!docBranchId && !docBranchName) return false;
+      return matchesBranchRecord(
+        docBranchId,
+        docBranchName,
+        normalizedBranchId,
+        targetBranch?.name || activeBranchLabel,
+        targetBranch?.city
+      );
+    });
+  }, [documents, activeBranchId, activeBranchLabel, branches, branchScopedCases, cases]);
+
+  const searchMatchedDocuments = useMemo(() => {
+    if (!isGlobalSearchActive) return branchScopedDocuments;
+    const q = trimmedSearchQuery.toLowerCase();
+    const matchedCaseIds = new Set(searchMatchedCases.map((c) => c.id));
+    return documents.filter((doc) => {
+      if (doc.caseId && matchedCaseIds.has(doc.caseId)) return true;
+      return (
+        String(doc.title || '').toLowerCase().includes(q) ||
+        String(doc.suitNumber || '').toLowerCase().includes(q) ||
+        String(doc.documentType || '').toLowerCase().includes(q) ||
+        String(doc.filedBy || '').toLowerCase().includes(q) ||
+        String(doc.summary || '').toLowerCase().includes(q)
+      );
+    });
+  }, [isGlobalSearchActive, branchScopedDocuments, documents, trimmedSearchQuery, searchMatchedCases]);
+
   // Live KPI metrics for the 4 Signed-In Branch Stat Blocks (dynamically reflects global search as user types)
   const kpiMetrics = useMemo(() => {
     let pendingCount = 0;
@@ -573,12 +576,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       }
     });
 
-    const vaultCustodyCount = isGlobalSearchActive
-      ? searchMatchedCases.length
-      : Math.max(
-          documents.length,
-          searchMatchedCases.length > 0 ? Math.min(searchMatchedCases.length, 48) : 14
-        );
+    const vaultCustodyCount = searchMatchedDocuments.length;
 
     return {
       pendingCases: pendingCount,
@@ -593,9 +591,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     };
   }, [
     searchMatchedCases,
+    searchMatchedDocuments.length,
     searchMatchedMortgages.length,
-    isGlobalSearchActive,
-    documents.length,
     pendingApprovalsCount,
   ]);
 
@@ -1066,7 +1063,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [docTitle, setDocTitle] = useState('');
   const [docType, setDocType] = useState<PleadingDocument['documentType']>('Legal Submissions');
   const [docFileName, setDocFileName] = useState('');
-  const [docFileSize, setDocFileSize] = useState('1.2 MB');
+  const [docFileSize, setDocFileSize] = useState('');
 
   const [noteCaseId, setNoteCaseId] = useState('');
   const [noteCategory, setNoteCategory] = useState<ProgressiveNote['category']>('Court Milestone');
@@ -1216,27 +1213,29 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       return;
     }
     const matchedCase = cases.find((c) => c.id === docCaseId) || branchScopedCases[0] || cases[0];
-    const suitNo = matchedCase?.suitNumber || matchedCase?.firmRefNumber || 'MK-REG-2026';
+    const suitNo = matchedCase?.suitNumber || matchedCase?.firmRefNumber || '';
     const ext = docFileName.split('.').pop()?.toLowerCase();
     const fileFormat: PleadingDocument['fileFormat'] =
       ext === 'docx' || ext === 'doc' ? 'docx' : ext === 'xlsx' || ext === 'xls' ? 'xlsx' : 'pdf';
     addDocument({
-      caseId: matchedCase?.id || 'general',
+      caseId: matchedCase?.id || '',
       suitNumber: suitNo,
       title: docTitle.trim(),
       documentType: docType,
       fileFormat,
-      fileSize: docFileSize,
+      fileSize: docFileSize.trim() || undefined,
       filingDate: new Date().toISOString().slice(0, 10),
       filedBy: effectiveUser?.name || 'Advocate',
       courtRegistryStamp: false,
-      summary: docFileName ? `Uploaded file: ${docFileName}` : 'Uploaded via Staff Workspace',
+      summary: docFileName ? `Uploaded file: ${docFileName}` : undefined,
       version: 1,
+      branchId: matchedCase?.branchId || (activeBranchId !== 'all' ? activeBranchId : effectiveUser?.branchId),
+      branchName: matchedCase?.branchName || matchedCase?.branch || (activeBranchId !== 'all' ? activeBranchLabel : effectiveUser?.branchName),
     });
     setDocTitle('');
     setDocFileName('');
+    setDocFileSize('');
     setActiveModal(null);
-    showCleanMessage(`Document "${docTitle.trim()}" added to ${suitNo}.`, 'success');
   };
 
   const handleSubmitCaseNote = async (e: React.FormEvent) => {

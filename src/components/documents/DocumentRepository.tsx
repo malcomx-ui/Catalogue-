@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PleadingDocument } from '../../types';
 import {
@@ -16,6 +16,9 @@ export const DocumentRepository: React.FC = () => {
   const {
     documents,
     cases,
+    branches,
+    selectedBranchFilter,
+    userPermissions,
     addDocument,
     currentUser,
     setSelectedCase,
@@ -29,18 +32,62 @@ export const DocumentRepository: React.FC = () => {
   const [docType, setDocType] = useState<any>('Plaint');
   const [docSummary, setDocSummary] = useState('');
 
-  const filteredDocs = documents.filter((d) => {
-    if (selectedType !== 'all' && d.documentType !== selectedType) return false;
-    if (searchDocQuery.trim()) {
-      const q = searchDocQuery.toLowerCase();
-      return (
-        d.title.toLowerCase().includes(q) ||
-        d.suitNumber.toLowerCase().includes(q) ||
-        d.filedBy.toLowerCase().includes(q)
-      );
+  const scopedDocuments = useMemo(() => {
+    const activeBranchId = userPermissions?.canViewAllBranches
+      ? selectedBranchFilter || 'all'
+      : currentUser?.branchId || 'all';
+    const normalizedBranchId = String(activeBranchId || '').trim().toLowerCase();
+
+    if (
+      !normalizedBranchId ||
+      normalizedBranchId === 'all' ||
+      normalizedBranchId === 'all firm branches'
+    ) {
+      return documents;
     }
-    return true;
-  });
+
+    const targetBranch = branches.find((b) => b.id.toLowerCase() === normalizedBranchId);
+    const targetCity = String(targetBranch?.city || '').trim().toLowerCase();
+    const targetName = String(targetBranch?.name || currentUser?.branchName || '').trim().toLowerCase();
+    const caseById = new Map(cases.map((c) => [c.id, c]));
+
+    return documents.filter((doc) => {
+      const linkedCase = doc.caseId ? caseById.get(doc.caseId) : undefined;
+      const bId = String(doc.branchId || linkedCase?.branchId || '').trim().toLowerCase();
+      const bName = String(doc.branchName || linkedCase?.branch || linkedCase?.branchName || '').trim().toLowerCase();
+      if (!bId && !bName) return false;
+      return (
+        bId === normalizedBranchId ||
+        (targetCity !== '' && bName.includes(targetCity)) ||
+        (targetName !== '' && (bName.includes(targetName) || (bName.length >= 3 && targetName.includes(bName))))
+      );
+    });
+  }, [
+    documents,
+    cases,
+    branches,
+    selectedBranchFilter,
+    userPermissions?.canViewAllBranches,
+    currentUser?.branchId,
+    currentUser?.branchName,
+  ]);
+
+  const filteredDocs = useMemo(
+    () =>
+      scopedDocuments.filter((d) => {
+        if (selectedType !== 'all' && d.documentType !== selectedType) return false;
+        if (searchDocQuery.trim()) {
+          const q = searchDocQuery.toLowerCase();
+          return (
+            d.title.toLowerCase().includes(q) ||
+            d.suitNumber.toLowerCase().includes(q) ||
+            d.filedBy.toLowerCase().includes(q)
+          );
+        }
+        return true;
+      }),
+    [scopedDocuments, selectedType, searchDocQuery]
+  );
 
   const handleUploadSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,15 +99,16 @@ export const DocumentRepository: React.FC = () => {
     addDocument({
       caseId: matchedCase.id,
       suitNumber: matchedCase.suitNumber,
-      title: docTitle,
+      title: docTitle.trim(),
       documentType: docType,
       fileFormat: 'pdf',
-      fileSize: '2.8 MB',
       filingDate: new Date().toISOString().split('T')[0],
       filedBy: currentUser?.name || 'System User',
-      courtRegistryStamp: true,
-      summary: docSummary || 'Court document filed in core vault.',
+      courtRegistryStamp: false,
+      summary: docSummary.trim() || undefined,
       version: 1,
+      branchId: matchedCase.branchId,
+      branchName: matchedCase.branchName || matchedCase.branch,
     });
 
     setIsUploadOpen(false);
@@ -193,7 +241,7 @@ export const DocumentRepository: React.FC = () => {
                     </td>
 
                     <td className="py-3 px-4 font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                      {doc.fileSize}
+                      {doc.fileSize || '—'}
                     </td>
 
                     <td className="py-3 px-4 text-right whitespace-nowrap">

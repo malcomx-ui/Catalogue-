@@ -1,6 +1,7 @@
 import {
   CaseItem,
   CourtHearing,
+  PleadingDocument,
   Branch,
   User,
   AuditLog,
@@ -824,6 +825,51 @@ export function mapHearingToRow(h: Partial<CourtHearing>): any {
   };
 }
 
+export function mapRowToDocument(row: any): PleadingDocument {
+  const rawFormat = String(row.file_format || row.fileFormat || 'pdf').toLowerCase();
+  const fileFormat: PleadingDocument['fileFormat'] =
+    rawFormat === 'docx' || rawFormat === 'xlsx' || rawFormat === 'scan' ? rawFormat : 'pdf';
+
+  return {
+    id: String(row.id || ''),
+    caseId: String(row.case_id || row.caseId || ''),
+    suitNumber: String(row.suit_number || row.suitNumber || ''),
+    title: String(row.title || row.name || 'Untitled Document'),
+    documentType: (row.document_type || row.documentType || row.category || 'Correspondence') as PleadingDocument['documentType'],
+    fileFormat,
+    fileSize: String(row.file_size || row.fileSize || '').trim() || undefined,
+    filingDate: String(
+      row.filing_date || row.filingDate || row.created?.slice?.(0, 10) || ''
+    ).slice(0, 10),
+    filedBy: String(row.filed_by || row.filedBy || row.uploaded_by || ''),
+    courtRegistryStamp: Boolean(row.court_registry_stamp ?? row.courtRegistryStamp ?? false),
+    downloadUrl: row.download_url || row.downloadUrl || undefined,
+    summary: String(row.summary || row.notes || '').trim() || undefined,
+    version: Number(row.version) > 0 ? Number(row.version) : 1,
+    branchId: row.branch_id || row.branchId || undefined,
+    branchName: row.branch_name || row.branchName || row.branch || undefined,
+  };
+}
+
+export function mapDocumentToRow(doc: Partial<PleadingDocument>): Record<string, any> {
+  return {
+    case_id: doc.caseId || '',
+    suit_number: doc.suitNumber || '',
+    title: doc.title || '',
+    document_type: doc.documentType || 'Correspondence',
+    file_format: doc.fileFormat || 'pdf',
+    file_size: doc.fileSize?.trim() || '',
+    filing_date: parseDateForDb(doc.filingDate) || new Date().toISOString().split('T')[0],
+    filed_by: doc.filedBy || '',
+    court_registry_stamp: Boolean(doc.courtRegistryStamp),
+    download_url: doc.downloadUrl || '',
+    summary: doc.summary?.trim() || '',
+    version: Number(doc.version) > 0 ? Number(doc.version) : 1,
+    branch_id: doc.branchId ? resolveBranchId(doc.branchId, doc.branchName) : '',
+    branch_name: doc.branchName || '',
+  };
+}
+
 async function fetchJsonFallback(url: string, init?: RequestInit): Promise<any | null> {
   if (typeof window === 'undefined') return null;
   try {
@@ -1140,6 +1186,53 @@ export const PocketBaseService = {
       if (isMissingCollectionError(err)) return null;
       throw err;
     }
+  },
+
+  async fetchDocuments(options?: { forceRefresh?: boolean }): Promise<PleadingDocument[] | null> {
+    const cacheTtlMs = options?.forceRefresh ? 0 : 60000;
+    const candidateCollections = ['documents', 'vault_items'] as const;
+
+    for (const collectionName of candidateCollections) {
+      if (isCollectionKnownMissing(collectionName)) continue;
+      try {
+        const { data, error, missingCollection } = await safePbGetFullList<any>(collectionName, {
+          sort: '-created',
+          pageSize: 200,
+          cacheTtlMs,
+        });
+        if (missingCollection) continue;
+        if (error) {
+          console.warn(`[PocketBase] ${collectionName} fetch notice:`, formatPocketBaseError(error));
+          return null;
+        }
+        return (data || []).map(mapRowToDocument);
+      } catch (err: any) {
+        if (isMissingCollectionError(err)) continue;
+        console.warn(`[PocketBase] ${collectionName} fetch notice:`, formatPocketBaseError(err));
+        return null;
+      }
+    }
+
+    return null;
+  },
+
+  async createDocument(doc: Omit<PleadingDocument, 'id'>): Promise<PleadingDocument | null> {
+    const row = mapDocumentToRow(doc);
+    const candidateCollections = ['documents', 'vault_items'] as const;
+
+    for (const collectionName of candidateCollections) {
+      if (isCollectionKnownMissing(collectionName)) continue;
+      const { data, error, missingCollection } = await safePbCreate<any>(collectionName, row);
+      if (missingCollection) continue;
+      if (error || !data) {
+        console.warn(`[PocketBase] ${collectionName} create notice:`, formatPocketBaseError(error));
+        return null;
+      }
+      invalidatePbCache(`pb:list:${collectionName}`);
+      return mapRowToDocument(data);
+    }
+
+    return null;
   },
 
   async logAudit(logData: {

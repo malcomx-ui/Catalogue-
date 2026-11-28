@@ -142,58 +142,9 @@ const LOCAL_LEAVES_STORAGE_KEY = 'mk_staff_leave_requests_v1';
 const LOCAL_WISHES_STORAGE_KEY = 'mk_staff_dashboard_wishes_v1';
 const LOCAL_HR_OVERRIDES_KEY = 'mk_hr_employee_overrides_v1';
 
-const DEFAULT_TASKS: DelegatedTask[] = [
-  {
-    id: 'tsk-1',
-    priority: 'URGENT',
-    title: 'File Written Submissions & Index of Authorities before Commercial Court',
-    caseCode: 'LF-2026-0142',
-    assignee: 'Lilian Kobusinge',
-    branchName: 'Kampala Central (Head Office)',
-    dueDate: 'Today, 04:00 PM',
-    status: 'In Progress',
-  },
-  {
-    id: 'tsk-2',
-    priority: 'HIGH',
-    title: 'Verify Original Mailo Certificate & Mortgage Deed Registration',
-    caseCode: 'DOC-PLD-0891',
-    assignee: 'Phionah Adoch',
-    branchName: 'Kampala Central (Head Office)',
-    dueDate: 'Tomorrow, 11:00 AM',
-    status: 'Todo',
-  },
-  {
-    id: 'tsk-3',
-    priority: 'HIGH',
-    title: 'Prepare Witness Statement Bundle & Serve Opposing Counsel',
-    caseCode: 'LF-2026-0118',
-    assignee: 'Bright Arinaitwe Bujara',
-    branchName: 'Kampala Central (Head Office)',
-    dueDate: 'Nov 21, 2026',
-    status: 'In Progress',
-  },
-  {
-    id: 'tsk-4',
-    priority: 'MEDIUM',
-    title: 'Reconcile Centenary Bank Disbursement Fee Note & Client Ledger',
-    caseCode: 'DOC-FEE-0442',
-    assignee: 'Martin Twomo',
-    branchName: 'Fort Portal Branch',
-    dueDate: 'Nov 23, 2026',
-    status: 'Todo',
-  },
-  {
-    id: 'tsk-5',
-    priority: 'MEDIUM',
-    title: 'Archive Concluded Consent Decree & Update Physical Vault Register',
-    caseCode: 'LF-2025-0904',
-    assignee: 'Janet Kemigisa',
-    branchName: 'Kampala Central (Head Office)',
-    dueDate: 'Nov 24, 2026',
-    status: 'Completed',
-  },
-];
+const LEGACY_DEMO_TASK_IDS = new Set(['tsk-1', 'tsk-2', 'tsk-3', 'tsk-4', 'tsk-5']);
+
+const DEFAULT_TASKS: DelegatedTask[] = [];
 
 const INITIAL_LEAVE_REQUESTS: LeaveRequestRecord[] = [
   {
@@ -322,7 +273,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         const raw = window.localStorage.getItem(TASKS_STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed.filter((t: any) => t && !LEGACY_DEMO_TASK_IDS.has(String(t.id)));
+          }
         }
       } catch {
         // ignore

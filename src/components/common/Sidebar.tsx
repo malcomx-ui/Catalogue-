@@ -99,6 +99,39 @@ export const Sidebar: React.FC = () => {
     });
   }, [cases, branches, effectiveUser?.branchId, effectiveUser?.branchName, userPermissions?.canViewAllBranches]);
 
+  const scopedDocumentsCount = useMemo(() => {
+    const activeBranchId = userPermissions?.canViewAllBranches
+      ? selectedBranchFilter || 'all'
+      : effectiveUser?.branchId || 'all';
+    const normalizedBranchId = String(activeBranchId || '').trim().toLowerCase();
+    if (!normalizedBranchId || normalizedBranchId === 'all') {
+      return documents.length;
+    }
+    const targetBranch = branches.find((b) => b.id.toLowerCase() === normalizedBranchId);
+    const targetCity = String(targetBranch?.city || '').trim().toLowerCase();
+    const targetName = String(targetBranch?.name || effectiveUser?.branchName || '').trim().toLowerCase();
+    const caseById = new Map(cases.map((c) => [c.id, c]));
+    return documents.filter((doc) => {
+      const linkedCase = doc.caseId ? caseById.get(doc.caseId) : undefined;
+      const bId = String(doc.branchId || linkedCase?.branchId || '').trim().toLowerCase();
+      const bName = String(doc.branchName || linkedCase?.branch || linkedCase?.branchName || '').trim().toLowerCase();
+      if (!bId && !bName) return false;
+      return (
+        bId === normalizedBranchId ||
+        (targetCity !== '' && bName.includes(targetCity)) ||
+        (targetName !== '' && (bName.includes(targetName) || (bName.length >= 3 && targetName.includes(bName))))
+      );
+    }).length;
+  }, [
+    documents,
+    cases,
+    branches,
+    selectedBranchFilter,
+    userPermissions?.canViewAllBranches,
+    effectiveUser?.branchId,
+    effectiveUser?.branchName,
+  ]);
+
   const legalTeamMembers = useMemo(
     () =>
       buildLegalTeamDirectory({
@@ -299,6 +332,33 @@ export const Sidebar: React.FC = () => {
               }`}
             />
             <span className="truncate">Dashboard</span>
+          </div>
+        </button>
+
+        {/* =============================================================== */}
+        {/* 1B. MY WORKSPACE (Personal Staff Self-Service Workspace)        */}
+        {/* =============================================================== */}
+        <button
+          type="button"
+          onClick={() => {
+            navigateToRoute('my_workspace');
+            closeMobileIfOpen(isMobile);
+          }}
+          className={`w-full text-left px-3 py-2 rounded-xl border-l-[3px] flex items-center justify-between text-xs font-medium transition-all duration-150 min-h-[38px] group cursor-pointer ${
+            activeTab === 'my_workspace'
+              ? 'border-l-blue-500 bg-slate-900 dark:bg-blue-600 text-white font-semibold shadow-xs'
+              : 'border-l-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/70 hover:border-l-slate-300 dark:hover:border-l-slate-600'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <UserCircle2
+              className={`w-4 h-4 shrink-0 ${
+                activeTab === 'my_workspace'
+                  ? 'text-blue-400 dark:text-blue-100'
+                  : 'text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200'
+              }`}
+            />
+            <span className="truncate">My Workspace</span>
           </div>
         </button>
 
@@ -809,7 +869,7 @@ export const Sidebar: React.FC = () => {
                   activeTab === 'documents' ? 'bg-slate-800 dark:bg-blue-700 text-slate-200' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
                 }`}
               >
-                {documents.length}
+                {scopedDocumentsCount}
               </span>
             </button>
           </div>

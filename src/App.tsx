@@ -7,6 +7,7 @@ import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { AppProvider, useApp } from './context/AppContext';
 import { DashboardLayout } from './components/DashboardLayout';
 import { StaffDashboard } from './components/StaffDashboard';
+import { MyWorkspaceView } from './components/legal-team/MyWorkspaceView';
 import {
   ApprovalsQueueView,
   TeamMessengerView,
@@ -97,7 +98,7 @@ const MainLayout: React.FC = () => {
   const [cashNotifications, setCashNotifications] = useState<RequisitionNotification[]>(() =>
     loadLocalNotifications()
   );
-  const [unreadMessagesCount, setUnreadMessagesCount] = useState<number>(2);
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState<number>(0);
 
   useEffect(() => {
     saveLocalRequisitions(cashRequisitions);
@@ -413,6 +414,9 @@ const MainLayout: React.FC = () => {
         onMarkDecisionNotificationRead={handleMarkCashNotificationRead}
       >
         {activeTab === 'dashboard' && renderStaffDashboard()}
+        {activeTab === 'my_workspace' && (
+          <MyWorkspaceView approvals={unifiedApprovalsForStaff} />
+        )}
         {activeTab === 'catalogue' && <CaseList />}
         {activeTab === 'clients' && <ClientsDirectory />}
         {activeTab === 'causelist' && <CauseListDiary />}

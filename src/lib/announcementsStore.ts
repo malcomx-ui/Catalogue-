@@ -58,54 +58,9 @@ export const ANNOUNCEMENT_CATEGORIES: FirmAnnouncementCategory[] = [
 const LOCAL_STORAGE_KEY = 'mk_firm_announcements_v1';
 const CHANGE_EVENT = 'mk_firm_announcements_changed';
 
-function makeRelativeSeedIso(hoursAgo: number): string {
-  return new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString();
-}
+const LEGACY_SEED_ANNOUNCEMENT_IDS = new Set(['notice-1', 'notice-2', 'notice-3']);
 
-export const SEED_ANNOUNCEMENTS: FirmAnnouncement[] = [
-  {
-    id: 'notice-1',
-    pinned: true,
-    priority: 'Normal',
-    category: 'Practice Directive',
-    title: 'High Court Commercial Division E-Filing & Bundle Index Protocol',
-    body: 'All trial bundles, written submissions, and mortgage perfection affidavits must carry the standardized MK Case File code and Vault Custody reference prior to registry dispatch.',
-    issuer: 'Managing Partner Chambers',
-    issuerRole: 'Managing Partner',
-    date: 'Today · 08:30 AM',
-    createdAtIso: makeRelativeSeedIso(3),
-    branchScope: 'All Branches',
-    isSeed: true,
-  },
-  {
-    id: 'notice-2',
-    pinned: false,
-    priority: 'Normal',
-    category: 'Vault Custody',
-    title: 'Weekly Original Title Deeds Audit — Centenary & Commercial Banks',
-    body: 'Branch clerks must reconcile physical strongroom custody logs against digital custody entries before Friday 3:00 PM EAT.',
-    issuer: 'Registry & Custody Desk',
-    issuerRole: 'Registry Operations',
-    date: 'Yesterday · 04:15 PM',
-    createdAtIso: makeRelativeSeedIso(26),
-    branchScope: 'Kampala Central (Head Office)',
-    isSeed: true,
-  },
-  {
-    id: 'notice-3',
-    pinned: false,
-    priority: 'Normal',
-    category: 'Court Registry',
-    title: 'Updated Regional Circuit Cause List Sync Window',
-    body: 'Fort Portal, Mbarara, and Jinja chambers are advised to log adjournment orders and next hearing dates within 2 hours of court rising.',
-    issuer: 'Litigation Operations',
-    issuerRole: 'Litigation Desk',
-    date: '2 days ago',
-    createdAtIso: makeRelativeSeedIso(52),
-    branchScope: 'All Branches',
-    isSeed: true,
-  },
-];
+export const SEED_ANNOUNCEMENTS: FirmAnnouncement[] = [];
 
 export function formatAnnouncementTimestamp(iso?: string, fallback?: string): string {
   if (!iso) return fallback || 'Just now';
@@ -154,19 +109,22 @@ function emitAnnouncementsChanged(items: FirmAnnouncement[]): void {
 }
 
 export function loadLocalAnnouncements(): FirmAnnouncement[] {
-  if (typeof window === 'undefined') return sortAnnouncements(SEED_ANNOUNCEMENTS);
+  if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
     if (!raw) {
-      return sortAnnouncements(SEED_ANNOUNCEMENTS);
+      return [];
     }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      return sortAnnouncements(SEED_ANNOUNCEMENTS);
+      return [];
     }
-    return sortAnnouncements(parsed as FirmAnnouncement[]);
+    const realItems = (parsed as FirmAnnouncement[]).filter(
+      (item) => item && !item.isSeed && !LEGACY_SEED_ANNOUNCEMENT_IDS.has(String(item.id))
+    );
+    return sortAnnouncements(realItems);
   } catch {
-    return sortAnnouncements(SEED_ANNOUNCEMENTS);
+    return [];
   }
 }
 
@@ -349,7 +307,7 @@ export async function togglePinAnnouncement(id: string): Promise<FirmAnnouncemen
 export async function deleteAnnouncement(id: string): Promise<FirmAnnouncement[]> {
   const current = loadLocalAnnouncements();
   const updated = current.filter((item) => item.id !== id);
-  const saved = saveLocalAnnouncements(updated.length > 0 ? updated : SEED_ANNOUNCEMENTS);
+  const saved = saveLocalAnnouncements(updated);
 
   if (!isCollectionKnownMissing('firm_announcements') && isValidPocketBaseId(id)) {
     await safePbDelete('firm_announcements', id);

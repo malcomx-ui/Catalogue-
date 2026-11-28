@@ -69,6 +69,7 @@ export type MortgageViewAction = 'workspace' | 'add' | 'import';
 
 export type NavigationTab = 
   | 'dashboard'
+  | 'my_workspace'
   | 'catalogue' 
   | 'clients'
   | 'causelist' 
@@ -112,6 +113,7 @@ const ROUTE_TO_TAB_MAP: Array<{ prefix: string; tab: NavigationTab; mortgageActi
   { prefix: '/announcements', tab: 'announcements' },
   { prefix: '/audit-trail', tab: 'audit_trail' },
   { prefix: '/settings', tab: 'settings' },
+  { prefix: '/my-workspace', tab: 'my_workspace' },
   { prefix: '/dashboard', tab: 'dashboard' },
 ];
 
@@ -122,6 +124,8 @@ export const getRoutePathForTab = (
   switch (tab) {
     case 'dashboard':
       return '/dashboard';
+    case 'my_workspace':
+      return '/my-workspace';
     case 'catalogue':
       return '/litigation/cases';
     case 'clients':
@@ -1253,11 +1257,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const secondaryPromise = Promise.all([
         SupabaseService.fetchHearings(),
         SupabaseService.fetchBranches(),
+        SupabaseService.fetchDocuments(),
       ])
-        .then(([pbHearings, pbBranches]) => {
+        .then(([pbHearings, pbBranches, pbDocuments]) => {
           if (!isMounted) return;
           if (Array.isArray(pbHearings) && pbHearings.length > 0) setHearings(pbHearings);
           if (Array.isArray(pbBranches) && pbBranches.length > 0) setBranches(pbBranches);
+          if (Array.isArray(pbDocuments)) {
+            setDocuments((prev) => {
+              const remoteIds = new Set(pbDocuments.map((d) => String(d.id)));
+              const unsyncedLocal = prev.filter(
+                (d) =>
+                  d &&
+                  !isDemoDocumentRecord(d) &&
+                  String(d.id || '').startsWith('doc-') &&
+                  !remoteIds.has(String(d.id))
+              );
+              const merged = [...unsyncedLocal, ...pbDocuments.filter((d) => !isDemoDocumentRecord(d))];
+              try {
+                localStorage.setItem(LOCAL_STORAGE_KEY_DOCS, JSON.stringify(merged));
+              } catch (e) {}
+              return merged;
+            });
+          }
         })
         .catch((pbErr) => {
           console.warn('PocketBase secondary records load notice:', pbErr);
@@ -3015,6 +3037,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setIsServerConnected(true);
           setLastGlobalSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
         }
+
+        if (options?.forceRefresh) {
+          SupabaseService.fetchDocuments({ forceRefresh: true })
+            .then((pbDocuments) => {
+              if (!Array.isArray(pbDocuments)) return;
+              setDocuments((prev) => {
+                const remoteIds = new Set(pbDocuments.map((d) => String(d.id)));
+                const unsyncedLocal = prev.filter(
+                  (d) =>
+                    d &&
+                    !isDemoDocumentRecord(d) &&
+                    String(d.id || '').startsWith('doc-') &&
+                    !remoteIds.has(String(d.id))
+                );
+                const merged = [...unsyncedLocal, ...pbDocuments.filter((d) => !isDemoDocumentRecord(d))];
+                try {
+                  localStorage.setItem(LOCAL_STORAGE_KEY_DOCS, JSON.stringify(merged));
+                } catch (e) {}
+                return merged;
+              });
+            })
+            .catch(() => {});
+        }
       } catch (err) {
         console.warn('fetchFreshDataFromSupabase (PocketBase) error:', err);
       } finally {
@@ -3246,32 +3291,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showCleanMessage('Hearing outcome updated.', 'success');
   };
 
-  // Add Document
+  // Add Document (optimistic local state + cache + PocketBase persistence when available)
   const addDocument = (docData: Omit<PleadingDocument, 'id'>) => {
-    const newDoc: PleadingDocument = {
-      ...docData,
-      id: `doc-${Date.now()}`,
-    };
-    setDocuments((prev) => [newDoc, ...prev]);
+    const matchedCase = cases.find((c) => c.id === docData.caseId);
+    const resolvedBranchId =
+      docData.branchId ||
+      matchedCase?.branchId ||
+      (selectedBranchFilter && selectedBranchFilter !== 'all' ? selectedBranchFilter : currentUser?.branchId);
+    const resolvedBranchName =
+      docData.branchName ||
+      matchedCase?.branchName ||
+      matchedCase?.branch ||
+      branches.find((b) => b.id === resolvedBranchId)?.name ||
+      currentUser?.branchName;
 
-    // Increment document count on the case
-    setCases((prev) => {
-      const updated = prev.map((c) => {
-        if (c.id === docData.caseId) {
-          return {
-            ...c,
-            documentsCount: (c.documentsCount || 0) + 1,
-            lastUpdated: new Date().toISOString(),
-          };
-        }
-        return c;
-      });
+    const normalizedPayload: Omit<PleadingDocument, 'id'> = {
+      ...docData,
+      title: String(docData.title || '').trim(),
+      suitNumber: String(docData.suitNumber || matchedCase?.suitNumber || matchedCase?.firmRefNumber || '').trim(),
+      fileSize: docData.fileSize?.trim() || undefined,
+      summary: docData.summary?.trim() || undefined,
+      courtRegistryStamp: Boolean(docData.courtRegistryStamp),
+      branchId: resolvedBranchId || undefined,
+      branchName: resolvedBranchName || undefined,
+    };
+
+    const tempId = `doc-${Date.now()}`;
+    const newDoc: PleadingDocument = {
+      ...normalizedPayload,
+      id: tempId,
+    };
+
+    setDocuments((prev) => {
+      const updated = [newDoc, ...prev];
       try {
-        localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(updated));
+        localStorage.setItem(LOCAL_STORAGE_KEY_DOCS, JSON.stringify(updated));
       } catch (e) {}
       return updated;
     });
-    showCleanMessage(`Document "${docData.title}" indexed to case file.`, 'success');
+
+    // Increment document count on the matched case
+    if (normalizedPayload.caseId) {
+      setCases((prev) => {
+        let changed = false;
+        const updated = prev.map((c) => {
+          if (c.id === normalizedPayload.caseId) {
+            changed = true;
+            return {
+              ...c,
+              documentsCount: (c.documentsCount || 0) + 1,
+              lastUpdated: new Date().toISOString(),
+            };
+          }
+          return c;
+        });
+        if (changed) {
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(updated));
+          } catch (e) {}
+        }
+        return changed ? updated : prev;
+      });
+    }
+
+    SupabaseService.createDocument(normalizedPayload)
+      .then((persisted) => {
+        if (!persisted?.id) return;
+        setDocuments((prev) => {
+          const updated = prev.map((d) => (d.id === tempId ? { ...newDoc, ...persisted } : d));
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY_DOCS, JSON.stringify(updated));
+          } catch (e) {}
+          return updated;
+        });
+      })
+      .catch((err) => {
+        console.warn('[PocketBase] Document persistence fallback notice:', err);
+      });
+
+    showCleanMessage(`Document "${normalizedPayload.title}" indexed to case file.`, 'success');
   };
 
   // Enterprise Conflict Check Engine
