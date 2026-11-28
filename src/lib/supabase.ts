@@ -1202,6 +1202,12 @@ export const PocketBaseService = {
 
   async fetchStaff(options?: { skipCache?: boolean }): Promise<User[]> {
     const staffList: User[] = [];
+    const skipCache = Boolean(options?.skipCache);
+
+    if (skipCache) {
+      invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+    }
 
     const addRecord = (row: any) => {
       if (!row) return;
@@ -1218,25 +1224,86 @@ export const PocketBaseService = {
       }
     };
 
+    let pbUsersCount = 0;
     try {
-      const { data: records, error } = await safePbGetFullList<any>('users', {
-        sort: 'full_name',
-        pageSize: 150,
-        skipCache: Boolean(options?.skipCache),
-      });
-      if (error) {
-        console.warn('[PocketBase] users list notice:', formatPocketBaseError(error));
-      } else if (Array.isArray(records)) {
+      let records: any[] = [];
+      try {
+        // Direct PocketBase users query without custom-field sort so auth collections never 400 or return stale cache
+        records = await pb.collection('users').getFullList({ requestKey: null });
+        pbUsersCount = Array.isArray(records) ? records.length : 0;
+      } catch (directErr: any) {
+        console.warn('[PocketBase] direct users getFullList notice, trying paginated fallback:', formatPocketBaseError(directErr));
+        const { data, error } = await safePbGetFullList<any>('users', {
+          pageSize: 200,
+          skipCache: true,
+        });
+        if (error) {
+          console.warn('[PocketBase] users list notice:', formatPocketBaseError(error));
+        } else if (Array.isArray(data)) {
+          records = data;
+          pbUsersCount = data.length;
+        }
+      }
+
+      if (Array.isArray(records)) {
         records.forEach((r) => addRecord(r));
       }
     } catch (err: any) {
       console.warn('[PocketBase] users list notice:', formatPocketBaseError(err));
     }
 
+    // If PocketBase `users` listRule restricts visibility to self (<= 1 record), also check /api/profiles and `employees`
+    if (pbUsersCount <= 1 && typeof window !== 'undefined') {
+      try {
+        const token = pb.authStore.token || '';
+        const res = await fetch('/api/profiles', {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
+        if (res.ok) {
+          const json = await res.json().catch(() => null);
+          if (Array.isArray(json?.data)) {
+            json.data.forEach((p: any) => addRecord(p));
+          }
+        }
+      } catch {
+        // ignore if /api/profiles unavailable in static preview
+      }
+
+      try {
+        const { data: empRows } = await safePbGetFullList<any>('employees', {
+          pageSize: 200,
+          skipCache: true,
+        });
+        if (Array.isArray(empRows)) {
+          empRows.forEach((emp: any) => {
+            const em = String(emp?.email || '').trim().toLowerCase();
+            if (!em) return;
+            const alreadyPresent = staffList.some((u) => u.email.toLowerCase() === em);
+            if (!alreadyPresent) {
+              addRecord({
+                id: emp.id,
+                email: em,
+                full_name:
+                  emp.full_name ||
+                  `${emp.first_name || ''} ${emp.last_name || ''}`.trim() ||
+                  em.split('@')[0],
+                role_title: emp.job_title || 'Firm Staff',
+                branch_name: emp.department || 'Kampala Central (Head Office)',
+                is_suspended: String(emp.status || '').toLowerCase() === 'inactive',
+              });
+            }
+          });
+        }
+      } catch {
+        // ignore optional employees enrichment
+      }
+    }
+
     if (pb.authStore.isValid && pb.authStore.record) {
       addRecord(pb.authStore.record);
     }
 
+    staffList.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
     return staffList;
   },
 

@@ -339,11 +339,36 @@ async function fetchConnectedFirmProfiles(
   const withoutEmail: RawFirmUserProfile[] = [];
 
   try {
-    const { data, error } = await safePbGetFullList<any>('users', {
-      sort: 'full_name',
-      pageSize: 150,
-      skipCache,
-    });
+    let data: any[] = [];
+    let error: any = null;
+    try {
+      data = await pb.collection('users').getFullList({ requestKey: null });
+    } catch (directErr: any) {
+      const res = await safePbGetFullList<any>('users', {
+        pageSize: 200,
+        skipCache: true,
+      });
+      data = Array.isArray(res.data) ? res.data : [];
+      error = res.error || directErr;
+    }
+
+    if (data.length <= 1 && typeof window !== 'undefined') {
+      try {
+        const token = pb.authStore.token || '';
+        const res = await fetch('/api/profiles', {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
+        if (res.ok) {
+          const json = await res.json().catch(() => null);
+          if (Array.isArray(json?.data) && json.data.length > data.length) {
+            data = json.data;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     console.log('[HR Sync Debug] fetchConnectedFirmProfiles() PB users query:', {
       skipCache,
       pbUsersCount: Array.isArray(data) ? data.length : 0,
@@ -1007,7 +1032,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   );
 
   useEffect(() => {
-    void loadHrData();
+    void loadHrData({ forceRefresh: true });
   }, [loadHrData]);
 
   // Derived stats

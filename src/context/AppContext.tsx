@@ -1103,6 +1103,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!canUserViewAllBranches(mapped)) {
           setSelectedBranchFilter(mapped.branchId);
         }
+
+        // Immediately fetch fresh staff directory using the verified/refreshed PocketBase token
+        void refreshStaffFromSupabase(true);
       } catch (err) {
         console.warn('PocketBase profile initialization error:', err);
       }
@@ -1114,6 +1117,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isMounted = false;
     };
   }, []);
+
+  // Helper to merge freshly fetched staff without discarding existing staff when listRule restricts to self
+  const mergeStaffDirectory = (prev: User[], liveStaff: User[]): User[] => {
+    const cleanLive = liveStaff.filter((u) => u && (u.email || u.id) && !isDemoLawyerName(u.name));
+    if (cleanLive.length === 0) return prev;
+
+    const enrichWithSavedPasswords = (u: User) => {
+      const existing = prev.find(
+        (p) => (u.email && p.email.toLowerCase() === u.email.toLowerCase()) || (u.id && p.id === u.id)
+      );
+      if (existing && !u.password && (existing.password || existing.temporaryPassword)) {
+        return {
+          ...u,
+          password: existing.password || existing.temporaryPassword,
+          temporaryPassword: existing.temporaryPassword,
+        };
+      }
+      return u;
+    };
+
+    // If PocketBase returned multiple accounts, it is authoritative across the firm directory
+    if (cleanLive.length > 1) {
+      return cleanLive.map(enrichWithSavedPasswords);
+    }
+
+    // Otherwise (only 1 self record returned due to PocketBase users listRule), merge into prev instead of wiping newly created accounts
+    const next = [...prev.filter((p) => p && (p.email || p.id) && !isDemoLawyerName(p.name))];
+    cleanLive.forEach((fresh) => {
+      const enriched = enrichWithSavedPasswords(fresh);
+      const idx = next.findIndex(
+        (p) =>
+          (enriched.email && p.email.toLowerCase() === enriched.email.toLowerCase()) ||
+          (enriched.id && p.id === enriched.id)
+      );
+      if (idx >= 0) {
+        next[idx] = { ...next[idx], ...enriched };
+      } else {
+        next.unshift(enriched);
+      }
+    });
+    return next;
+  };
 
   // Initial Data Loader: Fetches live rows from PocketBase once authenticated
   useEffect(() => {
@@ -1129,6 +1174,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? branches.find((b) => b.id === scopeBranchId)
           : undefined;
       lastCasesScopeRef.current = scopeBranchId || 'all';
+
+      // Fetch staff directory immediately in parallel instead of waiting behind cases
+      const staffPromise = SupabaseService.fetchStaff({ skipCache: true })
+        .then((pbUsers) => {
+          if (!isMounted || !Array.isArray(pbUsers) || pbUsers.length === 0) return;
+          setAvailableUsers((prev) => {
+            const merged = mergeStaffDirectory(prev, pbUsers);
+            try {
+              localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
+
+          const currentPbRecord = pb.authStore.record as Record<string, any> | null;
+          if (currentPbRecord) {
+            const matchedFresh = pbUsers.find(
+              (u) =>
+                u.id === currentPbRecord.id ||
+                (currentPbRecord.email && u.email.toLowerCase() === String(currentPbRecord.email).toLowerCase())
+            );
+            if (matchedFresh) {
+              setCurrentUser(matchedFresh);
+              cacheUserProfile(matchedFresh);
+            }
+          }
+        })
+        .catch((err) => {
+          console.warn('PocketBase initial staff load notice:', err);
+        });
 
       try {
         const liveCases = await SupabaseService.fetchCases({
@@ -1163,34 +1237,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       try {
-        const [pbHearings, pbBranches, pbUsers] = await Promise.all([
+        const [pbHearings, pbBranches] = await Promise.all([
           SupabaseService.fetchHearings(),
           SupabaseService.fetchBranches(),
-          SupabaseService.fetchStaff(),
+          staffPromise,
         ]);
         if (!isMounted) return;
 
         if (Array.isArray(pbHearings) && pbHearings.length > 0) setHearings(pbHearings);
         if (Array.isArray(pbBranches) && pbBranches.length > 0) setBranches(pbBranches);
-        if (Array.isArray(pbUsers) && pbUsers.length > 0) {
-          setAvailableUsers(pbUsers);
-          try {
-            localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(pbUsers));
-          } catch {}
-
-          const currentPbRecord = pb.authStore.record as Record<string, any> | null;
-          if (currentPbRecord) {
-            const matchedFresh = pbUsers.find(
-              (u) =>
-                u.id === currentPbRecord.id ||
-                (currentPbRecord.email && u.email.toLowerCase() === String(currentPbRecord.email).toLowerCase())
-            );
-            if (matchedFresh) {
-              setCurrentUser(matchedFresh);
-              cacheUserProfile(matchedFresh);
-            }
-          }
-        }
       } catch (pbErr) {
         console.warn('PocketBase secondary records load notice:', pbErr);
       }
@@ -1540,17 +1595,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const liveStaff = await SupabaseService.fetchStaff({ skipCache: forceRefresh });
         if (Array.isArray(liveStaff) && liveStaff.length > 0) {
           setAvailableUsers((prev) => {
-            const merged = liveStaff.map((u) => {
-              const existing = prev.find((p) => p.email.toLowerCase() === u.email.toLowerCase());
-              if (existing && !u.password && (existing.password || existing.temporaryPassword)) {
-                return {
-                  ...u,
-                  password: existing.password || existing.temporaryPassword,
-                  temporaryPassword: existing.temporaryPassword,
-                };
-              }
-              return u;
-            });
+            const merged = mergeStaffDirectory(prev, liveStaff);
             try {
               localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(merged));
             } catch (e) {}
@@ -1999,7 +2044,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isSuspended: willSuspend,
         suspendedReason: willSuspend ? (reason || 'Account suspended by Super Admin') : undefined,
       });
-      await refreshStaffFromSupabase();
+      await refreshStaffFromSupabase(true);
     } catch (e) {}
   };
 
@@ -2016,11 +2061,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 2. Perform real asynchronous delete from Supabase database tables
     try {
       await SupabaseService.deleteStaff(userId, target?.email);
-      await refreshStaffFromSupabase();
+      await refreshStaffFromSupabase(true);
       return true;
     } catch (err) {
       console.error('Supabase delete staff error:', err);
-      await refreshStaffFromSupabase();
+      await refreshStaffFromSupabase(true);
       return false;
     }
   };

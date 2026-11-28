@@ -102,6 +102,11 @@ export const AccessRolesManager: React.FC = () => {
       mounted = false;
     };
   }, [activeSubTab]);
+
+  useEffect(() => {
+    void refreshStaffFromSupabase(true);
+  }, []);
+
   const [isRefreshingStaff, setIsRefreshingStaff] = useState(false);
   const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null);
@@ -708,7 +713,7 @@ NOTIFY pgrst, 'reload schema';`;
                 onClick={async () => {
                   setIsRefreshingStaff(true);
                   try {
-                    await refreshStaffFromSupabase();
+                    await refreshStaffFromSupabase(true);
                     showToast('success', 'Synchronized staff profiles from database.');
                   } finally {
                     setTimeout(() => setIsRefreshingStaff(false), 300);

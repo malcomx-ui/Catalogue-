@@ -179,10 +179,46 @@ export async function syncFirmUsersToHrModule(options?: {
       console.log('[HR Sync Debug] Invalidated PocketBase users & employees list/page caches');
     }
 
-    const [usersRes, existingRes] = await Promise.all([
-      safePbGetFullList('users', { sort: 'full_name', pageSize: 150, skipCache }),
-      safePbGetFullList<HrSyncedEmployee>('employees', { sort: 'first_name', pageSize: 150, skipCache }),
-    ]);
+    let pbUsersList: any[] = [];
+    let pbUsersError: any = null;
+    let pbUsersMissingCollection = false;
+
+    try {
+      pbUsersList = await pb.collection('users').getFullList({ requestKey: null });
+    } catch (directErr: any) {
+      const paginatedUsersRes = await safePbGetFullList('users', { pageSize: 200, skipCache: true });
+      pbUsersList = Array.isArray(paginatedUsersRes.data) ? paginatedUsersRes.data : [];
+      pbUsersError = paginatedUsersRes.error || directErr;
+      pbUsersMissingCollection = Boolean(paginatedUsersRes.missingCollection);
+    }
+
+    if (pbUsersList.length <= 1 && typeof window !== 'undefined') {
+      try {
+        const token = pb.authStore.token || '';
+        const res = await fetch('/api/profiles', {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
+        if (res.ok) {
+          const json = await res.json().catch(() => null);
+          if (Array.isArray(json?.data) && json.data.length > pbUsersList.length) {
+            pbUsersList = json.data;
+          }
+        }
+      } catch {
+        // ignore if /api/profiles unavailable
+      }
+    }
+
+    const usersRes = {
+      data: pbUsersList,
+      error: pbUsersList.length > 0 ? null : pbUsersError,
+      missingCollection: pbUsersMissingCollection,
+    };
+
+    const existingRes = await safePbGetFullList<HrSyncedEmployee>('employees', {
+      pageSize: 200,
+      skipCache,
+    });
 
     console.log('[HR Sync Debug] Step 1 - PocketBase users retrieval result:', {
       count: Array.isArray(usersRes.data) ? usersRes.data.length : 0,
