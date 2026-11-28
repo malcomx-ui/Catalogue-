@@ -1431,7 +1431,7 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
   if (rawId.startsWith('role-custom-')) {
     return {
       roleId: rawId,
-      role: rawId,
+      role: 'lawyer',
       roleTitle: cleanTitle || 'Custom Firm Role',
       isSuperAdmin: false,
       isBranchAdmin: false,
@@ -2260,11 +2260,16 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
     for (const u of candidateUsers) {
       const email = String(u?.email || '').trim().toLowerCase();
       if (!email || empByEmail.has(email)) continue;
-      const parts = String(u?.full_name || u?.name || email.split('@')[0]).trim().split(/\s+/);
+      const resolvedFullName = (
+        String(u?.full_name || u?.name || email.split('@')[0] || 'Staff Member').trim() ||
+        'Staff Member'
+      );
+      const parts = resolvedFullName.split(/\s+/).filter(Boolean);
       const created = await pbRequest('/api/collections/employees/records', {
         method: 'POST',
         token: bearerToken || undefined,
         body: {
+          full_name: resolvedFullName,
           first_name: parts[0] || 'Firm',
           last_name: parts.slice(1).join(' ') || 'Staff',
           email,

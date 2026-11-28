@@ -223,8 +223,8 @@ interface AppContextType {
   updateUserPassword: (userId: string, newPass: string) => Promise<{ success: boolean; error?: string }>;
   toggleSuspendUser: (userId: string, reason?: string) => Promise<void>;
   deleteUser: (userId: string) => Promise<boolean>;
-  refreshStaffFromSupabase: () => Promise<void>;
-  fetchUsers: () => Promise<void>;
+  refreshStaffFromSupabase: (forceRefresh?: boolean) => Promise<void>;
+  fetchUsers: (forceRefresh?: boolean) => Promise<void>;
   fetchUserProfile: (targetUserId?: string) => Promise<User | null>;
 
   // Central Server & Multi-Device Sync
@@ -1530,14 +1530,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  // Refresh Staff directly from PocketBase users collection (deduplicated)
-  const refreshStaffFromSupabase = async () => {
-    if (staffFetchInFlightRef.current) {
+  // Refresh Staff directly from PocketBase users collection (deduplicated unless forced)
+  const refreshStaffFromSupabase = async (forceRefresh: boolean = false) => {
+    if (!forceRefresh && staffFetchInFlightRef.current) {
       return staffFetchInFlightRef.current;
     }
     const run = (async () => {
       try {
-        const liveStaff = await SupabaseService.fetchStaff();
+        const liveStaff = await SupabaseService.fetchStaff({ skipCache: forceRefresh });
         if (Array.isArray(liveStaff) && liveStaff.length > 0) {
           setAvailableUsers((prev) => {
             const merged = liveStaff.map((u) => {
@@ -1703,7 +1703,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return updated;
     });
 
-    await refreshStaffFromSupabase();
+    await refreshStaffFromSupabase(true);
 
     return {
       success: true,

@@ -1196,11 +1196,11 @@ export const PocketBaseService = {
     }
   },
 
-  async fetchUsers(): Promise<User[] | null> {
-    return this.fetchStaff();
+  async fetchUsers(options?: { skipCache?: boolean }): Promise<User[] | null> {
+    return this.fetchStaff(options);
   },
 
-  async fetchStaff(): Promise<User[]> {
+  async fetchStaff(options?: { skipCache?: boolean }): Promise<User[]> {
     const staffList: User[] = [];
 
     const addRecord = (row: any) => {
@@ -1222,6 +1222,7 @@ export const PocketBaseService = {
       const { data: records, error } = await safePbGetFullList<any>('users', {
         sort: 'full_name',
         pageSize: 150,
+        skipCache: Boolean(options?.skipCache),
       });
       if (error) {
         console.warn('[PocketBase] users list notice:', formatPocketBaseError(error));
@@ -1316,6 +1317,9 @@ export const PocketBaseService = {
 
       const updated = await pb.collection('users').update(targetId, payload);
       invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
       if (pb.authStore.record?.id === updated.id) {
         await pb.collection('users').authRefresh().catch(() => {});
       }
@@ -1347,6 +1351,9 @@ export const PocketBaseService = {
       if (!targetId) return false;
       await pb.collection('users').delete(targetId);
       invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
       return true;
     } catch {
       return false;
@@ -1428,6 +1435,11 @@ export const PocketBaseService = {
         advocate_roll_no: baseRoll,
       });
 
+      invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
+
       return {
         authUserId: created.id,
         authCreated: true,
@@ -1495,6 +1507,10 @@ export const PocketBaseService = {
           userPayload.passwordConfirm = cleanPass;
         }
         const updated = await pb.collection('users').update(existing.id, userPayload);
+        invalidatePbCache('pb:list:users');
+        invalidatePbCache('pb:page:users');
+        invalidatePbCache('pb:list:employees');
+        invalidatePbCache('pb:page:employees');
         return {
           success: true,
           profileSaved: true,
@@ -1516,6 +1532,9 @@ export const PocketBaseService = {
 
       const created = await pb.collection('users').create(userPayload);
       invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
       return {
         success: true,
         profileSaved: true,
@@ -2025,10 +2044,20 @@ export function resolveUserRoleMeta(rawRole?: string, rawRoleId?: string, isSupe
     };
   }
 
+  if (r === 'role-advocate' || r === 'lawyer' || r === 'advocate') {
+    return {
+      roleId: 'role-advocate',
+      role: 'lawyer',
+      roleTitle: 'Litigation Advocate',
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
   if (r.startsWith('role-custom-')) {
     return {
       roleId: rawRoleId || rawRole || r,
-      role: rawRole || rawRoleId || 'lawyer',
+      role: 'lawyer',
       roleTitle: 'Custom Firm Role',
       isSuperAdmin: false,
       isBranchAdmin: false,
@@ -2037,7 +2066,7 @@ export function resolveUserRoleMeta(rawRole?: string, rawRoleId?: string, isSupe
 
   return {
     roleId: rawRoleId || 'role-advocate',
-    role: rawRole || 'lawyer',
+    role: 'lawyer',
     roleTitle: 'Litigation Advocate',
     isSuperAdmin: false,
     isBranchAdmin: false,

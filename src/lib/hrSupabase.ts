@@ -3,6 +3,7 @@ import {
   isValidPocketBaseId,
   escapePbFilterValue,
   safePbGetFullList,
+  invalidatePbCache,
   isMissingCollectionError,
   formatPocketBaseError,
 } from './pocketbase';
@@ -28,6 +29,7 @@ export interface ActiveUser {
 
 export interface HrSyncedEmployee {
   id: string;
+  full_name?: string;
   first_name: string;
   last_name: string;
   email: string | null;
@@ -49,6 +51,21 @@ export interface SyncFirmUsersResult {
 }
 
 const isValidId = isValidPocketBaseId;
+
+export function resolveEmployeeFullName(options: {
+  full_name?: string | null;
+  name?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
+  email?: string | null;
+}): string {
+  const combined = `${String(options.first_name || '').trim()} ${String(options.last_name || '').trim()}`.trim();
+  const emailUsername = String(options.email || '').trim().split('@')[0] || '';
+  const resolved = String(
+    options.full_name || options.name || combined || emailUsername || 'Staff Member'
+  ).trim();
+  return resolved || 'Staff Member';
+}
 
 function splitUserFullName(rawName?: string | null, email?: string | null): { first_name: string; last_name: string } {
   const cleaned = String(rawName || '').trim();
@@ -99,11 +116,20 @@ function formatHrJobTitle(role?: string | null, roleTitle?: string | null): stri
  */
 export async function syncFirmUsersToHrModule(options?: {
   fallbackUsers?: any[];
+  skipCache?: boolean;
 }): Promise<SyncFirmUsersResult> {
   try {
+    const skipCache = Boolean(options?.skipCache);
+    if (skipCache) {
+      invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
+    }
+
     const [usersRes, existingRes] = await Promise.all([
-      safePbGetFullList('users', { sort: 'full_name', pageSize: 150 }),
-      safePbGetFullList<HrSyncedEmployee>('employees', { sort: 'first_name', pageSize: 150 }),
+      safePbGetFullList('users', { sort: 'full_name', pageSize: 150, skipCache }),
+      safePbGetFullList<HrSyncedEmployee>('employees', { sort: 'first_name', pageSize: 150, skipCache }),
     ]);
 
     const byEmail = new Map<string, any>();
@@ -124,9 +150,14 @@ export async function syncFirmUsersToHrModule(options?: {
       options.fallbackUsers.forEach((u: any) => {
         const emailKey = String(u?.email || '').trim().toLowerCase();
         if (emailKey && !byEmail.has(emailKey)) {
+          const resolvedFullName = resolveEmployeeFullName({
+            full_name: u.full_name,
+            name: u.name,
+            email: u.email,
+          });
           byEmail.set(emailKey, {
             id: u.id,
-            full_name: u.name,
+            full_name: resolvedFullName,
             email: u.email,
             phone: u.phone || null,
             role: u.role,
@@ -140,7 +171,25 @@ export async function syncFirmUsersToHrModule(options?: {
 
     const firmUsers = [...Array.from(byEmail.values()), ...withoutEmail];
     const existingEmployees: HrSyncedEmployee[] = Array.isArray(existingRes.data)
-      ? existingRes.data.map((e: any) => ({ ...e, created_at: e.created_at || e.created }))
+      ? existingRes.data.map((e: any) => {
+          const fallbackNames = splitUserFullName(e.full_name || e.name, e.email);
+          const first_name = String(e.first_name || '').trim() || fallbackNames.first_name;
+          const last_name = String(e.last_name || '').trim() || fallbackNames.last_name;
+          const full_name = resolveEmployeeFullName({
+            full_name: e.full_name,
+            name: e.name,
+            first_name,
+            last_name,
+            email: e.email,
+          });
+          return {
+            ...e,
+            full_name,
+            first_name,
+            last_name,
+            created_at: e.created_at || e.created,
+          };
+        })
       : [];
 
     const existingById = new Map<string, HrSyncedEmployee>();
@@ -152,6 +201,7 @@ export async function syncFirmUsersToHrModule(options?: {
 
     const employeesCollectionMissing = Boolean(existingRes.missingCollection);
     let upsertedCount = 0;
+    let firstSyncError: string | null = null;
 
     const mappedRows: HrSyncedEmployee[] = [];
     for (const u of firmUsers) {
@@ -159,12 +209,28 @@ export async function syncFirmUsersToHrModule(options?: {
       const email = u?.email ? String(u.email).trim() : null;
       const emailKey = email ? email.toLowerCase() : '';
       const existing = existingById.get(String(u.id)) || (emailKey ? existingByEmail.get(emailKey) : undefined);
-      const { first_name, last_name } = splitUserFullName(u.full_name || u.name, email);
+      const resolvedFullName = (
+        u.full_name ||
+        u.name ||
+        email?.split('@')[0] ||
+        'Staff Member'
+      ).trim() || 'Staff Member';
+      const { first_name, last_name } = splitUserFullName(resolvedFullName, email);
+
+      const finalFirstName = String(existing?.first_name || '').trim() || first_name;
+      const finalLastName = String(existing?.last_name || '').trim() || last_name;
+      const finalFullName = resolveEmployeeFullName({
+        full_name: existing?.full_name || resolvedFullName,
+        first_name: finalFirstName,
+        last_name: finalLastName,
+        email,
+      });
 
       const row: HrSyncedEmployee = {
         id: String(existing?.id || u.id || `hr-${emailKey || Date.now()}`),
-        first_name: existing?.first_name || first_name,
-        last_name: existing?.last_name || last_name,
+        full_name: finalFullName,
+        first_name: finalFirstName,
+        last_name: finalLastName,
         email: email || existing?.email || null,
         phone_number: existing?.phone_number || (u.phone ? String(u.phone).trim() : null),
         date_of_birth: existing?.date_of_birth || null,
@@ -179,6 +245,7 @@ export async function syncFirmUsersToHrModule(options?: {
       if (!existing && !employeesCollectionMissing && email) {
         try {
           const created = await pb.collection('employees').create({
+            full_name: finalFullName,
             first_name: row.first_name,
             last_name: row.last_name,
             email: row.email,
@@ -191,13 +258,22 @@ export async function syncFirmUsersToHrModule(options?: {
           if (created?.id) {
             row.id = String(created.id);
             upsertedCount += 1;
+            existingById.set(row.id, row);
+            if (emailKey) existingByEmail.set(emailKey, row);
           }
-        } catch {
-          // Gracefully continue if employees collection has restricted create rules or is absent
+        } catch (createErr: any) {
+          if (!isMissingCollectionError(createErr) && !firstSyncError) {
+            firstSyncError = formatPocketBaseError(createErr, 'Failed to create HR employee record.');
+          }
         }
       }
 
       mappedRows.push(row);
+    }
+
+    if (upsertedCount > 0) {
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
     }
 
     const finalByKey = new Map<string, HrSyncedEmployee>();
@@ -219,7 +295,7 @@ export async function syncFirmUsersToHrModule(options?: {
       totalFetched: firmUsers.length,
       upsertedCount,
       employees: finalEmployees,
-      error: null,
+      error: firstSyncError,
     };
   } catch (err: any) {
     return {
@@ -325,9 +401,16 @@ export async function submitLeaveRequest(
         resolvedEmployeeId = String(existingEmp.id);
       } else {
         const { first_name, last_name } = splitUserFullName(input.employee_name, input.employee_email);
+        const resolvedFullName = resolveEmployeeFullName({
+          full_name: input.employee_name,
+          first_name,
+          last_name,
+          email: cleanEmail,
+        });
         const createdEmp = await pb
           .collection('employees')
           .create({
+            full_name: resolvedFullName,
             first_name,
             last_name,
             email: cleanEmail || null,
@@ -338,6 +421,8 @@ export async function submitLeaveRequest(
           .catch(() => null);
         if (createdEmp?.id) {
           resolvedEmployeeId = String(createdEmp.id);
+          invalidatePbCache('pb:list:employees');
+          invalidatePbCache('pb:page:employees');
         }
       }
     }
@@ -350,6 +435,7 @@ export async function submitLeaveRequest(
       reason,
       status,
     });
+    invalidatePbCache('pb:list:leave_requests');
 
     const record: HrLeaveRequestRecord = {
       id: String(created.id),

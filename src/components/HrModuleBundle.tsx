@@ -13,6 +13,7 @@ import {
   safePbCreate,
   safePbUpdate,
   safePbDelete,
+  invalidatePbCache,
   formatPocketBaseError,
 } from '../lib/pocketbase';
 import { useApp } from '../context/AppContext';
@@ -66,6 +67,7 @@ import {
 
 export interface HrEmployee {
   id: string;
+  full_name?: string;
   first_name: string;
   last_name: string;
   email: string | null;
@@ -287,13 +289,34 @@ interface RawFirmUserProfile {
   created_at?: string | null;
 }
 
+function resolveHrFullName(input: {
+  full_name?: string | null;
+  name?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
+  email?: string | null;
+}): string {
+  const combined = `${String(input.first_name || '').trim()} ${String(input.last_name || '').trim()}`.trim();
+  const emailUsername = String(input.email || '').trim().split('@')[0] || '';
+  const resolved = String(
+    input.full_name || input.name || combined || emailUsername || 'Staff Member'
+  ).trim();
+  return resolved || 'Staff Member';
+}
+
 function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
-  const { first_name, last_name } = splitStaffName(profile.full_name || profile.name, profile.email);
+  const resolvedFullName = resolveHrFullName({
+    full_name: profile.full_name,
+    name: profile.name,
+    email: profile.email,
+  });
+  const { first_name, last_name } = splitStaffName(resolvedFullName, profile.email);
   const branchLabel =
     (profile.branch_name || profile.branchName || profile.branch || '').trim() ||
     'Kampala Central (Head Office)';
   return {
     id: profile.id,
+    full_name: resolvedFullName,
     first_name,
     last_name,
     email: profile.email ? profile.email.trim() : null,
@@ -308,18 +331,30 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
   };
 }
 
-async function fetchConnectedFirmProfiles(fallbackUsers?: any[]): Promise<RawFirmUserProfile[]> {
+async function fetchConnectedFirmProfiles(
+  fallbackUsers?: any[],
+  skipCache: boolean = false
+): Promise<RawFirmUserProfile[]> {
   const byEmail = new Map<string, RawFirmUserProfile>();
   const withoutEmail: RawFirmUserProfile[] = [];
 
   try {
-    const { data } = await safePbGetFullList<any>('users', { sort: 'full_name', pageSize: 150 });
+    const { data } = await safePbGetFullList<any>('users', {
+      sort: 'full_name',
+      pageSize: 150,
+      skipCache,
+    });
     if (Array.isArray(data)) {
       data.forEach((row: any) => {
+        const resolvedFullName = resolveHrFullName({
+          full_name: row.full_name,
+          name: row.name,
+          email: row.email,
+        });
         const mapped: RawFirmUserProfile = {
           id: row.id,
-          full_name: row.full_name || row.name || null,
-          name: row.name || row.full_name || null,
+          full_name: resolvedFullName,
+          name: resolvedFullName,
           email: row.email || null,
           phone: row.phone || null,
           role: row.role || null,
@@ -345,9 +380,15 @@ async function fetchConnectedFirmProfiles(fallbackUsers?: any[]): Promise<RawFir
     fallbackUsers.forEach((u: any) => {
       const emailKey = String(u?.email || '').trim().toLowerCase();
       if (emailKey && !byEmail.has(emailKey)) {
+        const resolvedFullName = resolveHrFullName({
+          full_name: u.full_name,
+          name: u.name,
+          email: u.email,
+        });
         byEmail.set(emailKey, {
           id: u.id,
-          full_name: u.name,
+          full_name: resolvedFullName,
+          name: resolvedFullName,
           email: u.email,
           phone: u.phone || null,
           role: u.role,
@@ -786,7 +827,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   currentUser,
   gateForSuperAdmin = true,
 }) => {
-  const { availableUsers, systemSettings } = useApp();
+  const { availableUsers, systemSettings, refreshStaffFromSupabase } = useApp();
   const configuredHolidays = systemSettings?.publicHolidays;
   const isAuthorized = !gateForSuperAdmin || isSuperAdminUser(currentUser);
 
@@ -838,65 +879,96 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   const [firmProfilesCount, setFirmProfilesCount] = useState<number>(0);
 
-  const loadHrData = useCallback(async () => {
-    if (!isAuthorized) return;
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      void getStaffLeaveBalances({ defaultAnnualAllowance: 21 }).then((res) => {
-        if (res.success) {
-          setLeaveBalancesById(res.byEmployeeId);
-          setLeaveBalancesByEmail(res.byEmail);
+  const loadHrData = useCallback(
+    async (options?: { forceRefresh?: boolean }) => {
+      if (!isAuthorized) return;
+      const forceRefresh = Boolean(options?.forceRefresh);
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        if (forceRefresh) {
+          invalidatePbCache('pb:list:users');
+          invalidatePbCache('pb:page:users');
+          invalidatePbCache('pb:list:employees');
+          invalidatePbCache('pb:page:employees');
         }
-      });
-      // Automatically sync auth.users / firm profiles into the HR `employees` table on load
-      const [syncResult, leaveRes, firmProfiles] = await Promise.all([
-        syncFirmUsersToHrModule({ fallbackUsers: availableUsers }),
-        safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100 }),
-        fetchConnectedFirmProfiles(availableUsers),
-      ]);
 
-      setFirmProfilesCount(Math.max(firmProfiles.length, syncResult.totalFetched || 0));
-
-      let dbEmployees: HrEmployee[] = Array.isArray(syncResult.employees)
-        ? (syncResult.employees as HrEmployee[])
-        : [];
-
-      // If sync returned empty, also try a direct read from `employees`
-      if (dbEmployees.length === 0) {
-        const empRes = await safePbGetFullList<any>('employees', {
-          sort: 'first_name',
-          pageSize: 150,
+        void getStaffLeaveBalances({ defaultAnnualAllowance: 21 }).then((res) => {
+          if (res.success) {
+            setLeaveBalancesById(res.byEmployeeId);
+            setLeaveBalancesByEmail(res.byEmail);
+          }
         });
-        if (!empRes.error && Array.isArray(empRes.data)) {
-          dbEmployees = empRes.data.map((e: any) => ({ ...e, created_at: e.created_at || e.created })) as HrEmployee[];
+        // Automatically sync auth.users / firm profiles into the HR `employees` table on load
+        const [syncResult, leaveRes, firmProfiles] = await Promise.all([
+          syncFirmUsersToHrModule({ fallbackUsers: availableUsers, skipCache: forceRefresh }),
+          safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100, skipCache: forceRefresh }),
+          fetchConnectedFirmProfiles(availableUsers, forceRefresh),
+        ]);
+
+        setFirmProfilesCount(Math.max(firmProfiles.length, syncResult.totalFetched || 0));
+
+        let dbEmployees: HrEmployee[] = Array.isArray(syncResult.employees)
+          ? (syncResult.employees as HrEmployee[])
+          : [];
+
+        // If sync returned empty, also try a direct read from `employees`
+        if (dbEmployees.length === 0) {
+          const empRes = await safePbGetFullList<any>('employees', {
+            sort: 'first_name',
+            pageSize: 150,
+            skipCache: forceRefresh,
+          });
+          if (!empRes.error && Array.isArray(empRes.data)) {
+            dbEmployees = empRes.data.map((e: any) => {
+              const fallbackNames = splitStaffName(e.full_name || e.name, e.email);
+              const first_name = String(e.first_name || '').trim() || fallbackNames.first_name;
+              const last_name = String(e.last_name || '').trim() || fallbackNames.last_name;
+              return {
+                ...e,
+                full_name: resolveHrFullName({
+                  full_name: e.full_name,
+                  name: e.name,
+                  first_name,
+                  last_name,
+                  email: e.email,
+                }),
+                first_name,
+                last_name,
+                created_at: e.created_at || e.created,
+              };
+            }) as HrEmployee[];
+          }
         }
-      }
 
-      const finalMerge = mergeEmployeesWithFirmProfiles(dbEmployees, firmProfiles);
-      setEmployees(finalMerge.merged);
+        const finalMerge = mergeEmployeesWithFirmProfiles(dbEmployees, firmProfiles);
+        setEmployees(finalMerge.merged);
 
-      if (!leaveRes.error && Array.isArray(leaveRes.data)) {
-        setLeaveRequests(
-          leaveRes.data.map((lr: any) => ({ ...lr, created_at: lr.created_at || lr.created })) as HrLeaveRequest[]
-        );
-      } else if (leaveRes.error) {
-        setErrorMsg(`Leave requests notice: ${formatPocketBaseError(leaveRes.error)}`);
+        if (!leaveRes.error && Array.isArray(leaveRes.data)) {
+          setLeaveRequests(
+            leaveRes.data.map((lr: any) => ({ ...lr, created_at: lr.created_at || lr.created })) as HrLeaveRequest[]
+          );
+        } else if (leaveRes.error) {
+          setErrorMsg(`Leave requests notice: ${formatPocketBaseError(leaveRes.error)}`);
+        } else if (syncResult.error && syncResult.upsertedCount === 0) {
+          setErrorMsg(syncResult.error);
+        }
+      } catch (err: any) {
+        // Even if PocketBase query fails, fall back cleanly to AppContext firm users
+        const fallbackProfiles = await fetchConnectedFirmProfiles(availableUsers, forceRefresh);
+        const fallbackMerge = mergeEmployeesWithFirmProfiles([], fallbackProfiles);
+        setEmployees(fallbackMerge.merged);
+        setFirmProfilesCount(fallbackProfiles.length);
+        setErrorMsg(err?.message || 'Loaded connected firm staff profiles (cloud HR sync notice).');
+      } finally {
+        setLoading(false);
       }
-    } catch (err: any) {
-      // Even if Supabase query fails, fall back cleanly to AppContext firm users
-      const fallbackProfiles = await fetchConnectedFirmProfiles(availableUsers);
-      const fallbackMerge = mergeEmployeesWithFirmProfiles([], fallbackProfiles);
-      setEmployees(fallbackMerge.merged);
-      setFirmProfilesCount(fallbackProfiles.length);
-      setErrorMsg(err?.message || 'Loaded connected firm staff profiles (cloud HR sync notice).');
-    } finally {
-      setLoading(false);
-    }
-  }, [isAuthorized, availableUsers]);
+    },
+    [isAuthorized, availableUsers]
+  );
 
   useEffect(() => {
-    loadHrData();
+    void loadHrData();
   }, [loadHrData]);
 
   // Derived stats
@@ -990,7 +1062,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     if (emp.source !== 'firm_profile') {
       return emp.id;
     }
+    const resolvedFullName = resolveHrFullName({
+      full_name: emp.full_name,
+      first_name: emp.first_name,
+      last_name: emp.last_name,
+      email: emp.email,
+    });
     const row: Record<string, any> = {
+      full_name: resolvedFullName,
       first_name: emp.first_name,
       last_name: emp.last_name,
       email: emp.email || null,
@@ -1003,11 +1082,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     if (isValidPocketBaseId(emp.id)) {
       const upd = await safePbUpdate<any>('employees', emp.id, row);
       if (!upd.error && upd.data?.id) {
+        invalidatePbCache('pb:list:employees');
+        invalidatePbCache('pb:page:employees');
         return upd.data.id;
       }
     }
     const ins = await safePbCreate<any>('employees', row);
     if (!ins.error && ins.data?.id) {
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
       return ins.data.id;
     }
     return null;
@@ -1022,9 +1105,18 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     setSavingEmployee(true);
     setErrorMsg(null);
 
+    const trimmedFirst = empForm.first_name.trim();
+    const trimmedLast = empForm.last_name.trim();
+    const resolvedFullName = resolveHrFullName({
+      first_name: trimmedFirst,
+      last_name: trimmedLast,
+      email: empForm.email.trim(),
+    });
+
     const payload = {
-      first_name: empForm.first_name.trim(),
-      last_name: empForm.last_name.trim(),
+      full_name: resolvedFullName,
+      first_name: trimmedFirst,
+      last_name: trimmedLast,
       email: empForm.email.trim() || null,
       phone_number: empForm.phone_number.trim() || null,
       date_of_birth: empForm.date_of_birth || null,
@@ -1070,9 +1162,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         if (error) throw new Error(formatPocketBaseError(error, 'Failed to add employee record.'));
         showCleanMessage(`Added ${payload.first_name} ${payload.last_name} to the HR directory.`, 'success');
       }
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
       emitStaffBirthdaysUpdated();
       setIsEmpModalOpen(false);
-      await loadHrData();
+      await loadHrData({ forceRefresh: true });
     } catch (err: any) {
       const msg = err?.message || 'Failed to save employee record.';
       setErrorMsg(msg);
@@ -1095,8 +1189,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     try {
       const { error } = await safePbDelete('employees', emp.id);
       if (error) throw new Error(formatPocketBaseError(error, 'Failed to delete employee record.'));
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
       setConfirmDeleteId(null);
-      await loadHrData();
+      await loadHrData({ forceRefresh: true });
       showCleanMessage(`Removed HR record for ${emp.first_name} ${emp.last_name}.`, 'success');
     } catch (err: any) {
       const msg = err?.message || 'Failed to delete employee record.';
@@ -1109,7 +1205,17 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     setSyncingStaff(true);
     setErrorMsg(null);
     try {
-      const result = await syncFirmUsersToHrModule({ fallbackUsers: availableUsers });
+      invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
+
+      await refreshStaffFromSupabase?.(true);
+
+      const result = await syncFirmUsersToHrModule({
+        fallbackUsers: availableUsers,
+        skipCache: true,
+      });
 
       if (result.error && result.upsertedCount === 0 && result.employees.length === 0) {
         throw new Error(result.error);
@@ -1120,6 +1226,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           `Synced ${result.upsertedCount} firm user(s) from ${result.source} into the HR employees table.`,
           'success'
         );
+      } else if (result.error) {
+        setErrorMsg(result.error);
+        showCleanMessage(result.error, 'warning');
       } else if (result.totalFetched > 0) {
         showCleanMessage(
           `All ${result.totalFetched} firm user accounts (${result.source}) are connected in the HR directory.`,
@@ -1129,9 +1238,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         showCleanMessage('No firm user profiles found to sync.', 'warning');
       }
 
-      await loadHrData();
+      await loadHrData({ forceRefresh: true });
     } catch (err: any) {
-      const msg = err?.message || 'Failed to sync firm users into Supabase employees table.';
+      const msg = err?.message || 'Failed to sync firm users into HR employees table.';
       setErrorMsg(msg);
       showCleanMessage(msg, 'error');
     } finally {
@@ -1391,7 +1500,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={loadHrData}
+            onClick={() => void loadHrData({ forceRefresh: true })}
             disabled={loading}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#24394E] hover:bg-[#2E4863] border border-[#2B3E50] text-xs font-medium text-white transition cursor-pointer"
           >
