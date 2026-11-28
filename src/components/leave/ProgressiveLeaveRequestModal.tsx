@@ -7,7 +7,6 @@ import {
   FileText,
   Loader2,
   Lock,
-  Paperclip,
   Trash2,
   UploadCloud,
   X,
@@ -823,7 +822,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
             </section>
 
             {/* STEP 2: DATES, UGANDA WORKING DAYS & POLICY CHECK (DYNAMICALLY GATED) */}
-            {step1Complete ? (
+            {step1Complete && (
               <section className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -886,11 +885,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   </div>
                 </div>
 
-                {!hasBothDates ? (
-                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] bg-[#F5F6F7] dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] rounded-md px-3 py-2">
-                    Select both start and end dates to calculate deductible Uganda working days (EAT) and unlock approver &amp; document upload.
-                  </p>
-                ) : hasInvalidDateOrder ? (
+                {hasBothDates && (hasInvalidDateOrder ? (
                   <div className="p-3 rounded-lg bg-[#FFF2F2] dark:bg-rose-950/40 border border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-300 flex items-start gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span className="font-medium">
@@ -962,7 +957,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       </p>
                     )}
                   </div>
-                )}
+                ))}
 
                 {isShortAdvanceNotice && workingDaysInAdvance !== null && (
                   <div className="p-3 rounded-lg border bg-[#FFF4E5] dark:bg-amber-950/35 border-[#FAD6A5] dark:border-amber-800/70 text-[#8A3D00] dark:text-amber-200 flex items-start gap-2.5">
@@ -1021,17 +1016,10 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     </div>
                   )}
               </section>
-            ) : (
-              <div className="rounded-lg border border-dashed border-[#D9DFE6] dark:border-[#2E3742] px-4 py-3 text-[11px] text-[#556B82] dark:text-slate-400 flex items-center gap-2">
-                <Lock className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                <span>
-                  Step 2 (Leave Dates &amp; Working Days) opens once you select a leave category.
-                </span>
-              </div>
             )}
 
             {/* STEP 3: DESIGNATED APPROVER, HANDOVER NOTES & SUPPORTING DOCUMENT UPLOAD (DYNAMICALLY GATED) */}
-            {step2Complete ? (
+            {step2Complete && (
               <section className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -1223,13 +1211,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   )}
                 </div>
               </section>
-            ) : (
-              <div className="rounded-lg border border-dashed border-[#D9DFE6] dark:border-[#2E3742] px-4 py-3 text-[11px] text-[#556B82] dark:text-slate-400 flex items-center gap-2">
-                <Paperclip className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                <span>
-                  Step 3 (Approver Selection, Notes &amp; Document Upload) opens once valid working dates are selected.
-                </span>
-              </div>
             )}
           </div>
 
