@@ -2282,7 +2282,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         snapshots={leaveSnapshots}
         configuredHolidays={configuredHolidays}
         unifiedStaffDirectory={unifiedStaffDirectory}
-        requireReason={false}
+        requireReason={true}
         submitting={submittingLeave}
       />
 

@@ -2991,6 +2991,9 @@ async function start() {
       if (cleanUrl === '/' || cleanUrl.endsWith('.html') || cleanUrl.startsWith('/src/')) {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+        delete req.headers['if-none-match'];
+        delete req.headers['if-modified-since'];
       }
 
       if (cleanUrl.startsWith('/src/')) {
@@ -3000,7 +3003,6 @@ async function start() {
             const mtime = fs.statSync(absFile).mtimeMs;
             const prevMtime = seenMtimes.get(absFile);
             if (prevMtime !== mtime) {
-              delete req.headers['if-none-match'];
               const mods = vite.moduleGraph.getModulesByFile(absFile);
               if (mods) {
                 mods.forEach((mod) => vite.moduleGraph.invalidateModule(mod));

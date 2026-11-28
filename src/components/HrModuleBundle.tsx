@@ -3344,7 +3344,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         snapshots={readCachedLeaveYearSnapshots()}
         configuredHolidays={configuredHolidays}
         unifiedStaffDirectory={unifiedStaffDirectory}
-        requireReason={false}
+        requireReason={true}
         submitting={savingLeave}
       />
 

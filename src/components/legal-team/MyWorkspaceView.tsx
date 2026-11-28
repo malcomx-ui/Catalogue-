@@ -702,7 +702,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         snapshots={snapshots}
         configuredHolidays={configuredHolidays}
         unifiedStaffDirectory={unifiedStaffDirectory}
-        requireReason={false}
+        requireReason={true}
         submitting={submittingLeave}
       />
     </>

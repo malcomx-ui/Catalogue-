@@ -145,7 +145,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   snapshots = [],
   configuredHolidays,
   unifiedStaffDirectory,
-  requireReason = false,
+  requireReason = true,
   submitting = false,
 }) => {
   const safeStaffOptions = useMemo(
@@ -627,7 +627,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
             { num: 2, label: 'Step 2: Dates & Report', done: step2Complete, unlocked: step1Complete },
             {
               num: 3,
-              label: 'Step 3: Approver & Submit',
+              label: 'Step 3: Notes & Approver',
               done: step3Complete,
               unlocked: step1Complete && step2Complete,
             },
