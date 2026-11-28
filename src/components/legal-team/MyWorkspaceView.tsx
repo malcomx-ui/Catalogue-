@@ -452,6 +452,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
 
     return {
       id: resolvedEmployeeId || resolvedUserId || resolvedEmail || 'me',
+      employeeId: resolvedEmployeeId || undefined,
+      userId: resolvedUserId || undefined,
       name: resolvedName,
       email: resolvedEmail,
       phone: matchedUnified?.phone || (matchedUserRecord as any)?.phone || undefined,

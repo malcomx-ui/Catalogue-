@@ -38,6 +38,7 @@ import {
   escapePbFilterValue,
 } from '../lib/pocketbase';
 import { STAFF_EMPLOYEES_UPDATED_EVENT } from '../lib/staffEmployeeLink';
+import { caseMatchesStaffMember, type StaffCaseIdentity } from '../utils/staffCaseMatching';
 import {
   SupabaseService,
   isSupabaseConfigured,
@@ -244,6 +245,8 @@ interface AppContextType {
   setSelectedBranchFilter: (branchId: string) => void;
   selectedLawyerFilter: string; // 'all' or lawyer name
   setSelectedLawyerFilter: (lawyer: string) => void;
+  selectedCaseStaffFilter: StaffCaseIdentity | null;
+  setSelectedCaseStaffFilter: (staff: StaffCaseIdentity | null) => void;
   addBranch: (branchData: Partial<Branch>) => void;
   updateBranch: (branchId: string, updates: Partial<Branch>) => void;
   deleteBranch: (branchId: string) => boolean;
@@ -252,7 +255,13 @@ interface AppContextType {
   setActiveTab: (tab: NavigationTab) => void;
   navigateToRoute: (
     tab: NavigationTab,
-    options?: { staffKey?: string | null; mortgageAction?: MortgageViewAction; branchId?: string; pushUrl?: boolean }
+    options?: {
+      staffKey?: string | null;
+      mortgageAction?: MortgageViewAction;
+      branchId?: string;
+      staffFilter?: StaffCaseIdentity | null;
+      pushUrl?: boolean;
+    }
   ) => void;
   mortgageAction: MortgageViewAction;
   mortgageActionNonce: number;
@@ -519,7 +528,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [systemSettings.publicHolidays]);
 
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('all');
-  const [selectedLawyerFilter, setSelectedLawyerFilter] = useState<string>('all');
+  const [selectedLawyerFilter, setSelectedLawyerFilterState] = useState<string>('all');
+  const [selectedCaseStaffFilter, setSelectedCaseStaffFilterState] = useState<StaffCaseIdentity | null>(null);
+
+  const setSelectedLawyerFilter = (lawyer: string) => {
+    setSelectedLawyerFilterState(lawyer);
+    if (!lawyer || lawyer === 'all') {
+      setSelectedCaseStaffFilterState(null);
+    } else {
+      setSelectedCaseStaffFilterState((prev) =>
+        prev && prev.name && prev.name.trim().toLowerCase() === lawyer.trim().toLowerCase()
+          ? prev
+          : null
+      );
+    }
+  };
+
+  const setSelectedCaseStaffFilter = (staff: StaffCaseIdentity | null) => {
+    setSelectedCaseStaffFilterState(staff);
+    setSelectedLawyerFilterState(staff?.name?.trim() || 'all');
+  };
   const casesFetchInFlightRef = useRef<Promise<void> | null>(null);
   const lastCasesFetchAtRef = useRef<number>(0);
   const lastCasesScopeRef = useRef<string>('');
@@ -595,10 +623,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const navigateToRoute = (
     tab: NavigationTab,
-    options?: { staffKey?: string | null; mortgageAction?: MortgageViewAction; branchId?: string; pushUrl?: boolean }
+    options?: {
+      staffKey?: string | null;
+      mortgageAction?: MortgageViewAction;
+      branchId?: string;
+      staffFilter?: StaffCaseIdentity | null;
+      pushUrl?: boolean;
+    }
   ) => {
     if (options?.branchId !== undefined) {
       setSelectedBranchFilter(options.branchId);
+    }
+    if (options?.staffFilter !== undefined) {
+      setSelectedCaseStaffFilter(options.staffFilter);
+      if (options.staffFilter) {
+        setSearchQuery('');
+      }
     }
     if (tab === 'legal_team') {
       const nextStaff = options?.staffKey !== undefined ? options.staffKey : null;
@@ -2282,21 +2322,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const q = searchQuery.trim().toLowerCase();
 
     return cases.filter((c) => {
-      if (filterBranchId !== 'all') {
-        const caseResolvedBranchId = resolveBranchId(c.branchId, c.branchName || c.branch);
-        if (caseResolvedBranchId !== filterBranchId) {
+      if (selectedCaseStaffFilter) {
+        if (!caseMatchesStaffMember(c, selectedCaseStaffFilter)) {
           return false;
         }
-      }
+        // When explicitly scoped to a staff member, honor explicit branch dropdown selection if chosen
+        if (selectedBranchFilter !== 'all') {
+          const caseResolvedBranchId = resolveBranchId(c.branchId, c.branchName || c.branch);
+          if (caseResolvedBranchId !== selectedBranchFilter) {
+            return false;
+          }
+        }
+      } else {
+        if (filterBranchId !== 'all') {
+          const caseResolvedBranchId = resolveBranchId(c.branchId, c.branchName || c.branch);
+          if (caseResolvedBranchId !== filterBranchId) {
+            return false;
+          }
+        }
 
-      if (lawyerLower) {
-        const leadMatch = (c.leadAdvocate || '').toLowerCase().includes(lawyerLower);
-        const assistingMatch = (c.assistingAdvocates || []).some((a) => a.toLowerCase().includes(lawyerLower));
-        const personConductMatch = (c.person_in_conduct || '').toLowerCase().includes(lawyerLower);
-        const personsConductMatch = (c.persons_in_conduct || []).some((p) => p.toLowerCase().includes(lawyerLower));
+        if (lawyerLower) {
+          const leadMatch = (c.leadAdvocate || '').toLowerCase().includes(lawyerLower);
+          const assistingMatch = (c.assistingAdvocates || []).some((a) => a.toLowerCase().includes(lawyerLower));
+          const personConductMatch = (c.person_in_conduct || '').toLowerCase().includes(lawyerLower);
+          const personsConductMatch = (c.persons_in_conduct || []).some((p) => p.toLowerCase().includes(lawyerLower));
 
-        if (!leadMatch && !assistingMatch && !personConductMatch && !personsConductMatch) {
-          return false;
+          if (!leadMatch && !assistingMatch && !personConductMatch && !personsConductMatch) {
+            return false;
+          }
         }
       }
 
@@ -2348,6 +2401,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     selectedBranchFilter,
     currentUser.branchId,
     selectedLawyerFilter,
+    selectedCaseStaffFilter,
     searchQuery,
   ]);
 
@@ -3831,6 +3885,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         resetSystemSettingsToDefault,
         selectedLawyerFilter,
         setSelectedLawyerFilter,
+        selectedCaseStaffFilter,
+        setSelectedCaseStaffFilter,
         addBranch,
         updateBranch,
         deleteBranch,

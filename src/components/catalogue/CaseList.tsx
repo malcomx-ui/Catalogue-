@@ -41,6 +41,8 @@ export const CaseList: React.FC = () => {
     setSelectedBranchFilter,
     selectedLawyerFilter,
     setSelectedLawyerFilter,
+    selectedCaseStaffFilter,
+    setSelectedCaseStaffFilter,
     branches,
     searchQuery,
     setSearchQuery,
@@ -133,13 +135,20 @@ export const CaseList: React.FC = () => {
       });
     });
 
+    if (selectedCaseStaffFilter?.name?.trim()) {
+      const scopedName = selectedCaseStaffFilter.name.trim();
+      if (!lawyerMap.has(scopedName)) {
+        lawyerMap.set(scopedName, filteredCases.length);
+      }
+    }
+
     return Array.from(lawyerMap.entries())
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => {
         if (b.count !== a.count) return b.count - a.count;
         return a.name.localeCompare(b.name);
       });
-  }, [cases, branches, userPermissions.canViewAllBranches, effectiveUser?.branchId, effectiveUser?.branchName, currentUser?.branchId, currentUser?.branchName]);
+  }, [cases, filteredCases.length, branches, userPermissions.canViewAllBranches, effectiveUser?.branchId, effectiveUser?.branchName, currentUser?.branchId, currentUser?.branchName, selectedCaseStaffFilter?.name]);
 
   const displayCases = filteredCases.filter((c) => {
     if (statusFilter !== 'all') {
@@ -390,31 +399,40 @@ export const CaseList: React.FC = () => {
             />
           </div>
 
-          {/* Active Lawyer Badge */}
-          {selectedLawyerFilter !== 'all' && (
+          {/* Active Lawyer / Staff Scope Badge */}
+          {(selectedLawyerFilter !== 'all' || selectedCaseStaffFilter) && (
             <span className="inline-flex items-center gap-1.5 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200 text-[11px] font-medium px-2.5 py-1 rounded-full border border-indigo-200 dark:border-indigo-800/60 shadow-2xs">
               <UserCheck className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
-              <span>Counsel: <strong className="font-semibold">{selectedLawyerFilter}</strong></span>
+              <span>
+                {selectedCaseStaffFilter ? 'Assigned to:' : 'Counsel:'}{' '}
+                <strong className="font-semibold">
+                  {selectedCaseStaffFilter?.name || selectedLawyerFilter}
+                </strong>
+              </span>
               <button
-                onClick={() => setSelectedLawyerFilter('all')}
-                className="hover:bg-indigo-200/80 dark:hover:bg-indigo-800/60 rounded-full p-0.5 text-indigo-600 dark:text-indigo-300 transition-colors"
-                title="Clear lawyer filter"
+                onClick={() => {
+                  setSelectedCaseStaffFilter(null);
+                  setSelectedLawyerFilter('all');
+                }}
+                className="hover:bg-indigo-200/80 dark:hover:bg-indigo-800/60 rounded-full p-0.5 text-indigo-600 dark:text-indigo-300 transition-colors cursor-pointer"
+                title="Clear staff case filter"
               >
                 <X className="w-3 h-3" />
               </button>
             </span>
           )}
 
-          {(selectedBranchFilter !== 'all' || selectedLawyerFilter !== 'all' || statusFilter !== 'all' || divisionFilter !== 'all' || searchQuery) && (
+          {(selectedBranchFilter !== 'all' || selectedLawyerFilter !== 'all' || selectedCaseStaffFilter || statusFilter !== 'all' || divisionFilter !== 'all' || searchQuery) && (
             <button
               onClick={() => {
                 setSelectedBranchFilter('all');
+                setSelectedCaseStaffFilter(null);
                 setSelectedLawyerFilter('all');
                 setStatusFilter('all');
                 setDivisionFilter('all');
                 setSearchQuery('');
               }}
-              className="text-xs text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 font-medium px-2 py-1"
+              className="text-xs text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 font-medium px-2 py-1 cursor-pointer"
             >
               Reset Filters
             </button>
@@ -459,33 +477,39 @@ export const CaseList: React.FC = () => {
                 {displayCases.length === 0 ? (
                   <tr>
                     <td colSpan={9} className="py-12 text-center text-slate-500 dark:text-slate-400 text-xs">
-                      {selectedLawyerFilter !== 'all' ? (
+                      {selectedLawyerFilter !== 'all' || selectedCaseStaffFilter ? (
                         <div className="max-w-md mx-auto py-6 space-y-3">
                           <div className="w-12 h-12 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 rounded-full flex items-center justify-center mx-auto border border-indigo-200 dark:border-indigo-800/60">
                             <UserCheck className="w-6 h-6" />
                           </div>
                           <div className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                            Counsel: {selectedLawyerFilter}
+                            {selectedCaseStaffFilter
+                              ? `Assigned to: ${selectedCaseStaffFilter.name || selectedLawyerFilter}`
+                              : `Counsel: ${selectedLawyerFilter}`}
                           </div>
                           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                            No cases currently assigned to Counsel {selectedLawyerFilter} match the active branch and status filters.
+                            No cases currently assigned to {selectedCaseStaffFilter?.name || selectedLawyerFilter} match the active branch and status filters.
                           </p>
                           <div className="pt-2 flex items-center justify-center gap-2">
                             <button
-                              onClick={() => setSelectedLawyerFilter('all')}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold transition-colors"
+                              onClick={() => {
+                                setSelectedCaseStaffFilter(null);
+                                setSelectedLawyerFilter('all');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold transition-colors cursor-pointer"
                             >
                               <span>Show All Counsel</span>
                             </button>
                             <button
                               onClick={() => {
                                 setSelectedBranchFilter('all');
+                                setSelectedCaseStaffFilter(null);
                                 setSelectedLawyerFilter('all');
                                 setStatusFilter('all');
                                 setDivisionFilter('all');
                                 setSearchQuery('');
                               }}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-medium transition-colors"
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-medium transition-colors cursor-pointer"
                             >
                               <span>Reset All Filters</span>
                             </button>

@@ -33,6 +33,12 @@ import {
   formatCalendarDateReadable,
   partitionAndSortPersonalTasksEat,
 } from '../../utils/personalTasks';
+import {
+  caseMatchesStaffMember,
+  isCaseConcludedOrClosed,
+  sortCasesForStaffWorkspace,
+  type StaffCaseIdentity,
+} from '../../utils/staffCaseMatching';
 import { getCurrentEatIsoDate } from '../../utils/leavePolicy';
 import {
   AlertTriangle,
@@ -63,6 +69,8 @@ import {
 
 export interface WorkspaceStaffProfile {
   id: string;
+  employeeId?: string;
+  userId?: string;
   name: string;
   email: string;
   phone?: string;
@@ -215,16 +223,7 @@ function computeBirthdayMeta(dob?: string | null): {
 }
 
 function isCaseClosed(c: CaseItem): boolean {
-  const stage = normalizeToken(c.stage);
-  const status = normalizeToken(c.status);
-  return (
-    stage.includes('disposed') ||
-    stage.includes('closed') ||
-    status === 'archived' ||
-    status === 'closed' ||
-    status === 'disposed' ||
-    status === 'completed'
-  );
+  return isCaseConcludedOrClosed(c);
 }
 
 function formatApprovalStatusBadge(status: string) {
@@ -270,7 +269,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   onDelegateTask,
 }) => {
   const isPersonalMode = mode === 'personal';
-  const { cases, hearings, setSelectedCase, setActiveTab, currentUser, systemSettings } = useApp();
+  const { cases, hearings, setSelectedCase, setActiveTab, navigateToRoute, currentUser, systemSettings } = useApp();
   const configuredHolidays = systemSettings?.publicHolidays;
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isAdmin = !isPersonalMode && isUserAdmin(effectiveUser);
@@ -387,19 +386,21 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     return list;
   }, [wishes, cloudWishes]);
 
-  // 1. Assigned Cases & Matters
+  // 1. Cases & Matters handled by / assigned to this staff member (IDs + name/email)
+  const staffCaseIdentity = useMemo<StaffCaseIdentity>(
+    () => ({
+      id: staff.id,
+      employeeId: staff.employeeId || (staff.isUuid ? staff.id : undefined),
+      userId: staff.userId,
+      name: staff.name,
+      email: staff.email,
+    }),
+    [staff.id, staff.employeeId, staff.isUuid, staff.userId, staff.name, staff.email]
+  );
+
   const staffCases = useMemo(() => {
-    return cases.filter((c) => {
-      if (matchesPerson(c.leadAdvocate, staff.name, staff.email)) return true;
-      if (
-        Array.isArray(c.assistingAdvocates) &&
-        c.assistingAdvocates.some((a) => matchesPerson(a, staff.name, staff.email))
-      ) {
-        return true;
-      }
-      return false;
-    });
-  }, [cases, staff.name, staff.email]);
+    return cases.filter((c) => caseMatchesStaffMember(c, staffCaseIdentity));
+  }, [cases, staffCaseIdentity]);
 
   const activeStaffCases = useMemo(() => staffCases.filter((c) => !isCaseClosed(c)), [staffCases]);
   const closedStaffCases = useMemo(() => staffCases.filter((c) => isCaseClosed(c)), [staffCases]);
@@ -602,11 +603,23 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
 
   const openTasksCount = personalTaskCounts.openTotal;
 
-  // Ordered cases for personal view: active matters first, then concluded
+  // Ordered cases for personal view: active matters first (soonest hearing / most recent), then concluded
   const prioritizedStaffCases = useMemo(
-    () => [...activeStaffCases, ...closedStaffCases],
-    [activeStaffCases, closedStaffCases]
+    () => sortCasesForStaffWorkspace(staffCases),
+    [staffCases]
   );
+
+  const visiblePersonalCases = useMemo(
+    () => prioritizedStaffCases.slice(0, 5),
+    [prioritizedStaffCases]
+  );
+
+  const handleViewAllPersonalCases = () => {
+    navigateToRoute('catalogue', {
+      branchId: 'all',
+      staffFilter: staffCaseIdentity,
+    });
+  };
 
   // Birthday milestone calculation
   const birthdayMeta = useMemo(() => computeBirthdayMeta(staff.dateOfBirth), [staff.dateOfBirth]);
@@ -1075,14 +1088,14 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             )}
           </section>
 
-          {/* 2. MY ASSIGNED CASES & MATTERS */}
+          {/* 2. MY CASES & MATTERS */}
           <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
             <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <Briefcase className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                    Assigned Cases &amp; Matters
+                    My Cases &amp; Matters
                   </h2>
                   <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                     {activeStaffCases.length} active · {closedStaffCases.length} concluded
@@ -1091,79 +1104,107 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setActiveTab('catalogue')}
+                onClick={handleViewAllPersonalCases}
                 className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap shrink-0"
               >
-                View Catalogue
+                View all
               </button>
             </div>
 
-            {prioritizedStaffCases.length === 0 ? (
+            {visiblePersonalCases.length === 0 ? (
               <div className="p-8 text-center space-y-1.5">
                 <Briefcase className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
                 <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                   No case files assigned yet
                 </p>
                 <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                  Matters where you are listed as lead or assisting counsel appear here automatically.
+                  Matters handled by or assigned to you appear here automatically.
                 </p>
               </div>
             ) : (
-              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[420px] overflow-y-auto">
-                {prioritizedStaffCases.map((c) => {
-                  const closed = isCaseClosed(c);
-                  const nextDate = c.nextHearingDate || c.hearing_date;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setSelectedCase(c)}
-                      className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer flex items-start justify-between gap-3 group"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                          <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
-                            {c.suitNumber || c.firmRefNumber || 'Case File'}
-                          </span>
-                          <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
-                            ·
-                          </span>
-                          <span className="text-[#556B82] dark:text-[#8A9DB2] truncate">
-                            {c.branchName || c.branch || staff.branchName}
-                          </span>
+              <>
+                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                  {visiblePersonalCases.map((c) => {
+                    const closed = isCaseClosed(c);
+                    const nextDate = c.nextHearingDate || c.hearing_date;
+                    const clientLabel = c.clientName || c.client;
+                    const fileRef = c.suitNumber || c.case_number || c.firmRefNumber || 'Case File';
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setSelectedCase(c)}
+                        className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer flex items-start justify-between gap-3 group"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                            <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                              {fileRef}
+                            </span>
+                            <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                              ·
+                            </span>
+                            <span className="text-[#556B82] dark:text-[#8A9DB2] truncate">
+                              {c.branchName || c.branch || staff.branchName}
+                            </span>
+                            {clientLabel && (
+                              <>
+                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                                  ·
+                                </span>
+                                <span className="text-[#556B82] dark:text-[#8A9DB2] truncate max-w-[180px]">
+                                  {clientLabel}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition line-clamp-1">
+                            {c.title}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                            <span>{c.stage || c.court || 'Active Litigation'}</span>
+                            {nextDate && !closed && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono tabular-nums text-[#0064D9] dark:text-[#4DB1FF]">
+                                  Next: {formatCalendarDateReadable(nextDate)}
+                                </span>
+                              </>
+                            )}
+                          </div>
                         </div>
-                        <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition line-clamp-2">
-                          {c.title}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                          <span>{c.stage || 'Active Litigation'}</span>
-                          {nextDate && !closed && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums text-[#0064D9] dark:text-[#4DB1FF]">
-                                Next: {formatCalendarDateReadable(nextDate)}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
 
-                      <div className="flex flex-col items-end gap-1.5 shrink-0">
-                        <span
-                          className={`text-xs font-semibold ${
-                            closed
-                              ? 'text-[#556B82] dark:text-[#8A9DB2]'
-                              : 'text-[#188918] dark:text-emerald-400'
-                          }`}
-                        >
-                          {c.status || (closed ? 'Closed' : 'Active')}
-                        </span>
-                        <ExternalLink className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition" />
-                      </div>
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                          <span
+                            className={`px-2 py-0.5 rounded-[4px] border text-[10px] font-semibold ${
+                              closed
+                                ? 'bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border-[#D9DFE6] dark:border-slate-700'
+                                : 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
+                            }`}
+                          >
+                            {c.status || (closed ? 'Concluded' : 'Active')}
+                          </span>
+                          <ExternalLink className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {prioritizedStaffCases.length > 5 && (
+                  <div className="px-5 py-2.5 bg-[#F5F6F7]/70 dark:bg-[#171C22] border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                      Showing 5 of {prioritizedStaffCases.length} matters
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleViewAllPersonalCases}
+                      className="font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer"
+                    >
+                      View all ({prioritizedStaffCases.length})
                     </button>
-                  );
-                })}
-              </div>
+                  </div>
+                )}
+              </>
             )}
           </section>
         </div>
