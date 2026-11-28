@@ -56,6 +56,13 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   const [canImportMortgagesFlag, setCanImportMortgagesFlag] = useState<boolean>(
     Boolean(user.can_import_mortgages ?? user.canImportMortgages)
   );
+  const [isEmployeeFlag, setIsEmployeeFlag] = useState<boolean>(
+    user.isEmployee !== undefined
+      ? Boolean(user.isEmployee)
+      : user.is_employee !== undefined
+      ? Boolean(user.is_employee)
+      : true
+  );
   const [error, setError] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -91,11 +98,19 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
       branchName: selectedBranch?.name || resolvedBranchMeta.name || user.branchName,
       advocateRollNo: rollNo.trim() || undefined,
       mustChangePassword,
+      isEmployee: isEmployeeFlag,
+      is_employee: isEmployeeFlag,
+      hasUserAccount: true,
+      has_user_account: true,
+      isSystemUser: true,
+      is_system_user: true,
+      employeeId: user.employeeId || user.employee_id || null,
+      employee_id: user.employeeId || user.employee_id || null,
     };
 
     if (password.trim() !== '') {
-      if (password.trim().length < 6) {
-        setError('Password must be at least 6 characters long.');
+      if (password.trim().length < 8) {
+        setError('Password must be at least 8 characters long.');
         return;
       }
       updates.password = password.trim();
@@ -220,7 +235,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                 <Key className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                 <span>Account Password (Change / Reset)</span>
               </label>
-              <span className="text-[10px] text-amber-800 dark:text-amber-300 font-mono tabular-nums">Min. 6 chars</span>
+              <span className="text-[10px] text-amber-800 dark:text-amber-300 font-mono tabular-nums">Min. 8 chars</span>
             </div>
 
             <div className="relative">
@@ -331,6 +346,34 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                   {isRoleSuperAdmin
                     ? 'Automatically granted to Managing Partner / Super Admin accounts.'
                     : 'Explicitly grants this staff member access to bulk Excel mortgage import tools.'}
+                </span>
+              </div>
+            </label>
+          </div>
+
+          {/* HR Employee & System User Link */}
+          <div className="bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/60 p-3.5 rounded-xl space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-slate-800 dark:text-slate-200">HR Employee &amp; Directory Link</span>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                has_user_account: true
+              </span>
+            </div>
+            <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={isEmployeeFlag}
+                onChange={(e) => setIsEmployeeFlag(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+              />
+              <div>
+                <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+                  Link / Sync to HR Employee Directory (<code className="font-mono text-[10px]">is_employee</code>)
+                </span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  {user.employeeId || user.employee_id
+                    ? `Linked Employee ID: ${user.employeeId || user.employee_id}`
+                    : 'Automatically links to the matching HR employees record by ID or email without creating duplicates.'}
                 </span>
               </div>
             </label>

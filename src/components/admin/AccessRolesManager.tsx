@@ -152,6 +152,7 @@ export const AccessRolesManager: React.FC = () => {
   );
   const [userBranchId, setUserBranchId] = useState(branches[0]?.id || 'kla-hq');
   const [userRollNo, setUserRollNo] = useState('');
+  const [userIsEmployee, setUserIsEmployee] = useState(true);
   const [userError, setUserError] = useState<string | null>(null);
   const [isSubmittingUser, setIsSubmittingUser] = useState(false);
 
@@ -284,8 +285,8 @@ export const AccessRolesManager: React.FC = () => {
     e.preventDefault();
     if (isSubmittingUser) return;
     setUserError(null);
-    if (!userPassword.trim() || userPassword.trim().length < 6) {
-      setUserError('Initial password must be at least 6 characters long.');
+    if (!userPassword.trim() || userPassword.trim().length < 8) {
+      setUserError('Initial password must be at least 8 characters long for PocketBase login.');
       return;
     }
 
@@ -313,6 +314,12 @@ export const AccessRolesManager: React.FC = () => {
         branchId: resolvedBranchMeta.id,
         branchName: resolvedBranchMeta.name,
         advocateRollNo: userRollNo.trim() || undefined,
+        isEmployee: userIsEmployee,
+        is_employee: userIsEmployee,
+        hasUserAccount: true,
+        has_user_account: true,
+        isSystemUser: true,
+        is_system_user: true,
       });
 
       if (result.success) {
@@ -321,6 +328,7 @@ export const AccessRolesManager: React.FC = () => {
         setUserEmail('');
         setUserRollNo('');
         setUserPassword('MK@Law2026');
+        setUserIsEmployee(true);
         setUserBranchId(
           branches.find((b) => b.id === 'kla-hq' || b.isHeadquarters)?.id ||
             branches[0]?.id ||
@@ -329,7 +337,12 @@ export const AccessRolesManager: React.FC = () => {
         if (result.warning) {
           showToast('warning', result.warning);
         } else {
-          showToast('success', `Staff account created for ${result.user?.name || userEmail} and saved to Supabase. They can sign in immediately.`);
+          showToast(
+            'success',
+            `Staff account created for ${result.user?.name || userEmail}${
+              userIsEmployee ? ' and linked to HR Employees' : ''
+            }. They can sign in immediately.`
+          );
         }
         if (result.user) {
           setWelcomeUser(result.user);
@@ -785,8 +798,20 @@ NOTIFY pgrst, 'reload schema';`;
                     return (
                       <tr key={user.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors divide-x divide-slate-100/70 dark:divide-slate-800/70">
                         <td className="py-3 px-4">
-                          <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                          <div className="flex items-center gap-1.5 flex-wrap font-semibold text-slate-900 dark:text-slate-100">
                             <span>{user.name}</span>
+                            {user.isEmployee !== false ? (
+                              <span
+                                className="inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/70"
+                                title={user.employeeId ? `Linked HR Employee ID: ${user.employeeId}` : 'Linked with HR Employees directory'}
+                              >
+                                HR Linked
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                System Only
+                              </span>
+                            )}
                             {isRowUpdating && <Loader2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 animate-spin" />}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">{user.email}</div>
@@ -1344,7 +1369,7 @@ NOTIFY pgrst, 'reload schema';`;
                     required
                     value={userPassword}
                     onChange={(e) => setUserPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
+                    placeholder="Minimum 8 characters"
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg pl-9 pr-3 py-2 text-xs font-mono"
                   />
                 </div>
@@ -1395,6 +1420,25 @@ NOTIFY pgrst, 'reload schema';`;
                   placeholder="e.g. ULS/ADV/2026/089"
                   className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
                 />
+              </div>
+
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3 space-y-2">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={userIsEmployee}
+                    onChange={(e) => setUserIsEmployee(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600"
+                  />
+                  <div>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+                      Link to HR Employee Directory (<code className="font-mono text-[10px]">is_employee</code>)
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Automatically creates or idempotently links the matching <code className="font-mono text-[10px]">employees</code> record (<code className="font-mono text-[10px]">has_user_account</code> = true) without duplicates.
+                    </span>
+                  </div>
+                </label>
               </div>
 
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">

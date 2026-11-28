@@ -121,6 +121,16 @@ export interface User {
   temporaryPassword?: string;
   can_import_mortgages?: boolean;
   canImportMortgages?: boolean;
+  isEmployee?: boolean;
+  is_employee?: boolean;
+  hasUserAccount?: boolean;
+  has_user_account?: boolean;
+  isSystemUser?: boolean;
+  is_system_user?: boolean;
+  employeeId?: string | null;
+  employee_id?: string | null;
+  userId?: string | null;
+  user_id?: string | null;
 }
 
 export interface BranchStaffMember {

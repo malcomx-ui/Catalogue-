@@ -1,0 +1,692 @@
+import {
+  pb,
+  isValidPocketBaseId,
+  safePbGetFullList,
+  safePbCreate,
+  safePbUpdate,
+  invalidatePbCache,
+  formatPocketBaseError,
+  isMissingCollectionError,
+} from './pocketbase';
+
+export const STAFF_EMPLOYEES_UPDATED_EVENT = 'mk_staff_employees_changed';
+
+export function emitStaffEmployeesUpdated(detail?: {
+  source?: string;
+  userId?: string | null;
+  employeeId?: string | null;
+}): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(STAFF_EMPLOYEES_UPDATED_EVENT, { detail }));
+  }
+}
+
+export function resolveSafeFullName(input: {
+  full_name?: string | null;
+  name?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
+  email?: string | null;
+}): string {
+  const combined = `${String(input.first_name || '').trim()} ${String(input.last_name || '').trim()}`.trim();
+  const emailUsername = String(input.email || '').trim().split('@')[0] || '';
+  const resolved = String(
+    input.full_name || input.name || combined || emailUsername || 'Staff Member'
+  ).trim();
+  return resolved || 'Staff Member';
+}
+
+export function splitFullNameSafe(
+  rawName?: string | null,
+  email?: string | null
+): { first_name: string; last_name: string } {
+  const cleaned = String(rawName || '').trim();
+  if (cleaned) {
+    const spaceParts = cleaned.split(/\s+/).filter(Boolean);
+    if (spaceParts.length >= 2) {
+      return {
+        first_name: spaceParts[0],
+        last_name: spaceParts.slice(1).join(' '),
+      };
+    }
+    const dotParts = cleaned.split(/[._-]+/).filter(Boolean);
+    if (dotParts.length >= 2) {
+      const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+      return {
+        first_name: cap(dotParts[0]),
+        last_name: dotParts.slice(1).map(cap).join(' '),
+      };
+    }
+    return { first_name: cleaned, last_name: 'Staff' };
+  }
+
+  const emailPrefix = String(email || '').split('@')[0] || 'Firm';
+  const parts = emailPrefix.split(/[._-]+/).filter(Boolean);
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  return {
+    first_name: cap(parts[0] || 'Firm'),
+    last_name: parts.length > 1 ? parts.slice(1).map(cap).join(' ') : 'Member',
+  };
+}
+
+export function formatEmployeeJobTitle(role?: string | null, roleTitle?: string | null): string {
+  if (roleTitle && String(roleTitle).trim()) return String(roleTitle).trim();
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'partner' || r === 'managing_partner') return 'Managing Partner (Super Admin)';
+  if (r === 'super_admin' || r === 'superadmin') return 'Managing Partner (Super Admin)';
+  if (r === 'branch_admin' || r === 'office_admin') return 'Branch Administrator';
+  if (r === 'admin_finance_assistant') return 'Admin & Finance Assistant';
+  if (r === 'team_lead') return 'Regional Team Lead';
+  if (r === 'lawyer' || r === 'advocate') return 'Litigation Advocate';
+  if (r === 'clerk') return 'Court & Registry Clerk';
+  return role ? String(role).charAt(0).toUpperCase() + String(role).slice(1) : 'Firm Staff';
+}
+
+function resolveCanonicalBranchFallback(branchId?: string | null, branchName?: string | null): { id: string; name: string } {
+  const cleanId = String(branchId || '').trim();
+  const clean = `${branchName || ''} ${cleanId}`.toLowerCase();
+  if (cleanId === 'ftp-reg' || clean.includes('fort') || clean.includes('portal')) {
+    return { id: 'ftp-reg', name: 'Fort Portal Regional Office' };
+  }
+  if (cleanId === 'glu-reg' || clean.includes('gulu')) {
+    return { id: 'glu-reg', name: 'Gulu Regional Office' };
+  }
+  if (cleanId === 'jnj-reg' || clean.includes('jinja')) {
+    return { id: 'jnj-reg', name: 'Jinja Regional Office' };
+  }
+  if (cleanId === 'msk-reg' || clean.includes('masaka')) {
+    return { id: 'msk-reg', name: 'Masaka Regional Office' };
+  }
+  if (cleanId === 'msn-reg' || clean.includes('masindi')) {
+    return { id: 'msn-reg', name: 'Masindi Regional Office' };
+  }
+  if (cleanId === 'mbr-reg' || clean.includes('mbarara')) {
+    return { id: 'mbr-reg', name: 'Mbarara Regional Office' };
+  }
+  if (cleanId === 'kla-hq' || clean.includes('kampala') || clean.includes('head office') || clean.includes('hq')) {
+    return { id: 'kla-hq', name: 'Kampala Central (Head Office)' };
+  }
+  return {
+    id: cleanId && cleanId !== 'all' ? cleanId : 'kla-hq',
+    name: String(branchName || '').trim() || 'Kampala Central (Head Office)',
+  };
+}
+
+function resolveCanonicalRoleFallback(rawRole?: string | null, rawRoleId?: string | null, email?: string | null) {
+  const rId = String(rawRoleId || '').toLowerCase().trim();
+  const rRaw = String(rawRole || '').toLowerCase().trim();
+  const r = rId || rRaw;
+  const cleanEmail = String(email || '').toLowerCase().trim();
+
+  if (
+    cleanEmail === 'infosightug@gmail.com' ||
+    r === 'role-super-admin' ||
+    r === 'partner' ||
+    r === 'super_admin' ||
+    r === 'superadmin' ||
+    r === 'managing_partner'
+  ) {
+    return {
+      roleId: 'role-super-admin',
+      role: 'partner',
+      roleTitle: 'Managing Partner (Super Admin)',
+      isSuperAdmin: true,
+      isBranchAdmin: false,
+    };
+  }
+  if (r === 'role-admin-finance-assistant' || r === 'admin_finance_assistant' || r === 'admin-finance-assistant') {
+    return {
+      roleId: 'role-admin-finance-assistant',
+      role: 'admin_finance_assistant',
+      roleTitle: 'Admin & Finance Assistant',
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+  if (r === 'role-admin' || r === 'branch_admin' || r === 'office_admin') {
+    return {
+      roleId: 'role-admin',
+      role: 'branch_admin',
+      roleTitle: 'Branch Administrator',
+      isSuperAdmin: false,
+      isBranchAdmin: true,
+    };
+  }
+  if (r === 'role-team-lead' || r === 'team_lead' || r === 'lead') {
+    return {
+      roleId: 'role-team-lead',
+      role: 'team_lead',
+      roleTitle: 'Regional Team Lead',
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+  if (r === 'role-clerk' || r === 'clerk' || r === 'registry_clerk' || r === 'court_clerk') {
+    return {
+      roleId: 'role-clerk',
+      role: 'clerk',
+      roleTitle: 'Court & Registry Clerk',
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+  if (r.startsWith('role-custom-')) {
+    return {
+      roleId: String(rawRoleId || rawRole || r),
+      role: 'lawyer',
+      roleTitle: 'Custom Firm Role',
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+  return {
+    roleId: 'role-advocate',
+    role: 'lawyer',
+    roleTitle: 'Litigation Advocate',
+    isSuperAdmin: false,
+    isBranchAdmin: false,
+  };
+}
+
+export function findMatchingEmployee<T extends Record<string, any>>(
+  employeesList: T[],
+  criteria: { employeeId?: string | null; userId?: string | null; email?: string | null }
+): T | undefined {
+  if (!Array.isArray(employeesList) || employeesList.length === 0) return undefined;
+  const targetEmpId = String(criteria.employeeId || '').trim();
+  const targetUserId = String(criteria.userId || '').trim();
+  const cleanEmail = String(criteria.email || '').trim().toLowerCase();
+
+  if (targetEmpId && isValidPocketBaseId(targetEmpId)) {
+    const byEmpId = employeesList.find((e) => String(e?.id || '') === targetEmpId);
+    if (byEmpId) return byEmpId;
+  }
+
+  if (targetUserId && isValidPocketBaseId(targetUserId)) {
+    const byLinkedUserId = employeesList.find((e) => String(e?.user_id || e?.userId || '') === targetUserId);
+    if (byLinkedUserId) return byLinkedUserId;
+
+    const byLegacySameId = employeesList.find((e) => String(e?.id || '') === targetUserId);
+    if (byLegacySameId) return byLegacySameId;
+  }
+
+  if (cleanEmail) {
+    const byEmail = employeesList.find(
+      (e) => String(e?.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (byEmail) return byEmail;
+  }
+
+  return undefined;
+}
+
+export function findMatchingUser<T extends Record<string, any>>(
+  usersList: T[],
+  criteria: { userId?: string | null; employeeId?: string | null; email?: string | null }
+): T | undefined {
+  if (!Array.isArray(usersList) || usersList.length === 0) return undefined;
+  const targetUserId = String(criteria.userId || '').trim();
+  const targetEmpId = String(criteria.employeeId || '').trim();
+  const cleanEmail = String(criteria.email || '').trim().toLowerCase();
+
+  if (targetUserId && isValidPocketBaseId(targetUserId)) {
+    const byId = usersList.find((u) => String(u?.id || '') === targetUserId);
+    if (byId) return byId;
+  }
+
+  if (targetEmpId && isValidPocketBaseId(targetEmpId)) {
+    const byEmpId = usersList.find((u) => String(u?.employee_id || u?.employeeId || '') === targetEmpId);
+    if (byEmpId) return byEmpId;
+
+    const byLegacySameId = usersList.find((u) => String(u?.id || '') === targetEmpId);
+    if (byLegacySameId) return byLegacySameId;
+  }
+
+  if (cleanEmail) {
+    const byEmail = usersList.find(
+      (u) => String(u?.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (byEmail) return byEmail;
+  }
+
+  return undefined;
+}
+
+async function fetchFreshPbUsers(): Promise<any[]> {
+  try {
+    const records = await pb.collection('users').getFullList({ requestKey: null });
+    return Array.isArray(records) ? records : [];
+  } catch {
+    const res = await safePbGetFullList<any>('users', { pageSize: 200, skipCache: true });
+    return Array.isArray(res.data) ? res.data : [];
+  }
+}
+
+/**
+ * Idempotently links or creates an `employees` record for a PocketBase `users` account.
+ * Matches by `employee_id`, `employees.user_id`, legacy matching ID, or normalized email
+ * so no duplicate `employees` entries are ever created.
+ */
+export async function ensureEmployeeForUser(
+  userRecord: Record<string, any>,
+  options?: {
+    isEmployee?: boolean;
+    forceNameSync?: boolean;
+    forceRoleSync?: boolean;
+    forceBranchSync?: boolean;
+    forceStatusSync?: boolean;
+    existingEmployees?: any[];
+  }
+): Promise<{
+  employee: Record<string, any> | null;
+  employeeId: string | null;
+  created: boolean;
+  updated: boolean;
+  error?: string | null;
+}> {
+  const userId = String(userRecord?.id || '').trim();
+  const cleanEmail = String(userRecord?.email || '').trim().toLowerCase();
+  const explicitIsEmployee =
+    options?.isEmployee !== undefined
+      ? Boolean(options.isEmployee)
+      : userRecord?.is_employee !== undefined
+      ? Boolean(userRecord.is_employee)
+      : userRecord?.isEmployee !== undefined
+      ? Boolean(userRecord.isEmployee)
+      : true;
+
+  if (!explicitIsEmployee) {
+    return { employee: null, employeeId: null, created: false, updated: false };
+  }
+
+  let employeesList = options?.existingEmployees;
+  if (!Array.isArray(employeesList)) {
+    const empRes = await safePbGetFullList<any>('employees', { pageSize: 200, skipCache: true });
+    if (empRes.missingCollection) {
+      return { employee: null, employeeId: null, created: false, updated: false };
+    }
+    employeesList = Array.isArray(empRes.data) ? empRes.data : [];
+  }
+
+  const matched = findMatchingEmployee(employeesList, {
+    employeeId: userRecord?.employee_id || userRecord?.employeeId,
+    userId,
+    email: cleanEmail,
+  });
+
+  const safeFullName = resolveSafeFullName({
+    full_name: userRecord?.full_name,
+    name: userRecord?.name,
+    email: cleanEmail,
+  });
+  const split = splitFullNameSafe(safeFullName, cleanEmail);
+  const branchLabel =
+    String(userRecord?.branch_name || userRecord?.branchName || userRecord?.branch || '').trim() ||
+    'Kampala Central (Head Office)';
+  const jobTitleLabel = formatEmployeeJobTitle(
+    userRecord?.role,
+    userRecord?.role_title || userRecord?.roleTitle
+  );
+  const derivedStatus = Boolean(userRecord?.is_suspended ?? userRecord?.isSuspended) ? 'Inactive' : 'Active';
+  const validUserId = isValidPocketBaseId(userId) ? userId : null;
+
+  if (matched?.id) {
+    const existingFullName = resolveSafeFullName({
+      full_name: matched.full_name,
+      name: matched.name,
+      first_name: matched.first_name,
+      last_name: matched.last_name,
+      email: matched.email || cleanEmail,
+    });
+    const nextFullName = options?.forceNameSync
+      ? safeFullName
+      : String(matched.full_name || '').trim() || safeFullName || existingFullName;
+    const nextNames = options?.forceNameSync
+      ? split
+      : {
+          first_name: String(matched.first_name || '').trim() || split.first_name,
+          last_name: String(matched.last_name || '').trim() || split.last_name,
+        };
+
+    const updatePayload: Record<string, any> = {
+      full_name: nextFullName || 'Staff Member',
+      first_name: nextNames.first_name,
+      last_name: nextNames.last_name,
+      email: cleanEmail || matched.email || null,
+      is_employee: true,
+      has_user_account: true,
+      is_system_user: true,
+    };
+    if (validUserId) updatePayload.user_id = validUserId;
+    if (options?.forceRoleSync || !String(matched.job_title || '').trim()) {
+      updatePayload.job_title = jobTitleLabel;
+    }
+    if (options?.forceBranchSync || !String(matched.department || '').trim()) {
+      updatePayload.department = branchLabel;
+    }
+    if (options?.forceStatusSync || !String(matched.status || '').trim()) {
+      updatePayload.status = derivedStatus;
+    }
+
+    const upd = await safePbUpdate<any>('employees', String(matched.id), updatePayload);
+    const resultingEmp = upd.data || { ...matched, ...updatePayload };
+    const linkedEmployeeId = String(resultingEmp.id || matched.id);
+
+    if (validUserId && String(userRecord?.employee_id || userRecord?.employeeId || '') !== linkedEmployeeId) {
+      await pb
+        .collection('users')
+        .update(validUserId, {
+          employee_id: linkedEmployeeId,
+          is_employee: true,
+          has_user_account: true,
+          is_system_user: true,
+        })
+        .catch(() => null);
+    }
+
+    invalidatePbCache('pb:list:employees');
+    invalidatePbCache('pb:page:employees');
+    invalidatePbCache('pb:list:users');
+    invalidatePbCache('pb:page:users');
+
+    return {
+      employee: resultingEmp,
+      employeeId: linkedEmployeeId,
+      created: false,
+      updated: !upd.error,
+      error: upd.error ? formatPocketBaseError(upd.error) : null,
+    };
+  }
+
+  const createPayload: Record<string, any> = {
+    full_name: safeFullName,
+    first_name: split.first_name,
+    last_name: split.last_name,
+    email: cleanEmail || null,
+    phone_number: userRecord?.phone ? String(userRecord.phone).trim() : null,
+    date_of_birth: null,
+    job_title: jobTitleLabel,
+    department: branchLabel,
+    status: derivedStatus,
+    user_id: validUserId,
+    is_employee: true,
+    has_user_account: true,
+    is_system_user: true,
+  };
+
+  const ins = await safePbCreate<any>('employees', createPayload);
+  if (ins.error || !ins.data?.id) {
+    return {
+      employee: null,
+      employeeId: null,
+      created: false,
+      updated: false,
+      error: ins.error ? formatPocketBaseError(ins.error) : null,
+    };
+  }
+
+  const createdEmployeeId = String(ins.data.id);
+  if (validUserId) {
+    await pb
+      .collection('users')
+      .update(validUserId, {
+        employee_id: createdEmployeeId,
+        is_employee: true,
+        has_user_account: true,
+        is_system_user: true,
+      })
+      .catch(() => null);
+  }
+
+  invalidatePbCache('pb:list:employees');
+  invalidatePbCache('pb:page:employees');
+  invalidatePbCache('pb:list:users');
+  invalidatePbCache('pb:page:users');
+
+  return {
+    employee: ins.data,
+    employeeId: createdEmployeeId,
+    created: true,
+    updated: false,
+    error: null,
+  };
+}
+
+/**
+ * Unlinks a `users` reference from any matching `employees` record without deleting HR history.
+ */
+export async function unlinkEmployeeFromUser(criteria: {
+  employeeId?: string | null;
+  userId?: string | null;
+  email?: string | null;
+}): Promise<void> {
+  try {
+    const empRes = await safePbGetFullList<any>('employees', { pageSize: 200, skipCache: true });
+    if (empRes.missingCollection || !Array.isArray(empRes.data)) return;
+
+    const matched = findMatchingEmployee(empRes.data, criteria);
+    if (!matched?.id) return;
+
+    await safePbUpdate('employees', String(matched.id), {
+      user_id: null,
+      has_user_account: false,
+      is_system_user: false,
+    });
+    invalidatePbCache('pb:list:employees');
+    invalidatePbCache('pb:page:employees');
+  } catch {
+    // non-fatal cleanup
+  }
+}
+
+/**
+ * Idempotently links an `employees` record to an existing `users` account (matching by
+ * `user_id`, `employee_id`, or normalized email) or provisions a new PocketBase `users`
+ * account when `has_user_account` is explicitly requested from the HR directory.
+ */
+export async function ensureUserForEmployee(
+  employeeRecord: Record<string, any>,
+  options?: {
+    roleId?: string;
+    role?: string;
+    roleTitle?: string;
+    branchId?: string;
+    branchName?: string;
+    password?: string;
+    mustChangePassword?: boolean;
+    isEmployee?: boolean;
+  }
+): Promise<{
+  success: boolean;
+  user: Record<string, any> | null;
+  userId: string | null;
+  created: boolean;
+  linkedExisting: boolean;
+  error?: string;
+}> {
+  const employeeId = String(employeeRecord?.id || '').trim();
+  const cleanEmail = String(employeeRecord?.email || '').trim().toLowerCase();
+  if (!cleanEmail) {
+    return {
+      success: false,
+      user: null,
+      userId: null,
+      created: false,
+      linkedExisting: false,
+      error: 'An email address is required to link or create a system user account.',
+    };
+  }
+
+  const safeFullName = resolveSafeFullName({
+    full_name: employeeRecord?.full_name,
+    name: employeeRecord?.name,
+    first_name: employeeRecord?.first_name,
+    last_name: employeeRecord?.last_name,
+    email: cleanEmail,
+  });
+
+  const existingUsers = await fetchFreshPbUsers();
+  const matchedUser = findMatchingUser(existingUsers, {
+    userId: employeeRecord?.user_id || employeeRecord?.userId,
+    employeeId,
+    email: cleanEmail,
+  });
+
+  const validEmployeeId = isValidPocketBaseId(employeeId) ? employeeId : null;
+  const branchMeta = resolveCanonicalBranchFallback(
+    options?.branchId,
+    options?.branchName || employeeRecord?.department
+  );
+  const roleMeta = resolveCanonicalRoleFallback(
+    options?.role,
+    options?.roleId,
+    cleanEmail
+  );
+  const effectiveIsEmployee = options?.isEmployee !== false;
+
+  if (matchedUser?.id) {
+    const updatePayload: Record<string, any> = {
+      name: safeFullName,
+      full_name: safeFullName,
+      is_employee: effectiveIsEmployee,
+      has_user_account: true,
+      is_system_user: true,
+    };
+    if (validEmployeeId) {
+      updatePayload.employee_id = validEmployeeId;
+    }
+    if (options?.roleId || options?.role) {
+      updatePayload.role = roleMeta.role;
+      updatePayload.role_id = roleMeta.roleId;
+      updatePayload.role_title = options?.roleTitle || roleMeta.roleTitle;
+      updatePayload.is_super_admin = roleMeta.isSuperAdmin;
+      updatePayload.is_branch_admin = roleMeta.isBranchAdmin;
+    }
+    if (options?.branchId || options?.branchName) {
+      updatePayload.branch_id = branchMeta.id;
+      updatePayload.branch_name = branchMeta.name;
+      updatePayload.branch = branchMeta.name;
+    }
+
+    try {
+      const updatedUser = await pb.collection('users').update(String(matchedUser.id), updatePayload);
+      if (validEmployeeId) {
+        await safePbUpdate('employees', validEmployeeId, {
+          user_id: String(updatedUser.id),
+          is_employee: effectiveIsEmployee,
+          has_user_account: true,
+          is_system_user: true,
+        });
+      }
+      invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
+      return {
+        success: true,
+        user: updatedUser,
+        userId: String(updatedUser.id),
+        created: false,
+        linkedExisting: true,
+      };
+    } catch (err: any) {
+      // Even if PocketBase users update fails due to permissions, link employee side if ID known
+      if (validEmployeeId) {
+        await safePbUpdate('employees', validEmployeeId, {
+          user_id: String(matchedUser.id),
+          is_employee: effectiveIsEmployee,
+          has_user_account: true,
+          is_system_user: true,
+        });
+      }
+      return {
+        success: true,
+        user: matchedUser,
+        userId: String(matchedUser.id),
+        created: false,
+        linkedExisting: true,
+        error: formatPocketBaseError(err),
+      };
+    }
+  }
+
+  const cleanPass = String(options?.password || 'MK@Law2026').trim();
+  if (cleanPass.length < 8) {
+    return {
+      success: false,
+      user: null,
+      userId: null,
+      created: false,
+      linkedExisting: false,
+      error: 'Initial password must be at least 8 characters to create a PocketBase user account.',
+    };
+  }
+
+  try {
+    const createPayload: Record<string, any> = {
+      email: cleanEmail,
+      emailVisibility: true,
+      password: cleanPass,
+      passwordConfirm: cleanPass,
+      name: safeFullName,
+      full_name: safeFullName,
+      role: roleMeta.role,
+      role_id: roleMeta.roleId,
+      role_title: options?.roleTitle || employeeRecord?.job_title || roleMeta.roleTitle,
+      branch: branchMeta.name,
+      branch_name: branchMeta.name,
+      branch_id: branchMeta.id,
+      is_super_admin: roleMeta.isSuperAdmin,
+      is_branch_admin: roleMeta.isBranchAdmin,
+      can_import_mortgages: roleMeta.isSuperAdmin,
+      must_change_password: options?.mustChangePassword !== false,
+      is_suspended: String(employeeRecord?.status || '').toLowerCase() === 'inactive',
+      is_employee: effectiveIsEmployee,
+      has_user_account: true,
+      is_system_user: true,
+      ...(validEmployeeId ? { employee_id: validEmployeeId } : {}),
+    };
+
+    const createdUser = await pb.collection('users').create(createPayload);
+    if (validEmployeeId && createdUser?.id) {
+      await safePbUpdate('employees', validEmployeeId, {
+        user_id: String(createdUser.id),
+        is_employee: effectiveIsEmployee,
+        has_user_account: true,
+        is_system_user: true,
+      });
+    }
+
+    invalidatePbCache('pb:list:users');
+    invalidatePbCache('pb:page:users');
+    invalidatePbCache('pb:list:employees');
+    invalidatePbCache('pb:page:employees');
+
+    return {
+      success: true,
+      user: createdUser,
+      userId: String(createdUser.id),
+      created: true,
+      linkedExisting: false,
+    };
+  } catch (err: any) {
+    if (isMissingCollectionError(err)) {
+      return {
+        success: false,
+        user: null,
+        userId: null,
+        created: false,
+        linkedExisting: false,
+        error: 'PocketBase users collection was not found.',
+      };
+    }
+    return {
+      success: false,
+      user: null,
+      userId: null,
+      created: false,
+      linkedExisting: false,
+      error: formatPocketBaseError(err, 'Failed to create linked PocketBase user account.'),
+    };
+  }
+}

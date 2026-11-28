@@ -13,6 +13,13 @@ import {
   isCollectionKnownMissing,
   invalidatePbCache,
 } from './pocketbase';
+import {
+  ensureEmployeeForUser,
+  unlinkEmployeeFromUser,
+  findMatchingEmployee,
+  resolveSafeFullName,
+  emitStaffEmployeesUpdated,
+} from './staffEmployeeLink';
 
 export { pb, pocketbaseUrl, isPocketBaseConfigured };
 export const supabaseUrl: string = pocketbaseUrl;
@@ -1252,7 +1259,20 @@ export const PocketBaseService = {
       console.warn('[PocketBase] users list notice:', formatPocketBaseError(err));
     }
 
-    // If PocketBase `users` listRule restricts visibility to self (<= 1 record), also check /api/profiles and `employees`
+    let empRows: any[] = [];
+    try {
+      const empRes = await safePbGetFullList<any>('employees', {
+        pageSize: 200,
+        skipCache,
+      });
+      if (!empRes.missingCollection && Array.isArray(empRes.data)) {
+        empRows = empRes.data;
+      }
+    } catch {
+      // ignore optional employees enrichment
+    }
+
+    // If PocketBase `users` listRule restricts visibility to self (<= 1 record), also check /api/profiles and linked `employees`
     if (pbUsersCount <= 1 && typeof window !== 'undefined') {
       try {
         const token = pb.authStore.token || '';
@@ -1269,38 +1289,81 @@ export const PocketBaseService = {
         // ignore if /api/profiles unavailable in static preview
       }
 
-      try {
-        const { data: empRows } = await safePbGetFullList<any>('employees', {
-          pageSize: 200,
-          skipCache: true,
-        });
-        if (Array.isArray(empRows)) {
-          empRows.forEach((emp: any) => {
-            const em = String(emp?.email || '').trim().toLowerCase();
-            if (!em) return;
-            const alreadyPresent = staffList.some((u) => u.email.toLowerCase() === em);
-            if (!alreadyPresent) {
-              addRecord({
-                id: emp.id,
-                email: em,
-                full_name:
-                  emp.full_name ||
-                  `${emp.first_name || ''} ${emp.last_name || ''}`.trim() ||
-                  em.split('@')[0],
-                role_title: emp.job_title || 'Firm Staff',
-                branch_name: emp.department || 'Kampala Central (Head Office)',
-                is_suspended: String(emp.status || '').toLowerCase() === 'inactive',
-              });
-            }
+      empRows.forEach((emp: any) => {
+        const hasSystemAccount = Boolean(
+          emp?.has_user_account ??
+            emp?.hasUserAccount ??
+            emp?.is_system_user ??
+            emp?.isSystemUser ??
+            isValidPocketBaseId(emp?.user_id || emp?.userId)
+        );
+        // Never leak HR-only employee records (without system user access) into the /roles users directory
+        if (!hasSystemAccount) return;
+
+        const em = String(emp?.email || '').trim().toLowerCase();
+        const linkedUid = String(emp?.user_id || emp?.userId || '').trim();
+        if (!em && !linkedUid) return;
+        const alreadyPresent = staffList.some(
+          (u) =>
+            (em && u.email.toLowerCase() === em) ||
+            (linkedUid && u.id === linkedUid) ||
+            (emp?.id && u.employeeId === emp.id)
+        );
+        if (!alreadyPresent) {
+          addRecord({
+            id: isValidPocketBaseId(linkedUid) ? linkedUid : emp.id,
+            email: em,
+            full_name: resolveSafeFullName({
+              full_name: emp.full_name,
+              name: emp.name,
+              first_name: emp.first_name,
+              last_name: emp.last_name,
+              email: em,
+            }),
+            role_title: emp.job_title || 'Firm Staff',
+            branch_name: emp.department || 'Kampala Central (Head Office)',
+            is_suspended: String(emp.status || '').toLowerCase() === 'inactive',
+            employee_id: emp.id,
+            is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
+            has_user_account: true,
+            is_system_user: true,
           });
         }
-      } catch {
-        // ignore optional employees enrichment
-      }
+      });
     }
 
     if (pb.authStore.isValid && pb.authStore.record) {
       addRecord(pb.authStore.record);
+    }
+
+    // Attach live linked employee_id & isEmployee status across all returned users
+    if (empRows.length > 0) {
+      staffList.forEach((u, idx) => {
+        const matchedEmp = findMatchingEmployee(empRows, {
+          employeeId: u.employeeId || u.employee_id,
+          userId: u.id,
+          email: u.email,
+        });
+        if (matchedEmp?.id) {
+          staffList[idx] = {
+            ...u,
+            employeeId: String(matchedEmp.id),
+            employee_id: String(matchedEmp.id),
+            isEmployee:
+              u.isEmployee !== undefined
+                ? u.isEmployee
+                : matchedEmp.is_employee !== undefined
+                ? Boolean(matchedEmp.is_employee)
+                : true,
+            is_employee:
+              u.is_employee !== undefined
+                ? u.is_employee
+                : matchedEmp.is_employee !== undefined
+                ? Boolean(matchedEmp.is_employee)
+                : true,
+          };
+        }
+      });
     }
 
     staffList.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
@@ -1323,10 +1386,23 @@ export const PocketBaseService = {
     const hasBranchChange = updates.branchId !== undefined || updates.branchName !== undefined;
     const bMeta = hasBranchChange ? resolveBranchMeta(updates.branchId, updates.branchName) : null;
 
+    const explicitIsEmployee =
+      updates.isEmployee !== undefined
+        ? Boolean(updates.isEmployee)
+        : (updates as any).is_employee !== undefined
+        ? Boolean((updates as any).is_employee)
+        : undefined;
+    const explicitEmployeeId = updates.employeeId ?? (updates as any).employee_id;
+
     const payload: Record<string, any> = {};
-    if (updates.name !== undefined) {
-      payload.name = updates.name.trim();
-      payload.full_name = updates.name.trim();
+    if (updates.name !== undefined || (updates as any).full_name !== undefined) {
+      const safeName = resolveSafeFullName({
+        full_name: (updates as any).full_name,
+        name: updates.name,
+        email: cleanEmail || prevEmail,
+      });
+      payload.name = safeName;
+      payload.full_name = safeName;
     }
     if (cleanEmail) {
       payload.email = cleanEmail;
@@ -1363,6 +1439,18 @@ export const PocketBaseService = {
     if (updates.can_import_mortgages !== undefined || updates.canImportMortgages !== undefined) {
       payload.can_import_mortgages = Boolean(updates.can_import_mortgages ?? updates.canImportMortgages);
     }
+    if (explicitIsEmployee !== undefined) {
+      payload.is_employee = explicitIsEmployee;
+    }
+    if (updates.hasUserAccount !== undefined || (updates as any).has_user_account !== undefined) {
+      payload.has_user_account = Boolean(updates.hasUserAccount ?? (updates as any).has_user_account);
+    }
+    if (updates.isSystemUser !== undefined || (updates as any).is_system_user !== undefined) {
+      payload.is_system_user = Boolean(updates.isSystemUser ?? (updates as any).is_system_user);
+    }
+    if (explicitEmployeeId !== undefined) {
+      payload.employee_id = explicitEmployeeId || '';
+    }
     if (updates.password && updates.password.trim()) {
       payload.password = updates.password.trim();
       payload.passwordConfirm = updates.password.trim();
@@ -1383,6 +1471,33 @@ export const PocketBaseService = {
       }
 
       const updated = await pb.collection('users').update(targetId, payload);
+      let linkedEmployeeId: string | null =
+        updated?.employee_id || (typeof explicitEmployeeId === 'string' ? explicitEmployeeId : null) || null;
+      let syncWarning: string | undefined;
+
+      if (explicitIsEmployee === false) {
+        await unlinkEmployeeFromUser({
+          employeeId: linkedEmployeeId,
+          userId: updated.id,
+          email: updated.email || lookupEmail,
+        });
+        linkedEmployeeId = null;
+      } else {
+        const empSync = await ensureEmployeeForUser(updated, {
+          isEmployee: explicitIsEmployee ?? true,
+          forceNameSync: updates.name !== undefined || (updates as any).full_name !== undefined,
+          forceRoleSync: hasRoleChange || updates.roleTitle !== undefined,
+          forceBranchSync: hasBranchChange,
+          forceStatusSync: updates.isSuspended !== undefined,
+        });
+        if (empSync.employeeId) {
+          linkedEmployeeId = empSync.employeeId;
+        }
+        if (empSync.error) {
+          syncWarning = `User saved, HR employee link notice: ${empSync.error}`;
+        }
+      }
+
       invalidatePbCache('pb:list:users');
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:list:employees');
@@ -1390,11 +1505,23 @@ export const PocketBaseService = {
       if (pb.authStore.record?.id === updated.id) {
         await pb.collection('users').authRefresh().catch(() => {});
       }
+      emitStaffEmployeesUpdated({
+        source: 'updateStaff',
+        userId: String(updated.id),
+        employeeId: linkedEmployeeId,
+      });
 
       return {
         success: true,
         profileUpdated: true,
-        data: updated,
+        warning: syncWarning,
+        data: {
+          ...updated,
+          employee_id: linkedEmployeeId,
+          is_employee: explicitIsEmployee ?? (updated.is_employee !== undefined ? Boolean(updated.is_employee) : true),
+          has_user_account: true,
+          is_system_user: true,
+        },
       };
     } catch (err: any) {
       return {
@@ -1408,19 +1535,32 @@ export const PocketBaseService = {
   async deleteStaff(staffId: string, email?: string): Promise<boolean> {
     try {
       let targetId = isValidPocketBaseId(staffId) ? staffId : '';
+      let existingRecord: any = null;
+      if (targetId) {
+        existingRecord = await pb.collection('users').getOne(targetId).catch(() => null);
+      }
       if (!targetId && email) {
         const found = await pb
           .collection('users')
           .getFirstListItem(`email="${escapePbFilterValue(email.trim().toLowerCase())}"`)
           .catch(() => null);
-        if (found?.id) targetId = found.id;
+        if (found?.id) {
+          targetId = found.id;
+          existingRecord = found;
+        }
       }
       if (!targetId) return false;
       await pb.collection('users').delete(targetId);
+      await unlinkEmployeeFromUser({
+        employeeId: existingRecord?.employee_id || null,
+        userId: targetId,
+        email: existingRecord?.email || email,
+      });
       invalidatePbCache('pb:list:users');
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
+      emitStaffEmployeesUpdated({ source: 'deleteStaff', userId: targetId });
       return true;
     } catch {
       return false;
@@ -1529,7 +1669,11 @@ export const PocketBaseService = {
     warning?: string;
   }> {
     const cleanEmail = u.email.trim().toLowerCase();
-    const cleanName = String(u.name || (u as any).full_name || '').trim() || cleanEmail.split('@')[0];
+    const cleanName = resolveSafeFullName({
+      full_name: (u as any).full_name,
+      name: u.name,
+      email: cleanEmail,
+    });
     const bMeta = resolveBranchMeta(
       u.branchId || (u as any).branch_id,
       u.branchName || (u as any).branch_name || (u as any).branch
@@ -1542,6 +1686,16 @@ export const PocketBaseService = {
     );
     const baseRoll = String(u.advocateRollNo || (u as any).advocate_roll_no || '').split(':::[PW]:')[0].trim();
     const cleanPass = String(u.password || u.temporaryPassword || '').trim();
+    const isEmployeeFlag =
+      u.isEmployee !== undefined
+        ? Boolean(u.isEmployee)
+        : u.is_employee !== undefined
+        ? Boolean(u.is_employee)
+        : true;
+    const requestedEmployeeId =
+      isValidPocketBaseId(String(u.employeeId || u.employee_id || ''))
+        ? String(u.employeeId || u.employee_id)
+        : null;
 
     try {
       const existing = await pb
@@ -1566,47 +1720,74 @@ export const PocketBaseService = {
         must_change_password: Boolean(u.mustChangePassword),
         is_suspended: Boolean(u.isSuspended),
         advocate_roll_no: baseRoll,
+        is_employee: isEmployeeFlag,
+        has_user_account: true,
+        is_system_user: true,
+        ...(requestedEmployeeId ? { employee_id: requestedEmployeeId } : {}),
       };
 
+      let savedRecord: any;
       if (existing?.id) {
         if (cleanPass.length >= 8) {
           userPayload.password = cleanPass;
           userPayload.passwordConfirm = cleanPass;
         }
-        const updated = await pb.collection('users').update(existing.id, userPayload);
-        invalidatePbCache('pb:list:users');
-        invalidatePbCache('pb:page:users');
-        invalidatePbCache('pb:list:employees');
-        invalidatePbCache('pb:page:employees');
-        return {
-          success: true,
-          profileSaved: true,
-          firmUsersSaved: true,
-          data: updated,
-        };
+        savedRecord = await pb.collection('users').update(existing.id, userPayload);
+      } else {
+        if (cleanPass.length < 8) {
+          return {
+            success: false,
+            profileSaved: false,
+            error: 'Password must be at least 8 characters to create a PocketBase account.',
+          };
+        }
+
+        userPayload.password = cleanPass;
+        userPayload.passwordConfirm = cleanPass;
+        savedRecord = await pb.collection('users').create(userPayload);
       }
 
-      if (cleanPass.length < 8) {
-        return {
-          success: false,
-          profileSaved: false,
-          error: 'Password must be at least 8 characters to create a PocketBase account.',
-        };
+      let linkedEmployeeId: string | null = savedRecord?.employee_id || requestedEmployeeId || null;
+      let linkWarning: string | undefined;
+
+      if (isEmployeeFlag) {
+        const empSync = await ensureEmployeeForUser(savedRecord, {
+          isEmployee: true,
+          forceNameSync: true,
+          forceRoleSync: true,
+          forceBranchSync: true,
+          forceStatusSync: true,
+        });
+        if (empSync.employeeId) {
+          linkedEmployeeId = empSync.employeeId;
+        }
+        if (empSync.error) {
+          linkWarning = `User saved, HR employee link notice: ${empSync.error}`;
+        }
       }
 
-      userPayload.password = cleanPass;
-      userPayload.passwordConfirm = cleanPass;
-
-      const created = await pb.collection('users').create(userPayload);
       invalidatePbCache('pb:list:users');
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
+      emitStaffEmployeesUpdated({
+        source: 'insertStaff',
+        userId: String(savedRecord.id),
+        employeeId: linkedEmployeeId,
+      });
+
       return {
         success: true,
         profileSaved: true,
         firmUsersSaved: true,
-        data: created,
+        warning: linkWarning,
+        data: {
+          ...savedRecord,
+          employee_id: linkedEmployeeId,
+          is_employee: isEmployeeFlag,
+          has_user_account: true,
+          is_system_user: true,
+        },
       };
     } catch (err: any) {
       return {
@@ -2167,6 +2348,26 @@ export function mapRowToUser(u: any): User {
       u.canImportMortgages
   );
 
+  const isEmployeeFlag =
+    u.is_employee !== undefined
+      ? Boolean(u.is_employee)
+      : u.isEmployee !== undefined
+      ? Boolean(u.isEmployee)
+      : true;
+  const hasUserAccountFlag =
+    u.has_user_account !== undefined
+      ? Boolean(u.has_user_account)
+      : u.hasUserAccount !== undefined
+      ? Boolean(u.hasUserAccount)
+      : true;
+  const isSystemUserFlag =
+    u.is_system_user !== undefined
+      ? Boolean(u.is_system_user)
+      : u.isSystemUser !== undefined
+      ? Boolean(u.isSystemUser)
+      : hasUserAccountFlag;
+  const linkedEmployeeId = u.employee_id || u.employeeId || null;
+
   return {
     id: String(u.id || ''),
     name: name || (email.includes('@') ? email.split('@')[0] : 'Staff Member'),
@@ -2187,14 +2388,29 @@ export function mapRowToUser(u: any): User {
     suspendedReason: u.suspended_reason || u.suspendedReason || undefined,
     advocateRollNo: rawRollNo,
     mustChangePassword: Boolean(u.must_change_password ?? u.mustChangePassword),
+    isEmployee: isEmployeeFlag,
+    is_employee: isEmployeeFlag,
+    hasUserAccount: hasUserAccountFlag,
+    has_user_account: hasUserAccountFlag,
+    isSystemUser: isSystemUserFlag,
+    is_system_user: isSystemUserFlag,
+    employeeId: linkedEmployeeId ? String(linkedEmployeeId) : null,
+    employee_id: linkedEmployeeId ? String(linkedEmployeeId) : null,
+    userId: u.id ? String(u.id) : null,
+    user_id: u.id ? String(u.id) : null,
   };
 }
 
 export function mapUserToFirmUserRow(u: Partial<User>): any {
   const row: any = {};
-  if (u.name !== undefined) {
-    row.name = u.name.trim();
-    row.full_name = u.name.trim();
+  if (u.name !== undefined || (u as any).full_name !== undefined) {
+    const safeName = resolveSafeFullName({
+      full_name: (u as any).full_name,
+      name: u.name,
+      email: u.email,
+    });
+    row.name = safeName;
+    row.full_name = safeName;
   }
   if (u.email !== undefined) row.email = u.email.trim().toLowerCase();
   if (u.role !== undefined) row.role = u.role;
@@ -2210,6 +2426,18 @@ export function mapUserToFirmUserRow(u: Partial<User>): any {
   if (u.isSuspended !== undefined) row.is_suspended = Boolean(u.isSuspended);
   if (u.advocateRollNo !== undefined) {
     row.advocate_roll_no = u.advocateRollNo.split(':::[PW]:')[0].trim();
+  }
+  if (u.isEmployee !== undefined || u.is_employee !== undefined) {
+    row.is_employee = Boolean(u.isEmployee ?? u.is_employee);
+  }
+  if (u.hasUserAccount !== undefined || u.has_user_account !== undefined) {
+    row.has_user_account = Boolean(u.hasUserAccount ?? u.has_user_account);
+  }
+  if (u.isSystemUser !== undefined || u.is_system_user !== undefined) {
+    row.is_system_user = Boolean(u.isSystemUser ?? u.is_system_user);
+  }
+  if (u.employeeId !== undefined || u.employee_id !== undefined) {
+    row.employee_id = u.employeeId ?? u.employee_id ?? null;
   }
 
   return row;

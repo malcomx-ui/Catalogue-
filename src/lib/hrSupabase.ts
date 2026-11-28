@@ -7,6 +7,10 @@ import {
   isMissingCollectionError,
   formatPocketBaseError,
 } from './pocketbase';
+import {
+  findMatchingEmployee,
+  emitStaffEmployeesUpdated,
+} from './staffEmployeeLink';
 import { calculateUgandaWorkingDays } from '../utils/ugandaHolidays';
 
 /**
@@ -39,6 +43,10 @@ export interface HrSyncedEmployee {
   department: string | null;
   status: string;
   created_at?: string;
+  user_id?: string | null;
+  is_employee?: boolean;
+  has_user_account?: boolean;
+  is_system_user?: boolean;
 }
 
 export interface SyncFirmUserDebugTraceItem {
@@ -57,7 +65,14 @@ export interface SyncFirmUserDebugTraceItem {
   };
   finalCreatePayload: Record<string, any> | null;
   finalPayloadEmptyFields: Array<{ field: string; value: any }>;
-  createOutcome: 'created' | 'skipped_existing' | 'skipped_missing_collection' | 'skipped_missing_email' | 'failed';
+  createOutcome:
+    | 'created'
+    | 'updated_link'
+    | 'skipped_existing'
+    | 'skipped_non_employee'
+    | 'skipped_missing_collection'
+    | 'skipped_missing_email'
+    | 'failed';
   createError?: string | null;
 }
 
@@ -324,20 +339,33 @@ export async function syncFirmUsersToHrModule(options?: {
             last_name,
             email: e.email,
           });
+          const linkedUid = String(e.user_id || e.userId || '').trim() || null;
+          const hasSys =
+            e.has_user_account !== undefined
+              ? Boolean(e.has_user_account)
+              : e.is_system_user !== undefined
+              ? Boolean(e.is_system_user)
+              : Boolean(linkedUid);
           return {
             ...e,
             full_name,
             first_name,
             last_name,
             created_at: e.created_at || e.created,
+            user_id: linkedUid,
+            is_employee: e.is_employee !== undefined ? Boolean(e.is_employee) : true,
+            has_user_account: hasSys,
+            is_system_user: e.is_system_user !== undefined ? Boolean(e.is_system_user) : hasSys,
           };
         })
       : [];
 
     const existingById = new Map<string, HrSyncedEmployee>();
+    const existingByUserId = new Map<string, HrSyncedEmployee>();
     const existingByEmail = new Map<string, HrSyncedEmployee>();
     existingEmployees.forEach((emp) => {
       if (emp.id) existingById.set(emp.id, emp);
+      if (emp.user_id) existingByUserId.set(String(emp.user_id), emp);
       if (emp.email) existingByEmail.set(emp.email.trim().toLowerCase(), emp);
     });
 
@@ -373,6 +401,8 @@ export async function syncFirmUsersToHrModule(options?: {
         branch: u?.branch,
         branch_name: u?.branch_name,
         is_suspended: u?.is_suspended,
+        is_employee: u?.is_employee,
+        employee_id: u?.employee_id || u?.employeeId,
       };
       const rawEmptyFields = inspectEmptyOrBlankFields(rawUserSnapshot);
 
@@ -380,13 +410,39 @@ export async function syncFirmUsersToHrModule(options?: {
         full_name: u?.full_name,
         name: u?.name,
         email: u?.email,
+        is_employee: u?.is_employee,
+        employee_id: u?.employee_id || u?.employeeId,
         rawEmptyFields,
         rawUser: u,
       });
 
       const email = u?.email ? String(u.email).trim() : null;
       const emailKey = email ? email.toLowerCase() : '';
-      const existing = existingById.get(String(u.id)) || (emailKey ? existingByEmail.get(emailKey) : undefined);
+      const validUserId = isValidId(String(u?.id || '')) ? String(u.id) : null;
+      const existing =
+        findMatchingEmployee(existingEmployees, {
+          employeeId: u?.employee_id || u?.employeeId,
+          userId: validUserId,
+          email: emailKey,
+        }) ||
+        (validUserId ? existingByUserId.get(validUserId) || existingById.get(validUserId) : undefined) ||
+        (emailKey ? existingByEmail.get(emailKey) : undefined);
+
+      const userIsEmployeeFlag =
+        u?.is_employee !== undefined
+          ? Boolean(u.is_employee)
+          : u?.isEmployee !== undefined
+          ? Boolean(u.isEmployee)
+          : true;
+
+      if (!userIsEmployeeFlag && !existing) {
+        console.log('[HR Sync Debug] Skipping non-employee system account (is_employee=false):', {
+          id: u?.id,
+          email,
+        });
+        continue;
+      }
+
       const resolvedFullName = (
         u.full_name ||
         u.name ||
@@ -418,16 +474,21 @@ export async function syncFirmUsersToHrModule(options?: {
           String(u.branch_name || u.branch || 'Kampala Central (Head Office)').trim(),
         status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
         created_at: existing?.created_at || u.created,
+        user_id: validUserId || existing?.user_id || null,
+        is_employee: true,
+        has_user_account: true,
+        is_system_user: true,
       };
 
       const intermediateEmptyFields = inspectEmptyOrBlankFields(row);
-      const willAttemptCreate = Boolean(!existing && !employeesCollectionMissing && email);
+      const willAttemptCreate = Boolean(!existing && !employeesCollectionMissing && email && userIsEmployeeFlag);
 
       console.log('[HR Sync Debug] Step 4b - Intermediate mapping object:', {
         full_name: row.full_name,
         first_name: row.first_name,
         last_name: row.last_name,
         email: row.email,
+        user_id: row.user_id,
         matchedExistingEmployeeId: existing?.id || null,
         willAttemptCreate,
         intermediateEmptyFields,
@@ -438,6 +499,8 @@ export async function syncFirmUsersToHrModule(options?: {
       let finalPayloadEmptyFields: Array<{ field: string; value: any }> = [];
       let createOutcome: SyncFirmUserDebugTraceItem['createOutcome'] = existing
         ? 'skipped_existing'
+        : !userIsEmployeeFlag
+        ? 'skipped_non_employee'
         : employeesCollectionMissing
         ? 'skipped_missing_collection'
         : 'skipped_missing_email';
@@ -454,6 +517,10 @@ export async function syncFirmUsersToHrModule(options?: {
           job_title: row.job_title,
           department: row.department,
           status: row.status,
+          user_id: validUserId,
+          is_employee: true,
+          has_user_account: true,
+          is_system_user: true,
         };
         finalPayloadEmptyFields = inspectEmptyOrBlankFields(finalCreatePayload);
 
@@ -462,6 +529,7 @@ export async function syncFirmUsersToHrModule(options?: {
           email: finalCreatePayload.email,
           first_name: finalCreatePayload.first_name,
           last_name: finalCreatePayload.last_name,
+          user_id: finalCreatePayload.user_id,
           emptyOrNullFields: finalPayloadEmptyFields,
           payload: finalCreatePayload,
         });
@@ -472,15 +540,26 @@ export async function syncFirmUsersToHrModule(options?: {
             id: created?.id,
             email: created?.email,
             full_name: created?.full_name,
-            first_name: created?.first_name,
-            last_name: created?.last_name,
+            user_id: created?.user_id,
             createdRecord: created,
           });
           if (created?.id) {
             row.id = String(created.id);
             upsertedCount += 1;
             existingById.set(row.id, row);
+            if (validUserId) existingByUserId.set(validUserId, row);
             if (emailKey) existingByEmail.set(emailKey, row);
+            if (validUserId && String(u?.employee_id || '') !== row.id) {
+              await pb
+                .collection('users')
+                .update(validUserId, {
+                  employee_id: row.id,
+                  is_employee: true,
+                  has_user_account: true,
+                  is_system_user: true,
+                })
+                .catch(() => null);
+            }
           }
         } catch (createErr: any) {
           createOutcome = 'failed';
@@ -500,6 +579,51 @@ export async function syncFirmUsersToHrModule(options?: {
             firstSyncError = formattedErr;
           }
         }
+      } else if (existing && !employeesCollectionMissing) {
+        // Idempotently repair/ensure bidirectional link & non-blank full_name on existing employee
+        const needsLinkRepair = Boolean(
+          (validUserId && String(existing.user_id || '') !== validUserId) ||
+            !existing.has_user_account ||
+            !existing.is_system_user ||
+            existing.is_employee === false ||
+            !String((existing as any).full_name || '').trim()
+        );
+        if (needsLinkRepair) {
+          try {
+            const linkUpdatePayload: Record<string, any> = {
+              full_name: finalFullName,
+              first_name: row.first_name,
+              last_name: row.last_name,
+              is_employee: true,
+              has_user_account: true,
+              is_system_user: true,
+              ...(validUserId ? { user_id: validUserId } : {}),
+            };
+            await pb.collection('employees').update(existing.id, linkUpdatePayload);
+            createOutcome = 'updated_link';
+            upsertedCount += 1;
+            if (validUserId && String(u?.employee_id || '') !== existing.id) {
+              await pb
+                .collection('users')
+                .update(validUserId, {
+                  employee_id: existing.id,
+                  is_employee: true,
+                  has_user_account: true,
+                  is_system_user: true,
+                })
+                .catch(() => null);
+            }
+          } catch {
+            // keep existing record intact if update blocked
+          }
+        }
+        console.log('[HR Sync Debug] Step 5 - Matched existing employee cleanly (no duplicate):', {
+          email: row.email,
+          full_name: row.full_name,
+          reason: createOutcome,
+          existingEmployeeId: existing.id,
+          user_id: validUserId,
+        });
       } else {
         console.log('[HR Sync Debug] Step 5 - Skipped employees.create for user:', {
           email: row.email,
@@ -536,15 +660,29 @@ export async function syncFirmUsersToHrModule(options?: {
     if (upsertedCount > 0) {
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
+      invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+      emitStaffEmployeesUpdated({ source: 'syncFirmUsersToHrModule' });
     }
 
     const finalByKey = new Map<string, HrSyncedEmployee>();
     existingEmployees.forEach((emp) => {
-      finalByKey.set(String(emp.email || emp.id).toLowerCase(), emp);
+      finalByKey.set(String(emp.email || emp.user_id || emp.id).toLowerCase(), emp);
     });
     mappedRows.forEach((row) => {
-      const k = String(row.email || row.id).toLowerCase();
-      if (!finalByKey.has(k)) finalByKey.set(k, row);
+      const k = String(row.email || row.user_id || row.id).toLowerCase();
+      const prev = finalByKey.get(k);
+      if (prev) {
+        finalByKey.set(k, {
+          ...prev,
+          user_id: row.user_id || prev.user_id || null,
+          is_employee: row.is_employee ?? prev.is_employee ?? true,
+          has_user_account: row.has_user_account ?? prev.has_user_account ?? true,
+          is_system_user: row.is_system_user ?? prev.is_system_user ?? true,
+        });
+      } else {
+        finalByKey.set(k, row);
+      }
     });
 
     const finalEmployees = Array.from(finalByKey.values()).sort((a, b) =>

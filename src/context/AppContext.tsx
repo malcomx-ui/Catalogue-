@@ -36,6 +36,7 @@ import {
   isValidPocketBaseId,
   escapePbFilterValue,
 } from '../lib/pocketbase';
+import { STAFF_EMPLOYEES_UPDATED_EVENT } from '../lib/staffEmployeeLink';
 import {
   SupabaseService,
   isSupabaseConfigured,
@@ -1277,7 +1278,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       pb.collection('users')
         .subscribe('*', () => {
-          if (active) refreshStaffFromSupabase();
+          if (active) refreshStaffFromSupabase(true);
+        })
+        .catch(() => {});
+
+      pb.collection('employees')
+        .subscribe('*', () => {
+          if (active) refreshStaffFromSupabase(true);
         })
         .catch(() => {});
 
@@ -1291,25 +1298,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubAuthStore = pb.authStore.onChange((token) => {
       if (active && pb.authStore.isValid && token && token !== lastAuthToken) {
         lastAuthToken = token;
-        refreshStaffFromSupabase();
+        refreshStaffFromSupabase(true);
       }
     });
 
     const handleStorageChange = (e: StorageEvent) => {
       if (e.key === LOCAL_STORAGE_KEY_USER || e.key === LOCAL_STORAGE_KEY_USERS) {
-        refreshStaffFromSupabase();
+        refreshStaffFromSupabase(true);
       }
     };
+    const handleStaffEmployeesChanged = () => {
+      if (active) refreshStaffFromSupabase(true);
+    };
     window.addEventListener('storage', handleStorageChange);
+    window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffEmployeesChanged);
 
     return () => {
       active = false;
       try {
         pb.collection('users').unsubscribe('*').catch(() => {});
+        pb.collection('employees').unsubscribe('*').catch(() => {});
         pb.collection('cases').unsubscribe('*').catch(() => {});
         unsubAuthStore?.();
       } catch {}
       window.removeEventListener('storage', handleStorageChange);
+      window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffEmployeesChanged);
     };
   }, [isSupabaseConfigured, isAuthenticated]);
 
@@ -1705,6 +1718,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const roleMeta = resolveUserRoleMeta(assignedRole.id, assignedRole.id, Boolean(assignedRole.isSuperAdmin), cleanEmail);
     const initialPass = userData.password?.trim() || 'MK@Law2026';
 
+    const isEmployeeFlag =
+      userData.isEmployee !== undefined
+        ? Boolean(userData.isEmployee)
+        : (userData as any).is_employee !== undefined
+        ? Boolean((userData as any).is_employee)
+        : true;
+    const requestedEmployeeId =
+      userData.employeeId || (userData as any).employee_id || null;
+
     const newUser: User = {
       id: generateUuid(),
       name: resolvedFullName,
@@ -1723,6 +1745,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       temporaryPassword: initialPass,
       mustChangePassword: userData.mustChangePassword !== false,
       advocateRollNo: (userData.advocateRollNo || (userData as any).advocate_roll_no || '').trim() || undefined,
+      isEmployee: isEmployeeFlag,
+      is_employee: isEmployeeFlag,
+      hasUserAccount: true,
+      has_user_account: true,
+      isSystemUser: true,
+      is_system_user: true,
+      employeeId: requestedEmployeeId,
+      employee_id: requestedEmployeeId,
     };
 
     const insertRes = await SupabaseService.insertStaff(newUser);
@@ -1734,9 +1764,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
+    const linkedEmployeeId = insertRes.data?.employee_id || requestedEmployeeId || null;
     const provisionedUser: User = {
       ...newUser,
       id: insertRes.data?.id ? String(insertRes.data.id) : newUser.id,
+      employeeId: linkedEmployeeId,
+      employee_id: linkedEmployeeId,
+      userId: insertRes.data?.id ? String(insertRes.data.id) : null,
+      user_id: insertRes.data?.id ? String(insertRes.data.id) : null,
     };
 
     setAvailableUsers((prev) => {
@@ -1814,6 +1849,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? Boolean(updates.can_import_mortgages ?? updates.canImportMortgages)
         : Boolean(target.can_import_mortgages ?? target.canImportMortgages);
 
+    const nextIsEmployee =
+      updates.isEmployee !== undefined || (updates as any).is_employee !== undefined
+        ? Boolean(updates.isEmployee ?? (updates as any).is_employee)
+        : target.isEmployee !== undefined
+        ? Boolean(target.isEmployee)
+        : true;
+    const nextEmployeeId =
+      updates.employeeId !== undefined || (updates as any).employee_id !== undefined
+        ? updates.employeeId ?? (updates as any).employee_id
+        : target.employeeId ?? target.employee_id ?? null;
+
     const mergedUpdates: Partial<User> & { previousEmail?: string; updatedAt?: string } = {
       ...updates,
       previousEmail: target.email,
@@ -1829,6 +1875,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isBranchAdmin: roleMeta ? roleMeta.isBranchAdmin : (updates.isBranchAdmin !== undefined ? Boolean(updates.isBranchAdmin) : Boolean(target.isBranchAdmin)),
       can_import_mortgages: nextCanImportMortgages,
       canImportMortgages: nextCanImportMortgages,
+      isEmployee: nextIsEmployee,
+      is_employee: nextIsEmployee,
+      hasUserAccount: true,
+      has_user_account: true,
+      isSystemUser: true,
+      is_system_user: true,
+      employeeId: nextEmployeeId,
+      employee_id: nextEmployeeId,
       password: updates.password !== undefined && updates.password.trim() !== '' ? updates.password.trim() : undefined,
       mustChangePassword: updates.mustChangePassword !== undefined ? updates.mustChangePassword : target.mustChangePassword,
       advocateRollNo: updates.advocateRollNo !== undefined ? updates.advocateRollNo.trim() : target.advocateRollNo,
@@ -1851,6 +1905,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isBranchAdmin: mergedUpdates.isBranchAdmin,
       can_import_mortgages: nextCanImportMortgages,
       canImportMortgages: nextCanImportMortgages,
+      isEmployee: nextIsEmployee,
+      is_employee: nextIsEmployee,
+      hasUserAccount: true,
+      has_user_account: true,
+      isSystemUser: true,
+      is_system_user: true,
+      employeeId: nextEmployeeId,
+      employee_id: nextEmployeeId,
       updatedAt: nowIso,
     };
 
@@ -1875,7 +1937,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return updatedList;
     });
 
-    // 2. Perform real update across Supabase profiles, firm_users, and backend /api/users/:id
+    // 2. Perform real update across PocketBase users & linked employees collections
     try {
       const res = await SupabaseService.updateStaff(userId, mergedUpdates);
       let authoritativeUser: User & { updatedAt?: string } = { ...optimisticUpdatedUser };
@@ -1891,6 +1953,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           p.can_import_mortgages !== undefined || p.canImportMortgages !== undefined
             ? Boolean(p.can_import_mortgages ?? p.canImportMortgages)
             : optimisticUpdatedUser.can_import_mortgages;
+        const resolvedIsEmployee =
+          p.is_employee !== undefined ? Boolean(p.is_employee) : nextIsEmployee;
+        const resolvedEmployeeId =
+          p.employee_id !== undefined ? p.employee_id : optimisticUpdatedUser.employeeId;
 
         authoritativeUser = {
           ...optimisticUpdatedUser,
@@ -1906,6 +1972,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isBranchAdmin: res.profileUpdated ? rMeta.isBranchAdmin : optimisticUpdatedUser.isBranchAdmin,
           can_import_mortgages: resolvedCanImportMortgages,
           canImportMortgages: resolvedCanImportMortgages,
+          isEmployee: resolvedIsEmployee,
+          is_employee: resolvedIsEmployee,
+          hasUserAccount: true,
+          has_user_account: true,
+          isSystemUser: true,
+          is_system_user: true,
+          employeeId: resolvedEmployeeId,
+          employee_id: resolvedEmployeeId,
           updatedAt: nowIso,
         };
 
@@ -1933,7 +2007,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, error: res.error };
       }
 
-      await refreshStaffFromSupabase();
+      await refreshStaffFromSupabase(true);
 
       // Guarantee authoritative updated user state cannot be reverted by any stale cloud/cache row
       setAvailableUsers((prev) => {

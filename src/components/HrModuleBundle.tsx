@@ -16,6 +16,12 @@ import {
   invalidatePbCache,
   formatPocketBaseError,
 } from '../lib/pocketbase';
+import {
+  ensureUserForEmployee,
+  findMatchingUser,
+  emitStaffEmployeesUpdated,
+  STAFF_EMPLOYEES_UPDATED_EVENT,
+} from '../lib/staffEmployeeLink';
 import { useApp } from '../context/AppContext';
 import { showCleanMessage } from '../utils/notification';
 import { emitStaffBirthdaysUpdated } from '../utils/birthdayAlerts';
@@ -77,7 +83,11 @@ export interface HrEmployee {
   department: string | null;
   status: string;
   created_at?: string;
-  /** Client-only connection metadata (never written to Supabase employees columns) */
+  user_id?: string | null;
+  is_employee?: boolean;
+  has_user_account?: boolean;
+  is_system_user?: boolean;
+  /** Client-only connection metadata */
   source?: 'hr_synced' | 'hr_only' | 'firm_profile';
   linked_profile_id?: string | null;
 }
@@ -287,6 +297,8 @@ interface RawFirmUserProfile {
   branchName?: string | null;
   is_suspended?: boolean | null;
   created_at?: string | null;
+  employee_id?: string | null;
+  is_employee?: boolean | null;
 }
 
 function resolveHrFullName(input: {
@@ -326,6 +338,10 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     department: branchLabel,
     status: profile.is_suspended ? 'Inactive' : 'Active',
     created_at: profile.created_at || undefined,
+    user_id: isValidPocketBaseId(profile.id) ? profile.id : null,
+    is_employee: profile.is_employee !== undefined && profile.is_employee !== null ? Boolean(profile.is_employee) : true,
+    has_user_account: true,
+    is_system_user: true,
     source: 'firm_profile',
     linked_profile_id: profile.id,
   };
@@ -394,6 +410,8 @@ async function fetchConnectedFirmProfiles(
           branch_name: row.branch_name || row.branch || null,
           is_suspended: Boolean(row.is_suspended),
           created_at: row.created || row.created_at || null,
+          employee_id: row.employee_id || row.employeeId || null,
+          is_employee: row.is_employee !== undefined ? Boolean(row.is_employee) : true,
         };
         const emailKey = String(mapped.email || '').trim().toLowerCase();
         if (emailKey) {
@@ -426,6 +444,8 @@ async function fetchConnectedFirmProfiles(
           role_title: u.roleTitle || u.title || null,
           branch_name: u.branchName || u.branch || null,
           is_suspended: u.isSuspended || u.isActive === false,
+          employee_id: u.employeeId || u.employee_id || null,
+          is_employee: u.isEmployee !== undefined ? Boolean(u.isEmployee) : u.is_employee !== undefined ? Boolean(u.is_employee) : true,
         });
       }
     });
@@ -446,18 +466,25 @@ function mergeEmployeesWithFirmProfiles(
   const localOverrides = readLocalHrOverrides();
   const profileByEmail = new Map<string, RawFirmUserProfile>();
   const profileById = new Map<string, RawFirmUserProfile>();
+  const profileByEmployeeId = new Map<string, RawFirmUserProfile>();
 
   firmProfiles.forEach((p) => {
     const emailKey = String(p.email || '').trim().toLowerCase();
     if (emailKey) profileByEmail.set(emailKey, p);
     if (p.id) profileById.set(p.id, p);
+    if (p.employee_id) profileByEmployeeId.set(String(p.employee_id), p);
   });
 
   const matchedProfileKeys = new Set<string>();
-  const merged: HrEmployee[] = dbEmployees.map((emp) => {
+  const dedupedMap = new Map<string, HrEmployee>();
+
+  dbEmployees.forEach((emp) => {
     const emailKey = String(emp.email || '').trim().toLowerCase();
     const matchedProfile =
-      (emailKey ? profileByEmail.get(emailKey) : undefined) || profileById.get(emp.id);
+      (emp.user_id ? profileById.get(String(emp.user_id)) : undefined) ||
+      profileByEmployeeId.get(emp.id) ||
+      (emailKey ? profileByEmail.get(emailKey) : undefined) ||
+      profileById.get(emp.id);
 
     if (matchedProfile) {
       if (matchedProfile.email) matchedProfileKeys.add(matchedProfile.email.trim().toLowerCase());
@@ -467,17 +494,34 @@ function mergeEmployeesWithFirmProfiles(
     const override =
       (emailKey ? localOverrides[emailKey] : undefined) || localOverrides[emp.id.toLowerCase()] || {};
 
-    return {
+    const linkedUid = emp.user_id || matchedProfile?.id || null;
+    const hasSystemAccount = Boolean(
+      matchedProfile || emp.has_user_account || emp.is_system_user || isValidPocketBaseId(linkedUid)
+    );
+    const mergedRow: HrEmployee = {
       ...emp,
       ...override,
       id: emp.id,
-      source: matchedProfile ? 'hr_synced' : 'hr_only',
-      linked_profile_id: matchedProfile?.id || null,
+      user_id: linkedUid,
+      is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
+      has_user_account: hasSystemAccount,
+      is_system_user: emp.is_system_user !== undefined ? Boolean(emp.is_system_user) : hasSystemAccount,
+      source: matchedProfile || hasSystemAccount ? 'hr_synced' : 'hr_only',
+      linked_profile_id: matchedProfile?.id || linkedUid,
     };
+
+    const dedupeKey = emailKey || (linkedUid ? `uid:${linkedUid}` : `id:${emp.id}`);
+    const existing = dedupedMap.get(dedupeKey);
+    if (!existing || (mergedRow.source === 'hr_synced' && existing.source !== 'hr_synced')) {
+      dedupedMap.set(dedupeKey, mergedRow);
+    }
   });
 
   const unsyncedProfiles: RawFirmUserProfile[] = [];
   firmProfiles.forEach((profile) => {
+    // Respect explicit is_employee = false on system-only accounts unless they already have an employee row
+    if (profile.is_employee === false) return;
+
     const emailKey = String(profile.email || '').trim().toLowerCase();
     const alreadyMatched =
       (emailKey && matchedProfileKeys.has(emailKey)) || matchedProfileKeys.has(profile.id);
@@ -488,16 +532,24 @@ function mergeEmployeesWithFirmProfiles(
         (emailKey ? localOverrides[emailKey] : undefined) ||
         localOverrides[profile.id.toLowerCase()] ||
         {};
-      merged.push({
-        ...baseEmp,
-        ...override,
-        id: baseEmp.id,
-        source: 'firm_profile',
-        linked_profile_id: profile.id,
-      });
+      const dedupeKey = emailKey || `uid:${profile.id}`;
+      if (!dedupedMap.has(dedupeKey)) {
+        dedupedMap.set(dedupeKey, {
+          ...baseEmp,
+          ...override,
+          id: baseEmp.id,
+          user_id: isValidPocketBaseId(profile.id) ? profile.id : null,
+          is_employee: true,
+          has_user_account: true,
+          is_system_user: true,
+          source: 'firm_profile',
+          linked_profile_id: profile.id,
+        });
+      }
     }
   });
 
+  const merged = Array.from(dedupedMap.values());
   merged.sort((a, b) =>
     `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
   );
@@ -863,7 +915,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   currentUser,
   gateForSuperAdmin = true,
 }) => {
-  const { availableUsers, systemSettings, refreshStaffFromSupabase } = useApp();
+  const { availableUsers, branches, roles, systemSettings, refreshStaffFromSupabase } = useApp();
   const configuredHolidays = systemSettings?.publicHolidays;
   const isAuthorized = !gateForSuperAdmin || isSuperAdminUser(currentUser);
 
@@ -900,6 +952,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     job_title: '',
     department: DEPARTMENTS[0],
     status: 'Active',
+    is_employee: true,
+    has_user_account: false,
+    user_id: '' as string,
+    user_role_id: 'role-advocate',
+    user_branch_id: 'kla-hq',
+    user_password: 'MK@Law2026',
   });
 
   // Leave Request Modal State
@@ -1035,6 +1093,19 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     void loadHrData({ forceRefresh: true });
   }, [loadHrData]);
 
+  useEffect(() => {
+    if (!isAuthorized) return;
+    const handleCrossModuleChange = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.source === 'syncFirmUsersToHrModule' || detail?.source === 'hrSave') return;
+      void loadHrData({ forceRefresh: true });
+    };
+    window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleCrossModuleChange);
+    return () => {
+      window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleCrossModuleChange);
+    };
+  }, [isAuthorized, loadHrData]);
+
   // Derived stats
   const employeeMap = useMemo(() => {
     const map = new Map<string, HrEmployee>();
@@ -1103,11 +1174,25 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       job_title: '',
       department: DEPARTMENTS[0],
       status: 'Active',
+      is_employee: true,
+      has_user_account: false,
+      user_id: '',
+      user_role_id: roles.find((r) => r.id === 'role-advocate')?.id || roles[0]?.id || 'role-advocate',
+      user_branch_id: branches.find((b) => b.id === 'kla-hq' || b.isHeadquarters)?.id || branches[0]?.id || 'kla-hq',
+      user_password: 'MK@Law2026',
     });
     setIsEmpModalOpen(true);
   };
 
   const openEditEmployee = (emp: HrEmployee) => {
+    const matchedUser = findMatchingUser(availableUsers, {
+      userId: emp.user_id || emp.linked_profile_id,
+      employeeId: emp.id,
+      email: emp.email,
+    });
+    const hasLinkedAccount = Boolean(
+      emp.has_user_account || emp.is_system_user || emp.linked_profile_id || emp.user_id || matchedUser
+    );
     setEditingEmployee(emp);
     setEmpForm({
       first_name: emp.first_name || '',
@@ -1118,6 +1203,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       job_title: emp.job_title || '',
       department: emp.department || DEPARTMENTS[0],
       status: emp.status || 'Active',
+      is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
+      has_user_account: hasLinkedAccount,
+      user_id: String(emp.user_id || emp.linked_profile_id || matchedUser?.id || ''),
+      user_role_id: matchedUser?.roleId || roles.find((r) => r.id === 'role-advocate')?.id || 'role-advocate',
+      user_branch_id:
+        matchedUser?.branchId ||
+        branches.find((b) => b.name === emp.department)?.id ||
+        branches[0]?.id ||
+        'kla-hq',
+      user_password: 'MK@Law2026',
     });
     setIsEmpModalOpen(true);
   };
@@ -1142,6 +1237,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       job_title: emp.job_title || null,
       department: emp.department || null,
       status: emp.status || 'Active',
+      user_id: emp.user_id || emp.linked_profile_id || null,
+      is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
+      has_user_account: true,
+      is_system_user: true,
     };
     const emptyFields = Object.entries(row)
       .filter(([, v]) => v === undefined || v === null || (typeof v === 'string' && v.trim() === ''))
@@ -1152,14 +1251,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       emptyOrNullFields: emptyFields,
       payload: row,
     });
-    if (isValidPocketBaseId(emp.id)) {
-      const upd = await safePbUpdate<any>('employees', emp.id, row);
-      if (!upd.error && upd.data?.id) {
-        invalidatePbCache('pb:list:employees');
-        invalidatePbCache('pb:page:employees');
-        return upd.data.id;
-      }
-    }
     const ins = await safePbCreate<any>('employees', row);
     if (!ins.error && ins.data?.id) {
       invalidatePbCache('pb:list:employees');
@@ -1175,6 +1266,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       showCleanMessage('First name and last name are required.', 'warning');
       return;
     }
+    const cleanEmail = empForm.email.trim().toLowerCase();
+    if (empForm.has_user_account && !cleanEmail) {
+      showCleanMessage('An email address is required when creating or linking a system user account.', 'warning');
+      return;
+    }
+
     setSavingEmployee(true);
     setErrorMsg(null);
 
@@ -1183,19 +1280,38 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const resolvedFullName = resolveHrFullName({
       first_name: trimmedFirst,
       last_name: trimmedLast,
-      email: empForm.email.trim(),
+      email: cleanEmail,
     });
 
-    const payload = {
+    const existingMatchedUser = empForm.has_user_account
+      ? findMatchingUser(availableUsers, {
+          userId: empForm.user_id,
+          employeeId: editingEmployee?.id,
+          email: cleanEmail,
+        })
+      : undefined;
+    const preservedUserId = empForm.has_user_account
+      ? (empForm.user_id && isValidPocketBaseId(empForm.user_id)
+          ? empForm.user_id
+          : existingMatchedUser?.id && isValidPocketBaseId(existingMatchedUser.id)
+          ? existingMatchedUser.id
+          : null)
+      : null;
+
+    const payload: Record<string, any> = {
       full_name: resolvedFullName,
       first_name: trimmedFirst,
       last_name: trimmedLast,
-      email: empForm.email.trim() || null,
+      email: cleanEmail || null,
       phone_number: empForm.phone_number.trim() || null,
       date_of_birth: empForm.date_of_birth || null,
       job_title: empForm.job_title.trim() || null,
       department: empForm.department.trim() || null,
       status: empForm.status || 'Active',
+      is_employee: Boolean(empForm.is_employee),
+      has_user_account: Boolean(empForm.has_user_account),
+      is_system_user: Boolean(empForm.has_user_account),
+      user_id: preservedUserId,
     };
     const saveEmptyFields = Object.entries(payload)
       .filter(([, v]) => v === undefined || v === null || (typeof v === 'string' && v.trim() === ''))
@@ -1204,21 +1320,21 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       mode: editingEmployee ? 'edit' : 'create',
       full_name: payload.full_name,
       email: payload.email,
+      is_employee: payload.is_employee,
+      has_user_account: payload.has_user_account,
+      user_id: payload.user_id,
       emptyOrNullFields: saveEmptyFields,
       payload,
     });
 
     try {
+      let persistedEmployeeId: string | null = editingEmployee?.id || null;
+      let savedLocalFallback = false;
+
       if (editingEmployee) {
         if (editingEmployee.source === 'firm_profile') {
-          let res = isValidPocketBaseId(editingEmployee.id)
-            ? await safePbUpdate<any>('employees', editingEmployee.id, payload)
-            : { data: null, error: { status: 404 } };
+          const res = await safePbCreate<any>('employees', payload);
           if (res.error) {
-            res = await safePbCreate<any>('employees', payload);
-          }
-          if (res.error) {
-            // Save enrichment locally if PocketBase employees collection isn't writable yet
             const overrideKey = editingEmployee.email || editingEmployee.id;
             writeLocalHrOverride(overrideKey, { id: editingEmployee.id, ...payload });
             setEmployees((prev) =>
@@ -1226,30 +1342,79 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 item.id === editingEmployee.id ? { ...item, ...payload } : item
               )
             );
-            setIsEmpModalOpen(false);
-            emitStaffBirthdaysUpdated();
-            showCleanMessage(
-              `Saved HR details for ${payload.first_name} ${payload.last_name} locally (cloud HR sync optional).`,
-              'warning'
-            );
-            return;
+            savedLocalFallback = true;
+          } else if (res.data?.id) {
+            persistedEmployeeId = String(res.data.id);
           }
-          showCleanMessage(`Synced & updated HR record for ${payload.first_name} ${payload.last_name}.`, 'success');
         } else {
-          const { error } = await safePbUpdate('employees', editingEmployee.id, payload);
-          if (error) throw new Error(formatPocketBaseError(error, 'Failed to update employee record.'));
-          showCleanMessage(`Updated employee profile for ${payload.first_name} ${payload.last_name}.`, 'success');
+          const upd = await safePbUpdate<any>('employees', editingEmployee.id, payload);
+          if (upd.error) throw new Error(formatPocketBaseError(upd.error, 'Failed to update employee record.'));
+          persistedEmployeeId = String(upd.data?.id || editingEmployee.id);
         }
       } else {
-        const { error } = await safePbCreate('employees', payload);
-        if (error) throw new Error(formatPocketBaseError(error, 'Failed to add employee record.'));
-        showCleanMessage(`Added ${payload.first_name} ${payload.last_name} to the HR directory.`, 'success');
+        const ins = await safePbCreate<any>('employees', payload);
+        if (ins.error) throw new Error(formatPocketBaseError(ins.error, 'Failed to add employee record.'));
+        persistedEmployeeId = ins.data?.id ? String(ins.data.id) : null;
       }
+
+      let linkMessage = '';
+      if (empForm.has_user_account && cleanEmail) {
+        const selectedRoleObj = roles.find((r) => r.id === empForm.user_role_id);
+        const selectedBranchObj = branches.find((b) => b.id === empForm.user_branch_id);
+        const linkRes = await ensureUserForEmployee(
+          {
+            id: persistedEmployeeId || editingEmployee?.id || '',
+            ...payload,
+            user_id: preservedUserId,
+          },
+          {
+            roleId: empForm.user_role_id,
+            roleTitle: selectedRoleObj?.name || payload.job_title || undefined,
+            branchId: selectedBranchObj?.id || empForm.user_branch_id,
+            branchName: selectedBranchObj?.name || payload.department || undefined,
+            password: empForm.user_password,
+            isEmployee: empForm.is_employee,
+          }
+        );
+        if (!linkRes.success && linkRes.error) {
+          showCleanMessage(`Employee saved, user account link notice: ${linkRes.error}`, 'warning');
+        } else if (linkRes.created) {
+          linkMessage = ' & provisioned system user login';
+        } else if (linkRes.linkedExisting) {
+          linkMessage = ' & linked to existing user account';
+        }
+      }
+
+      if (savedLocalFallback) {
+        setIsEmpModalOpen(false);
+        emitStaffBirthdaysUpdated();
+        showCleanMessage(
+          `Saved HR details for ${payload.first_name} ${payload.last_name} locally.`,
+          'warning'
+        );
+        return;
+      }
+
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
+      invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
       emitStaffBirthdaysUpdated();
+      emitStaffEmployeesUpdated({
+        source: 'hrSave',
+        employeeId: persistedEmployeeId,
+        userId: preservedUserId,
+      });
+
       setIsEmpModalOpen(false);
-      await loadHrData({ forceRefresh: true });
+      await Promise.all([
+        refreshStaffFromSupabase?.(true),
+        loadHrData({ forceRefresh: true }),
+      ]);
+      showCleanMessage(
+        `${editingEmployee ? 'Updated' : 'Added'} ${payload.first_name} ${payload.last_name}${linkMessage}.`,
+        'success'
+      );
     } catch (err: any) {
       const msg = err?.message || 'Failed to save employee record.';
       setErrorMsg(msg);
@@ -1911,17 +2076,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                               >
                                 {emp.first_name} {emp.last_name}
                               </button>
-                              {(emp.source === 'hr_synced' || emp.source === 'firm_profile') && (
+                              {(emp.has_user_account || emp.is_system_user || emp.source === 'hr_synced' || emp.source === 'firm_profile') ? (
                                 <span
                                   className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-md text-[10px] font-medium bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/70"
                                   title={
-                                    emp.source === 'hr_synced'
-                                      ? 'Connected firm user synced with HR employees table'
-                                      : 'Connected directly from MK Firm user profiles'
+                                    emp.user_id || emp.linked_profile_id
+                                      ? `Linked System User ID: ${emp.user_id || emp.linked_profile_id}`
+                                      : 'Connected firm user account'
                                   }
                                 >
                                   <Link2 className="w-2.5 h-2.5" />
-                                  Firm User
+                                  System User
+                                </span>
+                              ) : (
+                                <span
+                                  className="inline-flex items-center px-1.5 py-0.2 rounded-md text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                                  title="Employee-only HR record (no system login account)"
+                                >
+                                  HR Only
                                 </span>
                               )}
                             </div>
@@ -2304,6 +2476,117 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              {/* Employee & System User Linking Flags */}
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 dark:text-slate-200">
+                    HR &amp; System Access Flags
+                  </span>
+                  {empForm.user_id && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                      user_id: {empForm.user_id}
+                    </span>
+                  )}
+                </div>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={empForm.is_employee}
+                    onChange={(e) => setEmpForm((p) => ({ ...p, is_employee: e.target.checked }))}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                  />
+                  <div>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+                      Active HR Employee Record (<code className="font-mono text-[10px]">is_employee</code>)
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Maintains this staff member inside the HR Employee Directory &amp; leave registry.
+                    </span>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={empForm.has_user_account}
+                    onChange={(e) => setEmpForm((p) => ({ ...p, has_user_account: e.target.checked }))}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600"
+                  />
+                  <div>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+                      Create / Link System User Account (<code className="font-mono text-[10px]">has_user_account</code> / <code className="font-mono text-[10px]">is_system_user</code>)
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Leave unchecked for employee-only HR records. Check to idempotently link or create a portal login in PocketBase <code className="font-mono text-[10px]">users</code>.
+                    </span>
+                  </div>
+                </label>
+
+                {empForm.has_user_account && (() => {
+                  const matchedExisting = findMatchingUser(availableUsers, {
+                    userId: empForm.user_id,
+                    employeeId: editingEmployee?.id,
+                    email: empForm.email,
+                  });
+                  if (matchedExisting) {
+                    return (
+                      <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-[11px] text-emerald-800 dark:text-emerald-200">
+                        Matched existing system user account <strong>{matchedExisting.email}</strong> (ID: <code className="font-mono">{matchedExisting.id}</code>) — saving will link records without creating duplicates.
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-700">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          System Role
+                        </label>
+                        <select
+                          value={empForm.user_role_id}
+                          onChange={(e) => setEmpForm((p) => ({ ...p, user_role_id: e.target.value }))}
+                          className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-900 dark:text-slate-100"
+                        >
+                          {roles.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Branch Station
+                        </label>
+                        <select
+                          value={empForm.user_branch_id}
+                          onChange={(e) => setEmpForm((p) => ({ ...p, user_branch_id: e.target.value }))}
+                          className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-900 dark:text-slate-100"
+                        >
+                          {branches.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Initial Password (8+ chars)
+                        </label>
+                        <input
+                          type="text"
+                          value={empForm.user_password}
+                          onChange={(e) => setEmpForm((p) => ({ ...p, user_password: e.target.value }))}
+                          placeholder="MK@Law2026"
+                          className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-200 dark:border-slate-800">
