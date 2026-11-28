@@ -32,6 +32,7 @@ import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import { formatCalendarDateReadable } from '../../utils/personalTasks';
 import {
   caseMatchesStaffMember,
+  extractCaseAdvocateNames,
   hearingMatchesStaffMember,
   isCaseConcludedOrClosed,
   personNameMatchesStrict,
@@ -1085,14 +1086,14 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
 
           {/* 2. MY CASES & MATTERS */}
           <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-            <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
+            <div className="px-4 py-3 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
                 <Briefcase className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
                     My Cases &amp; Matters
                   </h2>
-                  <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums leading-tight">
                     {activeStaffCases.length} active · {closedStaffCases.length} concluded
                   </p>
                 </div>
@@ -1107,8 +1108,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             </div>
 
             {visiblePersonalCases.length === 0 ? (
-              <div className="p-8 text-center space-y-1.5">
-                <Briefcase className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+              <div className="p-6 text-center space-y-1.5">
+                <Briefcase className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
                 <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                   No case files assigned yet
                 </p>
@@ -1122,56 +1123,99 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   {visiblePersonalCases.map((c) => {
                     const closed = isCaseClosed(c);
                     const nextDate = c.nextHearingDate || c.hearing_date;
+                    const dateFallback = !nextDate ? (c.lastUpdated || c.filingDate) : undefined;
                     const clientLabel = c.clientName || c.client;
                     const fileRef = c.suitNumber || c.case_number || c.firmRefNumber || 'Case File';
+                    const suitNo = c.suit_no && c.suit_no !== fileRef ? c.suit_no : '';
+                    const advocates = extractCaseAdvocateNames(c);
+                    const advocatesLabel = advocates.join(', ');
+                    const stageOrCourt = [c.stage, c.court].filter(Boolean).join(' · ') || 'Active Litigation';
                     return (
                       <button
                         key={c.id}
                         type="button"
                         onClick={() => setSelectedCase(c)}
-                        className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer flex items-start justify-between gap-3 group"
+                        className="w-full text-left px-4 py-2.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer flex items-center justify-between gap-2.5 group"
                       >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                            <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-1.5 min-w-0 text-[11px] leading-4 text-[#556B82] dark:text-[#8A9DB2]">
+                            <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF] shrink-0 max-w-[130px] truncate">
                               {fileRef}
                             </span>
-                            <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                            {suitNo && (
+                              <>
+                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                  ·
+                                </span>
+                                <span className="font-mono shrink-0 max-w-[110px] truncate">
+                                  {suitNo}
+                                </span>
+                              </>
+                            )}
+                            <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
                               ·
                             </span>
-                            <span className="text-[#556B82] dark:text-[#8A9DB2] truncate">
+                            <span className="truncate shrink-0 max-w-[120px]">
                               {c.branchName || c.branch || staff.branchName}
                             </span>
                             {clientLabel && (
                               <>
-                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
                                   ·
                                 </span>
-                                <span className="text-[#556B82] dark:text-[#8A9DB2] truncate max-w-[180px]">
+                                <span className="truncate min-w-0">
                                   {clientLabel}
                                 </span>
                               </>
                             )}
                           </div>
-                          <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition line-clamp-1">
+
+                          <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition truncate leading-snug">
                             {c.title}
                           </p>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                            <span>{c.stage || c.court || 'Active Litigation'}</span>
-                            {nextDate && !closed && (
+
+                          <div className="flex items-center gap-1.5 min-w-0 text-[11px] leading-4 text-[#556B82] dark:text-[#8A9DB2]">
+                            <span className="truncate min-w-0" title={stageOrCourt}>
+                              {stageOrCourt}
+                            </span>
+                            {advocatesLabel && (
                               <>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-mono tabular-nums text-[#0064D9] dark:text-[#4DB1FF]">
-                                  Next: {formatCalendarDateReadable(nextDate)}
+                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                  ·
+                                </span>
+                                <span
+                                  className="truncate min-w-0 text-[#354A5F] dark:text-[#B8C4D0]"
+                                  title={advocatesLabel}
+                                >
+                                  {advocatesLabel}
                                 </span>
                               </>
                             )}
+                            {nextDate && !closed ? (
+                              <>
+                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                  ·
+                                </span>
+                                <span className="font-mono tabular-nums text-[#0064D9] dark:text-[#4DB1FF] shrink-0">
+                                  Next: {formatCalendarDateReadable(nextDate)}
+                                </span>
+                              </>
+                            ) : dateFallback ? (
+                              <>
+                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                  ·
+                                </span>
+                                <span className="font-mono tabular-nums shrink-0">
+                                  {formatCalendarDateReadable(dateFallback)}
+                                </span>
+                              </>
+                            ) : null}
                           </div>
                         </div>
 
-                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0">
                           <span
-                            className={`px-2 py-0.5 rounded-[4px] border text-[10px] font-semibold ${
+                            className={`px-2 py-0.5 rounded-[4px] border text-[10px] leading-tight font-semibold whitespace-nowrap ${
                               closed
                                 ? 'bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border-[#D9DFE6] dark:border-slate-700'
                                 : 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
@@ -1179,14 +1223,14 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           >
                             {c.status || (closed ? 'Concluded' : 'Active')}
                           </span>
-                          <ExternalLink className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition" />
+                          <ExternalLink className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition shrink-0" />
                         </div>
                       </button>
                     );
                   })}
                 </div>
                 {prioritizedStaffCases.length > 5 && (
-                  <div className="px-5 py-2.5 bg-[#F5F6F7]/70 dark:bg-[#171C22] border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-xs">
+                  <div className="px-4 py-2 bg-[#F5F6F7]/70 dark:bg-[#171C22] border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px]">
                     <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                       Showing 5 of {prioritizedStaffCases.length} matters
                     </span>
