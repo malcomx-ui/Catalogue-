@@ -1035,11 +1035,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [];
   });
 
-  // Mirror cases state into localStorage on every change so case statuses and updates survive reloads
+  // Mirror non-empty cases state into localStorage asynchronously so initial paint is never blocked
+  const isFirstCasesEffectRef = useRef(true);
   useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(cases));
-    } catch (e) {}
+    if (isFirstCasesEffectRef.current) {
+      isFirstCasesEffectRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(cases));
+      } catch (e) {}
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [cases]);
 
   // Hearings state - clean court appearances with 0 demo hearings
@@ -1131,8 +1139,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setSelectedBranchFilter(mapped.branchId);
         }
 
-        // Immediately fetch fresh staff directory using the verified/refreshed PocketBase token
-        void refreshStaffFromSupabase(true);
+        // Fetch staff directory using deduplicated in-flight request (coalesces with loadCentralDatabase)
+        void refreshStaffFromSupabase(false);
       } catch (err) {
         console.warn('PocketBase profile initialization error:', err);
       }
@@ -1202,80 +1210,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : undefined;
       lastCasesScopeRef.current = scopeBranchId || 'all';
 
-      // Fetch staff directory immediately in parallel instead of waiting behind cases
-      const staffPromise = SupabaseService.fetchStaff({ skipCache: true })
-        .then((pbUsers) => {
-          if (!isMounted || !Array.isArray(pbUsers) || pbUsers.length === 0) return;
-          setAvailableUsers((prev) => {
-            const merged = mergeStaffDirectory(prev, pbUsers);
-            try {
-              localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(merged));
-            } catch {}
-            return merged;
-          });
+      // Fetch staff, cases, hearings, and branches in parallel with in-flight deduplication
+      const staffPromise = refreshStaffFromSupabase(false);
 
-          const currentPbRecord = pb.authStore.record as Record<string, any> | null;
-          if (currentPbRecord) {
-            const matchedFresh = pbUsers.find(
-              (u) =>
-                u.id === currentPbRecord.id ||
-                (currentPbRecord.email && u.email.toLowerCase() === String(currentPbRecord.email).toLowerCase())
-            );
-            if (matchedFresh) {
-              setCurrentUser(matchedFresh);
-              cacheUserProfile(matchedFresh);
-            }
+      const casesPromise = (async () => {
+        try {
+          const liveCases = await SupabaseService.fetchCases({
+            branchId: scopeBranchId,
+            branchName: scopeBranchObj?.name || currentUser.branchName,
+          });
+          if (liveCases && isMounted) {
+            lastCasesFetchAtRef.current = Date.now();
+            setCases((prev) => {
+              const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
+              const unsyncedLocal = prev.filter(
+                (c) => c?.id && String(c.id).startsWith('case-') && !remoteIds.has(String(c.id))
+              );
+              const preservedOtherBranches =
+                scopeBranchId && scopeBranchId !== 'all'
+                  ? prev.filter((c) => {
+                      if (!c?.id || String(c.id).startsWith('case-') || remoteIds.has(String(c.id))) return false;
+                      return resolveBranchId(c.branchId, c.branchName || c.branch) !== scopeBranchId;
+                    })
+                  : [];
+              const combined = [...unsyncedLocal, ...liveCases, ...preservedOtherBranches];
+              try {
+                localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(combined));
+              } catch (e) {}
+              return combined;
+            });
+            setIsServerConnected(true);
+            setLastGlobalSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
           }
-        })
-        .catch((err) => {
-          console.warn('PocketBase initial staff load notice:', err);
-        });
-
-      try {
-        const liveCases = await SupabaseService.fetchCases({
-          branchId: scopeBranchId,
-          branchName: scopeBranchObj?.name || currentUser.branchName,
-        });
-        if (liveCases && isMounted) {
-          lastCasesFetchAtRef.current = Date.now();
-          setCases((prev) => {
-            const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
-            const unsyncedLocal = prev.filter(
-              (c) => c?.id && String(c.id).startsWith('case-') && !remoteIds.has(String(c.id))
-            );
-            const preservedOtherBranches =
-              scopeBranchId && scopeBranchId !== 'all'
-                ? prev.filter((c) => {
-                    if (!c?.id || String(c.id).startsWith('case-') || remoteIds.has(String(c.id))) return false;
-                    return resolveBranchId(c.branchId, c.branchName || c.branch) !== scopeBranchId;
-                  })
-                : [];
-            const combined = [...unsyncedLocal, ...liveCases, ...preservedOtherBranches];
-            try {
-              localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(combined));
-            } catch (e) {}
-            return combined;
-          });
-          setIsServerConnected(true);
-          setLastGlobalSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        } catch (err) {
+          console.warn('Initial PocketBase cases fetch notice:', err);
+        } finally {
+          casesFetchInFlightRef.current = null;
         }
-      } catch (err) {
-        console.warn('Initial PocketBase cases fetch notice:', err);
-      }
+      })();
+      casesFetchInFlightRef.current = casesPromise;
 
-      try {
-        const [pbHearings, pbBranches] = await Promise.all([
-          SupabaseService.fetchHearings(),
-          SupabaseService.fetchBranches(),
-          staffPromise,
-        ]);
-        if (!isMounted) return;
+      const secondaryPromise = Promise.all([
+        SupabaseService.fetchHearings(),
+        SupabaseService.fetchBranches(),
+      ])
+        .then(([pbHearings, pbBranches]) => {
+          if (!isMounted) return;
+          if (Array.isArray(pbHearings) && pbHearings.length > 0) setHearings(pbHearings);
+          if (Array.isArray(pbBranches) && pbBranches.length > 0) setBranches(pbBranches);
+        })
+        .catch((pbErr) => {
+          console.warn('PocketBase secondary records load notice:', pbErr);
+        });
 
-        if (Array.isArray(pbHearings) && pbHearings.length > 0) setHearings(pbHearings);
-        if (Array.isArray(pbBranches) && pbBranches.length > 0) setBranches(pbBranches);
-      } catch (pbErr) {
-        console.warn('PocketBase secondary records load notice:', pbErr);
-      }
+      await Promise.all([staffPromise, casesPromise, secondaryPromise]);
     }
 
     loadCentralDatabase();
@@ -2263,56 +2251,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
-  // Filtered cases calculation - strictly display only cases for the selected branch (or own branch for branch staff)
-  const filteredCases = cases.filter((c) => {
-    // Branch filter check: Branch staff are strictly locked to their own branch
+  // Filtered cases calculation - memoized to avoid re-scanning all cases on unrelated navigation/modal updates
+  const filteredCases = useMemo(() => {
     const filterBranchId = userPermissions.canViewAllBranches
       ? selectedBranchFilter
       : currentUser.branchId;
+    const lawyerLower = selectedLawyerFilter !== 'all' ? selectedLawyerFilter.toLowerCase().trim() : '';
+    const q = searchQuery.trim().toLowerCase();
 
-    if (filterBranchId !== 'all') {
-      const caseResolvedBranchId = resolveBranchId(c.branchId, c.branchName || c.branch);
-      if (caseResolvedBranchId !== filterBranchId) {
-        return false;
+    return cases.filter((c) => {
+      if (filterBranchId !== 'all') {
+        const caseResolvedBranchId = resolveBranchId(c.branchId, c.branchName || c.branch);
+        if (caseResolvedBranchId !== filterBranchId) {
+          return false;
+        }
       }
-    }
 
-    // Filter by Lawyer (matches lead counsel, assisting counsel, and persons in conduct)
-    if (selectedLawyerFilter !== 'all') {
-      const lawyerLower = selectedLawyerFilter.toLowerCase().trim();
-      const leadMatch = (c.leadAdvocate || '').toLowerCase().includes(lawyerLower);
-      const assistingMatch = (c.assistingAdvocates || []).some((a) => a.toLowerCase().includes(lawyerLower));
-      const personConductMatch = (c.person_in_conduct || '').toLowerCase().includes(lawyerLower);
-      const personsConductMatch = (c.persons_in_conduct || []).some((p) => p.toLowerCase().includes(lawyerLower));
-      
-      if (!leadMatch && !assistingMatch && !personConductMatch && !personsConductMatch) {
-        return false;
+      if (lawyerLower) {
+        const leadMatch = (c.leadAdvocate || '').toLowerCase().includes(lawyerLower);
+        const assistingMatch = (c.assistingAdvocates || []).some((a) => a.toLowerCase().includes(lawyerLower));
+        const personConductMatch = (c.person_in_conduct || '').toLowerCase().includes(lawyerLower);
+        const personsConductMatch = (c.persons_in_conduct || []).some((p) => p.toLowerCase().includes(lawyerLower));
+
+        if (!leadMatch && !assistingMatch && !personConductMatch && !personsConductMatch) {
+          return false;
+        }
       }
-    }
 
-    // Search query filter (matches File NO., client, lawyer, title, branch, status)
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      const matchFileNo = (c.case_number || c.suitNumber || '').toLowerCase().includes(q);
-      const matchSuitNo = (c.suit_no || '').toLowerCase().includes(q);
-      const matchFirmRef = (c.firmRefNumber || '').toLowerCase().includes(q);
-      const matchTitle = (c.title || (c as any).case_title || '').toLowerCase().includes(q);
-      const matchClient = (c.clientName || (c as any).client || (c as any).client_name || '').toLowerCase().includes(q);
-      const matchLawyer = (c.leadAdvocate || (c as any).lawyer || (c as any).person_in_conduct || '').toLowerCase().includes(q) || (c.assistingAdvocates || []).some(a => a.toLowerCase().includes(q));
-      const matchBranch = (c.branchName || (c as any).branch || '').toLowerCase().includes(q);
-      const statusLower = (c.status || '').toLowerCase();
-      const matchStatus =
-        statusLower.includes(q) ||
-        (q === 'closed' && (statusLower === 'archived' || statusLower.includes('concluded') || statusLower.includes('disposed') || !!c.year_of_closure));
-      const matchCourt = (c.court || '').toLowerCase().includes(q) || (c.courtStation || '').toLowerCase().includes(q);
-      const matchJudge = (c.presidingJudge || '').toLowerCase().includes(q);
-      const matchParty = (c.parties || []).some(p => p.name.toLowerCase().includes(q));
-      const matchOpposing = (c.opposingFirm || '').toLowerCase().includes(q) || (c.opposingCounsel || '').toLowerCase().includes(q);
-      
-      return matchFileNo || matchSuitNo || matchFirmRef || matchTitle || matchClient || matchLawyer || matchBranch || matchStatus || matchCourt || matchJudge || matchParty || matchOpposing;
-    }
-    return true;
-  });
+      if (q) {
+        const matchFileNo = (c.case_number || c.suitNumber || '').toLowerCase().includes(q);
+        const matchSuitNo = (c.suit_no || '').toLowerCase().includes(q);
+        const matchFirmRef = (c.firmRefNumber || '').toLowerCase().includes(q);
+        const matchTitle = (c.title || (c as any).case_title || '').toLowerCase().includes(q);
+        const matchClient = (c.clientName || (c as any).client || (c as any).client_name || '').toLowerCase().includes(q);
+        const matchLawyer =
+          (c.leadAdvocate || (c as any).lawyer || (c as any).person_in_conduct || '').toLowerCase().includes(q) ||
+          (c.assistingAdvocates || []).some((a) => a.toLowerCase().includes(q));
+        const matchBranch = (c.branchName || (c as any).branch || '').toLowerCase().includes(q);
+        const statusLower = (c.status || '').toLowerCase();
+        const matchStatus =
+          statusLower.includes(q) ||
+          (q === 'closed' &&
+            (statusLower === 'archived' ||
+              statusLower.includes('concluded') ||
+              statusLower.includes('disposed') ||
+              !!c.year_of_closure));
+        const matchCourt =
+          (c.court || '').toLowerCase().includes(q) || (c.courtStation || '').toLowerCase().includes(q);
+        const matchJudge = (c.presidingJudge || '').toLowerCase().includes(q);
+        const matchParty = (c.parties || []).some((p) => p.name.toLowerCase().includes(q));
+        const matchOpposing =
+          (c.opposingFirm || '').toLowerCase().includes(q) || (c.opposingCounsel || '').toLowerCase().includes(q);
+
+        return (
+          matchFileNo ||
+          matchSuitNo ||
+          matchFirmRef ||
+          matchTitle ||
+          matchClient ||
+          matchLawyer ||
+          matchBranch ||
+          matchStatus ||
+          matchCourt ||
+          matchJudge ||
+          matchParty ||
+          matchOpposing
+        );
+      }
+      return true;
+    });
+  }, [
+    cases,
+    userPermissions.canViewAllBranches,
+    selectedBranchFilter,
+    currentUser.branchId,
+    selectedLawyerFilter,
+    searchQuery,
+  ]);
 
   // Push any locally cached cases (case-...) up to PocketBase
   const syncPendingCasesToCloud = async (): Promise<{ synced: number; failed: number; error?: string }> => {

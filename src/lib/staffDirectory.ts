@@ -20,6 +20,11 @@ import {
 
 export const UNIFIED_DIRECTORY_CACHE_KEY = 'pb:unified:directory';
 export const LOCAL_HR_OVERRIDES_STORAGE_KEY = 'mk_hr_employee_overrides_v1';
+export const UNIFIED_DIRECTORY_SNAPSHOT_KEY = 'mk_unified_staff_directory_v1';
+const UNIFIED_DIRECTORY_MEMORY_TTL_MS = 60000;
+const UNIFIED_DIRECTORY_SNAPSHOT_MAX_AGE_MS = 10 * 60 * 1000;
+
+let memoryUnifiedDirectorySnapshot: { items: UnifiedStaffMember[]; savedAt: number } | null = null;
 
 export interface UnifiedStaffMember {
   key: string;
@@ -111,7 +116,52 @@ export function writeLocalHrOverride(key: string, patch: Record<string, any>): v
   }
 }
 
+export function readCachedUnifiedDirectory(maxAgeMs: number = UNIFIED_DIRECTORY_SNAPSHOT_MAX_AGE_MS): UnifiedStaffMember[] | null {
+  if (
+    memoryUnifiedDirectorySnapshot &&
+    Date.now() - memoryUnifiedDirectorySnapshot.savedAt <= maxAgeMs
+  ) {
+    return memoryUnifiedDirectorySnapshot.items;
+  }
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(UNIFIED_DIRECTORY_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.items)) return null;
+    if (typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt > maxAgeMs) {
+      return null;
+    }
+    memoryUnifiedDirectorySnapshot = {
+      items: parsed.items as UnifiedStaffMember[],
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+    };
+    return memoryUnifiedDirectorySnapshot.items;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedUnifiedDirectory(items: UnifiedStaffMember[]): void {
+  const payload = { items, savedAt: Date.now() };
+  memoryUnifiedDirectorySnapshot = payload;
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(UNIFIED_DIRECTORY_SNAPSHOT_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function invalidateUnifiedDirectoryCache(): void {
+  memoryUnifiedDirectorySnapshot = null;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(UNIFIED_DIRECTORY_SNAPSHOT_KEY);
+    } catch {
+      // ignore
+    }
+  }
   invalidatePbCache(UNIFIED_DIRECTORY_CACHE_KEY);
   invalidatePbCache('pb:list:users');
   invalidatePbCache('pb:page:users');
@@ -502,7 +552,7 @@ export async function loadUnifiedDirectory(options?: {
   fallbackUsers?: any[];
 }): Promise<UnifiedStaffMember[]> {
   const forceRefresh = Boolean(options?.forceRefresh);
-  const reconcile = options?.reconcile !== false;
+  const reconcile = Boolean(options?.reconcile);
 
   if (forceRefresh) {
     invalidateUnifiedDirectoryCache();
@@ -592,12 +642,16 @@ export async function loadUnifiedDirectory(options?: {
         }
       }
 
-      return mergeUnifiedStaffRecords(pbUsers, empRows, {
+      const merged = mergeUnifiedStaffRecords(pbUsers, empRows, {
         fallbackUsers: options?.fallbackUsers,
         localOverrides: readLocalHrOverrides(),
       });
+      if (merged.length > 0) {
+        writeCachedUnifiedDirectory(merged);
+      }
+      return merged;
     },
-    15000,
+    UNIFIED_DIRECTORY_MEMORY_TTL_MS,
     forceRefresh
   );
 }

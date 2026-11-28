@@ -38,7 +38,16 @@ async function buildMortgageAuthHeaders(userProfile?: any): Promise<Record<strin
 const missingPbMortgageCollections = new Set<string>(['mortgages']);
 markCollectionMissing('mortgages');
 
+const MORTGAGES_SNAPSHOT_KEY = 'mk_mortgages_snapshot_v1';
+
 function invalidateMortgageCache(): void {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(MORTGAGES_SNAPSHOT_KEY);
+    } catch {
+      // ignore
+    }
+  }
   invalidatePbCache('mortgage');
   invalidatePbCache('pb:list:mortgage_cases');
   invalidatePbCache('pb:page:mortgage_cases');
@@ -1349,6 +1358,30 @@ export const MortgageService = {
    * Fetches all visible mortgage records in a single deduplicated, branch-scoped request
    * instead of firing parallel per-bank requests across all 7 lending institutions.
    */
+  getCachedMortgagesSnapshot(userProfile?: any): any[] {
+    const canSeeRestrictedBanks = isStrictSuperAdmin(getEffectiveUser(userProfile));
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const raw = window.localStorage.getItem(MORTGAGES_SNAPSHOT_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.items)) {
+            return parsed.items.filter((row: any) => {
+              const bank = row?.client_bank_name || row?.bank_name || '';
+              return canSeeRestrictedBanks || !isSuperAdminOnlyBank(bank);
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return readLocalMortgages().filter((row: any) => {
+      const bank = row?.client_bank_name || row?.bank_name || '';
+      return canSeeRestrictedBanks || !isSuperAdminOnlyBank(bank);
+    });
+  },
+
   async fetchAllMortgages(
     userProfile?: any,
     options?: { branchId?: string; branchName?: string; forceRefresh?: boolean }
@@ -1426,9 +1459,20 @@ export const MortgageService = {
           mergeRecord(normalizeMortgageRecord(row, bank), true);
         });
 
+        if (!branchFilter && typeof window !== 'undefined' && window.localStorage) {
+          try {
+            window.localStorage.setItem(
+              MORTGAGES_SNAPSHOT_KEY,
+              JSON.stringify({ savedAt: Date.now(), items: combined })
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+
         return combined;
       },
-      15000,
+      45000,
       options?.forceRefresh
     );
   },

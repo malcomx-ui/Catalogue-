@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { getEffectiveUser } from '../lib/supabase';
 import { isSuperAdminUser, canAccessRestrictedWorkflowNav } from '../lib/hrSupabase';
@@ -19,10 +19,15 @@ import {
   STAFF_BIRTHDAYS_UPDATED_EVENT,
 } from '../utils/birthdayAlerts';
 import {
+  getEatDateParts,
+  getOrLoadMonthlyStaffBirthdays,
+  readMonthlyStaffBirthdaysCache,
+  type MonthlyBirthdayStaffRecord,
+} from '../utils/monthlyBirthdayCache';
+import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
   resolveSafeFullName,
 } from '../lib/staffEmployeeLink';
-import { loadUnifiedDirectory } from '../lib/staffDirectory';
 import {
   dedupeBranches,
   getBranchCode,
@@ -408,7 +413,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
   const [activeCaseFilter, setActiveCaseFilter] = useState<CaseFilterTab>('Litigation');
   const [activeModal, setActiveModal] = useState<QuickModalType>(null);
-  const [mortgages, setMortgages] = useState<any[]>([]);
+  const [mortgages, setMortgages] = useState<any[]>(() =>
+    MortgageService.getCachedMortgagesSnapshot(propUser || ctxUser)
+  );
   const [leaveRefreshKey, setLeaveRefreshKey] = useState<number>(0);
   const [firmAnnouncements, setFirmAnnouncements] = useState<FirmAnnouncement[]>(() =>
     loadLocalAnnouncements()
@@ -636,9 +643,47 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         })
       : dedupedBranches;
 
+    // Pre-bucket cases and mortgages once by canonical station key to avoid O(branches * records) scans
+    const indexCasesByStation = (list: CaseItem[]) => {
+      const map = new Map<string, CaseItem[]>();
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        const key = getBranchStationKey(c.branchId, c.branch || c.branchName);
+        if (!key) continue;
+        const bucket = map.get(key);
+        if (bucket) bucket.push(c);
+        else map.set(key, [c]);
+      }
+      return map;
+    };
+
+    const indexMortgagesByStation = (list: any[]) => {
+      const map = new Map<string, number>();
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const key = getBranchStationKey(
+          m.branch_id,
+          m.firm_branch_station || m.branch_name || m.bank_branch_station
+        );
+        if (!key) continue;
+        map.set(key, (map.get(key) || 0) + 1);
+      }
+      return map;
+    };
+
+    const allCasesByStation = indexCasesByStation(cases);
+    const matchedCasesByStation = isGlobalSearchActive
+      ? indexCasesByStation(searchMatchedCases)
+      : allCasesByStation;
+    const allMortgagesByStation = indexMortgagesByStation(mortgages);
+    const matchedMortgagesByStation = isGlobalSearchActive
+      ? indexMortgagesByStation(searchMatchedMortgages)
+      : allMortgagesByStation;
+
     const mapped = otherBranches.map(({ primary: branch, mergedIds, mergedNames }) => {
       const branchCity = (branch as any).city || branch.name;
       const branchCode = getBranchCode(branch.id, branch.name, branchCity);
+      const stationKey = getBranchStationKey(branch.id, branch.name, branchCity);
       const branchDirectlyMatches = isGlobalSearchActive
         ? mergedIds.some((id) =>
             matchesBranchGlobalSearch({ id, name: branch.name, city: branchCity }, trimmedSearchQuery)
@@ -648,22 +693,26 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           )
         : false;
 
-      const caseSource =
-        isGlobalSearchActive && !branchDirectlyMatches ? searchMatchedCases : cases;
-      const mortgageSource =
-        isGlobalSearchActive && !branchDirectlyMatches ? searchMatchedMortgages : mortgages;
+      const caseBucketMap =
+        isGlobalSearchActive && !branchDirectlyMatches ? matchedCasesByStation : allCasesByStation;
+      const mortgageCountMap =
+        isGlobalSearchActive && !branchDirectlyMatches ? matchedMortgagesByStation : allMortgagesByStation;
 
-      const bCases = caseSource.filter((c) =>
-        mergedIds.some((id) =>
-          matchesBranchRecord(c.branchId, c.branch || c.branchName, id, branch.name, branchCity)
-        )
-      );
+      const bCases = stationKey
+        ? caseBucketMap.get(stationKey) || []
+        : (isGlobalSearchActive && !branchDirectlyMatches ? searchMatchedCases : cases).filter((c) =>
+            mergedIds.some((id) =>
+              matchesBranchRecord(c.branchId, c.branch || c.branchName, id, branch.name, branchCity)
+            )
+          );
+
       let pending = 0;
       let active = 0;
       let inactive = 0;
       let accomplished = 0;
 
-      bCases.forEach((c) => {
+      for (let i = 0; i < bCases.length; i++) {
+        const c = bCases[i];
         if (isCaseClosed(c)) {
           accomplished += 1;
         } else {
@@ -671,19 +720,21 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           if (isCaseInactive(c)) inactive += 1;
           else active += 1;
         }
-      });
+      }
 
-      const bMortgages = mortgageSource.filter((m) =>
-        mergedIds.some((id) =>
-          matchesBranchRecord(
-            m.branch_id,
-            m.firm_branch_station || m.branch_name || m.bank_branch_station,
-            id,
-            branch.name,
-            branchCity
-          )
-        )
-      ).length;
+      const bMortgages = stationKey
+        ? mortgageCountMap.get(stationKey) || 0
+        : (isGlobalSearchActive && !branchDirectlyMatches ? searchMatchedMortgages : mortgages).filter((m) =>
+            mergedIds.some((id) =>
+              matchesBranchRecord(
+                m.branch_id,
+                m.firm_branch_station || m.branch_name || m.bank_branch_station,
+                id,
+                branch.name,
+                branchCity
+              )
+            )
+          ).length;
 
       return {
         id: branch.id,
@@ -717,204 +768,199 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     effectiveUser?.branchName,
   ]);
 
-  // Birthday Celebrants & Live Supabase `birthday_wishes` integration
-  const [celebrants, setCelebrants] = useState<BirthdayCelebrant[]>([]);
-  const [loadingBirthdays, setLoadingBirthdays] = useState<boolean>(true);
+  // Current-month Staff Birthdays & Wishes (cached per YYYY-MM in EAT without redundant fetches on refresh)
+  const buildCelebrantsList = useCallback(
+    (
+      monthlyItems: MonthlyBirthdayStaffRecord[],
+      dbWishesByCelebrant?: Map<
+        string,
+        Array<{ id: string; sender: string; message: string; createdAt: string }>
+      >
+    ): BirthdayCelebrant[] => {
+      const localWishesMap = readLocalWishes();
+      return monthlyItems.map((member) => {
+        const meta = formatBirthdayDate(member.dateOfBirth);
+        const celebrantKeys = [member.id, member.employeeId, member.userId, member.email]
+          .filter(Boolean)
+          .map((k) => String(k).toLowerCase());
+
+        const wishMap = new Map<string, { id: string; sender: string; message: string; createdAt: string }>();
+        celebrantKeys.forEach((k) => {
+          (dbWishesByCelebrant?.get(k) || []).forEach((w) => wishMap.set(w.id, w));
+          (localWishesMap[k] || []).forEach((w) => wishMap.set(w.id, w));
+        });
+        if (localWishesMap[member.id]) {
+          localWishesMap[member.id].forEach((w) => wishMap.set(w.id, w));
+        }
+
+        return {
+          id: member.id,
+          name: member.fullName,
+          role: member.role || 'Firm Staff',
+          dateLabel: meta.label,
+          isToday: meta.isToday,
+          isWithinThreeDays: meta.isWithinThreeDays,
+          isUuid: member.isUuid,
+          wishes: Array.from(wishMap.values()),
+        };
+      });
+    },
+    []
+  );
+
+  const initialEatParts = useMemo(() => getEatDateParts(), []);
+  const [birthdayMonthName, setBirthdayMonthName] = useState<string>(initialEatParts.monthName);
+  const loadedBirthdayYearMonthRef = useRef<string>(initialEatParts.yearMonth);
+  const availableUsersRef = useRef(availableUsers);
+  availableUsersRef.current = availableUsers;
+
+  const [celebrants, setCelebrants] = useState<BirthdayCelebrant[]>(() => {
+    const cached = readMonthlyStaffBirthdaysCache();
+    return cached ? buildCelebrantsList(cached.items) : [];
+  });
+  const [loadingBirthdays, setLoadingBirthdays] = useState<boolean>(
+    () => !readMonthlyStaffBirthdaysCache()
+  );
   const [activeWishId, setActiveWishId] = useState<string | null>(null);
   const [wishDraft, setWishDraft] = useState<string>('');
   const [sendingWishId, setSendingWishId] = useState<string | null>(null);
 
-  const loadBirthdayCelebrants = useCallback(async () => {
-    setLoadingBirthdays(true);
-    try {
-      const currentYear = new Date().getFullYear();
-      const [unifiedStaff, wishesRes] = await Promise.all([
-        loadUnifiedDirectory({ fallbackUsers: availableUsers }),
-        safePbGetFullList<any>('birthday_wishes', {
+  const loadBirthdayCelebrants = useCallback(
+    async (options?: { forceRefresh?: boolean; refreshWishes?: boolean }) => {
+      const eatNow = getEatDateParts();
+      setBirthdayMonthName(eatNow.monthName);
+      loadedBirthdayYearMonthRef.current = eatNow.yearMonth;
+
+      const existingCache = !options?.forceRefresh ? readMonthlyStaffBirthdaysCache() : null;
+      if (!existingCache) {
+        setLoadingBirthdays(true);
+      }
+
+      try {
+        const monthlyPayload = await getOrLoadMonthlyStaffBirthdays({
+          forceRefresh: options?.forceRefresh,
+          fallbackUsers: availableUsersRef.current,
+        });
+
+        if (monthlyPayload.items.length === 0) {
+          setCelebrants([]);
+          return;
+        }
+
+        // Hydrate celebrants immediately before waiting on optional wishes network call
+        setCelebrants((prev) => (prev.length === 0 ? buildCelebrantsList(monthlyPayload.items) : prev));
+
+        const currentYear = eatNow.year;
+        const wishesRes = await safePbGetFullList<any>('birthday_wishes', {
           sort: '-created',
           pageSize: 100,
-          skipCache: true,
-        }),
-      ]);
-
-      const localWishesMap = readLocalWishes();
-      const dbWishesByCelebrant = new Map<
-        string,
-        Array<{ id: string; sender: string; message: string; createdAt: string }>
-      >();
-
-      const senderLookup = new Map<string, string>();
-      unifiedStaff.forEach((s) => {
-        if (s.id) senderLookup.set(s.id.toLowerCase(), s.fullName);
-        if (s.userId) senderLookup.set(s.userId.toLowerCase(), s.fullName);
-        if (s.employeeId) senderLookup.set(s.employeeId.toLowerCase(), s.fullName);
-        if (s.email) senderLookup.set(s.email.toLowerCase(), s.fullName);
-      });
-      availableUsers.forEach((u) => {
-        if (u.id) senderLookup.set(u.id.toLowerCase(), u.name);
-        if (u.email) senderLookup.set(u.email.toLowerCase(), u.name);
-      });
-
-      if (!wishesRes.error && Array.isArray(wishesRes.data)) {
-        wishesRes.data.forEach((w: any) => {
-          const wishYear = w.wish_year
-            ? Number(w.wish_year)
-            : w.created_at || w.created
-            ? new Date(w.created_at || w.created).getFullYear()
-            : currentYear;
-          if (wishYear !== currentYear) return;
-          const celebrantKey = String(w.celebrant_id || '').toLowerCase();
-          if (!celebrantKey) return;
-          const list = dbWishesByCelebrant.get(celebrantKey) || [];
-          const senderKey = String(w.sender_id || '').toLowerCase();
-          const senderName = senderLookup.get(senderKey) || 'Colleague';
-          list.push({
-            id: w.id,
-            sender: senderName,
-            message: w.message,
-            createdAt: w.created_at || w.created
-              ? new Date(w.created_at || w.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-              : 'Just now',
-          });
-          dbWishesByCelebrant.set(celebrantKey, list);
+          cacheTtlMs: 60000,
+          skipCache: Boolean(options?.refreshWishes),
         });
-      }
 
-      const celebrantsWithDob = unifiedStaff.filter((m) => {
-        if (!m.dateOfBirth) return false;
-        if (m.isSuspended) return false;
-        const status = (m.status || '').toLowerCase();
-        if (status === 'terminated' || status === 'inactive') return false;
-        return true;
-      });
+        const dbWishesByCelebrant = new Map<
+          string,
+          Array<{ id: string; sender: string; message: string; createdAt: string }>
+        >();
 
-      const computed: BirthdayCelebrant[] = celebrantsWithDob
-        .map((member) => {
-          const meta = formatBirthdayDate(member.dateOfBirth);
-          const celebrantKeys = [
-            member.id,
-            member.employeeId,
-            member.userId,
-            member.email,
-          ]
-            .filter(Boolean)
-            .map((k) => String(k).toLowerCase());
-
-          const wishMap = new Map<string, { id: string; sender: string; message: string; createdAt: string }>();
-          celebrantKeys.forEach((k) => {
-            (dbWishesByCelebrant.get(k) || []).forEach((w) => wishMap.set(w.id, w));
-            (localWishesMap[k] || []).forEach((w) => wishMap.set(w.id, w));
-          });
-          if (localWishesMap[member.id]) {
-            localWishesMap[member.id].forEach((w) => wishMap.set(w.id, w));
-          }
-
-          const mergedWishes = Array.from(wishMap.values());
-          const primaryId = member.employeeId || member.id || member.userId || member.key;
-
-          return {
-            id: primaryId,
-            name: member.fullName,
-            role: member.roleTitle || member.jobTitle || 'Firm Staff',
-            dateLabel: meta.label,
-            isToday: meta.isToday,
-            isWithinThreeDays: meta.isWithinThreeDays,
-            isUuid: isValidPocketBaseId(primaryId),
-            wishes: mergedWishes,
-            _daysUntil: meta.daysUntil,
-          };
-        })
-        .sort((a, b) => a._daysUntil - b._daysUntil)
-        .slice(0, 4)
-        .map(({ _daysUntil, ...rest }) => rest);
-
-      if (computed.length === 0) {
-        const todayLabel = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-        const nextWeek = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toLocaleDateString('en-GB', {
-          day: 'numeric',
-          month: 'short',
+        const senderLookup = new Map<string, string>();
+        monthlyPayload.items.forEach((s) => {
+          if (s.id) senderLookup.set(s.id.toLowerCase(), s.fullName);
+          if (s.userId) senderLookup.set(s.userId.toLowerCase(), s.fullName);
+          if (s.employeeId) senderLookup.set(s.employeeId.toLowerCase(), s.fullName);
+          if (s.email) senderLookup.set(s.email.toLowerCase(), s.fullName);
         });
-        const realStaff = unifiedStaff
-          .filter((u) => u?.fullName && u.email !== effectiveUser?.email)
-          .slice(0, 2);
-        const fallbackCelebrants: BirthdayCelebrant[] =
-          realStaff.length > 0
-            ? realStaff.map((u, idx) => ({
-                id: u.employeeId || u.id,
-                name: u.fullName,
-                role: u.roleTitle || u.jobTitle || 'Firm Staff',
-                dateLabel: idx === 0 ? `${todayLabel} (Today)` : nextWeek,
-                isToday: idx === 0,
-                isUuid: isValidPocketBaseId(u.employeeId || u.id),
-                wishes: [
-                  ...(dbWishesByCelebrant.get(String(u.id).toLowerCase()) || []),
-                  ...(localWishesMap[u.id] || []),
-                ],
-              }))
-            : [
-                {
-                  id: 'celebrant-1',
-                  name: 'Lilian Kobusinge',
-                  role: 'Senior Litigation Associate',
-                  dateLabel: `${todayLabel} (Today)`,
-                  isToday: true,
-                  isUuid: false,
-                  wishes: localWishesMap['celebrant-1'] || [],
-                },
-                {
-                  id: 'celebrant-2',
-                  name: 'Phionah Adoch',
-                  role: 'Admin & Finance Assistant',
-                  dateLabel: nextWeek,
-                  isToday: false,
-                  isUuid: false,
-                  wishes: localWishesMap['celebrant-2'] || [],
-                },
-              ];
-        setCelebrants(fallbackCelebrants);
-      } else {
-        setCelebrants(computed);
+        availableUsersRef.current.forEach((u) => {
+          if (u.id) senderLookup.set(u.id.toLowerCase(), u.name);
+          if (u.email) senderLookup.set(u.email.toLowerCase(), u.name);
+        });
+
+        if (!wishesRes.error && Array.isArray(wishesRes.data)) {
+          wishesRes.data.forEach((w: any) => {
+            const wishYear = w.wish_year
+              ? Number(w.wish_year)
+              : w.created_at || w.created
+              ? new Date(w.created_at || w.created).getFullYear()
+              : currentYear;
+            if (wishYear !== currentYear) return;
+            const celebrantKey = String(w.celebrant_id || '').toLowerCase();
+            if (!celebrantKey) return;
+            const list = dbWishesByCelebrant.get(celebrantKey) || [];
+            const senderKey = String(w.sender_id || '').toLowerCase();
+            const senderName = senderLookup.get(senderKey) || 'Colleague';
+            list.push({
+              id: w.id,
+              sender: senderName,
+              message: w.message,
+              createdAt: w.created_at || w.created
+                ? new Date(w.created_at || w.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                : 'Just now',
+            });
+            dbWishesByCelebrant.set(celebrantKey, list);
+          });
+        }
+
+        setCelebrants(buildCelebrantsList(monthlyPayload.items, dbWishesByCelebrant));
+      } catch {
+        const cachedFallback = readMonthlyStaffBirthdaysCache();
+        setCelebrants(cachedFallback ? buildCelebrantsList(cachedFallback.items) : []);
+      } finally {
+        setLoadingBirthdays(false);
       }
-    } catch {
-      const localWishesMap = readLocalWishes();
-      setCelebrants([
-        {
-          id: 'celebrant-1',
-          name: 'Lilian Kobusinge',
-          role: 'Senior Litigation Associate',
-          dateLabel: 'Today',
-          isToday: true,
-          isUuid: false,
-          wishes: localWishesMap['celebrant-1'] || [],
-        },
-        {
-          id: 'celebrant-2',
-          name: 'Phionah Adoch',
-          role: 'Admin & Finance Assistant',
-          dateLabel: 'Next Week',
-          isToday: false,
-          isUuid: false,
-          wishes: localWishesMap['celebrant-2'] || [],
-        },
-      ]);
-    } finally {
-      setLoadingBirthdays(false);
-    }
-  }, [availableUsers, effectiveUser?.email]);
+    },
+    [buildCelebrantsList]
+  );
 
   useEffect(() => {
     void loadBirthdayCelebrants();
     if (typeof window === 'undefined') return;
-    const handleUpdated = () => {
-      void loadBirthdayCelebrants();
+
+    const handleBirthdaysUpdated = () => {
+      const patched = readMonthlyStaffBirthdaysCache();
+      if (patched) {
+        setCelebrants(buildCelebrantsList(patched.items));
+        void loadBirthdayCelebrants({ forceRefresh: false, refreshWishes: true });
+      } else {
+        void loadBirthdayCelebrants({ forceRefresh: true, refreshWishes: true });
+      }
     };
-    window.addEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleUpdated);
-    window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleUpdated);
+
+    const handleEmployeesUpdated = (ev: Event) => {
+      const source = (ev as CustomEvent)?.detail?.source;
+      // Birthday saves already patched the monthly cache and emitted STAFF_BIRTHDAYS_UPDATED_EVENT
+      if (source === 'hrBirthdaySave') return;
+      if (source === 'hrSave') {
+        void loadBirthdayCelebrants({ forceRefresh: false });
+      }
+    };
+
+    const checkMonthRollover = () => {
+      const nowParts = getEatDateParts();
+      if (nowParts.yearMonth !== loadedBirthdayYearMonthRef.current) {
+        void loadBirthdayCelebrants({ forceRefresh: false });
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkMonthRollover();
+      }
+    };
+
+    const intervalId = window.setInterval(checkMonthRollover, 15 * 60 * 1000);
+    window.addEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleBirthdaysUpdated);
+    window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleEmployeesUpdated);
+    window.addEventListener('focus', checkMonthRollover);
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
-      window.removeEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleUpdated);
-      window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleUpdated);
+      window.clearInterval(intervalId);
+      window.removeEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleBirthdaysUpdated);
+      window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleEmployeesUpdated);
+      window.removeEventListener('focus', checkMonthRollover);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [loadBirthdayCelebrants]);
+  }, [loadBirthdayCelebrants, buildCelebrantsList]);
 
   const handleSendBirthdayWish = async (celebrant: BirthdayCelebrant) => {
     const cleanMsg = wishDraft.trim();
@@ -1960,11 +2006,20 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   Staff Birthdays &amp; Wishes
                 </h2>
               </div>
-              {loadingBirthdays && <Loader2 className="w-3.5 h-3.5 text-[#556B82] animate-spin shrink-0" />}
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[11px] font-medium text-[#556B82] dark:text-slate-400">
+                  {birthdayMonthName}
+                </span>
+                {loadingBirthdays && <Loader2 className="w-3.5 h-3.5 text-[#556B82] animate-spin shrink-0" />}
+              </div>
             </div>
 
             <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
-              {celebrants.map((celebrant) => {
+              {!loadingBirthdays && celebrants.length === 0 ? (
+                <div className="px-5 py-6 text-center text-xs text-[#556B82] dark:text-slate-400">
+                  No staff birthdays recorded for {birthdayMonthName}.
+                </div>
+              ) : celebrants.map((celebrant) => {
                 const isWishOpen = activeWishId === celebrant.id;
                 return (
                   <div key={celebrant.id} className="p-4 space-y-2.5 hover:bg-[#F5F6F7]/75 dark:hover:bg-[#242C35]/50 transition-colors duration-150">

@@ -27,6 +27,20 @@ import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
 import { showCleanMessage } from '../utils/notification';
 import { emitStaffBirthdaysUpdated, STAFF_BIRTHDAYS_UPDATED_EVENT } from '../utils/birthdayAlerts';
 import {
+  computeEatBirthdayStatus,
+  getEatDateParts,
+  getOrLoadMonthlyStaffBirthdays,
+  parseBirthMonthDay,
+  patchMonthlyStaffBirthdaysCacheFromEmployee,
+  readMonthlyStaffBirthdaysCache,
+  type MonthlyBirthdayStaffRecord,
+} from '../utils/monthlyBirthdayCache';
+import {
+  invalidateUnifiedDirectoryCache,
+  readCachedUnifiedDirectory,
+  type UnifiedStaffMember,
+} from '../lib/staffDirectory';
+import {
   calculateUgandaWorkingDays,
   calculateUgandaLeaveBreakdown,
   formatHolidayShortDate,
@@ -158,23 +172,33 @@ const QUICK_WISH_TEMPLATES = [
 
 function computeDaysUntilBirthday(dob?: string | null): { daysUntil: number; isToday: boolean; displayDate: string } {
   if (!dob) return { daysUntil: 999, isToday: false, displayDate: '—' };
-  const parts = String(dob).slice(0, 10).split('-').map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
-    return { daysUntil: 999, isToday: false, displayDate: dob };
-  }
-  const [, month, day] = parts;
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  let next = new Date(now.getFullYear(), month - 1, day);
-  if (next < today) {
-    next = new Date(now.getFullYear() + 1, month - 1, day);
-  }
-  const diffDays = Math.round((next.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-  const displayDate = next.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  const status = computeEatBirthdayStatus(dob);
   return {
-    daysUntil: diffDays,
-    isToday: diffDays === 0,
-    displayDate,
+    daysUntil: status.daysUntil,
+    isToday: status.isToday,
+    displayDate: status.formattedDate,
+  };
+}
+
+function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
+  return {
+    id: member.employeeId || member.id,
+    full_name: member.fullName,
+    first_name: member.firstName,
+    last_name: member.lastName,
+    email: member.email || null,
+    phone_number: member.phone || null,
+    date_of_birth: member.dateOfBirth || null,
+    job_title: member.jobTitle || member.roleTitle || null,
+    department: member.department || member.branchName || null,
+    status: member.status || 'Active',
+    created_at: member.createdAt || undefined,
+    user_id: member.userId || null,
+    is_employee: member.isEmployee,
+    has_user_account: member.hasUserAccount,
+    is_system_user: member.isSystemUser,
+    source: member.source === 'user_only' ? 'firm_profile' : member.source === 'linked' ? 'hr_synced' : 'hr_only',
+    linked_profile_id: member.userId || null,
   };
 }
 
@@ -351,15 +375,25 @@ async function fetchConnectedFirmProfiles(
   try {
     let data: any[] = [];
     let error: any = null;
-    try {
-      data = await pb.collection('users').getFullList({ requestKey: null });
-    } catch (directErr: any) {
-      const res = await safePbGetFullList<any>('users', {
+    if (!skipCache) {
+      const cachedRes = await safePbGetFullList<any>('users', {
         pageSize: 200,
-        skipCache: true,
+        cacheTtlMs: 45000,
+        skipCache: false,
       });
-      data = Array.isArray(res.data) ? res.data : [];
-      error = res.error || directErr;
+      data = Array.isArray(cachedRes.data) ? cachedRes.data : [];
+      error = cachedRes.error;
+    } else {
+      try {
+        data = await pb.collection('users').getFullList({ requestKey: null });
+      } catch (directErr: any) {
+        const res = await safePbGetFullList<any>('users', {
+          pageSize: 200,
+          skipCache: true,
+        });
+        data = Array.isArray(res.data) ? res.data : [];
+        error = res.error || directErr;
+      }
     }
 
     if (data.length <= 1 && typeof window !== 'undefined') {
@@ -569,73 +603,72 @@ export interface BirthdayWidgetProps {
   compact?: boolean;
 }
 
+function mapMonthlyRecordsToWidgetItems(items: MonthlyBirthdayStaffRecord[]): UpcomingBirthdayItem[] {
+  return items.map((item) => {
+    const calc = computeDaysUntilBirthday(item.dateOfBirth);
+    return {
+      id: item.id,
+      first_name: item.firstName,
+      last_name: item.lastName,
+      department: item.department || null,
+      job_title: item.role || null,
+      date_of_birth: item.dateOfBirth,
+      is_today: calc.isToday,
+      daysUntil: calc.isToday ? 0 : calc.daysUntil,
+      displayDate: calc.displayDate,
+    };
+  });
+}
+
 export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
   currentUserId,
   onOpenHrModule,
   compact = false,
 }) => {
-  const currentYear = new Date().getFullYear();
-  const [celebrants, setCelebrants] = useState<UpcomingBirthdayItem[]>([]);
+  const initialEat = useMemo(() => getEatDateParts(), []);
+  const currentYear = initialEat.year;
+  const [birthdayMonthName, setBirthdayMonthName] = useState<string>(initialEat.monthName);
+  const loadedYearMonthRef = useRef<string>(initialEat.yearMonth);
+
+  const [celebrants, setCelebrants] = useState<UpcomingBirthdayItem[]>(() => {
+    const cached = readMonthlyStaffBirthdaysCache();
+    return cached ? mapMonthlyRecordsToWidgetItems(cached.items) : [];
+  });
   const [wishes, setWishes] = useState<HrBirthdayWish[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(() => !readMonthlyStaffBirthdaysCache());
   const [activeWishId, setActiveWishId] = useState<string | null>(null);
   const [wishText, setWishText] = useState<string>('');
   const [sendingWish, setSendingWish] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const loadBirthdays = useCallback(async () => {
-    setLoading(true);
+  const loadBirthdays = useCallback(async (options?: { forceRefresh?: boolean; refreshWishes?: boolean }) => {
+    const eatNow = getEatDateParts();
+    setBirthdayMonthName(eatNow.monthName);
+    loadedYearMonthRef.current = eatNow.yearMonth;
+
+    const existingCache = !options?.forceRefresh ? readMonthlyStaffBirthdaysCache() : null;
+    if (!existingCache) {
+      setLoading(true);
+    }
     setErrorMsg(null);
     try {
-      const [empRes, wishRes] = await Promise.all([
-        safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
-        safePbGetFullList<any>('birthday_wishes', {
-          sort: '-created',
-          pageSize: 100,
-          skipCache: true,
-        }),
-      ]);
+      const monthly = await getOrLoadMonthlyStaffBirthdays({
+        forceRefresh: options?.forceRefresh,
+      });
+      const mapped = mapMonthlyRecordsToWidgetItems(monthly.items);
+      setCelebrants(mapped);
 
-      const mergedMap = new Map<string, UpcomingBirthdayItem>();
-
-      const pushCandidate = (row: any) => {
-        if (!row?.id || !row?.date_of_birth) return;
-        const calc = computeDaysUntilBirthday(row.date_of_birth);
-        const isToday = Boolean(row.is_today) || calc.isToday;
-        if (calc.daysUntil <= 30 || isToday) {
-          const fallbackNames = splitStaffName(row.full_name || row.name, row.email);
-          mergedMap.set(row.id, {
-            id: row.id,
-            first_name: String(row.first_name || '').trim() || fallbackNames.first_name,
-            last_name: String(row.last_name || '').trim() || fallbackNames.last_name,
-            department: row.department || null,
-            job_title: row.job_title || null,
-            date_of_birth: row.date_of_birth,
-            is_today: isToday,
-            daysUntil: isToday ? 0 : calc.daysUntil,
-            displayDate: calc.displayDate,
-          });
-        }
-      };
-
-      if (!empRes.error && Array.isArray(empRes.data)) {
-        empRes.data
-          .filter((e) => (e.status || 'Active').toLowerCase() !== 'terminated')
-          .forEach((e) => {
-            if (!mergedMap.has(e.id)) pushCandidate(e);
-          });
+      if (mapped.length === 0) {
+        setWishes([]);
+        return;
       }
 
-      // Also include any firm profiles that have DOB saved in local HR enrichment cache
-      const overrides = readLocalHrOverrides();
-      Object.values(overrides).forEach((ov) => {
-        if (ov?.id && ov?.date_of_birth && !mergedMap.has(ov.id)) {
-          pushCandidate(ov);
-        }
+      const wishRes = await safePbGetFullList<any>('birthday_wishes', {
+        sort: '-created',
+        pageSize: 100,
+        cacheTtlMs: 60000,
+        skipCache: Boolean(options?.refreshWishes),
       });
-
-      const sorted = Array.from(mergedMap.values()).sort((a, b) => a.daysUntil - b.daysUntil);
-      setCelebrants(sorted);
 
       if (!wishRes.error && Array.isArray(wishRes.data)) {
         const yearFiltered = wishRes.data.filter((w: any) => {
@@ -654,7 +687,7 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
         );
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to load upcoming birthdays.');
+      setErrorMsg(err?.message || 'Unable to load monthly staff birthdays.');
     } finally {
       setLoading(false);
     }
@@ -666,14 +699,25 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handleRefresh = () => {
-      void loadBirthdays();
+    const handleBirthdayChange = () => {
+      const cached = readMonthlyStaffBirthdaysCache();
+      if (cached) {
+        setCelebrants(mapMonthlyRecordsToWidgetItems(cached.items));
+        void loadBirthdays({ forceRefresh: false, refreshWishes: true });
+      } else {
+        void loadBirthdays({ forceRefresh: true, refreshWishes: true });
+      }
     };
-    window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleRefresh);
-    window.addEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleRefresh);
+    const checkMonthRollover = () => {
+      if (getEatDateParts().yearMonth !== loadedYearMonthRef.current) {
+        void loadBirthdays({ forceRefresh: false });
+      }
+    };
+    window.addEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleBirthdayChange);
+    window.addEventListener('focus', checkMonthRollover);
     return () => {
-      window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleRefresh);
-      window.removeEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleRefresh);
+      window.removeEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleBirthdayChange);
+      window.removeEventListener('focus', checkMonthRollover);
     };
   }, [loadBirthdays]);
 
@@ -699,7 +743,7 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
       if (data) {
         setWishes((prev) => [{ ...data, created_at: data.created_at || data.created } as HrBirthdayWish, ...prev]);
       } else {
-        await loadBirthdays();
+        await loadBirthdays({ forceRefresh: false, refreshWishes: true });
       }
       setWishText('');
       setActiveWishId(null);
@@ -735,21 +779,12 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
               )}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Upcoming firm staff birthdays within the next 30 days
+              Firm staff birthdays in {birthdayMonthName}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={loadBirthdays}
-            disabled={loading}
-            className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
-            title="Refresh birthdays"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
           {onOpenHrModule && (
             <button
               type="button"
@@ -773,12 +808,12 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
       {loading ? (
         <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
           <Loader2 className="w-4 h-4 animate-spin" />
-          <span>Checking staff birthday calendar...</span>
+          <span>Loading {birthdayMonthName} staff birthdays...</span>
         </div>
       ) : celebrants.length === 0 ? (
         <div className="py-5 px-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="text-xs text-slate-600 dark:text-slate-400">
-            No upcoming staff birthdays in the next 30 days. Add employee dates of birth in the HR Directory to activate automated birthday alerts.
+            No staff birthdays recorded for {birthdayMonthName}. Add employee dates of birth in the HR Directory to see monthly birthdays automatically.
           </div>
           {onOpenHrModule && (
             <button
@@ -938,11 +973,17 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   const [activeSubTab, setActiveSubTab] = useState<'employees' | 'leaves' | 'birthdays'>('employees');
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
-  const [employees, setEmployees] = useState<HrEmployee[]>([]);
+  const [employees, setEmployees] = useState<HrEmployee[]>(() => {
+    const cached = readCachedUnifiedDirectory();
+    return cached && cached.length > 0 ? cached.map(unifiedStaffToHrEmployee) : [];
+  });
   const [leaveRequests, setLeaveRequests] = useState<HrLeaveRequest[]>([]);
   const [leaveBalancesById, setLeaveBalancesById] = useState<Record<string, StaffLeaveBalance>>({});
   const [leaveBalancesByEmail, setLeaveBalancesByEmail] = useState<Record<string, StaffLeaveBalance>>({});
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(() => {
+    const cached = readCachedUnifiedDirectory();
+    return !cached || cached.length === 0;
+  });
   const [syncingStaff, setSyncingStaff] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -990,6 +1031,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   const [firmProfilesCount, setFirmProfilesCount] = useState<number>(0);
   const hrFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const availableUsersRef = useRef(availableUsers);
+  availableUsersRef.current = availableUsers;
+  const employeesCountRef = useRef(employees.length);
+  employeesCountRef.current = employees.length;
 
   const loadHrData = useCallback(
     async (options?: { forceRefresh?: boolean }) => {
@@ -1000,12 +1045,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       }
 
       const run = (async () => {
-        console.log('[HR Sync Debug] loadHrData() started', {
-          forceRefresh,
-          availableUsersCount: availableUsers.length,
-          availableUserEmails: availableUsers.map((u) => u.email),
-        });
-        if (employees.length === 0) {
+        const currentAvailableUsers = availableUsersRef.current;
+        if (employeesCountRef.current === 0) {
           setLoading(true);
         }
         setErrorMsg(null);
@@ -1025,9 +1066,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           });
           // Automatically sync auth.users / firm profiles into the HR `employees` table on load
           const [syncResult, leaveRes, firmProfiles] = await Promise.all([
-            syncFirmUsersToHrModule({ fallbackUsers: availableUsers, skipCache: forceRefresh }),
-            safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100, skipCache: forceRefresh }),
-            fetchConnectedFirmProfiles(availableUsers, forceRefresh),
+            syncFirmUsersToHrModule({ fallbackUsers: currentAvailableUsers, skipCache: forceRefresh }),
+            safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100, cacheTtlMs: 45000, skipCache: forceRefresh }),
+            fetchConnectedFirmProfiles(currentAvailableUsers, forceRefresh),
           ]);
 
           setFirmProfilesCount(Math.max(firmProfiles.length, syncResult.totalFetched || 0));
@@ -1072,8 +1113,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
           const finalMerge = mergeEmployeesWithFirmProfiles(dbEmployees, firmProfiles);
           let mergedToSet = finalMerge.merged;
-          if (mergedToSet.length === 0 && availableUsers.length > 0) {
-            mergedToSet = availableUsers.map((u) => ({
+          if (mergedToSet.length === 0 && currentAvailableUsers.length > 0) {
+            mergedToSet = currentAvailableUsers.map((u) => ({
               id: u.employeeId || u.id,
               employee_id: u.employeeId || null,
               user_id: u.userId || u.id,
@@ -1107,13 +1148,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           }
         } catch (err: any) {
           console.error('[HR Sync Debug] loadHrData() caught error:', err);
-          const fallbackProfiles = await fetchConnectedFirmProfiles(availableUsers, forceRefresh);
+          const currentAvailableUsers = availableUsersRef.current;
+          const fallbackProfiles = await fetchConnectedFirmProfiles(currentAvailableUsers, forceRefresh);
           const fallbackMerge = mergeEmployeesWithFirmProfiles([], fallbackProfiles);
           if (fallbackMerge.merged.length > 0) {
             setEmployees(fallbackMerge.merged);
-          } else if (availableUsers.length > 0 && employees.length === 0) {
+          } else if (currentAvailableUsers.length > 0 && employeesCountRef.current === 0) {
             setEmployees(
-              availableUsers.map((u) => ({
+              currentAvailableUsers.map((u) => ({
                 id: u.employeeId || u.id,
                 employee_id: u.employeeId || null,
                 user_id: u.userId || u.id,
@@ -1143,18 +1185,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       hrFetchInFlightRef.current = run;
       return run;
     },
-    [isAuthorized, availableUsers, employees.length]
+    [isAuthorized]
   );
 
   useEffect(() => {
-    void loadHrData({ forceRefresh: true });
+    void loadHrData({ forceRefresh: false });
   }, [loadHrData]);
 
   useEffect(() => {
     if (!isAuthorized) return;
     const handleCrossModuleChange = (ev: Event) => {
       const detail = (ev as CustomEvent)?.detail;
-      if (detail?.source === 'syncFirmUsersToHrModule' || detail?.source === 'hrSave') return;
+      if (
+        detail?.source === 'syncFirmUsersToHrModule' ||
+        detail?.source === 'hrSave' ||
+        detail?.source === 'hrBirthdaySave'
+      ) {
+        return;
+      }
       void loadHrData({ forceRefresh: true });
     };
     window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleCrossModuleChange);
@@ -1180,12 +1228,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     [leaveRequests]
   );
 
+  const currentEatMonthInfo = useMemo(() => getEatDateParts(), []);
+
   const upcomingBirthdaysCount = useMemo(() => {
     return employees.filter((e) => {
-      if (!e.date_of_birth || (e.status || '').toLowerCase() === 'terminated') return false;
-      return computeDaysUntilBirthday(e.date_of_birth).daysUntil <= 30;
+      const status = (e.status || '').toLowerCase();
+      if (!e.date_of_birth || status === 'terminated' || status === 'inactive') return false;
+      const parsed = parseBirthMonthDay(e.date_of_birth);
+      return Boolean(parsed && parsed.month === currentEatMonthInfo.month);
     }).length;
-  }, [employees]);
+  }, [employees, currentEatMonthInfo.month]);
 
   const departmentsList = useMemo(() => {
     const set = new Set<string>(DEPARTMENTS);
@@ -1453,6 +1505,21 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           )
         );
 
+        // Patch monthly birthday cache in place immediately so dashboard/widgets stay in sync without blocking re-fetch
+        patchMonthlyStaffBirthdaysCacheFromEmployee({
+          id: targetEmployeeId,
+          employeeId: targetEmployeeId,
+          userId: targetUserId,
+          email: cleanEmail || editingEmployee.email,
+          fullName: payload.full_name,
+          firstName: payload.first_name,
+          lastName: payload.last_name,
+          role: payload.job_title,
+          department: payload.department,
+          dateOfBirth: returnedDob,
+          status: payload.status,
+        });
+
         // Immediate UI completion - close modal & finish save state right away!
         setIsEmpModalOpen(false);
         setSavingEmployee(false);
@@ -1461,9 +1528,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           'success'
         );
 
-        invalidatePbCache('pb:list:employees');
-        invalidatePbCache('pb:page:employees');
-        invalidatePbCache('pb:unified:directory');
+        invalidateUnifiedDirectoryCache();
         emitStaffBirthdaysUpdated();
         emitStaffEmployeesUpdated({
           source: 'hrBirthdaySave',
@@ -1609,6 +1674,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         });
       }
 
+      patchMonthlyStaffBirthdaysCacheFromEmployee({
+        id: persistedEmployeeId || editingEmployee?.id,
+        employeeId: persistedEmployeeId || editingEmployee?.id,
+        userId: linkedUserId,
+        email: payload.email,
+        fullName: payload.full_name,
+        firstName: payload.first_name,
+        lastName: payload.last_name,
+        role: payload.job_title,
+        department: payload.department,
+        dateOfBirth: payload.date_of_birth,
+        status: payload.status,
+      });
+
       // Complete UI actions immediately
       setIsEmpModalOpen(false);
       setSavingEmployee(false);
@@ -1617,11 +1696,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         'success'
       );
 
-      invalidatePbCache('pb:list:employees');
-      invalidatePbCache('pb:page:employees');
-      invalidatePbCache('pb:list:users');
-      invalidatePbCache('pb:page:users');
-      invalidatePbCache('pb:unified:directory');
+      invalidateUnifiedDirectoryCache();
       emitStaffBirthdaysUpdated();
       emitStaffEmployeesUpdated({
         source: 'hrSave',
@@ -2130,7 +2205,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
-              Upcoming Birthdays
+              Monthly Birthdays
             </span>
             <div className="w-8 h-8 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/15 text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-center">
               <Cake className="w-4 h-4" />
@@ -2139,7 +2214,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           <div className="text-2xl font-bold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums mt-3">
             {upcomingBirthdaysCount}
           </div>
-          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">Within the next 30 days</p>
+          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">In {currentEatMonthInfo.monthName}</p>
         </div>
       </div>
 

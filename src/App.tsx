@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useCallback, useMemo, useEffect } from 'react';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { DashboardLayout } from './components/DashboardLayout';
 import { StaffDashboard } from './components/StaffDashboard';
@@ -82,7 +82,6 @@ const MainLayout: React.FC = () => {
     setIsNewCaseModalOpen,
     currentUser,
     availableUsers,
-    fetchFreshDataFromSupabase,
   } = useApp();
 
   const [isFirstLoginModalOpen, setIsFirstLoginModalOpen] = useState(false);
@@ -187,26 +186,13 @@ const MainLayout: React.FC = () => {
     [setActiveTab]
   );
 
-  // Main app startup / mount routine (runs only when authenticated so login mount stays fast)
+  // Preserve mk_case_catalogue_cases_v2 snapshot for instant UI hydration; only clear legacy obsolete keys once
   React.useEffect(() => {
     if (!isAuthenticated) return;
-
     try {
       localStorage.removeItem('cached_cases');
-      localStorage.removeItem('mk_case_catalogue_cases_v2');
-    } catch (e) {}
-
-    if (typeof window !== 'undefined' && window.indexedDB) {
-      try {
-        indexedDB.deleteDatabase('your-app-offline-db');
-        indexedDB.deleteDatabase('mk_advocates_offline_db');
-      } catch (e) {
-        console.warn('IndexedDB clear notice:', e);
-      }
-    }
-
-    fetchFreshDataFromSupabase();
-  }, [isAuthenticated, fetchFreshDataFromSupabase]);
+    } catch {}
+  }, [isAuthenticated]);
 
   React.useEffect(() => {
     if (isAuthenticated && currentUser.mustChangePassword) {
@@ -274,14 +260,17 @@ const MainLayout: React.FC = () => {
     void recordCurrentUserSession(effectiveUser);
   }, [isAuthenticated, effectiveUser?.id, effectiveUser?.email]);
 
-  // System-wide 3-day staff birthday alert toasts (targets HR Manager & the birthday person)
+  const availableUsersRef = useRef(availableUsers);
+  availableUsersRef.current = availableUsers;
+
+  // System-wide 3-day staff birthday alert toasts (powered by monthly YYYY-MM birthday cache)
   useEffect(() => {
     if (!isAuthenticated || !effectiveUser?.id) return;
 
     const runCheck = () => {
       void checkAndTriggerUpcomingBirthdayToasts({
         currentUser: effectiveUser,
-        availableUsers,
+        availableUsers: availableUsersRef.current,
       });
     };
 
@@ -300,7 +289,6 @@ const MainLayout: React.FC = () => {
     effectiveUser?.email,
     effectiveUser?.role,
     effectiveUser?.roleTitle,
-    availableUsers,
   ]);
   const effectiveUserName = effectiveUser?.name || 'Managing Partner';
   const effectiveUserRole = resolveRoleDisplayTitle(

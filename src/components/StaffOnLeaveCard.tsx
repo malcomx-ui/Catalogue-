@@ -1,13 +1,37 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { CalendarOff, ArrowRight, Loader2, RefreshCw, Plus } from 'lucide-react';
 import { safePbGetFullList } from '../lib/pocketbase';
-import {
-  STAFF_EMPLOYEES_UPDATED_EVENT,
-  resolveSafeFullName,
-} from '../lib/staffEmployeeLink';
+import { STAFF_EMPLOYEES_UPDATED_EVENT } from '../lib/staffEmployeeLink';
+import { loadUnifiedDirectory } from '../lib/staffDirectory';
 import { resolveRoleDisplayTitle } from '../types';
 import { getNextWorkingReturnDate } from '../utils/ugandaHolidays';
 import { useApp } from '../context/AppContext';
+
+const STAFF_ON_LEAVE_SNAPSHOT_KEY = 'mk_staff_on_leave_snapshot_v1';
+
+function readLeaveSnapshot(): StaffOnLeaveRecord[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(STAFF_ON_LEAVE_SNAPSHOT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.items) ? parsed.items : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLeaveSnapshot(items: StaffOnLeaveRecord[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(
+      STAFF_ON_LEAVE_SNAPSHOT_KEY,
+      JSON.stringify({ savedAt: Date.now(), items })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export interface StaffOnLeaveRecord {
   id: string;
@@ -93,31 +117,42 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
   onRequestLeave,
 }) => {
   const { availableUsers, branches } = useApp();
-  const [records, setRecords] = useState<StaffOnLeaveRecord[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [records, setRecords] = useState<StaffOnLeaveRecord[]>(() => readLeaveSnapshot());
+  const [loading, setLoading] = useState<boolean>(() => readLeaveSnapshot().length === 0);
+  const availableUsersRef = useRef(availableUsers);
+  const branchesRef = useRef(branches);
+  availableUsersRef.current = availableUsers;
+  branchesRef.current = branches;
 
-  const loadFirmWideLeaves = useCallback(async () => {
-    setLoading(true);
+  const loadFirmWideLeaves = useCallback(async (forceRefresh: boolean = false) => {
+    setLoading((prev) => (prev || forceRefresh ? true : prev));
     try {
       const todayIso = getTodayIso();
 
-      const [leavesRes, employeesRes, profilesRes] = await Promise.all([
-        safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100, skipCache: true }),
-        safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
-        safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
+      const [leavesRes, unifiedStaff] = await Promise.all([
+        safePbGetFullList<any>('leave_requests', {
+          sort: '-created',
+          pageSize: 100,
+          cacheTtlMs: 45000,
+          skipCache: forceRefresh,
+        }),
+        loadUnifiedDirectory({
+          forceRefresh,
+          reconcile: false,
+          fallbackUsers: availableUsersRef.current,
+        }),
       ]);
 
       // Build unified lookup maps for staff metadata (firm-wide across all branches)
       const branchMap = new Map<string, string>();
-      (branches || []).forEach((b) => {
+      (branchesRef.current || []).forEach((b) => {
         if (b?.id && b?.name) branchMap.set(b.id.toLowerCase(), b.name);
       });
 
       const userById = new Map<string, { name: string; role: string; rawRole?: string | null; rawRoleId?: string | null; branch: string }>();
-      const userByEmployeeId = new Map<string, { name: string; role: string; rawRole?: string | null; rawRoleId?: string | null; branch: string }>();
       const userByEmail = new Map<string, { name: string; role: string; rawRole?: string | null; rawRoleId?: string | null; branch: string }>();
 
-      (availableUsers || []).forEach((u) => {
+      (availableUsersRef.current || []).forEach((u) => {
         const entry = {
           name: u.name || u.email || 'Firm Staff',
           role: resolveRoleDisplayTitle(u.role, u.roleTitle, u.roleId, 'Firm Staff'),
@@ -129,32 +164,7 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
             'Firm-Wide',
         };
         if (u.id) userById.set(String(u.id).trim().toLowerCase(), entry);
-        if (u.employeeId || u.employee_id) {
-          userByEmployeeId.set(String(u.employeeId || u.employee_id).trim().toLowerCase(), entry);
-        }
         if (u.email) userByEmail.set(String(u.email).trim().toLowerCase(), entry);
-      });
-
-      (profilesRes.data || []).forEach((p: any) => {
-        const branchRaw = String(p?.branch_name || p?.branch || '').trim();
-        const resolvedBranch =
-          branchMap.get(branchRaw.toLowerCase()) || branchRaw || 'Firm-Wide';
-        const entry = {
-          name: resolveSafeFullName({
-            full_name: p?.full_name,
-            name: p?.name,
-            email: p?.email,
-          }),
-          role: resolveRoleDisplayTitle(p?.role, p?.role_title, p?.role_id, 'Firm Staff'),
-          rawRole: p?.role,
-          rawRoleId: p?.role_id,
-          branch: resolvedBranch,
-        };
-        if (p?.id) userById.set(String(p.id).trim().toLowerCase(), entry);
-        if (p?.employee_id || p?.employeeId) {
-          userByEmployeeId.set(String(p.employee_id || p.employeeId).trim().toLowerCase(), entry);
-        }
-        if (p?.email) userByEmail.set(String(p.email).trim().toLowerCase(), entry);
       });
 
       const empById = new Map<
@@ -162,36 +172,17 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
         { name: string; role: string; branch: string; status: string }
       >();
 
-      (employeesRes.data || []).forEach((e: any) => {
-        const fullName = resolveSafeFullName({
-          full_name: e?.full_name,
-          name: e?.name,
-          first_name: e?.first_name,
-          last_name: e?.last_name,
-          email: e?.email,
-        });
-        const em = String(e?.email || '').trim().toLowerCase();
-        const linkedUid = String(e?.user_id || e?.userId || '').trim().toLowerCase();
-        const prof =
-          (linkedUid ? userById.get(linkedUid) : undefined) ||
-          (e?.id ? userByEmployeeId.get(String(e.id).trim().toLowerCase()) : undefined) ||
-          (e?.id ? userById.get(String(e.id).trim().toLowerCase()) : undefined) ||
-          (em ? userByEmail.get(em) : undefined);
-
+      unifiedStaff.forEach((m) => {
         const entry = {
-          name: fullName || prof?.name || e?.email || 'Firm Staff',
-          role: prof?.rawRole
-            ? resolveRoleDisplayTitle(
-                prof.rawRole,
-                e?.job_title || prof.role,
-                prof.rawRoleId,
-                'Legal Staff'
-              )
-            : String(e?.job_title || '').trim() || e?.department || 'Legal Staff',
-          branch: prof?.branch || String(e?.department || 'Firm-Wide').trim(),
-          status: String(e?.status || '').trim(),
+          name: m.fullName || m.email || 'Firm Staff',
+          role: m.roleTitle || m.jobTitle || 'Legal Staff',
+          branch: m.branchName || m.department || 'Firm-Wide',
+          status: String(m.status || '').trim(),
         };
-        if (e?.id) empById.set(String(e.id).trim().toLowerCase(), entry);
+        if (m.employeeId) empById.set(m.employeeId.trim().toLowerCase(), entry);
+        if (m.id) empById.set(m.id.trim().toLowerCase(), entry);
+        if (m.userId) userById.set(m.userId.trim().toLowerCase(), entry);
+        if (m.email) userByEmail.set(m.email.trim().toLowerCase(), entry);
       });
 
       const resolveStaffMeta = (
@@ -324,25 +315,26 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
       });
 
       setRecords(collected);
+      writeLeaveSnapshot(collected);
     } catch {
-      setRecords([]);
+      // keep hydrated snapshot if network temporarily unavailable
     } finally {
       setLoading(false);
     }
-  }, [availableUsers, branches]);
+  }, []);
 
   useEffect(() => {
-    void loadFirmWideLeaves();
+    void loadFirmWideLeaves(refreshKey > 0);
   }, [loadFirmWideLeaves, refreshKey]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleLeaveChange = () => {
-      void loadFirmWideLeaves();
+      void loadFirmWideLeaves(true);
     };
     const handleStorage = (event: StorageEvent) => {
       if (event.key && LOCAL_LEAVES_STORAGE_KEYS.includes(event.key)) {
-        void loadFirmWideLeaves();
+        void loadFirmWideLeaves(false);
       }
     };
     window.addEventListener(LEAVE_STATUS_CHANGED_EVENT, handleLeaveChange);
