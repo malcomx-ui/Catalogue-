@@ -29,6 +29,8 @@ import {
   resolveSafeFullName,
   emitStaffEmployeesUpdated,
 } from './staffEmployeeLink';
+import { writeLocalHrOverride } from './staffDirectory';
+import { emitStaffBirthdaysUpdated } from '../utils/birthdayAlerts';
 
 export { pb, pocketbaseUrl, isPocketBaseConfigured };
 export const supabaseUrl: string = pocketbaseUrl;
@@ -1415,6 +1417,10 @@ export const PocketBaseService = {
     if (updates.can_import_mortgages !== undefined || updates.canImportMortgages !== undefined) {
       payload.can_import_mortgages = Boolean(updates.can_import_mortgages ?? updates.canImportMortgages);
     }
+    const rawDob = (updates as any).date_of_birth ?? (updates as any).dateOfBirth;
+    if (rawDob !== undefined) {
+      payload.date_of_birth = rawDob ? String(rawDob).slice(0, 10) : null;
+    }
     payload.is_employee = true;
     payload.has_user_account = true;
     payload.is_system_user = true;
@@ -1463,6 +1469,11 @@ export const PocketBaseService = {
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
+      invalidatePbCache('pb:unified:directory');
+      if (rawDob !== undefined && (lookupEmail || targetId)) {
+        writeLocalHrOverride(lookupEmail || targetId, { date_of_birth: rawDob });
+        emitStaffBirthdaysUpdated();
+      }
       if (pb.authStore.record?.id === updated.id) {
         await pb.collection('users').authRefresh().catch(() => {});
       }

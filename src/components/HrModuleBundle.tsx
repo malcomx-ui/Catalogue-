@@ -1384,6 +1384,109 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       payload,
     });
 
+    const isBirthdayOnlyChange = Boolean(
+      editingEmployee &&
+      (empForm.date_of_birth || '') !== (editingEmployee.date_of_birth ? String(editingEmployee.date_of_birth).slice(0, 10) : '') &&
+      trimmedFirst === (editingEmployee.first_name || '').trim() &&
+      trimmedLast === (editingEmployee.last_name || '').trim() &&
+      cleanEmail === (editingEmployee.email || '').trim().toLowerCase() &&
+      empForm.phone_number.trim() === (editingEmployee.phone_number || '').trim() &&
+      empForm.job_title.trim() === (editingEmployee.job_title || '').trim() &&
+      empForm.department.trim() === (editingEmployee.department || '').trim() &&
+      empForm.status === (editingEmployee.status || 'Active') &&
+      Boolean(empForm.has_user_account) === Boolean(editingEmployee.has_user_account)
+    );
+
+    if (isBirthdayOnlyChange && editingEmployee) {
+      try {
+        let returnedDob = payload.date_of_birth;
+        const targetEmployeeId = editingEmployee.id;
+
+        if (editingEmployee.source !== 'firm_profile' && isValidPocketBaseId(targetEmployeeId)) {
+          const upd = await safePbUpdate<any>('employees', targetEmployeeId, {
+            date_of_birth: payload.date_of_birth,
+          });
+          if (upd.error) {
+            throw new Error(formatPocketBaseError(upd.error, 'Failed to update birthday.'));
+          }
+          if (upd.data?.date_of_birth !== undefined) {
+            returnedDob = upd.data.date_of_birth;
+          }
+        } else if (editingEmployee.source === 'firm_profile') {
+          const res = await safePbCreate<any>('employees', payload);
+          if (res.data?.id) {
+            editingEmployee.id = String(res.data.id);
+            returnedDob = res.data.date_of_birth ?? returnedDob;
+          }
+        }
+
+        // Only update a linked users record if that same birthday field exists and is used there
+        const targetUserId = preservedUserId || editingEmployee.user_id;
+        if (targetUserId && isValidPocketBaseId(targetUserId)) {
+          pb.collection('users')
+            .update(targetUserId, { date_of_birth: payload.date_of_birth })
+            .catch(() => {});
+        }
+
+        // Patch local HR override cache so all components immediately see the new birthday
+        const overrideKey = cleanEmail || targetEmployeeId;
+        if (overrideKey) {
+          writeLocalHrOverride(overrideKey, {
+            id: targetEmployeeId,
+            date_of_birth: returnedDob,
+            user_id: targetUserId || undefined,
+          });
+        }
+        if (targetUserId) {
+          writeLocalHrOverride(targetUserId, {
+            date_of_birth: returnedDob,
+          });
+        }
+
+        // Patch local employees state in place immediately from returned record
+        setEmployees((prev) =>
+          prev.map((item) =>
+            item.id === targetEmployeeId ||
+            (cleanEmail && item.email && item.email.toLowerCase() === cleanEmail)
+              ? { ...item, date_of_birth: returnedDob }
+              : item
+          )
+        );
+
+        // Immediate UI completion - close modal & finish save state right away!
+        setIsEmpModalOpen(false);
+        setSavingEmployee(false);
+        showCleanMessage(
+          `Birthday updated for ${payload.first_name} ${payload.last_name}.`,
+          'success'
+        );
+
+        invalidatePbCache('pb:list:employees');
+        invalidatePbCache('pb:page:employees');
+        invalidatePbCache('pb:unified:directory');
+        emitStaffBirthdaysUpdated();
+        emitStaffEmployeesUpdated({
+          source: 'hrBirthdaySave',
+          employeeId: targetEmployeeId,
+          userId: targetUserId,
+        });
+
+        // Non-blocking background sync
+        void Promise.all([
+          refreshStaffFromSupabase?.(false),
+          loadHrData({ forceRefresh: false }),
+        ]).catch(() => {});
+
+        return;
+      } catch (err: any) {
+        const msg = err?.message || 'Failed to update birthday.';
+        setErrorMsg(msg);
+        showCleanMessage(msg, 'error');
+        setSavingEmployee(false);
+        return;
+      }
+    }
+
     try {
       let persistedEmployeeId: string | null = editingEmployee?.id || null;
       let savedLocalFallback = false;
@@ -1458,6 +1561,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       if (savedLocalFallback) {
         setIsEmpModalOpen(false);
+        setSavingEmployee(false);
         emitStaffBirthdaysUpdated();
         showCleanMessage(
           `Saved HR details for ${payload.first_name} ${payload.last_name} locally.`,
@@ -1466,10 +1570,58 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         return;
       }
 
+      // Patch local state in place immediately so user sees updates without waiting
+      setEmployees((prev) => {
+        const updatedRow: HrEmployee = {
+          id: persistedEmployeeId || editingEmployee?.id || `emp-${Date.now()}`,
+          full_name: payload.full_name,
+          first_name: payload.first_name,
+          last_name: payload.last_name,
+          email: payload.email,
+          phone_number: payload.phone_number,
+          date_of_birth: payload.date_of_birth,
+          job_title: payload.job_title,
+          department: payload.department,
+          status: payload.status,
+          is_employee: payload.is_employee,
+          has_user_account: payload.has_user_account,
+          user_id: linkedUserId,
+          source: editingEmployee ? editingEmployee.source : 'hr_synced',
+          created_at: editingEmployee?.created_at || new Date().toISOString(),
+        };
+        if (editingEmployee) {
+          return prev.map((item) =>
+            item.id === editingEmployee.id ||
+            (cleanEmail && item.email && item.email.toLowerCase() === cleanEmail)
+              ? updatedRow
+              : item
+          );
+        }
+        return [updatedRow, ...prev];
+      });
+
+      const overrideKey = cleanEmail || persistedEmployeeId || editingEmployee?.id;
+      if (overrideKey) {
+        writeLocalHrOverride(overrideKey, {
+          id: persistedEmployeeId || editingEmployee?.id,
+          ...payload,
+          user_id: linkedUserId,
+        });
+      }
+
+      // Complete UI actions immediately
+      setIsEmpModalOpen(false);
+      setSavingEmployee(false);
+      showCleanMessage(
+        `${editingEmployee ? 'Updated' : 'Added'} ${payload.first_name} ${payload.last_name}${linkMessage}.`,
+        'success'
+      );
+
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
       invalidatePbCache('pb:list:users');
       invalidatePbCache('pb:page:users');
+      invalidatePbCache('pb:unified:directory');
       emitStaffBirthdaysUpdated();
       emitStaffEmployeesUpdated({
         source: 'hrSave',
@@ -1477,15 +1629,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         userId: linkedUserId,
       });
 
-      setIsEmpModalOpen(false);
-      await Promise.all([
+      // Background non-blocking refresh
+      void Promise.all([
         refreshStaffFromSupabase?.(true),
-        loadHrData({ forceRefresh: true }),
-      ]);
-      showCleanMessage(
-        `${editingEmployee ? 'Updated' : 'Added'} ${payload.first_name} ${payload.last_name}${linkMessage}.`,
-        'success'
-      );
+        loadHrData({ forceRefresh: false }),
+      ]).catch((err) => {
+        console.warn('Background staff refresh notice:', err);
+      });
     } catch (err: any) {
       const msg = err?.message || 'Failed to save employee record.';
       setErrorMsg(msg);

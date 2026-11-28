@@ -2044,8 +2044,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, error: res.error };
       }
 
-      await refreshStaffFromSupabase(true);
-
       // Guarantee authoritative updated user state cannot be reverted by any stale cloud/cache row
       setAvailableUsers((prev) => {
         const pinned = prev.map((u) => {
@@ -2077,6 +2075,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         return authoritativeUser;
       });
+
+      // Non-blocking background refresh so save finishes immediately
+      void refreshStaffFromSupabase(true);
 
       return { success: true, warning: res.warning };
     } catch (err: any) {
