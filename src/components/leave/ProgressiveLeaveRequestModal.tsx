@@ -19,8 +19,10 @@ import {
 import {
   buildLeaveBalanceReport,
   checkLeaveBalanceWarning,
+  getCurrentEatIsoDate,
   getCurrentEatYear,
   matchLeaveTypePolicy,
+  validateLeaveDatesCurrentForward,
   type LeaveBalanceCheckResult,
   type LeaveReportRequestInput,
   type LeaveTypePolicy,
@@ -169,6 +171,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
   const isStaffSelectable = safeStaffOptions.length > 0;
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
+  const todayIso = useMemo(() => getCurrentEatIsoDate(), [isOpen]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [selectedStaffId, setSelectedStaffId] = useState<string>(initialStaffId);
@@ -295,9 +298,13 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   }, [selectedPolicy, currentYearReport]);
 
   const hasBothDates = Boolean(startDate && endDate);
+  const dateRestriction = useMemo(
+    () => validateLeaveDatesCurrentForward(startDate, endDate, todayIso),
+    [startDate, endDate, todayIso]
+  );
   const dateBreakdown = useMemo(
     () =>
-      hasBothDates
+      hasBothDates && dateRestriction.valid
         ? calculateUgandaLeaveBreakdown(startDate, endDate, configuredHolidays)
         : {
             isValidRange: false,
@@ -306,7 +313,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
             weekendDays: 0,
             excludedHolidays: [],
           },
-    [hasBothDates, startDate, endDate, configuredHolidays]
+    [hasBothDates, dateRestriction.valid, startDate, endDate, configuredHolidays]
   );
 
   const balanceCheck = useMemo<LeaveBalanceCheckResult>(() => {
@@ -407,13 +414,25 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
   // Step gating conditions
   const step1Complete = Boolean(activeRequester && leaveType);
-  const hasInvalidDateOrder = Boolean(hasBothDates && !dateBreakdown.isValidRange);
+  const hasDateRestrictionViolation = Boolean(
+    (startDate || endDate) &&
+      (dateRestriction.hasPastMonth ||
+        dateRestriction.hasBackdate ||
+        dateRestriction.hasInvalidOrder)
+  );
+  const hasInvalidDateOrder = Boolean(
+    hasBothDates && (dateRestriction.hasInvalidOrder || (!dateRestriction.hasPastMonth && !dateRestriction.hasBackdate && !dateBreakdown.isValidRange))
+  );
   const hasZeroWorkingDays = Boolean(
-    hasBothDates && dateBreakdown.isValidRange && dateBreakdown.workingDays === 0
+    hasBothDates &&
+      dateRestriction.valid &&
+      dateBreakdown.isValidRange &&
+      dateBreakdown.workingDays === 0
   );
   const step2Complete = Boolean(
     step1Complete &&
       hasBothDates &&
+      dateRestriction.valid &&
       dateBreakdown.isValidRange &&
       dateBreakdown.workingDays > 0 &&
       !exceedsRemainingBalance &&
@@ -422,6 +441,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   const chosenApprover = eligibleApprovers.find((opt) => opt.id === approverId) || null;
   const step3Complete = Boolean(
     step2Complete &&
+      dateRestriction.valid &&
       !exceedsRemainingBalance &&
       chosenApprover &&
       (!requireReason || reason.trim().length > 0) &&
@@ -501,6 +521,13 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
     if (!activeRequester || !leaveType) {
       setSubmitError('Select a staff member and leave category first.');
+      return;
+    }
+    if (!dateRestriction.valid) {
+      setSubmitError(
+        dateRestriction.error ||
+          'Backdated leave and past months are not permitted. Please select today or a future date.'
+      );
       return;
     }
     if (!hasBothDates || !dateBreakdown.isValidRange || dateBreakdown.workingDays <= 0) {
@@ -837,6 +864,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     <input
                       type="date"
                       required
+                      min={todayIso}
                       value={startDate}
                       onChange={(e) => {
                         const next = e.target.value;
@@ -856,7 +884,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     <input
                       type="date"
                       required
-                      min={startDate || undefined}
+                      min={startDate && startDate >= todayIso ? startDate : todayIso}
                       value={endDate}
                       onChange={(e) => {
                         setEndDate(e.target.value);
@@ -867,14 +895,22 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   </div>
                 </div>
 
-                {hasBothDates && (hasInvalidDateOrder ? (
-                  <div className="p-3 rounded-lg bg-[#FFF2F2] dark:bg-rose-950/40 border border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-300 flex items-start gap-2">
+                {hasDateRestrictionViolation && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-[#FFF2F2] dark:bg-rose-950/40 border border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-300 flex items-start gap-2"
+                  >
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span className="font-medium">
-                      End date must be on or after the start date.
+                      {dateRestriction.error ||
+                        (hasInvalidDateOrder
+                          ? 'End date must be on or after the start date.'
+                          : 'Backdated leave and past months are not permitted. Please select today or a future date.')}
                     </span>
                   </div>
-                ) : (
+                )}
+
+                {hasBothDates && !hasDateRestrictionViolation && (
                   <div
                     className={`p-3 rounded-lg border space-y-1.5 transition-colors ${
                       hasZeroWorkingDays
@@ -939,7 +975,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       </p>
                     )}
                   </div>
-                ))}
+                )}
 
                 {isEmergencyLeave && (
                   <div className="p-3 rounded-lg border bg-[#F5F9FF] dark:bg-[#17212E] border-[#CFE3FC] dark:border-[#263B54] text-[#0057D2] dark:text-[#4DB1FF] flex items-start gap-2.5">

@@ -30,6 +30,7 @@ import {
   loadLeaveYearSnapshots,
   readCachedInitialLeaveAllocations,
   readCachedLeaveBalanceAdjustments,
+  validateLeaveDatesCurrentForward,
   type LeaveYearSnapshotRecord,
 } from '../utils/leavePolicy';
 
@@ -998,6 +999,15 @@ export async function submitLeaveRequest(
       data: null,
       persistedInSupabase: false,
       error: 'Leave type, start date, and end date are required.',
+    };
+  }
+  const dateRestriction = validateLeaveDatesCurrentForward(startDate, endDate);
+  if (!dateRestriction.valid) {
+    return {
+      success: false,
+      data: null,
+      persistedInSupabase: false,
+      error: dateRestriction.error || 'Selected leave dates are not permitted.',
     };
   }
   if (endDate < startDate) {

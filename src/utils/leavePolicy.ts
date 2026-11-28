@@ -928,6 +928,95 @@ export function getCurrentEatIsoDate(now: Date = new Date()): string {
   return formatCalendarIsoDate(parts) || `${now.getFullYear()}-01-01`;
 }
 
+export interface LeaveDateRestrictionCheck {
+  valid: boolean;
+  todayIso: string;
+  currentYearMonth: string;
+  hasPastMonth: boolean;
+  hasBackdate: boolean;
+  hasInvalidOrder: boolean;
+  error: string | null;
+}
+
+/**
+ * Validates leave request `startDate` and `endDate` against strict date & month rules:
+ * 1. No Past Months: Rejects any date whose year/month (`YYYY-MM`) is earlier than the current year/month.
+ * 2. No Backdates: Rejects any date earlier than today (`YYYY-MM-DD`), allowing only today and future dates.
+ * 3. Chronological Order: Rejects `endDate < startDate`.
+ */
+export function validateLeaveDatesCurrentForward(
+  startDate?: string | null,
+  endDate?: string | null,
+  referenceTodayIso?: string
+): LeaveDateRestrictionCheck {
+  const todayIso = (referenceTodayIso || getCurrentEatIsoDate()).slice(0, 10);
+  const currentYearMonth = todayIso.slice(0, 7);
+
+  const sParts = startDate ? extractBirthDateParts(startDate) : null;
+  const eParts = endDate ? extractBirthDateParts(endDate) : null;
+  const sIso = sParts ? formatCalendarIsoDate(sParts) : '';
+  const eIso = eParts ? formatCalendarIsoDate(eParts) : '';
+
+  const sYearMonth = sIso ? sIso.slice(0, 7) : '';
+  const eYearMonth = eIso ? eIso.slice(0, 7) : '';
+
+  const startInPastMonth = Boolean(sYearMonth && sYearMonth < currentYearMonth);
+  const endInPastMonth = Boolean(eYearMonth && eYearMonth < currentYearMonth);
+  const hasPastMonth = startInPastMonth || endInPastMonth;
+
+  const startIsBackdated = Boolean(sIso && sIso < todayIso);
+  const endIsBackdated = Boolean(eIso && eIso < todayIso);
+  const hasBackdate = startIsBackdated || endIsBackdated;
+
+  const hasInvalidOrder = Boolean(sIso && eIso && eIso < sIso);
+
+  if (hasPastMonth) {
+    return {
+      valid: false,
+      todayIso,
+      currentYearMonth,
+      hasPastMonth: true,
+      hasBackdate: true,
+      hasInvalidOrder,
+      error: `Dates in past months are not permitted. Please select a date from the current month (${todayIso}) onwards.`,
+    };
+  }
+
+  if (hasBackdate) {
+    return {
+      valid: false,
+      todayIso,
+      currentYearMonth,
+      hasPastMonth: false,
+      hasBackdate: true,
+      hasInvalidOrder,
+      error: `Backdated leave dates are not permitted. Please select today (${todayIso}) or a future date.`,
+    };
+  }
+
+  if (hasInvalidOrder) {
+    return {
+      valid: false,
+      todayIso,
+      currentYearMonth,
+      hasPastMonth: false,
+      hasBackdate: false,
+      hasInvalidOrder: true,
+      error: 'End date must be on or after the start date.',
+    };
+  }
+
+  return {
+    valid: true,
+    todayIso,
+    currentYearMonth,
+    hasPastMonth: false,
+    hasBackdate: false,
+    hasInvalidOrder: false,
+    error: null,
+  };
+}
+
 /**
  * Splits a leave date span (`startDate`..`endDate`, inclusive) across calendar year
  * boundaries (Dec 31 / Jan 1) and computes exact Uganda working days inside EACH calendar year.
