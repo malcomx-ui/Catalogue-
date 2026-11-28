@@ -477,12 +477,15 @@ export interface User {
 
 export interface BranchStaffMember {
   id: string;
+  employeeId?: string | null;
   name: string;
   role: 'super_admin' | 'partner' | 'admin' | 'branch_admin' | 'team_lead' | 'lawyer' | 'office_admin' | 'admin_finance_assistant' | 'clerk';
   roleTitle: string;
   email: string;
   phone?: string;
   advocateRollNo?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface Branch {
@@ -640,6 +643,9 @@ export interface CaseItem {
   verdict?: string;
   person_in_conduct?: string;
   persons_in_conduct?: string[];
+  person_in_conduct_id?: string | null;
+  person_in_conduct_ids?: string[];
+  lead_advocate_id?: string | null;
 
   fileMovementHistory?: FileMovementRecord[];
   progressiveNotes?: ProgressiveNote[];

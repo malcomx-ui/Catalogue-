@@ -117,6 +117,9 @@ export function invalidatePbCache(prefix?: string): void {
       responseCache.delete(key);
     }
   }
+  if (clean.includes('users') || clean.includes('employees')) {
+    responseCache.delete('pb:unified:directory');
+  }
 }
 
 export async function cachedPbRequest<T>(
