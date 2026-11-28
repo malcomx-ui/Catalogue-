@@ -15,11 +15,13 @@ import {
 import type { PublicHolidayConfig } from '../../utils/ugandaHolidays';
 import {
   calculateUgandaLeaveBreakdown,
+  calculateUgandaWorkingDays,
   formatHolidayShortDate,
 } from '../../utils/ugandaHolidays';
 import {
   buildLeaveBalanceReport,
   checkLeaveBalanceWarning,
+  getCurrentEatIsoDate,
   getCurrentEatYear,
   matchLeaveTypePolicy,
   type LeaveBalanceCheckResult,
@@ -114,6 +116,38 @@ function isDocumentRecommendedForLeaveType(leaveType: string): boolean {
   );
 }
 
+function addOneCalendarDayIso(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return iso;
+  const dt = new Date(y, m - 1, d + 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+    dt.getDate()
+  ).padStart(2, '0')}`;
+}
+
+const LEAVE_APPLICATION_NOTES = [
+  {
+    key: 'advance_notice',
+    text: 'This Application must be submitted at least 5 working days in advance.',
+  },
+  {
+    key: 'matters_report',
+    text: 'Attach a full report of the status of matters being handled.',
+  },
+  {
+    key: 'medical_certificate',
+    text: 'Attach you Medical Certificate for Sick Leave.',
+  },
+  {
+    key: 'emergency_admin',
+    text: 'Notify admin for Emergency Leave.',
+  },
+  {
+    key: 'mandate_approval',
+    text: 'Leave is Only deemed approved when all signing mandates have approved. Leave without approval will be deemed misconduct.',
+  },
+] as const;
+
 export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModalProps> = ({
   isOpen,
   title = 'Request Leave',
@@ -136,6 +170,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 }) => {
   const isStaffSelectable = Array.isArray(staffOptions) && staffOptions.length > 0;
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
+  const todayEatIso = useMemo(() => getCurrentEatIsoDate(), [isOpen]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [selectedStaffId, setSelectedStaffId] = useState<string>(initialStaffId);
@@ -385,6 +420,27 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   const balanceIsBlocked = balanceCheck.isHardBlocked;
   const balanceIsWarning =
     !balanceIsBlocked && (balanceCheck.hasWarning || exceedsCurrentYearRemaining);
+
+  const normalizedLeaveType = leaveType.trim().toLowerCase();
+  const isSickLeave =
+    normalizedLeaveType.includes('sick') || normalizedLeaveType.includes('medical');
+  const isEmergencyLeave = normalizedLeaveType.includes('emergency');
+
+  const workingDaysInAdvance = useMemo(() => {
+    if (!startDate) return null;
+    if (startDate < todayEatIso) return -1;
+    if (startDate === todayEatIso) return 0;
+    const tomorrowIso = addOneCalendarDayIso(todayEatIso);
+    return calculateUgandaWorkingDays(tomorrowIso, startDate, configuredHolidays);
+  }, [startDate, todayEatIso, configuredHolidays]);
+
+  const isShortAdvanceNotice = Boolean(
+    startDate &&
+      workingDaysInAdvance !== null &&
+      workingDaysInAdvance < 5 &&
+      !isEmergencyLeave &&
+      !isSickLeave
+  );
 
   const handleFileSelection = (file: File | null | undefined) => {
     setSubmitError(null);
@@ -705,6 +761,40 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   </div>
                 </div>
               )}
+
+              {/* Policy & Application Notes directly under Category & Balance */}
+              <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] px-3.5 py-3 space-y-1.5">
+                <p className="text-[11px] font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
+                  Please note:
+                </p>
+                <ul className="list-disc pl-4 space-y-1 text-[11px] leading-relaxed text-[#475467] dark:text-slate-300">
+                  {LEAVE_APPLICATION_NOTES.map((item) => {
+                    const isHighlighted =
+                      (item.key === 'advance_notice' && isShortAdvanceNotice) ||
+                      (item.key === 'medical_certificate' && isSickLeave) ||
+                      (item.key === 'emergency_admin' && isEmergencyLeave) ||
+                      (item.key === 'matters_report' && Boolean(step1Complete && !attachmentFile));
+                    const isWarningHighlight =
+                      (item.key === 'advance_notice' && isShortAdvanceNotice) ||
+                      (item.key === 'medical_certificate' && isSickLeave && !attachmentFile) ||
+                      (item.key === 'emergency_admin' && isEmergencyLeave);
+                    return (
+                      <li
+                        key={item.key}
+                        className={
+                          isWarningHighlight
+                            ? 'font-semibold text-[#8A3D00] dark:text-amber-300'
+                            : isHighlighted
+                            ? 'font-medium text-[#1D2D3E] dark:text-[#EAECEE]'
+                            : undefined
+                        }
+                      >
+                        {item.text}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             </section>
 
             {/* STEP 2: DATES, UGANDA WORKING DAYS & POLICY CHECK (DYNAMICALLY GATED) */}
@@ -849,6 +939,35 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   </div>
                 )}
 
+                {isShortAdvanceNotice && workingDaysInAdvance !== null && (
+                  <div className="p-3 rounded-lg border bg-[#FFF4E5] dark:bg-amber-950/35 border-[#FAD6A5] dark:border-amber-800/70 text-[#8A3D00] dark:text-amber-200 flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-[#C35500] dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">
+                        Less Than 5 Working Days Advance Notice
+                      </p>
+                      <p className="text-[11px] leading-relaxed">
+                        {workingDaysInAdvance < 0
+                          ? 'The selected start date is earlier than today (EAT). Applications must normally be submitted at least 5 working days in advance.'
+                          : workingDaysInAdvance === 0
+                          ? 'The selected start date is today (0 working days in advance). Applications must normally be submitted at least 5 working days in advance.'
+                          : `The selected start date is ${workingDaysInAdvance} working day${
+                              workingDaysInAdvance === 1 ? '' : 's'
+                            } in advance. Applications must normally be submitted at least 5 working days in advance.`}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {isEmergencyLeave && (
+                  <div className="p-3 rounded-lg border bg-[#F5F9FF] dark:bg-[#17212E] border-[#CFE3FC] dark:border-[#263B54] text-[#0057D2] dark:text-[#4DB1FF] flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <p className="text-[11px] font-medium leading-relaxed">
+                      Emergency Leave selected: please ensure you also notify admin directly in addition to submitting this form.
+                    </p>
+                  </div>
+                )}
+
                 {hasBothDates &&
                   dateBreakdown.isValidRange &&
                   dateBreakdown.workingDays > 0 &&
@@ -962,8 +1081,20 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   <div className="flex items-center justify-between gap-2">
                     <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200">
                       Supporting Document{' '}
-                      <span className="font-normal text-[#556B82] dark:text-[#8A9DB2]">
-                        ({docRecommended ? 'Recommended for this category' : 'Optional'})
+                      <span
+                        className={
+                          isSickLeave
+                            ? 'font-semibold text-[#C35500] dark:text-amber-300'
+                            : 'font-normal text-[#556B82] dark:text-[#8A9DB2]'
+                        }
+                      >
+                        (
+                        {isSickLeave
+                          ? 'Medical Certificate & matter status report'
+                          : docRecommended
+                          ? 'Recommended for this category'
+                          : 'Matter status report / supporting file'}
+                        )
                       </span>
                     </label>
                     <span className="text-[10px] text-[#556B82] dark:text-[#8A9DB2]">
@@ -1006,15 +1137,21 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                           ? 'border-[#0070F2] bg-[#EBF5FF] dark:bg-[#0070F2]/15'
                           : fileError
                           ? 'border-[#F7C4C4] dark:border-rose-800 bg-[#FFF2F2]/60 dark:bg-rose-950/20'
+                          : isSickLeave
+                          ? 'border-[#FAD6A5] dark:border-amber-700 bg-[#FFF4E5]/55 dark:bg-amber-950/20 hover:border-[#0070F2] hover:bg-[#F5F9FF] dark:hover:bg-[#1C2735]'
                           : 'border-[#BCC6D2] dark:border-[#374350] bg-[#F5F6F7]/70 dark:bg-[#171C22] hover:border-[#0070F2] hover:bg-[#F5F9FF] dark:hover:bg-[#1C2735]'
                       }`}
                     >
                       <div className="flex items-center justify-center gap-2 text-[#1D2D3E] dark:text-[#EAECEE] font-semibold">
                         <UploadCloud className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
-                        <span>Click to attach or drag &amp; drop supporting document</span>
+                        <span>
+                          {isSickLeave
+                            ? 'Click to attach Medical Certificate or matter report'
+                            : 'Click to attach matter status report or supporting document'}
+                        </span>
                       </div>
                       <p className="text-[10px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-                        Medical note, study letter, or handover memo (.pdf, .doc, .docx, .png, .jpg)
+                        Matter status report, Medical Certificate for Sick Leave, or supporting memo (.pdf, .doc, .docx, .png, .jpg)
                       </p>
                     </div>
                   ) : (
