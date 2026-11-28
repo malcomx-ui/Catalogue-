@@ -11,6 +11,7 @@ import {
   findMatchingEmployee,
   emitStaffEmployeesUpdated,
 } from './staffEmployeeLink';
+import { resolveCanonicalBranchMeta } from './branchRegistry';
 import { calculateUgandaWorkingDays } from '../utils/ugandaHolidays';
 import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
 
@@ -465,9 +466,10 @@ export async function syncFirmUsersToHrModule(options?: {
         phone_number: existing?.phone_number || (u.phone ? String(u.phone).trim() : null),
         date_of_birth: existing?.date_of_birth || null,
         job_title: resolvedJobTitle,
-        department:
-          existing?.department ||
-          String(u.branch_name || u.branch || 'Kampala Central (Head Office)').trim(),
+        department: resolveCanonicalBranchMeta(
+          (u as any).branch_id || (u as any).branchId || (existing as any)?.branch_id,
+          existing?.department || u.branch_name || u.branch || 'Kampala Central (Head Office)'
+        ).name,
         status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
         created_at: existing?.created_at || u.created,
         user_id: validUserId || existing?.user_id || null,

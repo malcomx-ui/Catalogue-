@@ -1,5 +1,5 @@
 import React from 'react';
-import { User, UserPlus, Trash2, ShieldCheck, Users } from 'lucide-react';
+import { User, UserPlus, Trash2, ShieldCheck, Users, Building2 } from 'lucide-react';
 import { BranchStaffMember, resolveRoleDisplayTitle } from '../../types';
 
 interface PersonsInConductFieldProps {
@@ -15,11 +15,9 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
   staffOptions = [],
   idPrefix = 'person',
 }) => {
-  // Ensure there's always at least one entry
   const list = persons.length > 0 ? persons : [''];
 
   const handleUpdate = (index: number, value: string) => {
-    // If user pastes comma or semicolon-separated names into a field, auto-split them
     if (value.includes(',') || value.includes(';')) {
       const parts = value
         .split(/[,;]+/)
@@ -63,7 +61,13 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
 
   // Filter staff to legal personnel
   const lawyerStaff = staffOptions.filter(
-    (s) => s.role === 'partner' || s.role === 'team_lead' || s.role === 'lawyer'
+    (s) =>
+      s.role === 'partner' ||
+      s.role === 'team_lead' ||
+      s.role === 'lawyer' ||
+      (s.roleTitle || '').toLowerCase().includes('advocate') ||
+      (s.roleTitle || '').toLowerCase().includes('partner') ||
+      (s.roleTitle || '').toLowerCase().includes('counsel')
   );
 
   return (
@@ -80,7 +84,7 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
         <button
           type="button"
           onClick={handleAdd}
-          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:text-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 px-2.5 py-1 rounded-lg transition-colors border border-blue-200 dark:border-blue-800/60 shadow-2xs"
+          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:text-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 px-2.5 py-1 rounded-lg transition-colors border border-blue-200 dark:border-blue-800/60 shadow-2xs cursor-pointer"
         >
           <UserPlus className="w-3.5 h-3.5" />
           <span>+ Add another advocate</span>
@@ -126,7 +130,7 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
                     type="button"
                     onClick={() => handleRemove(idx)}
                     title="Remove this advocate"
-                    className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-1 rounded hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                    className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-1 rounded hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -142,19 +146,19 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
                   onChange={(e) => handleUpdate(idx, e.target.value)}
                   placeholder={
                     isLead
-                      ? 'e.g. Lead Counsel / Advocate in Conduct'
-                      : 'e.g. Associate / Assisting Advocate'
+                      ? 'Select or type Lead Counsel / Advocate...'
+                      : 'Select or type Associate / Assisting Advocate...'
                   }
                   className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 font-medium"
                 />
 
                 <datalist id={datalistId}>
-                  {lawyerStaff.map((staff) => (
+                  {(lawyerStaff.length > 0 ? lawyerStaff : staffOptions).map((staff) => (
                     <option
                       key={staff.id}
                       value={`${staff.name}${staff.advocateRollNo ? ` (${staff.advocateRollNo})` : ''}`}
                     >
-                      {resolveRoleDisplayTitle(staff.role, staff.roleTitle)}
+                      {resolveRoleDisplayTitle(staff.role, staff.roleTitle)} {staff.branchName ? `· ${staff.branchName}` : ''}
                     </option>
                   ))}
                 </datalist>
@@ -165,13 +169,13 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
       </div>
 
       {/* Quick suggest from branch lawyers if available */}
-      {lawyerStaff.length > 0 && (
+      {(lawyerStaff.length > 0 || staffOptions.length > 0) && (
         <div className="pt-1">
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-1 flex items-center justify-between">
             <span>Quick add from branch counsel:</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {lawyerStaff.map((staff) => {
+            {(lawyerStaff.length > 0 ? lawyerStaff : staffOptions).map((staff) => {
               const isAssigned = list.some(
                 (p) => p.trim() && (p.includes(staff.name) || staff.name.includes(p.trim()))
               );
@@ -181,14 +185,22 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
                   type="button"
                   disabled={isAssigned}
                   onClick={() => handleAddSuggested(staff.name)}
-                  className={`text-[11px] px-2.5 py-0.5 rounded-full border transition-colors flex items-center gap-1 ${
+                  className={`text-[11px] px-2.5 py-1 rounded-lg border transition-colors flex items-center gap-1.5 cursor-pointer ${
                     isAssigned
                       ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 border-slate-200 dark:border-slate-700 cursor-not-allowed'
                       : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-blue-700 dark:hover:text-blue-300 hover:border-blue-300'
                   }`}
                 >
-                  <span>{staff.name}</span>
-                  <span className="text-[9px] text-slate-400 dark:text-slate-500">({staff.role === 'partner' ? 'Partner' : staff.role === 'team_lead' ? 'Lead' : 'Associate'})</span>
+                  <span className="font-semibold">{staff.name}</span>
+                  <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                    ({resolveRoleDisplayTitle(staff.role, staff.roleTitle)})
+                  </span>
+                  {staff.branchName && (
+                    <span className="text-[9px] inline-flex items-center gap-0.5 text-blue-600 dark:text-blue-400">
+                      <Building2 className="w-2.5 h-2.5" />
+                      {staff.branchName.split(' ')[0]}
+                    </span>
+                  )}
                 </button>
               );
             })}

@@ -74,34 +74,10 @@ export function formatEmployeeJobTitle(role?: string | null, roleTitle?: string 
   return resolveRoleDisplayTitle(role, roleTitle, roleId, 'Firm Staff');
 }
 
+import { resolveCanonicalBranchMeta } from './branchRegistry';
+
 function resolveCanonicalBranchFallback(branchId?: string | null, branchName?: string | null): { id: string; name: string } {
-  const cleanId = String(branchId || '').trim();
-  const clean = `${branchName || ''} ${cleanId}`.toLowerCase();
-  if (cleanId === 'ftp-reg' || clean.includes('fort') || clean.includes('portal')) {
-    return { id: 'ftp-reg', name: 'Fort Portal Regional Office' };
-  }
-  if (cleanId === 'glu-reg' || clean.includes('gulu')) {
-    return { id: 'glu-reg', name: 'Gulu Regional Office' };
-  }
-  if (cleanId === 'jnj-reg' || clean.includes('jinja')) {
-    return { id: 'jnj-reg', name: 'Jinja Regional Office' };
-  }
-  if (cleanId === 'msk-reg' || clean.includes('masaka')) {
-    return { id: 'msk-reg', name: 'Masaka Regional Office' };
-  }
-  if (cleanId === 'msn-reg' || clean.includes('masindi')) {
-    return { id: 'msn-reg', name: 'Masindi Regional Office' };
-  }
-  if (cleanId === 'mbr-reg' || clean.includes('mbarara')) {
-    return { id: 'mbr-reg', name: 'Mbarara Regional Office' };
-  }
-  if (cleanId === 'kla-hq' || clean.includes('kampala') || clean.includes('head office') || clean.includes('hq')) {
-    return { id: 'kla-hq', name: 'Kampala Central (Head Office)' };
-  }
-  return {
-    id: cleanId && cleanId !== 'all' ? cleanId : 'kla-hq',
-    name: String(branchName || '').trim() || 'Kampala Central (Head Office)',
-  };
+  return resolveCanonicalBranchMeta(branchId, branchName);
 }
 
 function resolveCanonicalRoleFallback(rawRole?: string | null, rawRoleId?: string | null, email?: string | null) {

@@ -75,72 +75,13 @@ export function normalizeDobIso(raw: unknown): string | null {
   return parsed.toISOString().slice(0, 10);
 }
 
-export function resolveCanonicalBranchId(branchId?: string | null, branchName?: string | null): string {
-  const cleanId = String(branchId || '').trim();
-  if (
-    cleanId &&
-    (['ftp-reg', 'glu-reg', 'jnj-reg', 'kla-hq', 'msk-reg', 'msn-reg', 'mbr-reg'].includes(cleanId) ||
-      cleanId.startsWith('br-'))
-  ) {
-    return cleanId;
-  }
-  const clean = `${branchName || ''} ${branchId || ''}`.toLowerCase();
-  if (clean.includes('fort') || clean.includes('portal')) return 'ftp-reg';
-  if (clean.includes('gulu')) return 'glu-reg';
-  if (clean.includes('jinja')) return 'jnj-reg';
-  if (clean.includes('kampala') || clean.includes('head office') || clean.includes('hq')) return 'kla-hq';
-  if (clean.includes('masaka')) return 'msk-reg';
-  if (clean.includes('masindi')) return 'msn-reg';
-  if (clean.includes('mbarara')) return 'mbr-reg';
-  if (cleanId && cleanId !== 'all') return cleanId;
-  return 'kla-hq';
-}
+import {
+  resolveCanonicalBranchId,
+  resolveCanonicalBranchMeta,
+  isFirmBranchName as isFirmOfficeBranchName,
+} from './branchRegistry';
 
-export function resolveCanonicalBranchMeta(
-  branchId?: string | null,
-  branchName?: string | null
-): { id: string; name: string } {
-  const resolvedId = resolveCanonicalBranchId(branchId, branchName);
-  switch (resolvedId) {
-    case 'kla-hq':
-      return { id: 'kla-hq', name: 'Kampala Central (Head Office)' };
-    case 'ftp-reg':
-      return { id: 'ftp-reg', name: 'Fort Portal Regional Office' };
-    case 'mbr-reg':
-      return { id: 'mbr-reg', name: 'Mbarara Regional Office' };
-    case 'msk-reg':
-      return { id: 'msk-reg', name: 'Masaka Regional Office' };
-    case 'jnj-reg':
-      return { id: 'jnj-reg', name: 'Jinja Regional Office' };
-    case 'glu-reg':
-      return { id: 'glu-reg', name: 'Gulu Regional Office' };
-    case 'msn-reg':
-      return { id: 'msn-reg', name: 'Masindi Regional Office' };
-    default:
-      return {
-        id: resolvedId || 'kla-hq',
-        name: String(branchName || '').trim() || resolvedId || 'Kampala Central (Head Office)',
-      };
-  }
-}
-
-export function isFirmOfficeBranchName(label?: string | null): boolean {
-  const clean = String(label || '').trim().toLowerCase();
-  if (!clean) return false;
-  if (
-    ['ftp-reg', 'glu-reg', 'jnj-reg', 'kla-hq', 'msk-reg', 'msn-reg', 'mbr-reg'].includes(clean) ||
-    clean.startsWith('br-')
-  ) {
-    return true;
-  }
-  const canonicalTokens = ['kampala', 'head office', 'fort portal', 'mbarara', 'masaka', 'jinja', 'gulu', 'masindi'];
-  return (
-    clean.includes('regional office') ||
-    clean.includes('head office') ||
-    clean.endsWith('office') ||
-    canonicalTokens.some((tok) => clean === tok || clean === `${tok} office` || clean === `${tok} regional office`)
-  );
-}
+export { resolveCanonicalBranchId, resolveCanonicalBranchMeta, isFirmOfficeBranchName };
 
 export function readLocalHrOverrides(): Record<string, any> {
   if (typeof window === 'undefined') return {};
