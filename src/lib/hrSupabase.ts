@@ -41,6 +41,26 @@ export interface HrSyncedEmployee {
   created_at?: string;
 }
 
+export interface SyncFirmUserDebugTraceItem {
+  rawUser: Record<string, any>;
+  rawEmptyFields: Array<{ field: string; value: any }>;
+  intermediateMapping: {
+    resolvedFullName: string;
+    first_name: string;
+    last_name: string;
+    finalFullName: string;
+    email: string | null;
+    matchedExistingEmployeeId: string | null;
+    willAttemptCreate: boolean;
+    mappedRow: HrSyncedEmployee;
+    intermediateEmptyFields: Array<{ field: string; value: any }>;
+  };
+  finalCreatePayload: Record<string, any> | null;
+  finalPayloadEmptyFields: Array<{ field: string; value: any }>;
+  createOutcome: 'created' | 'skipped_existing' | 'skipped_missing_collection' | 'skipped_missing_email' | 'failed';
+  createError?: string | null;
+}
+
 export interface SyncFirmUsersResult {
   success: boolean;
   source: 'auth.users' | 'profiles' | 'local';
@@ -48,9 +68,16 @@ export interface SyncFirmUsersResult {
   upsertedCount: number;
   employees: HrSyncedEmployee[];
   error?: string | null;
+  debugTrace?: SyncFirmUserDebugTraceItem[];
 }
 
 const isValidId = isValidPocketBaseId;
+
+function inspectEmptyOrBlankFields(obj: Record<string, any>): Array<{ field: string; value: any }> {
+  return Object.entries(obj || {})
+    .filter(([, val]) => val === undefined || val === null || (typeof val === 'string' && val.trim() === ''))
+    .map(([field, value]) => ({ field, value }));
+}
 
 export function resolveEmployeeFullName(options: {
   full_name?: string | null;
@@ -290,11 +317,37 @@ export async function syncFirmUsersToHrModule(options?: {
     });
 
     const mappedRows: HrSyncedEmployee[] = [];
+    const debugTrace: SyncFirmUserDebugTraceItem[] = [];
+
     for (const u of firmUsers) {
       if (!isValidId(String(u?.id || '')) && !u?.email) {
         console.log('[HR Sync Debug] Skipping invalid user entry (missing valid id & email):', u);
         continue;
       }
+
+      const rawUserSnapshot = {
+        id: u?.id,
+        email: u?.email,
+        full_name: u?.full_name,
+        name: u?.name,
+        username: u?.username,
+        phone: u?.phone,
+        role: u?.role,
+        role_title: u?.role_title,
+        branch: u?.branch,
+        branch_name: u?.branch_name,
+        is_suspended: u?.is_suspended,
+      };
+      const rawEmptyFields = inspectEmptyOrBlankFields(rawUserSnapshot);
+
+      console.log('[HR Sync Debug] Step 4a - Incoming RAW user data from PocketBase:', {
+        full_name: u?.full_name,
+        name: u?.name,
+        email: u?.email,
+        rawEmptyFields,
+        rawUser: u,
+      });
+
       const email = u?.email ? String(u.email).trim() : null;
       const emailKey = email ? email.toLowerCase() : '';
       const existing = existingById.get(String(u.id)) || (emailKey ? existingByEmail.get(emailKey) : undefined);
@@ -331,23 +384,31 @@ export async function syncFirmUsersToHrModule(options?: {
         created_at: existing?.created_at || u.created,
       };
 
-      console.log('[HR Sync Debug] Step 4 - Transformed user -> HR row:', {
-        rawUser: {
-          id: u?.id,
-          email: u?.email,
-          full_name: u?.full_name,
-          name: u?.name,
-          role: u?.role,
-          role_title: u?.role_title,
-          branch_name: u?.branch_name,
-        },
+      const intermediateEmptyFields = inspectEmptyOrBlankFields(row);
+      const willAttemptCreate = Boolean(!existing && !employeesCollectionMissing && email);
+
+      console.log('[HR Sync Debug] Step 4b - Intermediate mapping object:', {
+        full_name: row.full_name,
+        first_name: row.first_name,
+        last_name: row.last_name,
+        email: row.email,
         matchedExistingEmployeeId: existing?.id || null,
-        willAttemptCreate: Boolean(!existing && !employeesCollectionMissing && email),
-        transformedRow: row,
+        willAttemptCreate,
+        intermediateEmptyFields,
+        mappedRow: row,
       });
 
-      if (!existing && !employeesCollectionMissing && email) {
-        const createPayload = {
+      let finalCreatePayload: Record<string, any> | null = null;
+      let finalPayloadEmptyFields: Array<{ field: string; value: any }> = [];
+      let createOutcome: SyncFirmUserDebugTraceItem['createOutcome'] = existing
+        ? 'skipped_existing'
+        : employeesCollectionMissing
+        ? 'skipped_missing_collection'
+        : 'skipped_missing_email';
+      let createErrorMsg: string | null = null;
+
+      if (willAttemptCreate) {
+        finalCreatePayload = {
           full_name: finalFullName,
           first_name: row.first_name,
           last_name: row.last_name,
@@ -358,9 +419,19 @@ export async function syncFirmUsersToHrModule(options?: {
           department: row.department,
           status: row.status,
         };
-        console.log('[HR Sync Debug] Step 5a - Calling pb.collection("employees").create with payload:', createPayload);
+        finalPayloadEmptyFields = inspectEmptyOrBlankFields(finalCreatePayload);
+
+        console.log('[HR Sync Debug] Step 5a - Final payload BEFORE sending to employees collection:', {
+          full_name: finalCreatePayload.full_name,
+          email: finalCreatePayload.email,
+          first_name: finalCreatePayload.first_name,
+          last_name: finalCreatePayload.last_name,
+          emptyOrNullFields: finalPayloadEmptyFields,
+          payload: finalCreatePayload,
+        });
         try {
-          const created = await pb.collection('employees').create(createPayload);
+          const created = await pb.collection('employees').create(finalCreatePayload);
+          createOutcome = 'created';
           console.log('[HR Sync Debug] Step 5b - pb.collection("employees").create SUCCEEDED:', {
             id: created?.id,
             email: created?.email,
@@ -376,20 +447,52 @@ export async function syncFirmUsersToHrModule(options?: {
             if (emailKey) existingByEmail.set(emailKey, row);
           }
         } catch (createErr: any) {
+          createOutcome = 'failed';
           const formattedErr = formatPocketBaseError(createErr, 'Failed to create HR employee record.');
+          createErrorMsg = formattedErr;
           console.error('[HR Sync Debug] Step 5c - pb.collection("employees").create FAILED:', {
             email: row.email,
+            full_name: finalCreatePayload.full_name,
             status: createErr?.status ?? createErr?.response?.code,
             formattedError: formattedErr,
             responseData: createErr?.response?.data || createErr?.data,
             rawResponse: createErr?.response,
-            payloadSent: createPayload,
+            emptyOrNullFields: finalPayloadEmptyFields,
+            payloadSent: finalCreatePayload,
           });
           if (!isMissingCollectionError(createErr) && !firstSyncError) {
             firstSyncError = formattedErr;
           }
         }
+      } else {
+        console.log('[HR Sync Debug] Step 5 - Skipped employees.create for user:', {
+          email: row.email,
+          full_name: row.full_name,
+          reason: createOutcome,
+          existingEmployeeId: existing?.id || null,
+          employeesCollectionMissing,
+        });
       }
+
+      debugTrace.push({
+        rawUser: rawUserSnapshot,
+        rawEmptyFields,
+        intermediateMapping: {
+          resolvedFullName,
+          first_name: row.first_name,
+          last_name: row.last_name,
+          finalFullName,
+          email: row.email,
+          matchedExistingEmployeeId: existing?.id || null,
+          willAttemptCreate,
+          mappedRow: row,
+          intermediateEmptyFields,
+        },
+        finalCreatePayload,
+        finalPayloadEmptyFields,
+        createOutcome,
+        createError: createErrorMsg,
+      });
 
       mappedRows.push(row);
     }
@@ -419,6 +522,7 @@ export async function syncFirmUsersToHrModule(options?: {
       upsertedCount,
       employees: finalEmployees,
       error: firstSyncError,
+      debugTrace,
     };
 
     console.log('[HR Sync Debug] Step 6 - syncFirmUsersToHrModule() finished:', {

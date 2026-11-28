@@ -1118,6 +1118,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       department: emp.department || null,
       status: emp.status || 'Active',
     };
+    const emptyFields = Object.entries(row)
+      .filter(([, v]) => v === undefined || v === null || (typeof v === 'string' && v.trim() === ''))
+      .map(([field, value]) => ({ field, value }));
+    console.log('[HR Sync Debug] ensureEmployeePersisted() final employees payload:', {
+      full_name: row.full_name,
+      email: row.email,
+      emptyOrNullFields: emptyFields,
+      payload: row,
+    });
     if (isValidPocketBaseId(emp.id)) {
       const upd = await safePbUpdate<any>('employees', emp.id, row);
       if (!upd.error && upd.data?.id) {
@@ -1163,6 +1172,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       department: empForm.department.trim() || null,
       status: empForm.status || 'Active',
     };
+    const saveEmptyFields = Object.entries(payload)
+      .filter(([, v]) => v === undefined || v === null || (typeof v === 'string' && v.trim() === ''))
+      .map(([field, value]) => ({ field, value }));
+    console.log('[HR Sync Debug] handleSaveEmployee() intermediate form -> final employees payload:', {
+      mode: editingEmployee ? 'edit' : 'create',
+      full_name: payload.full_name,
+      email: payload.email,
+      emptyOrNullFields: saveEmptyFields,
+      payload,
+    });
 
     try {
       if (editingEmployee) {
@@ -1274,6 +1293,25 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         employeesReturned: result.employees.length,
         error: result.error,
       });
+
+      if (Array.isArray(result.debugTrace)) {
+        result.debugTrace.forEach((trace, idx) => {
+          console.log(`[HR Sync Debug] Handler Trace [${idx + 1}/${result.debugTrace!.length}] (${trace.intermediateMapping.email || trace.rawUser.id}):`, {
+            incomingRawUser: trace.rawUser,
+            rawFullName: trace.rawUser.full_name,
+            rawEmail: trace.rawUser.email,
+            rawEmptyFields: trace.rawEmptyFields,
+            intermediateMapping: trace.intermediateMapping,
+            intermediateEmptyFields: trace.intermediateMapping.intermediateEmptyFields,
+            finalEmployeesPayload: trace.finalCreatePayload,
+            finalPayloadFullName: trace.finalCreatePayload?.full_name ?? trace.intermediateMapping.finalFullName,
+            finalPayloadEmail: trace.finalCreatePayload?.email ?? trace.intermediateMapping.email,
+            finalPayloadEmptyFields: trace.finalPayloadEmptyFields,
+            createOutcome: trace.createOutcome,
+            createError: trace.createError || null,
+          });
+        });
+      }
 
       if (result.error && result.upsertedCount === 0 && result.employees.length === 0) {
         throw new Error(result.error);
