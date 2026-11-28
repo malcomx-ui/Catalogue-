@@ -262,6 +262,127 @@ async function fetchFreshPbUsers(): Promise<any[]> {
   }
 }
 
+const reconciledPairKeys = new Set<string>();
+let reconcileInFlight: Promise<boolean> | null = null;
+
+/**
+ * Idempotently reconciles all PocketBase `users` records against `employees` so every
+ * user has a single linked `employees` record (`user_id`, `is_employee: true`, `is_system_user: true`)
+ * and `users.employee_id` is populated without duplicates or realtime feedback loops.
+ */
+export async function reconcileUserEmployeeLinks(
+  usersList: Record<string, any>[],
+  employeesList: Record<string, any>[]
+): Promise<{ updated: boolean; employees: Record<string, any>[] }> {
+  if (!Array.isArray(usersList) || usersList.length === 0) {
+    return { updated: false, employees: Array.isArray(employeesList) ? employeesList : [] };
+  }
+
+  const workingEmployees = Array.isArray(employeesList) ? [...employeesList] : [];
+
+  const needsWork = usersList.some((u) => {
+    const uid = String(u?.id || '').trim();
+    const cleanEmail = String(u?.email || '').trim().toLowerCase();
+    if (!isValidPocketBaseId(uid) && !cleanEmail) return false;
+    const matched = findMatchingEmployee(workingEmployees, {
+      employeeId: u?.employee_id || u?.employeeId,
+      userId: uid,
+      email: cleanEmail,
+    });
+    const pairKey = `${uid}|${matched?.id || 'none'}|${cleanEmail}`;
+    if (reconciledPairKeys.has(pairKey)) return false;
+    if (!matched?.id) return true;
+    const empNeedsRepair = Boolean(
+      (isValidPocketBaseId(uid) && String(matched.user_id || matched.userId || '') !== uid) ||
+        matched.is_employee === false ||
+        !matched.is_system_user ||
+        !matched.has_user_account ||
+        !String(matched.full_name || '').trim()
+    );
+    const userNeedsRepair = Boolean(
+      isValidPocketBaseId(uid) &&
+        (String(u?.employee_id || u?.employeeId || '') !== String(matched.id) ||
+          u?.is_employee === false ||
+          !u?.is_system_user ||
+          !u?.has_user_account)
+    );
+    return empNeedsRepair || userNeedsRepair;
+  });
+
+  if (!needsWork) {
+    return { updated: false, employees: workingEmployees };
+  }
+
+  if (reconcileInFlight) {
+    await reconcileInFlight.catch(() => false);
+    return { updated: false, employees: workingEmployees };
+  }
+
+  let anyUpdated = false;
+  reconcileInFlight = (async () => {
+    for (const u of usersList) {
+      const uid = String(u?.id || '').trim();
+      const cleanEmail = String(u?.email || '').trim().toLowerCase();
+      if (!isValidPocketBaseId(uid) && !cleanEmail) continue;
+
+      const matched = findMatchingEmployee(workingEmployees, {
+        employeeId: u?.employee_id || u?.employeeId,
+        userId: uid,
+        email: cleanEmail,
+      });
+      const pairKey = `${uid}|${matched?.id || 'none'}|${cleanEmail}`;
+      if (reconciledPairKeys.has(pairKey)) continue;
+      reconciledPairKeys.add(pairKey);
+
+      const empNeedsRepair = Boolean(
+        !matched?.id ||
+          (isValidPocketBaseId(uid) && String(matched.user_id || matched.userId || '') !== uid) ||
+          matched.is_employee === false ||
+          !matched.is_system_user ||
+          !matched.has_user_account ||
+          !String(matched.full_name || '').trim()
+      );
+      const userNeedsRepair = Boolean(
+        matched?.id &&
+          isValidPocketBaseId(uid) &&
+          (String(u?.employee_id || u?.employeeId || '') !== String(matched.id) ||
+            u?.is_employee === false ||
+            !u?.is_system_user ||
+            !u?.has_user_account)
+      );
+
+      if (!empNeedsRepair && !userNeedsRepair) continue;
+
+      try {
+        const res = await ensureEmployeeForUser(u, {
+          isEmployee: true,
+          existingEmployees: workingEmployees,
+        });
+        if (res.employee && res.employeeId) {
+          reconciledPairKeys.add(`${uid}|${res.employeeId}|${cleanEmail}`);
+          const idx = workingEmployees.findIndex((e) => String(e?.id || '') === res.employeeId);
+          if (idx >= 0) {
+            workingEmployees[idx] = res.employee;
+          } else {
+            workingEmployees.push(res.employee);
+          }
+          if (res.created || res.updated) {
+            anyUpdated = true;
+          }
+        }
+      } catch {
+        // non-fatal background reconciliation
+      }
+    }
+    return anyUpdated;
+  })().finally(() => {
+    reconcileInFlight = null;
+  });
+
+  await reconcileInFlight;
+  return { updated: anyUpdated, employees: workingEmployees };
+}
+
 /**
  * Idempotently links or creates an `employees` record for a PocketBase `users` account.
  * Matches by `employee_id`, `employees.user_id`, legacy matching ID, or normalized email
@@ -286,14 +407,10 @@ export async function ensureEmployeeForUser(
 }> {
   const userId = String(userRecord?.id || '').trim();
   const cleanEmail = String(userRecord?.email || '').trim().toLowerCase();
+  // PocketBase boolean fields default to false on existing records when added later;
+  // every `users` record automatically links to `employees` unless caller explicitly passes false.
   const explicitIsEmployee =
-    options?.isEmployee !== undefined
-      ? Boolean(options.isEmployee)
-      : userRecord?.is_employee !== undefined
-      ? Boolean(userRecord.is_employee)
-      : userRecord?.isEmployee !== undefined
-      ? Boolean(userRecord.isEmployee)
-      : true;
+    options?.isEmployee !== undefined ? Boolean(options.isEmployee) : true;
 
   if (!explicitIsEmployee) {
     return { employee: null, employeeId: null, created: false, updated: false };
@@ -372,7 +489,13 @@ export async function ensureEmployeeForUser(
     const resultingEmp = upd.data || { ...matched, ...updatePayload };
     const linkedEmployeeId = String(resultingEmp.id || matched.id);
 
-    if (validUserId && String(userRecord?.employee_id || userRecord?.employeeId || '') !== linkedEmployeeId) {
+    if (
+      validUserId &&
+      (String(userRecord?.employee_id || userRecord?.employeeId || '') !== linkedEmployeeId ||
+        userRecord?.is_employee === false ||
+        !userRecord?.has_user_account ||
+        !userRecord?.is_system_user)
+    ) {
       await pb
         .collection('users')
         .update(validUserId, {

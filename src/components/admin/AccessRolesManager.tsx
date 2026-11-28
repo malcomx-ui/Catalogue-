@@ -800,18 +800,16 @@ NOTIFY pgrst, 'reload schema';`;
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-1.5 flex-wrap font-semibold text-slate-900 dark:text-slate-100">
                             <span>{user.name}</span>
-                            {user.isEmployee !== false ? (
-                              <span
-                                className="inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/70"
-                                title={user.employeeId ? `Linked HR Employee ID: ${user.employeeId}` : 'Linked with HR Employees directory'}
-                              >
-                                HR Linked
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                                System Only
-                              </span>
-                            )}
+                            <span
+                              className="inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/70"
+                              title={
+                                user.employeeId
+                                  ? `Linked HR Employee ID: ${user.employeeId}`
+                                  : 'Automatically synced with HR Employees directory'
+                              }
+                            >
+                              {user.employeeId ? 'HR Linked' : 'HR Sync Ready'}
+                            </span>
                             {isRowUpdating && <Loader2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 animate-spin" />}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">{user.email}</div>

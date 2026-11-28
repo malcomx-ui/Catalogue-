@@ -428,20 +428,9 @@ export async function syncFirmUsersToHrModule(options?: {
         (validUserId ? existingByUserId.get(validUserId) || existingById.get(validUserId) : undefined) ||
         (emailKey ? existingByEmail.get(emailKey) : undefined);
 
-      const userIsEmployeeFlag =
-        u?.is_employee !== undefined
-          ? Boolean(u.is_employee)
-          : u?.isEmployee !== undefined
-          ? Boolean(u.isEmployee)
-          : true;
-
-      if (!userIsEmployeeFlag && !existing) {
-        console.log('[HR Sync Debug] Skipping non-employee system account (is_employee=false):', {
-          id: u?.id,
-          email,
-        });
-        continue;
-      }
+      // Every PocketBase `users` account maps to a linked HR `employees` record (`is_employee: true`, `is_system_user: true`),
+      // regardless of uninitialized PocketBase boolean defaults (`false`) on existing accounts.
+      const userIsEmployeeFlag = true;
 
       const resolvedFullName = (
         u.full_name ||
@@ -602,20 +591,29 @@ export async function syncFirmUsersToHrModule(options?: {
             await pb.collection('employees').update(existing.id, linkUpdatePayload);
             createOutcome = 'updated_link';
             upsertedCount += 1;
-            if (validUserId && String(u?.employee_id || '') !== existing.id) {
-              await pb
-                .collection('users')
-                .update(validUserId, {
-                  employee_id: existing.id,
-                  is_employee: true,
-                  has_user_account: true,
-                  is_system_user: true,
-                })
-                .catch(() => null);
-            }
           } catch {
             // keep existing record intact if update blocked
           }
+        }
+        if (
+          validUserId &&
+          (String(u?.employee_id || u?.employeeId || '') !== existing.id ||
+            u?.is_employee === false ||
+            !u?.has_user_account ||
+            !u?.is_system_user)
+        ) {
+          await pb
+            .collection('users')
+            .update(validUserId, {
+              employee_id: existing.id,
+              is_employee: true,
+              has_user_account: true,
+              is_system_user: true,
+            })
+            .then(() => {
+              upsertedCount += 1;
+            })
+            .catch(() => null);
         }
         console.log('[HR Sync Debug] Step 5 - Matched existing employee cleanly (no duplicate):', {
           email: row.email,
@@ -665,27 +663,46 @@ export async function syncFirmUsersToHrModule(options?: {
       emitStaffEmployeesUpdated({ source: 'syncFirmUsersToHrModule' });
     }
 
-    const finalByKey = new Map<string, HrSyncedEmployee>();
+    const mergedFinalList: HrSyncedEmployee[] = [];
+    const findFinalIndex = (candidate: HrSyncedEmployee): number => {
+      const cId = String(candidate.id || '').trim();
+      const cUid = String(candidate.user_id || '').trim();
+      const cEmail = String(candidate.email || '').trim().toLowerCase();
+      return mergedFinalList.findIndex(
+        (item) =>
+          (cId && String(item.id || '').trim() === cId) ||
+          (cUid && String(item.user_id || '').trim() === cUid) ||
+          (cEmail && String(item.email || '').trim().toLowerCase() === cEmail)
+      );
+    };
+
     existingEmployees.forEach((emp) => {
-      finalByKey.set(String(emp.email || emp.user_id || emp.id).toLowerCase(), emp);
+      const idx = findFinalIndex(emp);
+      if (idx >= 0) {
+        mergedFinalList[idx] = { ...mergedFinalList[idx], ...emp };
+      } else {
+        mergedFinalList.push(emp);
+      }
     });
     mappedRows.forEach((row) => {
-      const k = String(row.email || row.user_id || row.id).toLowerCase();
-      const prev = finalByKey.get(k);
-      if (prev) {
-        finalByKey.set(k, {
+      const idx = findFinalIndex(row);
+      if (idx >= 0) {
+        const prev = mergedFinalList[idx];
+        mergedFinalList[idx] = {
           ...prev,
+          email: prev.email || row.email || null,
+          full_name: prev.full_name || row.full_name,
           user_id: row.user_id || prev.user_id || null,
           is_employee: row.is_employee ?? prev.is_employee ?? true,
           has_user_account: row.has_user_account ?? prev.has_user_account ?? true,
           is_system_user: row.is_system_user ?? prev.is_system_user ?? true,
-        });
+        };
       } else {
-        finalByKey.set(k, row);
+        mergedFinalList.push(row);
       }
     });
 
-    const finalEmployees = Array.from(finalByKey.values()).sort((a, b) =>
+    const finalEmployees = mergedFinalList.sort((a, b) =>
       `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
     );
 
@@ -1028,9 +1045,10 @@ export async function getStaffLeaveBalances(
         ...(idFilterExpr ? { filter: idFilterExpr } : {}),
         sort: '-created',
         pageSize: 100,
+        skipCache: true,
       }),
-      safePbGetFullList<any>('employees', { sort: 'first_name', pageSize: 150 }),
-      safePbGetFullList<any>('users', { sort: 'full_name', pageSize: 150 }),
+      safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
+      safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
     ]);
 
     const profilesRes = { data: usersRes.data, error: usersRes.error };
@@ -1107,8 +1125,12 @@ export async function getStaffLeaveBalances(
       staffMap.set(key, {
         employee_id: String(p.id),
         email: p.email ? String(p.email).trim() : null,
-        full_name: String(p.full_name || em.split('@')[0] || 'Firm Staff').trim(),
-        job_title: p.role_title || p.role || null,
+        full_name: resolveEmployeeFullName({
+          full_name: p.full_name,
+          name: p.name,
+          email: em,
+        }),
+        job_title: formatHrJobTitle(p.role, p.role_title),
         department: p.branch_name || p.branch || null,
       });
     });
@@ -1119,16 +1141,19 @@ export async function getStaffLeaveBalances(
       if (filterIdSet && !filterIdSet.has(key)) return;
       const em = String(emp.email || '').trim().toLowerCase();
       const matchedProfile = em ? profilesByEmail.get(em) : undefined;
-      const fullName =
-        `${emp.first_name || ''} ${emp.last_name || ''}`.trim() ||
-        matchedProfile?.full_name ||
-        (em ? em.split('@')[0] : 'Firm Staff');
+      const fullName = resolveEmployeeFullName({
+        full_name: emp.full_name || matchedProfile?.full_name,
+        name: emp.name || matchedProfile?.name,
+        first_name: emp.first_name,
+        last_name: emp.last_name,
+        email: em,
+      });
       const existing = staffMap.get(key);
       staffMap.set(key, {
         employee_id: String(emp.id),
         email: emp.email ? String(emp.email).trim() : existing?.email || null,
         full_name: fullName,
-        job_title: emp.job_title || existing?.job_title || null,
+        job_title: String(emp.job_title || '').trim() || existing?.job_title || null,
         department: emp.department || existing?.department || null,
       });
     });

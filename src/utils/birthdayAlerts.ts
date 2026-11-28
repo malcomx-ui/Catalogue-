@@ -212,7 +212,7 @@ export async function checkAndTriggerUpcomingBirthdayToasts(params: {
   }
 
   try {
-    const empRes = await safePbGetFullList<any>('employees', { pageSize: 150 });
+    const empRes = await safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true });
 
     if (!empRes.error && Array.isArray(empRes.data)) {
       empRes.data.forEach((e: any) => {
@@ -224,6 +224,7 @@ export async function checkAndTriggerUpcomingBirthdayToasts(params: {
         if (!dob) return;
 
         const name =
+          String(ov.full_name || e.full_name || '').trim() ||
           `${ov.first_name || e.first_name || ''} ${ov.last_name || e.last_name || ''}`.trim() ||
           e.email ||
           'Firm Staff';

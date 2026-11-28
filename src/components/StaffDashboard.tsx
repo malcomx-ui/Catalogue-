@@ -19,6 +19,10 @@ import {
   STAFF_BIRTHDAYS_UPDATED_EVENT,
 } from '../utils/birthdayAlerts';
 import {
+  STAFF_EMPLOYEES_UPDATED_EVENT,
+  resolveSafeFullName,
+} from '../lib/staffEmployeeLink';
+import {
   dedupeBranches,
   getBranchCode,
   getBranchSearchTokens,
@@ -754,13 +758,24 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     setLoadingBirthdays(true);
     try {
       const currentYear = new Date().getFullYear();
-      const [empRes, wishesRes] = await Promise.all([
-        safePbGetFullList<any>('employees', { pageSize: 150 }),
+      const [empRes, wishesRes, freshUsers] = await Promise.all([
+        safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
         safePbGetFullList<any>('birthday_wishes', {
           sort: '-created',
           pageSize: 100,
+          skipCache: true,
         }),
+        pb.collection('users').getFullList({ requestKey: null }).catch(() => []),
       ]);
+
+      const freshUserById = new Map<string, any>();
+      const freshUserByEmail = new Map<string, any>();
+      if (Array.isArray(freshUsers)) {
+        freshUsers.forEach((u: any) => {
+          if (u?.id) freshUserById.set(String(u.id).toLowerCase(), u);
+          if (u?.email) freshUserByEmail.set(String(u.email).trim().toLowerCase(), u);
+        });
+      }
 
       const localWishesMap = readLocalWishes();
       const dbWishesByCelebrant = new Map<
@@ -776,10 +791,15 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             : currentYear;
           if (wishYear !== currentYear) return;
           const list = dbWishesByCelebrant.get(w.celebrant_id) || [];
-          const matchedSender = availableUsers.find((u) => u.id === w.sender_id);
+          const matchedSender =
+            availableUsers.find((u) => u.id === w.sender_id) ||
+            freshUserById.get(String(w.sender_id || '').toLowerCase());
           list.push({
             id: w.id,
-            sender: matchedSender?.name || 'Colleague',
+            sender:
+              matchedSender?.full_name ||
+              matchedSender?.name ||
+              'Colleague',
             message: w.message,
             createdAt: w.created_at || w.created
               ? new Date(w.created_at || w.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -809,10 +829,25 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           const dob = ov.date_of_birth || e.date_of_birth || null;
           if (dob) {
             seenIds.add(e.id);
+            const linkedUid = String(e.user_id || e.userId || '').trim().toLowerCase();
+            const em = String(e.email || '').trim().toLowerCase();
+            const linkedUser =
+              (linkedUid ? freshUserById.get(linkedUid) : undefined) ||
+              (em ? freshUserByEmail.get(em) : undefined);
             rawList.push({
               id: e.id,
-              name: `${e.first_name || ''} ${e.last_name || ''}`.trim() || 'Firm Staff',
-              role: e.job_title || e.department || 'Legal Counsel',
+              name: resolveSafeFullName({
+                full_name: e.full_name || linkedUser?.full_name,
+                name: e.name || linkedUser?.name,
+                first_name: e.first_name,
+                last_name: e.last_name,
+                email: e.email || linkedUser?.email,
+              }),
+              role:
+                String(e.job_title || '').trim() ||
+                String(linkedUser?.role_title || '').trim() ||
+                e.department ||
+                'Legal Counsel',
               dob,
             });
           }
@@ -930,14 +965,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   }, [availableUsers, effectiveUser?.email]);
 
   useEffect(() => {
-    loadBirthdayCelebrants();
+    void loadBirthdayCelebrants();
     if (typeof window === 'undefined') return;
     const handleUpdated = () => {
       void loadBirthdayCelebrants();
     };
     window.addEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleUpdated);
+    window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleUpdated);
     return () => {
       window.removeEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleUpdated);
+      window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleUpdated);
     };
   }, [loadBirthdayCelebrants]);
 

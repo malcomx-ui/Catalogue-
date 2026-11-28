@@ -24,7 +24,7 @@ import {
 } from '../lib/staffEmployeeLink';
 import { useApp } from '../context/AppContext';
 import { showCleanMessage } from '../utils/notification';
-import { emitStaffBirthdaysUpdated } from '../utils/birthdayAlerts';
+import { emitStaffBirthdaysUpdated, STAFF_BIRTHDAYS_UPDATED_EVENT } from '../utils/birthdayAlerts';
 import {
   calculateUgandaWorkingDays,
   calculateUgandaLeaveBreakdown,
@@ -411,7 +411,7 @@ async function fetchConnectedFirmProfiles(
           is_suspended: Boolean(row.is_suspended),
           created_at: row.created || row.created_at || null,
           employee_id: row.employee_id || row.employeeId || null,
-          is_employee: row.is_employee !== undefined ? Boolean(row.is_employee) : true,
+          is_employee: true,
         };
         const emailKey = String(mapped.email || '').trim().toLowerCase();
         if (emailKey) {
@@ -445,7 +445,7 @@ async function fetchConnectedFirmProfiles(
           branch_name: u.branchName || u.branch || null,
           is_suspended: u.isSuspended || u.isActive === false,
           employee_id: u.employeeId || u.employee_id || null,
-          is_employee: u.isEmployee !== undefined ? Boolean(u.isEmployee) : u.is_employee !== undefined ? Boolean(u.is_employee) : true,
+          is_employee: true,
         });
       }
     });
@@ -519,9 +519,6 @@ function mergeEmployeesWithFirmProfiles(
 
   const unsyncedProfiles: RawFirmUserProfile[] = [];
   firmProfiles.forEach((profile) => {
-    // Respect explicit is_employee = false on system-only accounts unless they already have an employee row
-    if (profile.is_employee === false) return;
-
     const emailKey = String(profile.email || '').trim().toLowerCase();
     const alreadyMatched =
       (emailKey && matchedProfileKeys.has(emailKey)) || matchedProfileKeys.has(profile.id);
@@ -586,10 +583,11 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
     setErrorMsg(null);
     try {
       const [empRes, wishRes] = await Promise.all([
-        safePbGetFullList<any>('employees', { pageSize: 150 }),
+        safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
         safePbGetFullList<any>('birthday_wishes', {
           sort: '-created',
           pageSize: 100,
+          skipCache: true,
         }),
       ]);
 
@@ -600,10 +598,11 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
         const calc = computeDaysUntilBirthday(row.date_of_birth);
         const isToday = Boolean(row.is_today) || calc.isToday;
         if (calc.daysUntil <= 30 || isToday) {
+          const fallbackNames = splitStaffName(row.full_name || row.name, row.email);
           mergedMap.set(row.id, {
             id: row.id,
-            first_name: row.first_name || '',
-            last_name: row.last_name || '',
+            first_name: String(row.first_name || '').trim() || fallbackNames.first_name,
+            last_name: String(row.last_name || '').trim() || fallbackNames.last_name,
             department: row.department || null,
             job_title: row.job_title || null,
             date_of_birth: row.date_of_birth,
@@ -657,7 +656,20 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
   }, [currentYear]);
 
   useEffect(() => {
-    loadBirthdays();
+    void loadBirthdays();
+  }, [loadBirthdays]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleRefresh = () => {
+      void loadBirthdays();
+    };
+    window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleRefresh);
+    window.addEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleRefresh);
+    return () => {
+      window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleRefresh);
+      window.removeEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleRefresh);
+    };
   }, [loadBirthdays]);
 
   const handleSendWish = async (celebrant: UpcomingBirthdayItem) => {
@@ -1358,6 +1370,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       }
 
       let linkMessage = '';
+      let linkedUserId: string | null = preservedUserId;
       if (empForm.has_user_account && cleanEmail) {
         const selectedRoleObj = roles.find((r) => r.id === empForm.user_role_id);
         const selectedBranchObj = branches.find((b) => b.id === empForm.user_branch_id);
@@ -1376,6 +1389,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             isEmployee: empForm.is_employee,
           }
         );
+        if (linkRes.userId) {
+          linkedUserId = linkRes.userId;
+        }
         if (!linkRes.success && linkRes.error) {
           showCleanMessage(`Employee saved, user account link notice: ${linkRes.error}`, 'warning');
         } else if (linkRes.created) {
@@ -1403,7 +1419,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       emitStaffEmployeesUpdated({
         source: 'hrSave',
         employeeId: persistedEmployeeId,
-        userId: preservedUserId,
+        userId: linkedUserId,
       });
 
       setIsEmpModalOpen(false);

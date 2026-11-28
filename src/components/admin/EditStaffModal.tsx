@@ -56,13 +56,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   const [canImportMortgagesFlag, setCanImportMortgagesFlag] = useState<boolean>(
     Boolean(user.can_import_mortgages ?? user.canImportMortgages)
   );
-  const [isEmployeeFlag, setIsEmployeeFlag] = useState<boolean>(
-    user.isEmployee !== undefined
-      ? Boolean(user.isEmployee)
-      : user.is_employee !== undefined
-      ? Boolean(user.is_employee)
-      : true
-  );
+  const [isEmployeeFlag, setIsEmployeeFlag] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -98,8 +92,8 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
       branchName: selectedBranch?.name || resolvedBranchMeta.name || user.branchName,
       advocateRollNo: rollNo.trim() || undefined,
       mustChangePassword,
-      isEmployee: isEmployeeFlag,
-      is_employee: isEmployeeFlag,
+      isEmployee: true,
+      is_employee: true,
       hasUserAccount: true,
       has_user_account: true,
       isSystemUser: true,
@@ -368,7 +362,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
               />
               <div>
                 <span className="font-semibold text-slate-900 dark:text-slate-100 block">
-                  Link / Sync to HR Employee Directory (<code className="font-mono text-[10px]">is_employee</code>)
+                  Linked to HR Employee Directory (<code className="font-mono text-[10px]">is_employee: true</code>, <code className="font-mono text-[10px]">is_system_user: true</code>)
                 </span>
                 <span className="text-slate-500 dark:text-slate-400">
                   {user.employeeId || user.employee_id

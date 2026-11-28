@@ -13,6 +13,11 @@ import {
   safePbCreate,
   safePbUpdate,
 } from '../../lib/pocketbase';
+import {
+  STAFF_EMPLOYEES_UPDATED_EVENT,
+  resolveSafeFullName,
+  formatEmployeeJobTitle,
+} from '../../lib/staffEmployeeLink';
 import { showCleanMessage } from '../../utils/notification';
 import {
   calculateUgandaWorkingDays,
@@ -403,9 +408,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   const loadLiveStaffMetadata = useCallback(async () => {
     try {
       const [profilesRes, employeesRes, leavesRes] = await Promise.all([
-        safePbGetFullList<any>('users', { sort: 'full_name', pageSize: 150 }),
-        safePbGetFullList<any>('employees', { pageSize: 150 }),
-        safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100 }),
+        safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
+        safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
+        safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100, skipCache: true }),
         refreshLeaveBalances(),
       ]);
 
@@ -413,7 +418,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         setSupabaseProfiles(
           profilesRes.data.map((row: any) => ({
             ...row,
-            full_name: row.full_name || row.name || '',
+            full_name: resolveSafeFullName({
+              full_name: row.full_name,
+              name: row.name,
+              email: row.email,
+            }),
             created_at: row.created_at || row.created,
           }))
         );
@@ -425,17 +434,21 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       if (!employeesRes.error && Array.isArray(employeesRes.data)) {
         employeesRes.data.forEach((emp: any) => {
           const idKey = emp.id ? String(emp.id).toLowerCase() : '';
+          const uidKey = emp.user_id ? String(emp.user_id).toLowerCase() : '';
           const emailKey = emp.email ? String(emp.email).trim().toLowerCase() : '';
           if (emp.date_of_birth) {
             if (idKey) dobLookup[idKey] = emp.date_of_birth;
+            if (uidKey) dobLookup[uidKey] = emp.date_of_birth;
             if (emailKey) dobLookup[emailKey] = emp.date_of_birth;
           }
           if (emp.phone_number) {
             if (idKey) phoneLookup[idKey] = emp.phone_number;
+            if (uidKey) phoneLookup[uidKey] = emp.phone_number;
             if (emailKey) phoneLookup[emailKey] = emp.phone_number;
           }
           if (emp.created_at) {
             if (idKey) joinedLookup[idKey] = emp.created_at;
+            if (uidKey) joinedLookup[uidKey] = emp.created_at;
             if (emailKey) joinedLookup[emailKey] = emp.created_at;
           }
         });
@@ -443,10 +456,15 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       if (!profilesRes.error && Array.isArray(profilesRes.data)) {
         profilesRes.data.forEach((p: any) => {
           const idKey = p.id ? String(p.id).toLowerCase() : '';
+          const empIdKey = p.employee_id ? String(p.employee_id).toLowerCase() : '';
           const emailKey = p.email ? String(p.email).trim().toLowerCase() : '';
           if (p.created_at) {
             if (idKey && !joinedLookup[idKey]) joinedLookup[idKey] = p.created_at;
             if (emailKey && !joinedLookup[emailKey]) joinedLookup[emailKey] = p.created_at;
+          }
+          if (empIdKey) {
+            if (idKey && !dobLookup[idKey] && dobLookup[empIdKey]) dobLookup[idKey] = dobLookup[empIdKey];
+            if (idKey && !phoneLookup[idKey] && phoneLookup[empIdKey]) phoneLookup[idKey] = phoneLookup[empIdKey];
           }
         });
       }
@@ -478,7 +496,13 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         const cloudLeaves: LeaveRequestRecord[] = leavesRes.data.map((lr: any) => {
           const matched = empById.get(lr.employee_id);
           const name = matched
-            ? matched.full_name || `${matched.first_name || ''} ${matched.last_name || ''}`.trim()
+            ? resolveSafeFullName({
+                full_name: matched.full_name,
+                name: matched.name,
+                first_name: matched.first_name,
+                last_name: matched.last_name,
+                email: matched.email,
+              })
             : 'Firm Staff';
           return {
             id: lr.id,
@@ -515,7 +539,15 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   }, [refreshLeaveBalances]);
 
   useEffect(() => {
-    loadLiveStaffMetadata();
+    void loadLiveStaffMetadata();
+    if (typeof window === 'undefined') return;
+    const handleStaffChange = () => {
+      void loadLiveStaffMetadata();
+    };
+    window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffChange);
+    return () => {
+      window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffChange);
+    };
   }, [loadLiveStaffMetadata]);
 
   // Approved annual, pending annual, and non-annual approved leave days from state per staff member
@@ -578,16 +610,24 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       if (em) {
         byEmail.set(em, {
           id: p.id,
-          name: p.full_name || em.split('@')[0],
+          name: resolveSafeFullName({
+            full_name: p.full_name,
+            name: p.name,
+            email: em,
+          }),
           email: p.email,
           role: p.role || 'lawyer',
-          roleTitle: p.role_title || p.role || 'Legal Counsel',
+          roleTitle: formatEmployeeJobTitle(p.role, p.role_title),
           branchId: p.branch_id || '',
           branchName: p.branch_name || p.branch || 'Kampala Central (Head Office)',
           isSuspended: Boolean(p.is_suspended),
         });
       } else if (p?.id) {
-        noEmail.push(p);
+        noEmail.push({
+          ...p,
+          name: resolveSafeFullName({ full_name: p.full_name, name: p.name }),
+          roleTitle: formatEmployeeJobTitle(p.role, p.role_title),
+        });
       }
     });
 
@@ -599,7 +639,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           name: u.name,
           email: u.email,
           role: u.role,
-          roleTitle: u.roleTitle || u.role || 'Legal Counsel',
+          roleTitle: formatEmployeeJobTitle(u.role, u.roleTitle),
           branchId: u.branchId || '',
           branchName: u.branchName || 'Kampala Central (Head Office)',
           avatarUrl: u.avatarUrl,
