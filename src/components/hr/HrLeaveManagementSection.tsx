@@ -16,6 +16,7 @@ import {
   Search,
   X,
   RotateCcw,
+  Paperclip,
 } from 'lucide-react';
 import {
   calculateUgandaWorkingDays,
@@ -39,13 +40,17 @@ import {
   type SaveLeaveTypeInput,
 } from '../../utils/leavePolicy';
 import { formatDobDisplay } from '../../utils/dob';
-import type { EmployeeAllowanceRecord } from '../../lib/hrSupabase';
+import {
+  formatLeaveAttachmentSize,
+  type EmployeeAllowanceRecord,
+} from '../../lib/hrSupabase';
 import { showCleanMessage } from '../../utils/notification';
 import { useApp } from '../../context/AppContext';
 import {
   getLeaveDisplayStatus,
   isLeaveRequester,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  resolveLeaveAttachment,
 } from '../../lib/leaveWorkflow';
 
 export interface HrLeaveSectionEmployee {
@@ -72,6 +77,16 @@ export interface HrLeaveSectionRequest {
   created_at?: string;
   workflow_stage?: string | null;
   rejection_reason?: string | null;
+  collectionId?: string;
+  collectionName?: string;
+  supporting_document?: string | string[] | null;
+  attachment?: string | string[] | null;
+  attachment_name?: string | null;
+  attachment_size?: number | null;
+  attachment_url?: string | null;
+  attachmentName?: string | null;
+  attachmentSize?: number | null;
+  attachmentUrl?: string | null;
 }
 
 export interface HrLeaveManagementSectionProps {
@@ -606,6 +621,40 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                         </td>
                         <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 max-w-xs">
                           <div>{leave.reason || <span className="italic text-slate-400">No notes</span>}</div>
+                          {(() => {
+                            const attachment = resolveLeaveAttachment(leave, display.meta);
+                            if (!attachment) return null;
+                            return (
+                              <div className="mt-1">
+                                {attachment.url ? (
+                                  <a
+                                    href={attachment.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                                  >
+                                    <Paperclip className="w-3 h-3 shrink-0" />
+                                    <span className="truncate max-w-[180px]">{attachment.name}</span>
+                                    {attachment.size ? (
+                                      <span className="text-slate-400 dark:text-slate-500 tabular-nums">
+                                        ({formatLeaveAttachmentSize(attachment.size)})
+                                      </span>
+                                    ) : null}
+                                  </a>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                    <Paperclip className="w-3 h-3 shrink-0" />
+                                    <span className="truncate max-w-[180px]">{attachment.name}</span>
+                                    {attachment.size ? (
+                                      <span className="tabular-nums">
+                                        ({formatLeaveAttachmentSize(attachment.size)})
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                           {display.meta.rejectionReason && (
                             <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 font-medium">
                               Rejection note: {display.meta.rejectionReason}

@@ -27,7 +27,10 @@ import {
   type LeaveYearSnapshotRecord,
 } from '../../utils/leavePolicy';
 import type { CaseItem, CourtHearing } from '../../types';
-import type { EmployeeAllowanceRecord } from '../../lib/hrSupabase';
+import {
+  formatLeaveAttachmentSize,
+  type EmployeeAllowanceRecord,
+} from '../../lib/hrSupabase';
 import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import { formatCalendarDateReadable } from '../../utils/personalTasks';
 import {
@@ -53,6 +56,7 @@ import {
   getLeaveDisplayStatus,
   isLeaveRequester,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  resolveLeaveAttachment,
 } from '../../lib/leaveWorkflow';
 import { LeaveReviewModal } from '../leave/LeaveReviewModal';
 import {
@@ -75,6 +79,7 @@ import {
   Loader2,
   Mail,
   MessageSquareQuote,
+  Paperclip,
   Phone,
   Plus,
   Send,
@@ -133,6 +138,16 @@ export interface WorkspaceLeaveItem {
   rejectionReason?: string;
   level1ApproverName?: string;
   finalApproverName?: string;
+  collectionId?: string;
+  collectionName?: string;
+  supporting_document?: string | string[] | null;
+  attachment?: string | string[] | null;
+  attachment_name?: string | null;
+  attachment_size?: number | null;
+  attachment_url?: string | null;
+  attachmentName?: string | null;
+  attachmentSize?: number | null;
+  attachmentUrl?: string | null;
 }
 
 export interface WorkspaceTaskItem {
@@ -1492,6 +1507,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   const isCrossYear = splitEntries.length > 1;
                   const stageSubline = lr.stageLabel || display.stageLabel;
                   const rejectionReason = lr.rejectionReason || display.meta.rejectionReason;
+                  const attachment = resolveLeaveAttachment(lr, display.meta);
                   return (
                     <div
                       key={lr.id}
@@ -1524,6 +1540,36 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] line-clamp-2">
                             {lr.reason}
                           </p>
+                        )}
+                        {attachment && (
+                          <div className="pt-0.5">
+                            {attachment.url ? (
+                              <a
+                                href={attachment.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#0070F2] dark:text-[#4DB1FF] hover:underline"
+                              >
+                                <Paperclip className="w-3 h-3 shrink-0" />
+                                <span className="truncate max-w-[220px]">{attachment.name}</span>
+                                {attachment.size ? (
+                                  <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                                    ({formatLeaveAttachmentSize(attachment.size)})
+                                  </span>
+                                ) : null}
+                              </a>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                                <Paperclip className="w-3 h-3 shrink-0" />
+                                <span className="truncate max-w-[220px]">{attachment.name}</span>
+                                {attachment.size ? (
+                                  <span className="tabular-nums">
+                                    ({formatLeaveAttachmentSize(attachment.size)})
+                                  </span>
+                                ) : null}
+                              </span>
+                            )}
+                          </div>
                         )}
                         {rejectionReason && (
                           <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
@@ -2562,6 +2608,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   );
                   const splitEntries = Object.entries(splitByYear);
                   const isCrossYear = splitEntries.length > 1;
+                  const attachment = resolveLeaveAttachment(lr);
                   return (
                     <div
                       key={lr.id}
@@ -2577,6 +2624,26 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                             ? ` (${splitEntries.map(([y, d]) => `${y}: ${d}d`).join(' · ')})`
                             : ''}
                         </p>
+                        {attachment && (
+                          <div className="mt-0.5">
+                            {attachment.url ? (
+                              <a
+                                href={attachment.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                              >
+                                <Paperclip className="w-3 h-3 shrink-0" />
+                                <span className="truncate max-w-[200px]">{attachment.name}</span>
+                              </a>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                <Paperclip className="w-3 h-3 shrink-0" />
+                                <span className="truncate max-w-[200px]">{attachment.name}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <span
                         className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold shrink-0 ${badge.className}`}

@@ -815,8 +815,79 @@ export async function syncFirmUsersToHrModule(options?: {
   }
 }
 
+export const LEAVE_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024; // 5 MB
+export const LEAVE_ATTACHMENT_ALLOWED_EXTENSIONS = [
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+] as const;
+
+export function formatLeaveAttachmentSize(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export function validateLeaveAttachmentFile(
+  file?: File | null
+): { valid: boolean; error: string | null } {
+  if (!file) return { valid: true, error: null };
+  const fileName = String(file.name || '').trim().toLowerCase();
+  const hasAllowedExt = LEAVE_ATTACHMENT_ALLOWED_EXTENSIONS.some((ext) =>
+    fileName.endsWith(ext)
+  );
+  if (!hasAllowedExt) {
+    return {
+      valid: false,
+      error: 'Unsupported file format. Please upload a PDF, Word (.doc/.docx), PNG, JPG, or WEBP file.',
+    };
+  }
+  if (file.size <= 0) {
+    return {
+      valid: false,
+      error: 'The selected file appears to be empty.',
+    };
+  }
+  if (file.size > LEAVE_ATTACHMENT_MAX_BYTES) {
+    return {
+      valid: false,
+      error: `File exceeds the 5 MB limit (${formatLeaveAttachmentSize(file.size)} selected).`,
+    };
+  }
+  return { valid: true, error: null };
+}
+
+export function readLeaveFileAsCompactDataUrl(
+  file: File,
+  maxBytes: number = 1.5 * 1024 * 1024
+): Promise<string | null> {
+  if (typeof FileReader === 'undefined' || !file || file.size > maxBytes) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = () => {
+        resolve(typeof reader.result === 'string' ? reader.result : null);
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 export interface HrLeaveRequestRecord {
   id: string;
+  collectionId?: string;
+  collectionName?: string;
   employee_id: string;
   leave_type: string;
   start_date: string;
@@ -825,6 +896,12 @@ export interface HrLeaveRequestRecord {
   status: 'Pending' | 'Approved' | 'Rejected' | string;
   approved_by: string | null;
   created_at: string;
+  supporting_document?: string | null;
+  attachment?: string | null;
+  attachment_name?: string | null;
+  attachment_size?: number | null;
+  attachment_type?: string | null;
+  attachment_url?: string | null;
 }
 
 export interface SubmitLeaveRequestInput {
@@ -834,6 +911,8 @@ export interface SubmitLeaveRequestInput {
   end_date: string;
   reason?: string | null;
   status?: 'Pending' | 'Approved' | 'Rejected';
+  /** Optional supporting document file uploaded from the progressive leave form */
+  attachmentFile?: File | null;
   /** Optional staff profile metadata used to ensure the parent `employees` FK row exists before insert */
   employee_name?: string | null;
   employee_email?: string | null;
@@ -846,6 +925,15 @@ export interface SubmitLeaveRequestResult {
   data: HrLeaveRequestRecord | null;
   persistedInSupabase: boolean;
   error: string | null;
+  attachmentStoredInPocketBase?: boolean;
+  attachmentMeta?: {
+    name: string;
+    size: number;
+    type: string;
+    url: string | null;
+    dataUrl?: string | null;
+    storedInPocketBase: boolean;
+  } | null;
 }
 
 export async function submitLeaveRequest(
@@ -857,6 +945,7 @@ export async function submitLeaveRequest(
   const endDate = String(input.end_date || '').trim();
   const reason = input.reason ? String(input.reason).trim() : null;
   const status = input.status || 'Pending';
+  const attachmentFile = input.attachmentFile || null;
 
   if (!employeeId) {
     return { success: false, data: null, persistedInSupabase: false, error: 'Employee ID is required.' };
@@ -886,6 +975,17 @@ export async function submitLeaveRequest(
       error:
         'Selected dates only fall on weekends or Uganda public holidays (0 working days). Please select at least one working day.',
     };
+  }
+  if (attachmentFile) {
+    const fileValidation = validateLeaveAttachmentFile(attachmentFile);
+    if (!fileValidation.valid) {
+      return {
+        success: false,
+        data: null,
+        persistedInSupabase: false,
+        error: fileValidation.error || 'Invalid attachment file.',
+      };
+    }
   }
 
   let resolvedEmployeeId = employeeId;
@@ -933,18 +1033,79 @@ export async function submitLeaveRequest(
       }
     }
 
-    const created = await pb.collection('leave_requests').create({
+    const baseJsonPayload = {
       employee_id: resolvedEmployeeId,
       leave_type: leaveType,
       start_date: startDate,
       end_date: endDate,
       reason,
       status,
-    });
+    };
+
+    let created: any = null;
+    if (attachmentFile && typeof FormData !== 'undefined') {
+      const formData = new FormData();
+      formData.append('employee_id', resolvedEmployeeId);
+      formData.append('leave_type', leaveType);
+      formData.append('start_date', startDate);
+      formData.append('end_date', endDate);
+      if (reason !== null) formData.append('reason', reason);
+      formData.append('status', status);
+      formData.append('supporting_document', attachmentFile, attachmentFile.name);
+      formData.append('attachment', attachmentFile, attachmentFile.name);
+      formData.append('attachment_name', attachmentFile.name);
+      formData.append('attachment_size', String(attachmentFile.size));
+      formData.append('attachment_type', attachmentFile.type || 'application/octet-stream');
+
+      try {
+        created = await pb.collection('leave_requests').create(formData);
+      } catch (uploadErr: any) {
+        const uploadStatus = Number(uploadErr?.status ?? uploadErr?.response?.code ?? 0);
+        if (uploadStatus === 400) {
+          // If PocketBase rejects multipart/extra fields on leave_requests, retry core JSON payload
+          created = await pb.collection('leave_requests').create(baseJsonPayload);
+        } else {
+          throw uploadErr;
+        }
+      }
+    } else {
+      created = await pb.collection('leave_requests').create(baseJsonPayload);
+    }
+
     invalidatePbCache('pb:list:leave_requests');
+
+    const storedFilenameRaw = created?.supporting_document || created?.attachment;
+    const storedFilename = Array.isArray(storedFilenameRaw)
+      ? String(storedFilenameRaw[0] || '').trim()
+      : String(storedFilenameRaw || '').trim();
+    const attachmentStoredInPocketBase = Boolean(storedFilename && created?.id);
+    const pbAttachmentUrl = attachmentStoredInPocketBase
+      ? pb.files.getURL(
+          { ...created, collectionName: created.collectionName || 'leave_requests' },
+          storedFilename
+        )
+      : null;
+
+    const fallbackDataUrl =
+      attachmentFile && !pbAttachmentUrl
+        ? await readLeaveFileAsCompactDataUrl(attachmentFile)
+        : null;
+
+    const attachmentMeta = attachmentFile
+      ? {
+          name: attachmentFile.name,
+          size: attachmentFile.size,
+          type: attachmentFile.type || 'application/octet-stream',
+          url: pbAttachmentUrl || fallbackDataUrl || null,
+          dataUrl: fallbackDataUrl,
+          storedInPocketBase: attachmentStoredInPocketBase,
+        }
+      : null;
 
     const record: HrLeaveRequestRecord = {
       id: String(created.id),
+      collectionId: created.collectionId ? String(created.collectionId) : undefined,
+      collectionName: created.collectionName ? String(created.collectionName) : 'leave_requests',
       employee_id: String(created.employee_id || resolvedEmployeeId),
       leave_type: String(created.leave_type || leaveType),
       start_date: String(created.start_date || startDate),
@@ -953,6 +1114,12 @@ export async function submitLeaveRequest(
       status: String(created.status || status),
       approved_by: created.approved_by || null,
       created_at: String(created.created_at || created.created || new Date().toISOString()),
+      supporting_document: created.supporting_document || null,
+      attachment: created.attachment || null,
+      attachment_name: created.attachment_name || attachmentMeta?.name || null,
+      attachment_size: created.attachment_size ?? attachmentMeta?.size ?? null,
+      attachment_type: created.attachment_type || attachmentMeta?.type || null,
+      attachment_url: pbAttachmentUrl || created.attachment_url || attachmentMeta?.url || null,
     };
 
     return {
@@ -960,14 +1127,30 @@ export async function submitLeaveRequest(
       data: record,
       persistedInSupabase: true,
       error: null,
+      attachmentStoredInPocketBase,
+      attachmentMeta,
     };
   } catch (err: any) {
     if (isMissingCollectionError(err)) {
+      const fallbackDataUrl = attachmentFile
+        ? await readLeaveFileAsCompactDataUrl(attachmentFile)
+        : null;
       return {
         success: false,
         data: null,
         persistedInSupabase: false,
         error: 'HR leave_requests collection is not yet created in PocketBase.',
+        attachmentStoredInPocketBase: false,
+        attachmentMeta: attachmentFile
+          ? {
+              name: attachmentFile.name,
+              size: attachmentFile.size,
+              type: attachmentFile.type || 'application/octet-stream',
+              url: fallbackDataUrl,
+              dataUrl: fallbackDataUrl,
+              storedInPocketBase: false,
+            }
+          : null,
       };
     }
     return {

@@ -19,17 +19,11 @@ import {
 } from '../../lib/staffEmployeeLink';
 import { resolveRoleDisplayTitle } from '../../types';
 import { showCleanMessage } from '../../utils/notification';
-import {
-  calculateUgandaWorkingDays,
-  calculateUgandaLeaveBreakdown,
-  formatHolidayShortDate,
-} from '../../utils/ugandaHolidays';
+import { calculateUgandaWorkingDays } from '../../utils/ugandaHolidays';
 import { extractDobFromRecord } from '../../utils/dob';
 import { computeEatBirthdayStatus } from '../../utils/monthlyBirthdayCache';
 import {
   calculateWorkingDaysInYear,
-  checkLeaveBalanceWarning,
-  getCurrentEatIsoDate,
   getCurrentEatYear,
   isAnnualLeaveType,
   LEAVE_SNAPSHOTS_UPDATED_EVENT,
@@ -57,13 +51,18 @@ import {
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
-  getEligibleLevel1Approvers,
   getLeaveDisplayStatus,
   isLeaveRequester,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  resolveLeaveAttachment,
   submitLeaveWorkflowSubmission,
 } from '../../lib/leaveWorkflow';
 import { LeaveReviewModal } from '../leave/LeaveReviewModal';
+import {
+  ProgressiveLeaveRequestModal,
+  type LeaveModalStaffOption,
+  type ProgressiveLeaveSubmitPayload,
+} from '../leave/ProgressiveLeaveRequestModal';
 import {
   CalendarDays,
   Plus,
@@ -86,6 +85,7 @@ import {
   Search,
   RefreshCw,
   ChevronRight,
+  Paperclip,
 } from 'lucide-react';
 
 export interface LegalTeamDashboardProps {
@@ -114,6 +114,8 @@ interface DelegatedTask {
 
 interface LeaveRequestRecord {
   id: string;
+  collectionId?: string;
+  collectionName?: string;
   employee_id: string;
   employeeName: string;
   employeeEmail: string;
@@ -126,6 +128,14 @@ interface LeaveRequestRecord {
   status: 'Pending' | 'Approved' | 'Rejected';
   created_at: string;
   persistedInSupabase?: boolean;
+  supporting_document?: string | string[] | null;
+  attachment?: string | string[] | null;
+  attachment_name?: string | null;
+  attachment_size?: number | null;
+  attachment_url?: string | null;
+  attachmentName?: string | null;
+  attachmentSize?: number | null;
+  attachmentUrl?: string | null;
 }
 
 interface StaffMemberCardData {
@@ -330,22 +340,10 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   const [leaveSnapshots, setLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
     readCachedLeaveYearSnapshots()
   );
-  const activeLeaveTypes = useMemo(() => leaveTypes.filter((t) => t.isActive), [leaveTypes]);
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [submittingLeave, setSubmittingLeave] = useState(false);
-  const [leaveForm, setLeaveForm] = useState(() => {
-    const todayEat = getCurrentEatIsoDate();
-    const defaultType = readCachedLeaveTypes().find((t) => t.isActive)?.name || 'Annual Leave';
-    return {
-      staffId: '',
-      leaveType: defaultType,
-      startDate: todayEat,
-      endDate: todayEat,
-      approverId: '',
-      reason: '',
-    };
-  });
+  const [leaveModalStaffId, setLeaveModalStaffId] = useState<string>('');
 
   const [isDelegateModalOpen, setIsDelegateModalOpen] = useState(false);
   const [taskForm, setTaskForm] = useState({
@@ -530,8 +528,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                 email: matched.email,
               })
             : 'Firm Staff';
+          const resolvedAtt = resolveLeaveAttachment(lr);
           return {
             id: lr.id,
+            collectionId: lr.collectionId ? String(lr.collectionId) : undefined,
+            collectionName: lr.collectionName ? String(lr.collectionName) : 'leave_requests',
             employee_id: lr.employee_id,
             employeeName: name || 'Firm Staff',
             employeeEmail: matched?.email || '',
@@ -549,6 +550,14 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                 : 'Pending',
             created_at: lr.created_at || new Date().toISOString(),
             persistedInSupabase: true,
+            supporting_document: lr.supporting_document ?? null,
+            attachment: lr.attachment ?? null,
+            attachment_name: lr.attachment_name ?? null,
+            attachment_size: lr.attachment_size ?? null,
+            attachment_url: lr.attachment_url ?? null,
+            attachmentName: resolvedAtt?.name || undefined,
+            attachmentSize: resolvedAtt?.size ?? undefined,
+            attachmentUrl: resolvedAtt?.url || undefined,
           };
         });
 
@@ -938,40 +947,20 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     [filteredLeaves, workflowTick]
   );
 
-  const selectedModalStaff = useMemo(
-    () => allStaffCards.find((s) => s.id === leaveForm.staffId) || allStaffCards[0] || null,
-    [allStaffCards, leaveForm.staffId]
+  const leaveModalStaffOptions: LeaveModalStaffOption[] = useMemo(
+    () =>
+      allStaffCards.map((s) => ({
+        id: s.id,
+        userId: (s as any).userId || s.id,
+        employeeId: (s as any).employeeId || null,
+        email: s.email,
+        name: s.name,
+        department: s.branchName,
+        jobTitle: s.roleTitle,
+        subtitle: `${s.leaveRemaining}d annual left`,
+      })),
+    [allStaffCards]
   );
-
-  const eligibleModalApprovers = useMemo(() => {
-    const requesterIdentity = selectedModalStaff
-      ? {
-          id: selectedModalStaff.id,
-          userId: (selectedModalStaff as any).userId || selectedModalStaff.id,
-          employeeId: (selectedModalStaff as any).employeeId || null,
-          email: selectedModalStaff.email,
-          name: selectedModalStaff.name,
-        }
-      : effectiveUser
-      ? {
-          id: effectiveUser.id,
-          userId: effectiveUser.id,
-          employeeId: (effectiveUser as any).employeeId || null,
-          email: effectiveUser.email,
-          name: effectiveUser.name,
-        }
-      : null;
-    return getEligibleLevel1Approvers(unifiedStaffDirectory, requesterIdentity);
-  }, [unifiedStaffDirectory, selectedModalStaff, effectiveUser]);
-
-  useEffect(() => {
-    if (
-      leaveForm.approverId &&
-      !eligibleModalApprovers.some((opt) => opt.id === leaveForm.approverId)
-    ) {
-      setLeaveForm((f) => ({ ...f, approverId: '' }));
-    }
-  }, [eligibleModalApprovers, leaveForm.approverId]);
 
   const currentActorIdentity = useMemo(
     () =>
@@ -1007,16 +996,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       allStaffCards.find((s) => s.isCurrentUser)?.id ||
       allStaffCards[0]?.id ||
       '';
-    const todayEat = getCurrentEatIsoDate();
-    const twoDaysAheadEat = getCurrentEatIsoDate(new Date(Date.now() + 2 * 86400000));
-    setLeaveForm({
-      staffId: defaultStaff,
-      leaveType: activeLeaveTypes[0]?.name || 'Annual Leave',
-      startDate: todayEat,
-      endDate: twoDaysAheadEat,
-      approverId: '',
-      reason: '',
-    });
+    setLeaveModalStaffId(defaultStaff);
     setIsLeaveModalOpen(true);
   };
 
@@ -1092,78 +1072,44 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     }
   };
 
-  const handleSubmitLeave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const staff = allStaffCards.find((s) => s.id === leaveForm.staffId) || allStaffCards[0];
+  const handleSubmitLeave = async (payload: ProgressiveLeaveSubmitPayload) => {
+    const staff = allStaffCards.find((s) => s.id === payload.staffId) || allStaffCards[0];
     if (!staff) {
       showCleanMessage('Please select a staff member.', 'warning');
       return;
     }
-    if (leaveForm.endDate < leaveForm.startDate) {
-      showCleanMessage('End date cannot be earlier than start date.', 'warning');
-      return;
-    }
-
-    const days = calculateUgandaWorkingDays(leaveForm.startDate, leaveForm.endDate, configuredHolidays);
-    if (days <= 0) {
-      showCleanMessage(
-        'Selected dates only fall on weekends or Uganda public holidays (0 working days). Please pick at least one working day.',
-        'warning'
-      );
-      return;
-    }
-
-    if (eligibleModalApprovers.length > 0 && !leaveForm.approverId) {
-      showCleanMessage('Please select an approver for this leave request.', 'warning');
-      return;
-    }
-
-    const balanceCheck = checkLeaveBalanceWarning({
-      employeeId: staff.id,
-      employeeEmail: staff.email,
-      leaveTypeName: leaveForm.leaveType,
-      startDate: leaveForm.startDate,
-      endDate: leaveForm.endDate,
-      leaveRequests,
-      leaveTypes,
-      snapshots: leaveSnapshots,
-      configuredHolidays,
-    });
-    if (balanceCheck.isHardBlocked) {
-      showCleanMessage(
-        balanceCheck.message || 'Requested days exceed permitted balance for this leave type.',
-        'error'
-      );
-      return;
-    }
 
     setSubmittingLeave(true);
-    const cleanReason = leaveForm.reason.trim() || 'Requested via Staff Management portal';
+    const cleanReason = payload.reason.trim() || 'Requested via Staff Management portal';
+    const days = payload.workingDays;
 
     try {
       const result = await submitLeaveRequest({
         employee_id: staff.id,
-        leave_type: leaveForm.leaveType,
-        start_date: leaveForm.startDate,
-        end_date: leaveForm.endDate,
+        leave_type: payload.leaveType,
+        start_date: payload.startDate,
+        end_date: payload.endDate,
         reason: cleanReason,
         status: 'Pending',
         employee_name: staff.name,
         employee_email: staff.email,
         job_title: staff.roleTitle,
         department: staff.branchName,
+        attachmentFile: payload.attachmentFile,
       });
 
       const inserted = result.data;
       const newRecord: LeaveRequestRecord = {
         id: inserted?.id || `lv-${Date.now()}`,
+        collectionId: inserted?.collectionId,
+        collectionName: inserted?.collectionName || 'leave_requests',
         employee_id: inserted?.employee_id || staff.id,
         employeeName: staff.name,
         employeeEmail: staff.email,
         branchName: staff.branchName,
-        leave_type: inserted?.leave_type || leaveForm.leaveType,
-        start_date: inserted?.start_date || leaveForm.startDate,
-        end_date: inserted?.end_date || leaveForm.endDate,
+        leave_type: inserted?.leave_type || payload.leaveType,
+        start_date: inserted?.start_date || payload.startDate,
+        end_date: inserted?.end_date || payload.endDate,
         days,
         reason: inserted?.reason || cleanReason,
         status:
@@ -1172,23 +1118,29 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             : 'Pending',
         created_at: inserted?.created_at || new Date().toISOString(),
         persistedInSupabase: result.persistedInSupabase,
+        supporting_document: inserted?.supporting_document ?? null,
+        attachment: inserted?.attachment ?? null,
+        attachment_name: result.attachmentMeta?.name ?? inserted?.attachment_name ?? null,
+        attachment_size: result.attachmentMeta?.size ?? inserted?.attachment_size ?? null,
+        attachment_url: result.attachmentMeta?.url ?? inserted?.attachment_url ?? null,
+        attachmentName: result.attachmentMeta?.name || undefined,
+        attachmentSize: result.attachmentMeta?.size ?? undefined,
+        attachmentUrl: result.attachmentMeta?.url || undefined,
       };
 
-      const selectedApprover = eligibleModalApprovers.find((a) => a.id === leaveForm.approverId);
-      if (selectedApprover) {
-        await submitLeaveWorkflowSubmission({
-          requestRecord: newRecord,
-          requester: {
-            id: staff.id,
-            userId: (staff as any).userId || staff.id,
-            employeeId: (staff as any).employeeId || null,
-            email: staff.email,
-            name: staff.name,
-          },
-          level1Approver: selectedApprover,
-          workingDays: days,
-        });
-      }
+      await submitLeaveWorkflowSubmission({
+        requestRecord: newRecord,
+        requester: {
+          id: staff.id,
+          userId: (staff as any).userId || staff.id,
+          employeeId: (staff as any).employeeId || null,
+          email: staff.email,
+          name: staff.name,
+        },
+        level1Approver: payload.approver,
+        workingDays: days,
+        attachment: result.attachmentMeta || undefined,
+      });
 
       setLeaveRequests((prev) => [newRecord, ...prev]);
       setIsLeaveModalOpen(false);
@@ -1197,11 +1149,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         void refreshLeaveBalances();
       }
       showCleanMessage(
-        selectedApprover
-          ? `Leave request submitted for ${staff.name} and routed to ${selectedApprover.label}.`
-          : result.persistedInSupabase
-          ? `Leave request saved to HR register for ${staff.name} (${days} day${days > 1 ? 's' : ''}).`
-          : `Leave request logged for ${staff.name} (${days} day${days > 1 ? 's' : ''}).`,
+        `Leave request submitted for ${staff.name} and routed to ${payload.approver.label}.`,
         'success'
       );
     } catch (err: any) {
@@ -1211,9 +1159,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         employeeName: staff.name,
         employeeEmail: staff.email,
         branchName: staff.branchName,
-        leave_type: leaveForm.leaveType,
-        start_date: leaveForm.startDate,
-        end_date: leaveForm.endDate,
+        leave_type: payload.leaveType,
+        start_date: payload.startDate,
+        end_date: payload.endDate,
         days,
         reason: cleanReason,
         status: 'Pending',
@@ -2212,6 +2160,30 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                             </span>
                           </div>
                           <p className="text-xs text-slate-600 dark:text-slate-400">{lr.reason}</p>
+                          {(() => {
+                            const att = resolveLeaveAttachment(lr);
+                            if (!att) return null;
+                            return (
+                              <div className="pt-0.5">
+                                {att.url ? (
+                                  <a
+                                    href={att.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0070F2] dark:text-[#4DB1FF] hover:underline"
+                                  >
+                                    <Paperclip className="w-3 h-3 shrink-0" />
+                                    <span className="truncate max-w-[240px]">{att.name}</span>
+                                  </a>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                    <Paperclip className="w-3 h-3 shrink-0" />
+                                    <span className="truncate max-w-[240px]">{att.name}</span>
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                           <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
                             <span>{lr.branchName}</span>
                             <span aria-hidden="true">·</span>
@@ -2260,311 +2232,23 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       )}
 
       {/* MODAL: APPLY FOR LEAVE */}
-      {isLeaveModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="apply-leave-modal-title"
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-5"
-          >
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <CalendarDays className="w-5 h-5 text-blue-600" />
-                <h2 id="apply-leave-modal-title" className="text-base font-bold text-slate-900 dark:text-white">
-                  Apply for Leave
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsLeaveModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
-                aria-label="Close modal"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmitLeave} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Staff Member
-                </label>
-                <select
-                  value={leaveForm.staffId}
-                  onChange={(e) => setLeaveForm((f) => ({ ...f, staffId: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  {allStaffCards.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} — {s.leaveRemaining} Days Remaining
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Leave Category
-                </label>
-                <select
-                  value={leaveForm.leaveType}
-                  onChange={(e) => setLeaveForm((f) => ({ ...f, leaveType: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  {activeLeaveTypes.map((lt) => (
-                    <option key={lt.id} value={lt.name}>
-                      {lt.name} ({lt.permittedDays}d/yr{lt.isPaid ? '' : ' · Unpaid'})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {selectedModalStaff && (() => {
-                const liveBalCheck = checkLeaveBalanceWarning({
-                  employeeId: selectedModalStaff.id,
-                  employeeEmail: selectedModalStaff.email,
-                  leaveTypeName: leaveForm.leaveType,
-                  startDate: leaveForm.startDate,
-                  endDate: leaveForm.endDate,
-                  leaveRequests,
-                  leaveTypes,
-                  snapshots: leaveSnapshots,
-                  configuredHolidays,
-                });
-                const currentYearSummary =
-                  liveBalCheck.yearBreakdowns.find((b) => b.year === currentEatYear) ||
-                  liveBalCheck.yearBreakdowns[0];
-                if (!currentYearSummary) return null;
-                const remaining = currentYearSummary.remainingBeforeRequest;
-                const exceeds =
-                  currentYearSummary.requestedDays > 0 &&
-                  currentYearSummary.requestedDays > remaining;
-                return (
-                  <div
-                    className={`rounded-xl border p-3 flex items-center justify-between gap-2 text-xs ${
-                      exceeds
-                        ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70'
-                        : remaining === 0
-                        ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60'
-                        : 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900/50'
-                    }`}
-                  >
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                        {currentEatYear} Balance (EAT)
-                      </p>
-                      <p className="font-semibold text-slate-900 dark:text-white">
-                        {liveBalCheck.policy?.name || leaveForm.leaveType}
-                      </p>
-                    </div>
-                    <div className="text-right tabular-nums">
-                      <p
-                        className={`text-sm font-bold ${
-                          exceeds
-                            ? 'text-amber-700 dark:text-amber-300'
-                            : remaining === 0
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-blue-700 dark:text-blue-400'
-                        }`}
-                      >
-                        {remaining}d remaining
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        of {currentYearSummary.permittedDays}d permitted
-                      </p>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Start Date
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={leaveForm.startDate}
-                    onChange={(e) => setLeaveForm((f) => ({ ...f, startDate: e.target.value }))}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    End Date
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={leaveForm.endDate}
-                    onChange={(e) => setLeaveForm((f) => ({ ...f, endDate: e.target.value }))}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Approver <span className="text-rose-500">*</span>
-                </label>
-                <select
-                  required={eligibleModalApprovers.length > 0}
-                  value={leaveForm.approverId}
-                  onChange={(e) => setLeaveForm((f) => ({ ...f, approverId: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  <option value="">Select approver...</option>
-                  {eligibleModalApprovers.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-                {eligibleModalApprovers.length === 0 && (
-                  <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
-                    No eligible approver is configured yet.
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Handover Notes / Reason
-                </label>
-                <textarea
-                  rows={3}
-                  value={leaveForm.reason}
-                  onChange={(e) => setLeaveForm((f) => ({ ...f, reason: e.target.value }))}
-                  placeholder="Provide covering advocate details and brief handover summary..."
-                  className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </div>
-
-              {(() => {
-                const breakdown = calculateUgandaLeaveBreakdown(
-                  leaveForm.startDate,
-                  leaveForm.endDate,
-                  configuredHolidays
-                );
-                const zeroWorkingDays = breakdown.isValidRange && breakdown.workingDays === 0;
-                const selectedStaffForCheck =
-                  allStaffCards.find((s) => s.id === leaveForm.staffId) || allStaffCards[0];
-                const balanceCheck = checkLeaveBalanceWarning({
-                  employeeId: selectedStaffForCheck?.id,
-                  employeeEmail: selectedStaffForCheck?.email,
-                  leaveTypeName: leaveForm.leaveType,
-                  startDate: leaveForm.startDate,
-                  endDate: leaveForm.endDate,
-                  leaveRequests,
-                  leaveTypes,
-                  snapshots: leaveSnapshots,
-                  configuredHolidays,
-                });
-                return (
-                  <div className="space-y-3 pt-1">
-                    <div
-                      className={`p-3 rounded-xl border text-xs space-y-1 ${
-                        zeroWorkingDays
-                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                          : 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-100 dark:border-blue-900/50 text-slate-700 dark:text-slate-200'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-bold text-blue-700 dark:text-blue-400 tabular-nums">
-                          Leave Duration: {breakdown.workingDays} working day
-                          {breakdown.workingDays === 1 ? '' : 's'}
-                        </span>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Weekends &amp; Uganda public holidays excluded
-                        </span>
-                      </div>
-
-                      {balanceCheck.spansMultipleYears && (
-                        <p className="text-[11px] font-semibold text-blue-700 dark:text-blue-400">
-                          Cross-year Dec 31 split:{' '}
-                          {balanceCheck.yearBreakdowns
-                            .map((b) => `${b.year}: ${b.requestedDays}d`)
-                            .join(' · ')}
-                        </p>
-                      )}
-
-                      {(breakdown.weekendDays > 0 || breakdown.excludedHolidays.length > 0) && (
-                        <div className="text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-                          {breakdown.weekendDays > 0 && (
-                            <span>
-                              {breakdown.weekendDays} weekend day{breakdown.weekendDays === 1 ? '' : 's'} skipped
-                            </span>
-                          )}
-                          {breakdown.weekendDays > 0 && breakdown.excludedHolidays.length > 0 && (
-                            <span aria-hidden="true">·</span>
-                          )}
-                          {breakdown.excludedHolidays.length > 0 && (
-                            <span>
-                              Uganda holiday{breakdown.excludedHolidays.length === 1 ? '' : 's'} skipped:{' '}
-                              <strong>
-                                {breakdown.excludedHolidays
-                                  .map((h) => `${h.name} (${formatHolidayShortDate(h.date)})`)
-                                  .join(', ')}
-                              </strong>
-                            </span>
-                          )}
-                        </div>
-                      )}
-
-                      {zeroWorkingDays && (
-                        <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 pt-0.5">
-                          Selected dates fall exclusively on weekends or Uganda public holidays. Please adjust your dates.
-                        </p>
-                      )}
-                    </div>
-
-                    {balanceCheck.hasWarning && balanceCheck.message && (
-                      <div
-                        className={`p-3 rounded-xl border text-xs ${
-                          balanceCheck.isHardBlocked
-                            ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                            : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
-                        }`}
-                      >
-                        <p className="font-semibold">
-                          {balanceCheck.isHardBlocked ? 'Leave Limit Exceeded (Blocked)' : 'Leave Balance Warning'}
-                        </p>
-                        <p className="text-[11px] mt-0.5">{balanceCheck.message}</p>
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setIsLeaveModalOpen(false)}
-                        className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={
-                          submittingLeave ||
-                          !breakdown.isValidRange ||
-                          breakdown.workingDays <= 0 ||
-                          (eligibleModalApprovers.length > 0 && !leaveForm.approverId) ||
-                          balanceCheck.isHardBlocked
-                        }
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        {submittingLeave && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                        <span>Submit Leave Request</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
-            </form>
-          </div>
-        </div>
-      )}
+      <ProgressiveLeaveRequestModal
+        isOpen={isLeaveModalOpen}
+        title="Apply for Leave"
+        subtitle="Complete each step to verify EAT leave balance and attach supporting documents"
+        submitLabel="Submit Leave Request"
+        onClose={() => setIsLeaveModalOpen(false)}
+        onSubmit={handleSubmitLeave}
+        staffOptions={leaveModalStaffOptions}
+        initialStaffId={leaveModalStaffId}
+        leaveTypes={leaveTypes}
+        leaveRequests={leaveRequests}
+        snapshots={leaveSnapshots}
+        configuredHolidays={configuredHolidays}
+        unifiedStaffDirectory={unifiedStaffDirectory}
+        requireReason={false}
+        submitting={submittingLeave}
+      />
 
       {/* MODAL: DELEGATE TASK */}
       {isDelegateModalOpen && (

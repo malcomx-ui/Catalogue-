@@ -58,7 +58,20 @@ export interface LeaveWorkflowMetadata {
   rejectedStage?: 'level1' | 'final' | null;
   requestedWorkingDays?: number | null;
   countedWorkingDays?: number | null;
+  attachmentName?: string | null;
+  attachmentSize?: number | null;
+  attachmentType?: string | null;
+  attachmentUrl?: string | null;
+  attachmentStoredInPocketBase?: boolean;
   updatedAt?: string;
+}
+
+export interface ResolvedLeaveAttachment {
+  name: string;
+  size?: number | null;
+  type?: string | null;
+  url?: string | null;
+  storedInPocketBase: boolean;
 }
 
 export type LeaveNotificationType =
@@ -239,7 +252,74 @@ export function getLeaveWorkflowMeta(
     rejectedStage: stored?.rejectedStage ?? row?.rejected_stage ?? null,
     requestedWorkingDays: stored?.requestedWorkingDays ?? row?.requested_working_days ?? null,
     countedWorkingDays: stored?.countedWorkingDays ?? row?.counted_working_days ?? row?.days ?? null,
+    attachmentName:
+      stored?.attachmentName ??
+      row?.attachment_name ??
+      row?.attachmentName ??
+      (Array.isArray(row?.supporting_document)
+        ? row?.supporting_document[0]
+        : row?.supporting_document) ??
+      (Array.isArray(row?.attachment) ? row?.attachment[0] : row?.attachment) ??
+      null,
+    attachmentSize: stored?.attachmentSize ?? row?.attachment_size ?? row?.attachmentSize ?? null,
+    attachmentType: stored?.attachmentType ?? row?.attachment_type ?? row?.attachmentType ?? null,
+    attachmentUrl: stored?.attachmentUrl ?? row?.attachment_url ?? row?.attachmentUrl ?? null,
+    attachmentStoredInPocketBase: Boolean(
+      stored?.attachmentStoredInPocketBase ??
+        (row?.supporting_document || row?.attachment)
+    ),
     updatedAt: stored?.updatedAt ?? row?.updated ?? row?.created,
+  };
+}
+
+export function resolveLeaveAttachment(
+  leave?: Record<string, any> | null,
+  meta?: LeaveWorkflowMetadata | null
+): ResolvedLeaveAttachment | null {
+  if (!leave && !meta) return null;
+  const resolvedMeta = meta || (leave?.id ? getLeaveWorkflowMeta(String(leave.id), leave) : null);
+  const rawPbFile = leave?.supporting_document ?? leave?.attachment;
+  const pbFileName = Array.isArray(rawPbFile)
+    ? String(rawPbFile[0] || '').trim()
+    : String(rawPbFile || '').trim();
+
+  let pbUrl: string | null = null;
+  if (pbFileName && leave?.id && !String(leave.id).startsWith('local_') && !String(leave.id).startsWith('lv-')) {
+    try {
+      pbUrl = pb.files.getURL(
+        { ...leave, collectionName: leave.collectionName || 'leave_requests' },
+        pbFileName
+      );
+    } catch {
+      pbUrl = null;
+    }
+  }
+
+  const name = String(
+    resolvedMeta?.attachmentName ||
+      leave?.attachment_name ||
+      leave?.attachmentName ||
+      pbFileName ||
+      ''
+  ).trim();
+  const url = String(
+    pbUrl ||
+      leave?.attachment_url ||
+      leave?.attachmentUrl ||
+      resolvedMeta?.attachmentUrl ||
+      ''
+  ).trim() || null;
+
+  if (!name && !url) return null;
+
+  return {
+    name: name || 'Supporting Document',
+    size:
+      resolvedMeta?.attachmentSize ??
+      (typeof leave?.attachment_size === 'number' ? leave.attachment_size : null),
+    type: resolvedMeta?.attachmentType ?? leave?.attachment_type ?? null,
+    url,
+    storedInPocketBase: Boolean(pbUrl || resolvedMeta?.attachmentStoredInPocketBase),
   };
 }
 
@@ -889,8 +969,16 @@ export async function submitLeaveWorkflowSubmission(params: {
   requester: LeaveActorIdentity;
   level1Approver: CleanApproverOption | UnifiedStaffMember | LeaveActorIdentity;
   workingDays: number;
+  attachment?: {
+    name?: string | null;
+    size?: number | null;
+    type?: string | null;
+    url?: string | null;
+    dataUrl?: string | null;
+    storedInPocketBase?: boolean;
+  } | null;
 }): Promise<LeaveWorkflowMetadata> {
-  const { requestRecord, requester, workingDays } = params;
+  const { requestRecord, requester, workingDays, attachment } = params;
   const leaveId = String(requestRecord?.id || `local_leave_${Date.now()}`).trim();
   const approverMember = 'member' in params.level1Approver ? params.level1Approver.member : null;
   const approverId =
@@ -934,6 +1022,20 @@ export async function submitLeaveWorkflowSubmission(params: {
   const startDate = String(requestRecord.start_date || requestRecord.startDate || '').slice(0, 10);
   const endDate = String(requestRecord.end_date || requestRecord.endDate || '').slice(0, 10);
 
+  const resolvedAttachmentName =
+    attachment?.name ?? requestRecord.attachment_name ?? requestRecord.supporting_document ?? null;
+  const resolvedAttachmentSize =
+    attachment?.size ?? requestRecord.attachment_size ?? null;
+  const resolvedAttachmentType =
+    attachment?.type ?? requestRecord.attachment_type ?? null;
+  const resolvedAttachmentUrl =
+    attachment?.url ?? attachment?.dataUrl ?? requestRecord.attachment_url ?? null;
+  const resolvedAttachmentStored = Boolean(
+    attachment?.storedInPocketBase ||
+      requestRecord.supporting_document ||
+      requestRecord.attachment
+  );
+
   const meta = saveLeaveWorkflowMeta(leaveId, {
     workflowStage: 'pending_level1',
     requesterUserId: requester.userId || requester.id || null,
@@ -946,6 +1048,11 @@ export async function submitLeaveWorkflowSubmission(params: {
     level1ApproverEmail: approverEmail,
     level1ApproverName: approverName,
     requestedWorkingDays: workingDays,
+    attachmentName: resolvedAttachmentName,
+    attachmentSize: resolvedAttachmentSize,
+    attachmentType: resolvedAttachmentType,
+    attachmentUrl: resolvedAttachmentUrl,
+    attachmentStoredInPocketBase: resolvedAttachmentStored,
   });
 
   await persistLeaveFieldsToPocketBase(
@@ -962,6 +1069,9 @@ export async function submitLeaveWorkflowSubmission(params: {
       level1_approver_email: approverEmail,
       level1_approver_name: approverName,
       requested_working_days: workingDays,
+      ...(resolvedAttachmentName ? { attachment_name: resolvedAttachmentName } : {}),
+      ...(resolvedAttachmentSize ? { attachment_size: resolvedAttachmentSize } : {}),
+      ...(resolvedAttachmentType ? { attachment_type: resolvedAttachmentType } : {}),
     },
     { status: 'Pending' }
   );
