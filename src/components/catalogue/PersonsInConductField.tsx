@@ -18,19 +18,6 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
   const list = persons.length > 0 ? persons : [''];
 
   const handleUpdate = (index: number, value: string) => {
-    if (value.includes(',') || value.includes(';')) {
-      const parts = value
-        .split(/[,;]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (parts.length > 1) {
-        const next = [...list];
-        next.splice(index, 1, ...parts);
-        onChange(next);
-        return;
-      }
-    }
-
     const next = [...list];
     next[index] = value;
     onChange(next);
@@ -70,6 +57,8 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
       (s.roleTitle || '').toLowerCase().includes('counsel')
   );
 
+  const availableStaff = lawyerStaff.length > 0 ? lawyerStaff : staffOptions;
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -101,8 +90,6 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
             : idx === 2
             ? '3. Assisting Advocate / Pupil'
             : `${idx + 1}. Assisting Advocate`;
-
-          const datalistId = `${idPrefix}-staff-list-${idx}`;
 
           return (
             <div
@@ -138,30 +125,27 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
               </div>
 
               <div className="relative">
-                <input
+                <select
                   id={`${idPrefix}-${idx}`}
-                  type="text"
-                  list={datalistId}
                   value={person}
                   onChange={(e) => handleUpdate(idx, e.target.value)}
-                  placeholder={
-                    isLead
-                      ? 'Select or type Lead Counsel / Advocate...'
-                      : 'Select or type Associate / Assisting Advocate...'
-                  }
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 font-medium"
-                />
-
-                <datalist id={datalistId}>
-                  {(lawyerStaff.length > 0 ? lawyerStaff : staffOptions).map((staff) => (
-                    <option
-                      key={staff.id}
-                      value={`${staff.name}${staff.advocateRollNo ? ` (${staff.advocateRollNo})` : ''}`}
-                    >
-                      {resolveRoleDisplayTitle(staff.role, staff.roleTitle)} {staff.branchName ? `· ${staff.branchName}` : ''}
-                    </option>
-                  ))}
-                </datalist>
+                  className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 font-medium cursor-pointer"
+                >
+                  <option value="">-- Select Advocate / Counsel from directory --</option>
+                  {availableStaff.map((staff) => {
+                    const title = resolveRoleDisplayTitle(staff.role, staff.roleTitle);
+                    const branch = staff.branchName || 'Kampala HQ';
+                    const roll = staff.advocateRollNo ? ` [${staff.advocateRollNo}]` : '';
+                    return (
+                      <option key={staff.id || staff.email} value={staff.name}>
+                        {staff.name}{roll} — {title} ({branch})
+                      </option>
+                    );
+                  })}
+                  {person && !availableStaff.some((s) => s.name === person) && (
+                    <option value={person}>{person} (Custom / Previous)</option>
+                  )}
+                </select>
               </div>
             </div>
           );
@@ -169,19 +153,19 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
       </div>
 
       {/* Quick suggest from branch lawyers if available */}
-      {(lawyerStaff.length > 0 || staffOptions.length > 0) && (
+      {availableStaff.length > 0 && (
         <div className="pt-1">
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-1 flex items-center justify-between">
-            <span>Quick add from branch counsel:</span>
+            <span>Quick add from counsel directory:</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {(lawyerStaff.length > 0 ? lawyerStaff : staffOptions).map((staff) => {
+            {availableStaff.map((staff) => {
               const isAssigned = list.some(
                 (p) => p.trim() && (p.includes(staff.name) || staff.name.includes(p.trim()))
               );
               return (
                 <button
-                  key={staff.id}
+                  key={staff.id || staff.email}
                   type="button"
                   disabled={isAssigned}
                   onClick={() => handleAddSuggested(staff.name)}
@@ -209,7 +193,7 @@ export const PersonsInConductField: React.FC<PersonsInConductFieldProps> = ({
       )}
 
       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-        You can assign two, three, or more advocates to this matter. The first advocate is designated as Lead Counsel.
+        You can assign multiple advocates to this matter. The first advocate is designated as Lead Counsel.
       </p>
     </div>
   );
