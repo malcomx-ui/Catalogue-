@@ -66,7 +66,7 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     allowCarryOver: false,
     maxCarryOverDays: 0,
     resetOnDec31: true,
-    enforceLimit: false,
+    enforceLimit: true,
     isActive: true,
     sortOrder: 1,
     notes: 'Statutory paid annual leave (21 working days per calendar year, resets Dec 31).',
@@ -83,7 +83,7 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     allowCarryOver: false,
     maxCarryOverDays: 0,
     resetOnDec31: true,
-    enforceLimit: false,
+    enforceLimit: true,
     isActive: true,
     sortOrder: 2,
     notes: 'Paid medical/sick leave with medical documentation for extended absences.',
@@ -100,7 +100,7 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     allowCarryOver: false,
     maxCarryOverDays: 0,
     resetOnDec31: true,
-    enforceLimit: false,
+    enforceLimit: true,
     isActive: true,
     sortOrder: 3,
     notes: 'Statutory parental leave per Uganda Employment Act guidelines.',
@@ -117,7 +117,7 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     allowCarryOver: false,
     maxCarryOverDays: 0,
     resetOnDec31: true,
-    enforceLimit: false,
+    enforceLimit: true,
     isActive: true,
     sortOrder: 4,
     notes: 'Paid compassionate or bereavement leave for immediate family emergencies.',
@@ -134,7 +134,7 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     allowCarryOver: false,
     maxCarryOverDays: 0,
     resetOnDec31: true,
-    enforceLimit: false,
+    enforceLimit: true,
     isActive: true,
     sortOrder: 5,
     notes: 'Leave for LDC Bar Course, professional examinations, or approved training.',
@@ -151,7 +151,7 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     allowCarryOver: false,
     maxCarryOverDays: 0,
     resetOnDec31: true,
-    enforceLimit: false,
+    enforceLimit: true,
     isActive: true,
     sortOrder: 6,
     notes: 'Approved leave without pay subject to Managing Partner authorization.',
@@ -1389,7 +1389,7 @@ export function checkLeaveBalanceWarning(params: {
     const availableAfterPending = Math.max(0, permittedDays - alreadyApproved - alreadyPending);
     const projectedRemaining = availableAfterPending - requestedDays;
     const exceedsBy =
-      permittedDays > 0 && projectedRemaining < 0 ? Math.abs(projectedRemaining) : 0;
+      projectedRemaining < 0 ? Math.abs(projectedRemaining) : 0;
 
     return {
       year: yr,
@@ -1405,20 +1405,24 @@ export function checkLeaveBalanceWarning(params: {
 
   const exceededYears = yearBreakdowns.filter((b) => b.exceedsBy > 0);
   const hasWarning = exceededYears.length > 0;
-  const isHardBlocked = Boolean(hasWarning && policy.enforceLimit);
+  const isHardBlocked = hasWarning;
 
   let message: string | null = null;
   if (hasWarning) {
     const details = exceededYears
-      .map(
-        (b) =>
-          `${b.year}: requesting ${b.requestedDays}d with ${Math.max(
-            0,
-            b.permittedDays - b.alreadyApproved - b.alreadyPending
-          )}d available of ${b.permittedDays}d permitted (exceeds by ${b.exceedsBy}d)`
-      )
+      .map((b) => {
+        const remainingAvailable = Math.max(
+          0,
+          b.permittedDays - b.alreadyApproved - b.alreadyPending
+        );
+        return `${b.year}: requesting ${b.requestedDays} working day${
+          b.requestedDays === 1 ? '' : 's'
+        } vs. ${remainingAvailable} remaining day${
+          remainingAvailable === 1 ? '' : 's'
+        } available (exceeds by ${b.exceedsBy} day${b.exceedsBy === 1 ? '' : 's'})`;
+      })
       .join('; ');
-    message = `${policy.name} limit exceeded — ${details}.`;
+    message = `Requested days exceed your remaining ${policy.name} balance (${details}). Please adjust your dates to stay within your remaining leave balance.`;
   }
 
   return {

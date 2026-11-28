@@ -368,27 +368,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
   if (!isOpen) return null;
 
-  // Step gating conditions
-  const step1Complete = Boolean(activeRequester && leaveType);
-  const hasInvalidDateOrder = Boolean(hasBothDates && !dateBreakdown.isValidRange);
-  const hasZeroWorkingDays = Boolean(
-    hasBothDates && dateBreakdown.isValidRange && dateBreakdown.workingDays === 0
-  );
-  const step2Complete = Boolean(
-    step1Complete &&
-      hasBothDates &&
-      dateBreakdown.isValidRange &&
-      dateBreakdown.workingDays > 0 &&
-      !balanceCheck.isHardBlocked
-  );
-  const chosenApprover = eligibleApprovers.find((opt) => opt.id === approverId) || null;
-  const step3Complete = Boolean(
-    step2Complete &&
-      chosenApprover &&
-      (!requireReason || reason.trim().length > 0) &&
-      !fileError
-  );
-
   // Balance formatting helpers for Step 1 card
   const totalEntitlement =
     selectedBalanceRow?.totalEntitlement ?? selectedPolicy?.permittedDays ?? 0;
@@ -396,6 +375,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   const approvedDays = selectedBalanceRow?.approvedDays ?? 0;
   const pendingDays = selectedBalanceRow?.pendingDays ?? 0;
   const remainingDays = selectedBalanceRow?.remainingDays ?? totalEntitlement;
+  const availableRemainingAfterPending = Math.max(0, remainingDays - pendingDays);
   const ruleHint = selectedPolicy?.allowCarryOver
     ? selectedPolicy.maxCarryOverDays > 0
       ? `Carry-over up to ${selectedPolicy.maxCarryOverDays}d`
@@ -408,11 +388,58 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     ? balanceCheck.yearBreakdowns.find((b) => b.year === currentEatYear)?.requestedDays ?? 0
     : 0;
   const exceedsCurrentYearRemaining =
-    currentYearRequestedDays > 0 && currentYearRequestedDays > remainingDays;
+    currentYearRequestedDays > 0 &&
+    (currentYearRequestedDays > remainingDays ||
+      currentYearRequestedDays > availableRemainingAfterPending);
+  const exceedsRemainingBalance = Boolean(
+    hasBothDates &&
+      dateBreakdown.isValidRange &&
+      dateBreakdown.workingDays > 0 &&
+      (balanceCheck.isHardBlocked ||
+        balanceCheck.hasWarning ||
+        exceedsCurrentYearRemaining ||
+        dateBreakdown.workingDays > remainingDays)
+  );
   const projectedAfterRequest = Math.max(0, remainingDays - currentYearRequestedDays);
-  const balanceIsBlocked = balanceCheck.isHardBlocked;
+  const balanceIsBlocked = exceedsRemainingBalance || balanceCheck.isHardBlocked;
   const balanceIsWarning =
     !balanceIsBlocked && (balanceCheck.hasWarning || exceedsCurrentYearRemaining);
+
+  // Step gating conditions
+  const step1Complete = Boolean(activeRequester && leaveType);
+  const hasInvalidDateOrder = Boolean(hasBothDates && !dateBreakdown.isValidRange);
+  const hasZeroWorkingDays = Boolean(
+    hasBothDates && dateBreakdown.isValidRange && dateBreakdown.workingDays === 0
+  );
+  const step2Complete = Boolean(
+    step1Complete &&
+      hasBothDates &&
+      dateBreakdown.isValidRange &&
+      dateBreakdown.workingDays > 0 &&
+      !exceedsRemainingBalance
+  );
+  const chosenApprover = eligibleApprovers.find((opt) => opt.id === approverId) || null;
+  const step3Complete = Boolean(
+    step2Complete &&
+      !exceedsRemainingBalance &&
+      chosenApprover &&
+      (!requireReason || reason.trim().length > 0) &&
+      !fileError
+  );
+
+  const excessDaysCount = Math.max(
+    0,
+    (currentYearRequestedDays || dateBreakdown.workingDays) - remainingDays
+  );
+  const balanceExceededMessage =
+    balanceCheck.message ||
+    `Requested ${dateBreakdown.workingDays} working day${
+      dateBreakdown.workingDays === 1 ? '' : 's'
+    }, which exceeds your remaining ${selectedPolicy?.name || leaveType} balance of ${remainingDays} day${
+      remainingDays === 1 ? '' : 's'
+    }${
+      excessDaysCount > 0 ? ` by ${excessDaysCount} day${excessDaysCount === 1 ? '' : 's'}` : ''
+    }. Please use your available leave balance by selecting a shorter date range.`;
 
   const normalizedLeaveType = leaveType.trim().toLowerCase();
   const isSickLeave =
@@ -479,10 +506,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       setSubmitError('Select a valid working-day date range.');
       return;
     }
-    if (balanceCheck.isHardBlocked) {
-      setSubmitError(
-        balanceCheck.message || 'Requested days exceed permitted leave balance.'
-      );
+    if (exceedsRemainingBalance) {
+      setSubmitError(balanceExceededMessage);
       return;
     }
     if (!chosenApprover) {
@@ -927,27 +952,24 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                 {hasBothDates &&
                   dateBreakdown.isValidRange &&
                   dateBreakdown.workingDays > 0 &&
-                  balanceCheck.hasWarning &&
-                  balanceCheck.message && (
+                  exceedsRemainingBalance && (
                     <div
-                      className={`p-3 rounded-lg border flex items-start gap-2.5 ${
-                        balanceCheck.isHardBlocked
-                          ? 'bg-[#FFF2F2] dark:bg-rose-950/40 border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-200'
-                          : 'bg-[#FFF4E5] dark:bg-amber-950/40 border-[#FAD6A5] dark:border-amber-800/70 text-[#8A3D00] dark:text-amber-200'
-                      }`}
+                      role="alert"
+                      className="p-3 rounded-lg border bg-[#FFF2F2] dark:bg-rose-950/40 border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-200 flex items-start gap-2.5"
                     >
-                      {balanceCheck.isHardBlocked ? (
-                        <AlertCircle className="w-4 h-4 text-[#AA0808] dark:text-rose-400 shrink-0 mt-0.5" />
-                      ) : (
-                        <AlertTriangle className="w-4 h-4 text-[#C35500] dark:text-amber-400 shrink-0 mt-0.5" />
-                      )}
-                      <div className="space-y-0.5">
+                      <AlertTriangle className="w-4 h-4 text-[#AA0808] dark:text-rose-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
                         <p className="font-semibold">
-                          {balanceCheck.isHardBlocked
-                            ? 'Leave Limit Exceeded (Blocked by Policy)'
-                            : 'Leave Balance Warning'}
+                          Remaining Leave Balance Exceeded — Please Use Your Available Leave Balance
                         </p>
-                        <p className="text-[11px] leading-relaxed">{balanceCheck.message}</p>
+                        <p className="text-[11px] leading-relaxed">
+                          {balanceExceededMessage}
+                        </p>
+                        <p className="text-[11px] font-semibold tabular-nums">
+                          Requested: {dateBreakdown.workingDays} working day
+                          {dateBreakdown.workingDays === 1 ? '' : 's'} · Remaining Balance:{' '}
+                          {remainingDays} day{remainingDays === 1 ? '' : 's'}
+                        </p>
                       </div>
                     </div>
                   )}
