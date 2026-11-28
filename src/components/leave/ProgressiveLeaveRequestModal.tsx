@@ -14,13 +14,11 @@ import {
 import type { PublicHolidayConfig } from '../../utils/ugandaHolidays';
 import {
   calculateUgandaLeaveBreakdown,
-  calculateUgandaWorkingDays,
   formatHolidayShortDate,
 } from '../../utils/ugandaHolidays';
 import {
   buildLeaveBalanceReport,
   checkLeaveBalanceWarning,
-  getCurrentEatIsoDate,
   getCurrentEatYear,
   matchLeaveTypePolicy,
   type LeaveBalanceCheckResult,
@@ -115,15 +113,6 @@ function isDocumentRecommendedForLeaveType(leaveType: string): boolean {
   );
 }
 
-function addOneCalendarDayIso(iso: string): string {
-  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
-  if (!y || !m || !d) return iso;
-  const dt = new Date(y, m - 1, d + 1);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
-    dt.getDate()
-  ).padStart(2, '0')}`;
-}
-
 const LEAVE_APPLICATION_NOTES = [
   {
     key: 'advance_notice',
@@ -143,7 +132,11 @@ const LEAVE_APPLICATION_NOTES = [
   },
   {
     key: 'mandate_approval',
-    text: 'Leave is Only deemed approved when all signing mandates have approved. Leave without approval will be deemed misconduct.',
+    text: 'Leave is Only deemed approved when all signing mandates have approved.',
+  },
+  {
+    key: 'misconduct',
+    text: 'Leave without approval will be deemed misconduct.',
   },
 ] as const;
 
@@ -194,7 +187,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
   const isStaffSelectable = safeStaffOptions.length > 0;
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
-  const todayEatIso = useMemo(() => getCurrentEatIsoDate(), [isOpen]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [selectedStaffId, setSelectedStaffId] = useState<string>(initialStaffId);
@@ -337,14 +329,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     [hasBothDates, startDate, endDate, configuredHolidays]
   );
 
-  const workingDaysInAdvance = useMemo(() => {
-    if (!startDate) return null;
-    if (startDate < todayEatIso) return -1;
-    if (startDate === todayEatIso) return 0;
-    const tomorrowIso = addOneCalendarDayIso(todayEatIso);
-    return calculateUgandaWorkingDays(tomorrowIso, startDate, configuredHolidays);
-  }, [startDate, todayEatIso, configuredHolidays]);
-
   const balanceCheck = useMemo<LeaveBalanceCheckResult>(() => {
     if (!activeRequester || !leaveType) {
       return {
@@ -457,14 +441,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   const isSickLeave =
     normalizedLeaveType.includes('sick') || normalizedLeaveType.includes('medical');
   const isEmergencyLeave = normalizedLeaveType.includes('emergency');
-
-  const isShortAdvanceNotice = Boolean(
-    startDate &&
-      workingDaysInAdvance !== null &&
-      workingDaysInAdvance < 5 &&
-      !isEmergencyLeave &&
-      !isSickLeave
-  );
 
   const handleFileSelection = (file: File | null | undefined) => {
     setSubmitError(null);
@@ -794,12 +770,10 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                 <ul className="list-disc pl-4 space-y-1 text-[11px] leading-relaxed text-[#475467] dark:text-slate-300">
                   {LEAVE_APPLICATION_NOTES.map((item) => {
                     const isHighlighted =
-                      (item.key === 'advance_notice' && isShortAdvanceNotice) ||
                       (item.key === 'medical_certificate' && isSickLeave) ||
                       (item.key === 'emergency_admin' && isEmergencyLeave) ||
                       (item.key === 'matters_report' && Boolean(step1Complete && !attachmentFile));
                     const isWarningHighlight =
-                      (item.key === 'advance_notice' && isShortAdvanceNotice) ||
                       (item.key === 'medical_certificate' && isSickLeave && !attachmentFile) ||
                       (item.key === 'emergency_admin' && isEmergencyLeave);
                     return (
@@ -958,26 +932,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     )}
                   </div>
                 ))}
-
-                {isShortAdvanceNotice && workingDaysInAdvance !== null && (
-                  <div className="p-3 rounded-lg border bg-[#FFF4E5] dark:bg-amber-950/35 border-[#FAD6A5] dark:border-amber-800/70 text-[#8A3D00] dark:text-amber-200 flex items-start gap-2.5">
-                    <AlertTriangle className="w-4 h-4 text-[#C35500] dark:text-amber-400 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <p className="font-semibold">
-                        Less Than 5 Working Days Advance Notice
-                      </p>
-                      <p className="text-[11px] leading-relaxed">
-                        {workingDaysInAdvance < 0
-                          ? 'The selected start date is earlier than today (EAT). Applications must normally be submitted at least 5 working days in advance.'
-                          : workingDaysInAdvance === 0
-                          ? 'The selected start date is today (0 working days in advance). Applications must normally be submitted at least 5 working days in advance.'
-                          : `The selected start date is ${workingDaysInAdvance} working day${
-                              workingDaysInAdvance === 1 ? '' : 's'
-                            } in advance. Applications must normally be submitted at least 5 working days in advance.`}
-                      </p>
-                    </div>
-                  </div>
-                )}
 
                 {isEmergencyLeave && (
                   <div className="p-3 rounded-lg border bg-[#F5F9FF] dark:bg-[#17212E] border-[#CFE3FC] dark:border-[#263B54] text-[#0057D2] dark:text-[#4DB1FF] flex items-start gap-2.5">
