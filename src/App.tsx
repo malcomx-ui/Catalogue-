@@ -59,6 +59,7 @@ import { isUserAdmin, getEffectiveUser } from './lib/supabase';
 import { resolveRoleDisplayTitle } from './types';
 import {
   isSuperAdminUser,
+  canAccessHrManagement,
   isPilotTesterUser,
   canAccessRestrictedWorkflowNav,
 } from './lib/hrSupabase';
@@ -255,6 +256,7 @@ const MainLayout: React.FC = () => {
   );
 
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
+  const canOpenHr = canAccessHrManagement(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
 
   // Record active authenticated session metadata (deduplicated per browser session)
@@ -402,7 +404,7 @@ const MainLayout: React.FC = () => {
       }}
       onOpenHearings={() => setActiveTab('causelist')}
       onOpenHrModule={() => {
-        if (isSuperAdmin) setActiveTab('hr');
+        if (canOpenHr) setActiveTab('hr');
       }}
     />
   );
@@ -501,7 +503,7 @@ const MainLayout: React.FC = () => {
           (isSuperAdmin ? <DocumentRepository /> : renderStaffDashboard())}
         {activeTab === 'analytics' && (isPartnerOrSuperadmin ? <LitigationAnalytics /> : renderStaffDashboard())}
         {activeTab === 'hr' &&
-          (isSuperAdmin ? (
+          (canOpenHr ? (
             <LockedHrModule currentUser={effectiveUser} />
           ) : (
             renderStaffDashboard()

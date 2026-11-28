@@ -1,4 +1,4 @@
-import { isSuperAdminUser, type ActiveUser } from '../lib/hrSupabase';
+import { isHrManagerUser, type ActiveUser } from '../lib/hrSupabase';
 import { readCachedUnifiedDirectory } from '../lib/staffDirectory';
 import { showCleanMessage } from './notification';
 import {
@@ -45,39 +45,7 @@ export function computeBirthdayProximity(
   };
 }
 
-/**
- * Returns true if the current user is an HR Manager (explicit HR role/title/department
- * or Super Admin overseeing HR Management).
- */
-export function isHrManagerUser(
-  user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
-): boolean {
-  if (!user) return false;
-  if (isSuperAdminUser(user)) return true;
-
-  const combined = [
-    user.role,
-    user.roleId,
-    user.role_id,
-    user.roleTitle,
-    user.jobTitle,
-    user.department,
-    user.email,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-
-  return (
-    /\bhr\b/.test(combined) ||
-    combined.includes('human_resource') ||
-    combined.includes('human resource') ||
-    combined.includes('hr_manager') ||
-    combined.includes('hr manager') ||
-    combined.includes('hr_admin') ||
-    combined.includes('people_ops')
-  );
-}
+export { isHrManagerUser };
 
 /**
  * Returns true if the current user matches the staff member celebrating their birthday.

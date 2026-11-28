@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp, NavigationTab } from '../context/AppContext';
 import { getEffectiveUser, isUserAdmin } from '../lib/supabase';
 import { resolveRoleDisplayTitle } from '../types';
-import { isSuperAdminUser, canAccessRestrictedWorkflowNav } from '../lib/hrSupabase';
+import { isSuperAdminUser, canAccessHrManagement, canAccessRestrictedWorkflowNav } from '../lib/hrSupabase';
 import type { RequisitionNotification } from '../lib/cashRequisitionStore';
 import {
   evaluateNotificationRules,
@@ -148,6 +148,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
   const effectiveUser = useMemo(() => getEffectiveUser(propUser || ctxUser), [propUser, ctxUser]);
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
+  const canAccessHr = canAccessHrManagement(effectiveUser);
   const isAdmin = isUserAdmin(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
 
@@ -560,7 +561,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       });
     }
 
-    if (isSuperAdmin) {
+    if (canAccessHr) {
       operationsItems.push({
         id: 'hr_admin',
         label: 'HR Management',
@@ -585,7 +586,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     ];
   }, [
     canAccessRestrictedWorkflow,
-    isSuperAdmin,
+    canAccessHr,
     isAdmin,
     approvalsBadgeCount,
     cashRequisitionsBadgeCount,

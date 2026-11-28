@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { getEffectiveUser } from '../lib/supabase';
 import {
   isSuperAdminUser,
+  canAccessHrManagement,
   canAccessRestrictedWorkflowNav,
   submitLeaveRequest,
 } from '../lib/hrSupabase';
@@ -380,6 +381,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
   const effectiveUser = useMemo(() => getEffectiveUser(propUser || ctxUser), [propUser, ctxUser]);
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
+  const canAccessHr = canAccessHrManagement(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
 
   // Local fallback when StaffDashboard is mounted standalone outside DashboardLayout
@@ -1091,9 +1093,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [myLeaveSnapshots, setMyLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
     readCachedLeaveYearSnapshots()
   );
-  const [myEmployeeAllowances, setMyEmployeeAllowances] = useState<
-    Array<{ employee_id: string; year: number; annual_allowance: number; carried_over?: number }>
-  >([]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1120,21 +1119,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     }).then((res) => {
       if (!res.error && Array.isArray(res.data)) {
         setMyLeaveHistory(res.data);
-      }
-    });
-    void safePbGetFullList<any>('employee_allowances', {
-      pageSize: 100,
-      cacheTtlMs: 45000,
-    }).then((res) => {
-      if (!res.error && Array.isArray(res.data)) {
-        setMyEmployeeAllowances(
-          res.data.map((r: any) => ({
-            employee_id: String(r.employee_id || ''),
-            year: Number(r.year || getCurrentEatYear()),
-            annual_allowance: Number(r.annual_allowance ?? 21),
-            carried_over: Number(r.carried_over ?? 0),
-          }))
-        );
       }
     });
   }, [activeModal]);
@@ -2171,7 +2155,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           <StaffOnLeaveCard
             searchQuery={trimmedSearchQuery}
             refreshKey={leaveRefreshKey}
-            canOpenHrModule={canAccessRestrictedWorkflow}
+            canOpenHrModule={canAccessRestrictedWorkflow || canAccessHr}
             onOpenHrModule={() => (onOpenHrModule ? onOpenHrModule() : setActiveTab('hr'))}
             onRequestLeave={() => openQuickModal('leave')}
           />
@@ -2532,7 +2516,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         }}
         leaveTypes={leaveTypePolicies}
         leaveRequests={myLeaveHistory}
-        employeeAllowances={myEmployeeAllowances}
         snapshots={myLeaveSnapshots}
         configuredHolidays={systemSettings?.publicHolidays}
         unifiedStaffDirectory={unifiedStaffDirectory}

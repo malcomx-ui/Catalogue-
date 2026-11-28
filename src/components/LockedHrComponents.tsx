@@ -1,16 +1,15 @@
 import React from 'react';
-import { isSuperAdminUser, ActiveUser } from '../lib/hrSupabase';
+import { canAccessHrManagement, ActiveUser } from '../lib/hrSupabase';
 import { HrModuleEntry } from './HrModuleBundle';
 
 /**
- * Renders the HR module ONLY for Super Admins during development/testing.
+ * Renders the HR module for Super Admins and HR Managers.
  */
 export function LockedHrModule({ currentUser }: { currentUser: ActiveUser | null }) {
-  if (!isSuperAdminUser(currentUser)) {
+  if (!canAccessHrManagement(currentUser)) {
     return null;
   }
 
-  // gateForSuperAdmin={true} ensures staff tabs never mount even if called directly
   return <HrModuleEntry currentUser={currentUser} gateForSuperAdmin={true} />;
 }
 

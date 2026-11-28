@@ -1,6 +1,8 @@
 export {
   hrSupabase,
   isSuperAdminUser,
+  isHrManagerUser,
+  canAccessHrManagement,
   syncFirmUsersToHrModule,
   submitLeaveRequest,
   getStaffLeaveBalances,
@@ -14,7 +16,6 @@ export type {
   HrLeaveRequestRecord,
   SubmitLeaveRequestInput,
   SubmitLeaveRequestResult,
-  EmployeeAllowanceRecord,
   StaffLeaveBalance,
   FetchStaffLeaveBalancesOptions,
   FetchStaffLeaveBalancesResult,

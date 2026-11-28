@@ -29,7 +29,6 @@ import {
 import type { CaseItem, CourtHearing } from '../../types';
 import {
   formatLeaveAttachmentSize,
-  type EmployeeAllowanceRecord,
 } from '../../lib/hrSupabase';
 import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import { formatCalendarDateReadable } from '../../utils/personalTasks';
@@ -106,7 +105,7 @@ export interface WorkspaceStaffProfile {
   isActive: boolean;
   statusLabel?: string;
   isCurrentUser?: boolean;
-  annualAllowance: number;
+  annualEntitlement: number;
   usedLeaveDays: number;
   pendingLeaveDays: number;
   otherLeaveDays: number;
@@ -178,7 +177,6 @@ export interface StaffMemberWorkspaceProps {
   tasks?: WorkspaceTaskItem[];
   onCycleTaskStatus?: (taskId: string) => void;
   leaveRequests?: WorkspaceLeaveItem[];
-  employeeAllowances?: EmployeeAllowanceRecord[];
   onLeaveStatusChange?: (record: WorkspaceLeaveItem, nextStatus: 'Approved' | 'Rejected') => void;
   onOpenLeaveReview?: (record: WorkspaceLeaveItem) => void;
   approvals?: ApprovalWorkflowItem[];
@@ -281,7 +279,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   tasks = [],
   onCycleTaskStatus,
   leaveRequests = [],
-  employeeAllowances,
   onLeaveStatusChange,
   onOpenLeaveReview,
   approvals = [],
@@ -714,20 +711,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     [staffLeaves, currentEatYear, staffSnapshots]
   );
 
-  const effectiveAllowances = useMemo(() => {
-    if (employeeAllowances && employeeAllowances.length > 0) return employeeAllowances;
-    if (selectedLeaveYear === currentEatYear && staff.annualAllowance > 0) {
-      return [
-        {
-          employee_id: staff.id,
-          year: currentEatYear,
-          annual_allowance: staff.annualAllowance,
-        },
-      ];
-    }
-    return undefined;
-  }, [employeeAllowances, selectedLeaveYear, currentEatYear, staff.id, staff.annualAllowance]);
-
   const staffLeaveYearSummary = useMemo(
     () =>
       buildLeaveBalanceReport({
@@ -743,7 +726,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         ],
         leaveRequests: staffLeaves,
         leaveTypes: leaveTypePolicies,
-        employeeAllowances: effectiveAllowances,
         snapshots: staffSnapshots,
         configuredHolidays,
       }),
@@ -757,7 +739,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       staff.roleTitle,
       staffLeaves,
       leaveTypePolicies,
-      effectiveAllowances,
       staffSnapshots,
       configuredHolidays,
     ]
@@ -779,10 +760,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     [staffLeaves, selectedLeaveYear]
   );
 
-  const displayedAllowance =
-    selectedLeaveYear === currentEatYear
-      ? staff.annualAllowance
-      : selectedYearAnnualRow?.totalEntitlement ?? staff.annualAllowance;
+  const displayedEntitlement =
+    selectedYearAnnualRow?.totalEntitlement ?? staff.annualEntitlement;
   const displayedUsed =
     selectedLeaveYear === currentEatYear
       ? staff.usedLeaveDays
@@ -793,15 +772,15 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       : selectedYearAnnualRow?.pendingDays ?? 0;
   const displayedRemaining =
     selectedLeaveYear === currentEatYear
-      ? staff.leaveRemaining
-      : selectedYearAnnualRow?.remainingDays ?? displayedAllowance;
+      ? selectedYearAnnualRow
+        ? Math.max(0, displayedEntitlement - displayedUsed)
+        : staff.leaveRemaining
+      : selectedYearAnnualRow?.remainingDays ?? displayedEntitlement;
 
   // Leave progress styling
   const leavePct =
-    selectedLeaveYear === currentEatYear
-      ? Math.min(100, Math.max(0, staff.leaveRemainingPercent))
-      : displayedAllowance > 0
-      ? Math.min(100, Math.max(0, Math.round((displayedRemaining / displayedAllowance) * 100)))
+    displayedEntitlement > 0
+      ? Math.min(100, Math.max(0, Math.round((displayedRemaining / displayedEntitlement) * 100)))
       : 0;
   const leaveBarColor =
     leavePct >= 50
@@ -1393,7 +1372,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               <p className={`text-2xl font-bold mt-1.5 tabular-nums ${leaveAccentColor}`}>
                 {displayedRemaining}{' '}
                 <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                  / {displayedAllowance}d permitted
+                  / {displayedEntitlement}d permitted
                 </span>
               </p>
               <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
@@ -1448,7 +1427,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               aria-label="Remaining annual leave days"
               aria-valuenow={displayedRemaining}
               aria-valuemin={0}
-              aria-valuemax={displayedAllowance}
+              aria-valuemax={displayedEntitlement}
               className="h-2.5 w-full rounded-full bg-[#EBEEF2] dark:bg-slate-800 overflow-hidden"
             >
               <div
@@ -2459,7 +2438,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
           </div>
         </section>
 
-        {/* BLOCK 6: STAFF HR MODULES (LEAVE ALLOWANCE + ASSIGNED TASKS) */}
+        {/* BLOCK 6: STAFF HR MODULES (LEAVE ENTITLEMENT + ASSIGNED TASKS) */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -2469,7 +2448,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   Staff HR Modules &amp; Workload
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Leave allowance progress, leave history, and assigned tasks
+                  Leave entitlement progress, leave history, and assigned tasks
                 </p>
               </div>
             </div>
@@ -2533,7 +2512,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               </div>
               <div className="text-right tabular-nums shrink-0">
                 <span className={`text-base font-bold ${leaveAccentColor}`}>{displayedRemaining}</span>
-                <span className="text-xs font-semibold text-slate-400"> / {displayedAllowance}d</span>
+                <span className="text-xs font-semibold text-slate-400"> / {displayedEntitlement}d</span>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400">{leavePct}% remaining</p>
               </div>
             </div>
@@ -2543,7 +2522,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               aria-label={`${staff.name} remaining annual leave days`}
               aria-valuenow={displayedRemaining}
               aria-valuemin={0}
-              aria-valuemax={displayedAllowance}
+              aria-valuemax={displayedEntitlement}
               className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-700/80 overflow-hidden"
             >
               <div

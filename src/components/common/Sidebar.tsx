@@ -1,7 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useApp, NavigationTab } from '../../context/AppContext';
 import { isUserAdmin, isAdminFinanceAssistant, getEffectiveUser, canUserImportMortgages } from '../../lib/supabase';
-import { isSuperAdminUser } from '../../lib/hrSupabase';
+import { isSuperAdminUser, canAccessHrManagement } from '../../lib/hrSupabase';
 import { getUserRoleLabel, getUserRoleBadge, resolveRoleDisplayTitle } from '../../types';
 import { buildLegalTeamDirectory } from '../../utils/legalTeam';
 import RefreshSessionButton from '../auth/RefreshSessionButton';
@@ -201,10 +201,10 @@ export const Sidebar: React.FC = () => {
       count: branches.length,
     });
   }
-  if (isSuperAdminUser(effectiveUser)) {
+  if (canAccessHrManagement(effectiveUser)) {
     administrativeNavItems.push({
       id: 'hr',
-      label: 'HR Management (Admin Only)',
+      label: 'HR Management',
       icon: Users,
     });
   }

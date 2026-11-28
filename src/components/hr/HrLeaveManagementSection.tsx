@@ -42,7 +42,6 @@ import {
 import { formatDobDisplay } from '../../utils/dob';
 import {
   formatLeaveAttachmentSize,
-  type EmployeeAllowanceRecord,
 } from '../../lib/hrSupabase';
 import { showCleanMessage } from '../../utils/notification';
 import { useApp } from '../../context/AppContext';
@@ -89,21 +88,21 @@ export interface HrLeaveSectionRequest {
   attachmentUrl?: string | null;
 }
 
+export type LeaveSectionView = 'requests' | 'report' | 'policies';
+
 export interface HrLeaveManagementSectionProps {
   employees: HrLeaveSectionEmployee[];
   leaveRequests: HrLeaveSectionRequest[];
   leaveTypes: LeaveTypePolicy[];
-  employeeAllowances: EmployeeAllowanceRecord[];
   configuredHolidays?: PublicHolidayConfig[];
   loading: boolean;
   updatingLeaveId: string | null;
+  initialView?: LeaveSectionView;
   onOpenNewLeaveModal: (preselectedEmployeeId?: string) => void;
   onLeaveDecision: (leave: HrLeaveSectionRequest, decision: 'Approved' | 'Rejected') => void;
   onReviewLeave?: (leave: HrLeaveSectionRequest) => void;
   onLeaveTypesChanged: () => void;
 }
-
-type LeaveSectionView = 'requests' | 'report' | 'policies';
 
 function getStatusPillClasses(status: string): string {
   const s = (status || '').toLowerCase();
@@ -123,10 +122,10 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   employees,
   leaveRequests,
   leaveTypes,
-  employeeAllowances,
   configuredHolidays,
   loading,
   updatingLeaveId,
+  initialView,
   onOpenNewLeaveModal,
   onLeaveDecision,
   onReviewLeave,
@@ -183,7 +182,13 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
     [leaveRequests, currentEatYear, leaveSnapshots]
   );
 
-  const [sectionView, setSectionView] = useState<LeaveSectionView>('requests');
+  const [sectionView, setSectionView] = useState<LeaveSectionView>(initialView || 'requests');
+
+  useEffect(() => {
+    if (initialView) {
+      setSectionView(initialView);
+    }
+  }, [initialView]);
 
   // Requests view filters
   const [leaveStatusFilter, setLeaveStatusFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected'>('ALL');
@@ -195,11 +200,12 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   const [reportSearch, setReportSearch] = useState<string>('');
   const [archivingSnapshot, setArchivingSnapshot] = useState<boolean>(false);
 
-  // Leave Types & Rules modal state
+  // Leave Types & Entitlements modal state
   const [isPolicyModalOpen, setIsPolicyModalOpen] = useState<boolean>(false);
   const [editingPolicy, setEditingPolicy] = useState<LeaveTypePolicy | null>(null);
   const [savingPolicy, setSavingPolicy] = useState<boolean>(false);
   const [deletingPolicyId, setDeletingPolicyId] = useState<string | null>(null);
+  const [confirmDeletePolicyId, setConfirmDeletePolicyId] = useState<string | null>(null);
   const [policyForm, setPolicyForm] = useState<{
     name: string;
     permittedDays: string;
@@ -262,11 +268,10 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
         employees,
         leaveRequests,
         leaveTypes,
-        employeeAllowances,
         snapshots: leaveSnapshots,
         configuredHolidays,
       }),
-    [reportYear, employees, leaveRequests, leaveTypes, employeeAllowances, leaveSnapshots, configuredHolidays]
+    [reportYear, employees, leaveRequests, leaveTypes, leaveSnapshots, configuredHolidays]
   );
 
   const filteredReportRows = useMemo(() => {
@@ -392,15 +397,15 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   };
 
   const handleDeletePolicy = async (policy: LeaveTypePolicy) => {
-    if (policy.code === 'annual') {
-      showCleanMessage('Annual Leave is a core statutory category and cannot be deleted (you can edit its rules).', 'warning');
-      return;
-    }
     setDeletingPolicyId(policy.id);
     try {
-      await deleteLeaveTypePolicy(policy.id);
+      await deleteLeaveTypePolicy(policy.id, policy.code);
+      setConfirmDeletePolicyId(null);
       onLeaveTypesChanged();
-      showCleanMessage(`Removed leave type "${policy.name}". Historical leave records remain preserved.`, 'success');
+      showCleanMessage(
+        `Removed leave type "${policy.name}". Available leave types and balances updated immediately.`,
+        'success'
+      );
     } finally {
       setDeletingPolicyId(null);
     }
@@ -475,7 +480,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
             }`}
           >
             <Settings2 className="w-3.5 h-3.5" />
-            <span>Leave Types &amp; Rules ({leaveTypes.filter((t) => t.isActive).length})</span>
+            <span>Leave Types &amp; Entitlements ({leaveTypes.filter((t) => t.isActive).length})</span>
           </button>
         </div>
 
@@ -998,16 +1003,16 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
         </div>
       )}
 
-      {/* SUB-VIEW 3: CONFIGURABLE LEAVE TYPES & RULES */}
+      {/* SUB-VIEW 3: CONFIGURABLE LEAVE TYPES & ENTITLEMENTS */}
       {sectionView === 'policies' && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-[#1D2D3E] dark:text-white">
-                Leave Types, Permitted Days &amp; Annual Reset Rules
+                Leave Types &amp; Entitlement Days Setup
               </h3>
               <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                Configure firm-wide leave categories used across HR Management, Legal Team, and Staff Dashboard. Balances reset automatically on <strong>31 December</strong> each year while historical year reports remain preserved.
+                Add, edit, or delete firm leave types and annual day entitlements. Updates apply immediately to leave request forms, staff balances, and <strong>31 December</strong> annual resets.
               </p>
             </div>
 
@@ -1027,7 +1032,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200/80 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   <tr>
                     <th className="py-3 px-4 font-semibold">Leave Type</th>
-                    <th className="py-3 px-4 font-semibold text-right">Permitted / Year</th>
+                    <th className="py-3 px-4 font-semibold text-right">Entitlement (Days / Yr)</th>
                     <th className="py-3 px-4 font-semibold">Pay Rule</th>
                     <th className="py-3 px-4 font-semibold">Dec 31 Reset &amp; Carry-Over</th>
                     <th className="py-3 px-4 font-semibold">Limit Check</th>
@@ -1101,27 +1106,47 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditPolicyModal(policy)}
-                            className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                            title="Edit leave type rules"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          {policy.code !== 'annual' && (
+                        {confirmDeletePolicyId === policy.id ? (
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
                               disabled={deletingPolicyId === policy.id}
                               onClick={() => handleDeletePolicy(policy)}
-                              className="p-1.5 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 cursor-pointer"
-                              title="Remove leave type"
+                              className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                            >
+                              {deletingPolicyId === policy.id ? 'Removing...' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePolicyId(null)}
+                              className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditPolicyModal(policy)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              title="Edit leave type & entitlement days"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span className="text-[11px] font-medium">Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingPolicyId === policy.id}
+                              onClick={() => setConfirmDeletePolicyId(policy.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 cursor-pointer"
+                              title="Delete leave type"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
+                              <span className="text-[11px] font-medium">Delete</span>
                             </button>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1180,7 +1205,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
 
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Permitted / Yr <span className="text-rose-500">*</span>
+                    Entitlement Days / Yr <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="number"

@@ -151,7 +151,7 @@ interface StaffMemberCardData {
   isActive: boolean;
   isCurrentUser: boolean;
   assignedCasesCount: number;
-  annualAllowance: number;
+  annualEntitlement: number;
   usedLeaveDays: number;
   pendingLeaveDays: number;
   otherLeaveDays: number;
@@ -386,7 +386,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         loadLeaveTypes(),
         loadLeaveYearSnapshots(),
       ]);
-      if (typesRes?.policies?.length) {
+      if (typesRes?.policies) {
         setLeaveTypes(typesRes.policies);
       }
       if (snapshotsRes?.snapshots) {
@@ -761,7 +761,13 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
 
       const cloudBalance =
         leaveBalancesById[idStr.toLowerCase()] || (em ? leaveBalancesByEmail[em] : undefined);
-      const annualAllowance = cloudBalance?.annual_allowance ?? 21;
+      const annualPolicy =
+        leaveTypes.find((t) => t.code === 'annual' && t.isActive) ||
+        leaveTypes.find((t) => t.code === 'annual');
+      const annualEntitlement =
+        annualPolicy?.permittedDays !== undefined
+          ? annualPolicy.permittedDays + (cloudBalance?.carry_over_days ?? 0)
+          : cloudBalance?.annual_entitlement ?? 21;
 
       const localOnlyUsed = Math.max(
         leaveUsageByKey.usedLocalOnly.get(idStr.toLowerCase()) || 0,
@@ -806,11 +812,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         ? (cloudBalance.other_used_days || 0) + localOnlyOther
         : allOtherFromState;
 
-      const leaveRemaining = Math.max(0, annualAllowance - usedLeaveDays);
-      const leaveRemainingPercent = Math.min(
-        100,
-        Math.max(0, Math.round((leaveRemaining / Math.max(1, annualAllowance)) * 100))
-      );
+      const leaveRemaining = Math.max(0, annualEntitlement - usedLeaveDays);
+      const leaveRemainingPercent =
+        annualEntitlement > 0
+          ? Math.min(100, Math.max(0, Math.round((leaveRemaining / annualEntitlement) * 100)))
+          : 0;
 
       const isActive = !u.isSuspended;
       const phone =
@@ -845,7 +851,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         isActive,
         isCurrentUser: isSelf,
         assignedCasesCount,
-        annualAllowance,
+        annualEntitlement,
         usedLeaveDays,
         pendingLeaveDays,
         otherLeaveDays,
@@ -870,6 +876,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     leaveBalancesByEmail,
     leaveUsageByKey,
     hasCloudLeavesLoaded,
+    leaveTypes,
     cases,
   ]);
 
@@ -1301,7 +1308,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       avatarUrl: selectedStaff.avatarUrl,
       isActive: selectedStaff.isActive,
       isCurrentUser: selectedStaff.isCurrentUser,
-      annualAllowance: selectedStaff.annualAllowance,
+      annualEntitlement: selectedStaff.annualEntitlement,
       usedLeaveDays: selectedStaff.usedLeaveDays,
       pendingLeaveDays: selectedStaff.pendingLeaveDays,
       otherLeaveDays: selectedStaff.otherLeaveDays,
@@ -1424,7 +1431,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           }`}
         >
           <CalendarClock className="w-4 h-4 shrink-0" />
-          <span>Leave Management &amp; Allowances</span>
+          <span>Leave Management &amp; Balances</span>
           {pendingLeaveCount > 0 && (
             <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-bold bg-[#FFF4E5] dark:bg-[#C35500]/25 text-[#C35500] dark:text-[#FFAC4B] border border-[#FFD6A5] dark:border-[#C35500]/40 tabular-nums">
               {pendingLeaveCount}
@@ -1865,7 +1872,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         </section>
       )}
 
-      {/* TAB 3: LEAVE MANAGEMENT & ALLOWANCES */}
+      {/* TAB 3: LEAVE MANAGEMENT & BALANCES */}
       {activeSubTab === 'leaves' && (() => {
         const totalStaffCount = filteredStaff.length;
         const avgRemainingDays =
@@ -1917,12 +1924,12 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
               </div>
             </div>
 
-            {/* Staff Annual Leave Allowances & Progress Bars */}
+            {/* Staff Annual Leave Balances & Progress Bars */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Annual Leave Allowances ({displayedBalanceStaff.length})
+                    Annual Leave Balances ({displayedBalanceStaff.length})
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Individual remaining annual leave days calculated from live HR leave records
@@ -2038,7 +2045,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                             <p className={`text-sm font-bold leading-tight ${textAccent}`}>
                               {s.leaveRemaining}{' '}
                               <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                                / {s.annualAllowance}d
+                                / {s.annualEntitlement}d
                               </span>
                             </p>
                             <p className="text-[10px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
@@ -2054,8 +2061,8 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                             aria-label={`${s.name} remaining annual leave days`}
                             aria-valuenow={s.leaveRemaining}
                             aria-valuemin={0}
-                            aria-valuemax={s.annualAllowance}
-                            title={`${s.leaveRemaining} of ${s.annualAllowance} annual leave days remaining (${pct}%)`}
+                            aria-valuemax={s.annualEntitlement}
+                            title={`${s.leaveRemaining} of ${s.annualEntitlement} annual leave days remaining (${pct}%)`}
                             className="h-2.5 w-full rounded-[4px] bg-[#EBEEF2] dark:bg-[#2E3742] overflow-hidden"
                           >
                             <div

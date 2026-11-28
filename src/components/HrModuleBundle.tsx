@@ -2,11 +2,11 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import {
   ActiveUser,
   isSuperAdminUser,
+  canAccessHrManagement,
   submitLeaveRequest,
   syncFirmUsersToHrModule,
   getStaffLeaveBalances,
   type StaffLeaveBalance,
-  type EmployeeAllowanceRecord,
 } from '../lib/hrSupabase';
 import {
   pb,
@@ -108,6 +108,7 @@ import {
   ChevronRight,
   AlertCircle,
   Link2,
+  Settings2,
 } from 'lucide-react';
 
 // ============================================================================
@@ -1041,16 +1042,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 }) => {
   const { availableUsers, branches, roles, systemSettings, refreshStaffFromSupabase } = useApp();
   const configuredHolidays = systemSettings?.publicHolidays;
-  const isAuthorized = !gateForSuperAdmin || isSuperAdminUser(currentUser);
+  const isAuthorized = !gateForSuperAdmin || canAccessHrManagement(currentUser);
+  const isSuperAdmin = isSuperAdminUser(currentUser);
 
-  const [activeSubTab, setActiveSubTab] = useState<'employees' | 'leaves' | 'birthdays'>('employees');
+  const [activeSubTab, setActiveSubTab] = useState<'employees' | 'leaves' | 'policies' | 'birthdays'>('employees');
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<HrEmployee[]>(() => {
     const cached = readCachedUnifiedDirectory();
     return cached && cached.length > 0 ? cached.map(unifiedStaffToHrEmployee) : [];
   });
   const [leaveRequests, setLeaveRequests] = useState<HrLeaveRequest[]>([]);
-  const [employeeAllowances, setEmployeeAllowances] = useState<EmployeeAllowanceRecord[]>([]);
   const [leaveTypes, setLeaveTypes] = useState<LeaveTypePolicy[]>(() => readCachedLeaveTypes());
   const [leaveBalancesById, setLeaveBalancesById] = useState<Record<string, StaffLeaveBalance>>({});
   const [leaveBalancesByEmail, setLeaveBalancesByEmail] = useState<Record<string, StaffLeaveBalance>>({});
@@ -1140,19 +1141,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             }
           });
           // Automatically sync auth.users / firm profiles into the HR `employees` table on load
-          const [syncResult, leaveRes, allowancesRes, leaveTypesRes, firmProfiles] = await Promise.all([
+          const [syncResult, leaveRes, leaveTypesRes, firmProfiles] = await Promise.all([
             syncFirmUsersToHrModule({ fallbackUsers: currentAvailableUsers, skipCache: forceRefresh }),
             safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 200, cacheTtlMs: 45000, skipCache: forceRefresh }),
-            safePbGetFullList<EmployeeAllowanceRecord>('employee_allowances', { pageSize: 200, cacheTtlMs: 60000, skipCache: forceRefresh }),
             loadLeaveTypes({ forceRefresh }),
             fetchConnectedFirmProfiles(currentAvailableUsers, forceRefresh),
           ]);
 
-          if (leaveTypesRes?.policies?.length) {
+          if (leaveTypesRes?.policies) {
             setLeaveTypes(leaveTypesRes.policies);
-          }
-          if (!allowancesRes.error && Array.isArray(allowancesRes.data)) {
-            setEmployeeAllowances(allowancesRes.data);
           }
 
           setFirmProfilesCount(Math.max(firmProfiles.length, syncResult.totalFetched || 0));
@@ -2308,7 +2305,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const em = (selectedEmployee.email || '').trim().toLowerCase();
     const bal =
       leaveBalancesById[selectedEmployee.id.toLowerCase()] || (em ? leaveBalancesByEmail[em] : undefined);
-    const annualAllowance = bal?.annual_allowance ?? 21;
+    const annualPolicy =
+      leaveTypes.find((t) => t.code === 'annual' && t.isActive) ||
+      leaveTypes.find((t) => t.code === 'annual');
+    const annualEntitlement =
+      annualPolicy?.permittedDays !== undefined
+        ? annualPolicy.permittedDays + (bal?.carry_over_days ?? 0)
+        : bal?.annual_entitlement ?? 21;
     const usedLeaveDays =
       bal?.used_days ??
       hrWorkspaceLeaves
@@ -2330,11 +2333,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         )
         .reduce((acc, l) => acc + l.days, 0);
     const otherLeaveDays = bal?.other_used_days ?? 0;
-    const leaveRemaining = Math.max(0, annualAllowance - usedLeaveDays);
-    const leaveRemainingPercent = Math.min(
-      100,
-      Math.max(0, Math.round((leaveRemaining / Math.max(1, annualAllowance)) * 100))
-    );
+    const leaveRemaining = Math.max(0, annualEntitlement - usedLeaveDays);
+    const leaveRemainingPercent =
+      annualEntitlement > 0
+        ? Math.min(100, Math.max(0, Math.round((leaveRemaining / annualEntitlement) * 100)))
+        : 0;
     const statusNorm = (selectedEmployee.status || 'Active').toLowerCase();
 
     const matchedLinkedUser = findMatchingUser(availableUsers, {
@@ -2362,7 +2365,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       department: selectedEmployee.department || undefined,
       isActive: statusNorm === 'active',
       statusLabel: selectedEmployee.status || 'Active',
-      annualAllowance,
+      annualEntitlement,
       usedLeaveDays,
       pendingLeaveDays,
       otherLeaveDays,
@@ -2372,9 +2375,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       joinedAt: selectedEmployee.created_at || null,
       isUuid: isValidPocketBaseId(selectedEmployee.id),
     };
-  }, [selectedEmployee, leaveBalancesById, leaveBalancesByEmail, hrWorkspaceLeaves]);
+  }, [selectedEmployee, leaveBalancesById, leaveBalancesByEmail, hrWorkspaceLeaves, leaveTypes, availableUsers]);
 
-  // Super Admin Gate
+  // HR & Super Admin Gate
   if (!isAuthorized) {
     return (
       <div className="max-w-2xl mx-auto mt-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-3 shadow-xs">
@@ -2382,10 +2385,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           <ShieldAlert className="w-6 h-6" />
         </div>
         <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-          Super Admin Authorization Required
+          HR Management Authorization Required
         </h2>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Human Resources, Employee Records, and Leave Approvals are restricted to Managing Partners and Super Administrators.
+          Human Resources, Employee Records, and Leave Management are restricted to HR Managers, Managing Partners, and Super Administrators.
         </p>
       </div>
     );
@@ -2420,7 +2423,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-bold tracking-tight">HR &amp; People Operations</h1>
               <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[4px] bg-[#0070F2] text-white font-semibold">
-                Super Admin
+                {isSuperAdmin ? 'Super Admin' : 'HR Manager'}
               </span>
             </div>
             <p className="text-xs text-[#A9B9CA] mt-1">
@@ -2579,6 +2582,19 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               {pendingLeaveCount}
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('policies')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition cursor-pointer ${
+            activeSubTab === 'policies'
+              ? 'bg-[#0070F2] text-white'
+              : 'bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
+          }`}
+        >
+          <Settings2 className="w-4 h-4" />
+          <span>Leave Types &amp; Entitlements ({leaveTypes.filter((t) => t.isActive).length})</span>
         </button>
 
         <button
@@ -2836,16 +2852,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         </div>
       )}
 
-      {/* TAB 2: LEAVE MANAGEMENT (Requests, Taken vs. Remaining Report, Leave Types & Rules) */}
-      {activeSubTab === 'leaves' && (
+      {/* TAB 2: LEAVE MANAGEMENT (Requests, Taken vs. Remaining Report, Leave Types & Entitlements) */}
+      {(activeSubTab === 'leaves' || activeSubTab === 'policies') && (
         <HrLeaveManagementSection
           employees={employees}
           leaveRequests={leaveRequests}
           leaveTypes={leaveTypes}
-          employeeAllowances={employeeAllowances}
           configuredHolidays={configuredHolidays}
           loading={loading}
           updatingLeaveId={updatingLeaveId}
+          initialView={activeSubTab === 'policies' ? 'policies' : 'requests'}
           onOpenNewLeaveModal={openNewLeaveModal}
           onLeaveDecision={handleLeaveDecision}
           onReviewLeave={(leave) => setReviewingLeaveId(leave.id)}
@@ -3172,7 +3188,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         initialStaffId={leaveModalEmployeeId}
         leaveTypes={leaveTypes}
         leaveRequests={leaveRequests}
-        employeeAllowances={employeeAllowances}
         snapshots={readCachedLeaveYearSnapshots()}
         configuredHolidays={configuredHolidays}
         unifiedStaffDirectory={unifiedStaffDirectory}

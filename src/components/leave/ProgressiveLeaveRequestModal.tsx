@@ -30,7 +30,6 @@ import {
   formatLeaveAttachmentSize,
   LEAVE_ATTACHMENT_ALLOWED_EXTENSIONS,
   validateLeaveAttachmentFile,
-  type EmployeeAllowanceRecord,
 } from '../../lib/hrSupabase';
 import {
   getEligibleLevel1Approvers,
@@ -91,7 +90,6 @@ export interface ProgressiveLeaveRequestModalProps {
   initialLeaveType?: string;
   leaveTypes: LeaveTypePolicy[];
   leaveRequests: LeaveReportRequestInput[];
-  employeeAllowances?: EmployeeAllowanceRecord[];
   snapshots?: LeaveYearSnapshotRecord[];
   configuredHolidays?: PublicHolidayConfig[];
   unifiedStaffDirectory: UnifiedStaffMember[];
@@ -153,7 +151,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   initialLeaveType = '',
   leaveTypes,
   leaveRequests,
-  employeeAllowances = [],
   snapshots = [],
   configuredHolidays,
   unifiedStaffDirectory,
@@ -171,10 +168,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   const safeLeaveRequests = useMemo(
     () => (Array.isArray(leaveRequests) ? leaveRequests : []),
     [leaveRequests]
-  );
-  const safeAllowances = useMemo(
-    () => (Array.isArray(employeeAllowances) ? employeeAllowances : []),
-    [employeeAllowances]
   );
   const safeSnapshots = useMemo(
     () => (Array.isArray(snapshots) ? snapshots : []),
@@ -288,7 +281,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       ],
       leaveRequests: safeLeaveRequests,
       leaveTypes: safeLeaveTypes,
-      employeeAllowances: safeAllowances,
       snapshots: safeSnapshots,
       configuredHolidays,
     });
@@ -297,7 +289,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     currentEatYear,
     safeLeaveRequests,
     safeLeaveTypes,
-    safeAllowances,
     safeSnapshots,
     configuredHolidays,
   ]);
@@ -350,7 +341,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       endDate: hasBothDates ? endDate : `${currentEatYear}-01-01`,
       leaveRequests: safeLeaveRequests,
       leaveTypes: safeLeaveTypes,
-      employeeAllowances: safeAllowances,
       snapshots: safeSnapshots,
       configuredHolidays,
     });
@@ -364,7 +354,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     currentEatYear,
     safeLeaveRequests,
     safeLeaveTypes,
-    safeAllowances,
     safeSnapshots,
     configuredHolidays,
   ]);

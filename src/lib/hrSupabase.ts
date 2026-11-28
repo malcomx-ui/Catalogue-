@@ -1162,20 +1162,6 @@ export async function submitLeaveRequest(
   }
 }
 
-export interface EmployeeAllowanceRecord {
-  id?: string;
-  employee_id: string;
-  year?: number | null;
-  allowance_year?: number | null;
-  annual_allowance?: number | null;
-  annual_days?: number | null;
-  annual_leave_days?: number | null;
-  total_days?: number | null;
-  allowance_days?: number | null;
-  carry_over_days?: number | null;
-  carried_over_days?: number | null;
-}
-
 export interface StaffLeaveBalance {
   employee_id: string;
   email: string | null;
@@ -1183,10 +1169,9 @@ export interface StaffLeaveBalance {
   job_title: string | null;
   department: string | null;
   year: number;
-  annual_allowance: number;
+  annual_entitlement: number;
   carry_over_days: number;
-  allowance_source: 'employee_allowances' | 'default';
-  /** Approved annual leave days deducted from annual_allowance */
+  /** Approved annual leave days deducted from annual_entitlement */
   used_days: number;
   /** Pending annual leave days awaiting approval */
   pending_days: number;
@@ -1199,8 +1184,8 @@ export interface StaffLeaveBalance {
 export interface FetchStaffLeaveBalancesOptions {
   /** Calendar year to aggregate leave usage for (defaults to current year) */
   year?: number;
-  /** Default annual leave entitlement in days when no row exists in `employee_allowances` (defaults to 21) */
-  defaultAnnualAllowance?: number;
+  /** Default annual leave entitlement in days when policy record is unavailable (defaults to 21) */
+  defaultAnnualEntitlement?: number;
   /** Optional list of employee IDs to filter results to */
   employeeIds?: string[];
 }
@@ -1217,45 +1202,8 @@ function isAnnualLeaveCategory(leaveType?: string | null): boolean {
   return isAnnualLeaveType(leaveType);
 }
 
-function resolveAllowanceDaysFromRow(
-  row: EmployeeAllowanceRecord,
-  fallbackAllowance: number,
-  allowCarryOver: boolean,
-  maxCarryOverDays: number
-): { baseDays: number; carryOverDays: number; totalDays: number } {
-  const candidates = [
-    row.annual_allowance,
-    row.annual_leave_days,
-    row.annual_days,
-    row.allowance_days,
-    row.total_days,
-  ];
-  const parsedBase = candidates.find(
-    (val): val is number => typeof val === 'number' && Number.isFinite(val) && val > 0
-  );
-  const baseDays = parsedBase ?? fallbackAllowance;
-
-  let carryOverDays = 0;
-  if (allowCarryOver) {
-    const carryCandidates = [row.carry_over_days, row.carried_over_days];
-    const parsedCarry = carryCandidates.find(
-      (val): val is number => typeof val === 'number' && Number.isFinite(val) && val > 0
-    );
-    if (parsedCarry !== undefined) {
-      carryOverDays =
-        maxCarryOverDays > 0 ? Math.min(parsedCarry, maxCarryOverDays) : parsedCarry;
-    }
-  }
-
-  return {
-    baseDays,
-    carryOverDays,
-    totalDays: Math.max(1, baseDays + carryOverDays),
-  };
-}
-
 /**
- * Queries `leave_requests` and `employee_allowances` (enriched with `employees` and `profiles`)
+ * Queries `leave_requests` and configured leave policies (enriched with `employees` and `users`)
  * to calculate remaining annual leave days per employee for the target calendar year
  * in EAT (`Africa/Kampala`), splitting cross-year spans accurately at Dec 31 / Jan 1.
  */
@@ -1270,7 +1218,7 @@ export async function getStaffLeaveBalances(
   const policyDefaultDays = annualPolicy?.permittedDays ?? 21;
   const allowCarryOver = annualPolicy?.allowCarryOver ?? false;
   const maxCarryOverDays = annualPolicy?.maxCarryOverDays ?? 0;
-  const defaultAllowance = Math.max(1, options.defaultAnnualAllowance ?? policyDefaultDays);
+  const defaultEntitlement = Math.max(0, options.defaultAnnualEntitlement ?? policyDefaultDays);
   const filterIdSet =
     options.employeeIds && options.employeeIds.length > 0
       ? new Set(options.employeeIds.map((id) => String(id).trim().toLowerCase()))
@@ -1287,12 +1235,8 @@ export async function getStaffLeaveBalances(
         ? validIdFilter.map((id) => `employee_id="${escapePbFilterValue(String(id).trim())}"`).join(' || ')
         : undefined;
 
-    const [allowancesRes, leavesRes, employeesRes, usersRes, yearSnapshotsRes, priorSnapshotsRes] =
+    const [leavesRes, employeesRes, usersRes, yearSnapshotsRes, priorSnapshotsRes] =
       await Promise.all([
-        safePbGetFullList<EmployeeAllowanceRecord>('employee_allowances', {
-          ...(idFilterExpr ? { filter: idFilterExpr } : {}),
-          pageSize: 150,
-        }),
         safePbGetFullList<any>('leave_requests', {
           ...(idFilterExpr ? { filter: idFilterExpr } : {}),
           sort: '-created',
@@ -1329,59 +1273,17 @@ export async function getStaffLeaveBalances(
       priorAnnualSnapshotByEmp.set(empKey, snap);
     });
 
-    if (allowancesRes.error && leavesRes.error && employeesRes.error && profilesRes.error) {
+    if (leavesRes.error && employeesRes.error && profilesRes.error) {
       return {
         success: false,
         balances: [],
         byEmployeeId: {},
         byEmail: {},
         error: formatPocketBaseError(
-          leavesRes.error || allowancesRes.error || employeesRes.error,
+          leavesRes.error || employeesRes.error,
           'Failed to fetch staff leave balances.'
         ),
       };
-    }
-
-    // Resolve per-employee entitlement from `employee_allowances` (preferring rows for targetYear)
-    const allowanceByEmp = new Map<
-      string,
-      { totalDays: number; carryOverDays: number; matchedYear: boolean }
-    >();
-
-    if (!allowancesRes.error && Array.isArray(allowancesRes.data)) {
-      (allowancesRes.data as EmployeeAllowanceRecord[]).forEach((row) => {
-        if (!row?.employee_id) return;
-        const empKey = String(row.employee_id).trim().toLowerCase();
-        if (filterIdSet && !filterIdSet.has(empKey)) return;
-
-        const rowYear =
-          typeof row.year === 'number'
-            ? row.year
-            : typeof row.allowance_year === 'number'
-            ? row.allowance_year
-            : null;
-        if (rowYear !== null && rowYear !== targetYear) {
-          // Ignore rows explicitly scoped to a different calendar year
-          return;
-        }
-
-        const { totalDays, carryOverDays } = resolveAllowanceDaysFromRow(
-          row,
-          defaultAllowance,
-          allowCarryOver,
-          maxCarryOverDays
-        );
-        const existing = allowanceByEmp.get(empKey);
-        const isExactYear = rowYear === targetYear;
-
-        if (!existing || (isExactYear && !existing.matchedYear)) {
-          allowanceByEmp.set(empKey, {
-            totalDays,
-            carryOverDays,
-            matchedYear: isExactYear,
-          });
-        }
-      });
     }
 
     // Build unified staff registry keyed by lowercased employee_id
@@ -1441,22 +1343,6 @@ export async function getStaffLeaveBalances(
       });
     });
 
-    // Include any employee IDs present in `employee_allowances` not yet in `staffMap`
-    allowanceByEmp.forEach((_val, empKey) => {
-      if (!staffMap.has(empKey)) {
-        const rawRow = (allowancesRes.data as EmployeeAllowanceRecord[] | null)?.find(
-          (r) => String(r?.employee_id || '').trim().toLowerCase() === empKey
-        );
-        staffMap.set(empKey, {
-          employee_id: String(rawRow?.employee_id || empKey),
-          email: null,
-          full_name: 'Firm Staff',
-          job_title: null,
-          department: null,
-        });
-      }
-    });
-
     // Aggregate approved annual, pending annual, and approved non-annual leave days per employee_id
     const usedAnnualByEmp = new Map<string, number>();
     const pendingAnnualByEmp = new Map<string, number>();
@@ -1512,14 +1398,13 @@ export async function getStaffLeaveBalances(
     const byEmail: Record<string, StaffLeaveBalance> = {};
 
     staffMap.forEach((member, empKey) => {
-      const customAllowance = allowanceByEmp.get(empKey);
       const archivedAnnualSnap = annualSnapshotByEmp.get(empKey);
       const priorAnnualSnap = priorAnnualSnapshotByEmp.get(empKey);
       const useArchivedSnapshot = Boolean(
         archivedAnnualSnap && (isHistoricalYear || archivedAnnualSnap.status === 'closed')
       );
 
-      let allowance: number;
+      let entitlementDays: number;
       let carryOverDays: number;
       let usedDays: number;
       let pendingDays: number;
@@ -1527,34 +1412,28 @@ export async function getStaffLeaveBalances(
 
       if (useArchivedSnapshot && archivedAnnualSnap) {
         carryOverDays = archivedAnnualSnap.carried_over_days;
-        allowance = Math.max(1, archivedAnnualSnap.permitted_days + carryOverDays);
+        entitlementDays = Math.max(0, archivedAnnualSnap.permitted_days + carryOverDays);
         usedDays = archivedAnnualSnap.days_taken;
         pendingDays = isHistoricalYear ? 0 : pendingAnnualByEmp.get(empKey) || 0;
         remainingDays = archivedAnnualSnap.remaining_days;
       } else {
-        const inheritedCarryOver =
-          allowCarryOver && !customAllowance?.carryOverDays && priorAnnualSnap && priorAnnualSnap.remaining_days > 0
+        carryOverDays =
+          allowCarryOver && priorAnnualSnap && priorAnnualSnap.remaining_days > 0
             ? maxCarryOverDays > 0
               ? Math.min(priorAnnualSnap.remaining_days, maxCarryOverDays)
               : priorAnnualSnap.remaining_days
             : 0;
-        carryOverDays = allowCarryOver
-          ? customAllowance?.carryOverDays ?? inheritedCarryOver
-          : 0;
-        const baseDays = customAllowance
-          ? Math.max(0, customAllowance.totalDays - customAllowance.carryOverDays)
-          : defaultAllowance;
-        allowance = Math.max(1, baseDays + carryOverDays);
+        entitlementDays = Math.max(0, defaultEntitlement + carryOverDays);
         usedDays = usedAnnualByEmp.get(empKey) || 0;
         pendingDays = pendingAnnualByEmp.get(empKey) || 0;
-        remainingDays = Math.max(0, allowance - usedDays);
+        remainingDays = Math.max(0, entitlementDays - usedDays);
       }
 
-      const allowanceSource: 'employee_allowances' | 'default' = customAllowance
-        ? 'employee_allowances'
-        : 'default';
       const otherUsedDays = otherUsedByEmp.get(empKey) || 0;
-      const remainingPercent = Math.min(100, Math.max(0, Math.round((remainingDays / allowance) * 100)));
+      const remainingPercent =
+        entitlementDays > 0
+          ? Math.min(100, Math.max(0, Math.round((remainingDays / entitlementDays) * 100)))
+          : 0;
 
       const record: StaffLeaveBalance = {
         employee_id: member.employee_id,
@@ -1563,9 +1442,8 @@ export async function getStaffLeaveBalances(
         job_title: member.job_title,
         department: member.department,
         year: targetYear,
-        annual_allowance: allowance,
+        annual_entitlement: entitlementDays,
         carry_over_days: carryOverDays,
-        allowance_source: allowanceSource,
         used_days: usedDays,
         pending_days: pendingDays,
         other_used_days: otherUsedDays,
@@ -1690,6 +1568,50 @@ export function isPilotTesterUser(user?: (ActiveUser & { username?: string | nul
   }
 
   return false;
+}
+
+/**
+ * Returns true if the signed-in user is an HR Manager (explicit HR role, title, or department)
+ * or a Super Admin overseeing HR Management.
+ */
+export function isHrManagerUser(
+  user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
+): boolean {
+  if (!user) return false;
+  if (isSuperAdminUser(user)) return true;
+
+  const combined = [
+    user.role,
+    user.roleId,
+    user.role_id,
+    user.roleTitle,
+    user.jobTitle,
+    user.department,
+    user.email,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  return (
+    /\bhr\b/.test(combined) ||
+    combined.includes('human_resource') ||
+    combined.includes('human resource') ||
+    combined.includes('hr_manager') ||
+    combined.includes('hr manager') ||
+    combined.includes('hr_admin') ||
+    combined.includes('people_ops')
+  );
+}
+
+/**
+ * Returns true if the signed-in user is authorized to access HR Management
+ * (Super Admins, Managing Partners, and HR Managers).
+ */
+export function canAccessHrManagement(
+  user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
+): boolean {
+  return isSuperAdminUser(user) || isHrManagerUser(user);
 }
 
 /**

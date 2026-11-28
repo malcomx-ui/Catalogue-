@@ -14,7 +14,6 @@ import {
   extractBirthDateParts,
   formatCalendarIsoDate,
 } from './dob';
-import type { EmployeeAllowanceRecord } from '../lib/hrSupabase';
 
 export const LEAVE_TYPES_UPDATED_EVENT = 'mk_leave_types_updated';
 export const LEAVE_SNAPSHOTS_UPDATED_EVENT = 'mk_leave_snapshots_updated';
@@ -301,7 +300,7 @@ function readLocalLeaveTypes(): LeaveTypePolicy[] | null {
       window.localStorage.getItem('mk_hr_leave_types_v1');
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    if (!Array.isArray(parsed)) return null;
     return sortLeaveTypePolicies(
       parsed.map((item, idx) =>
         normalizeLeaveTypeRecord(
@@ -341,11 +340,11 @@ export function emitLeaveSnapshotsUpdated(): void {
  * Synchronously returns cached or default leave-type policies for instant dropdown rendering.
  */
 export function readCachedLeaveTypes(): LeaveTypePolicy[] {
-  if (memoryLeaveTypesCache && memoryLeaveTypesCache.length > 0) {
+  if (memoryLeaveTypesCache !== null) {
     return memoryLeaveTypesCache;
   }
   const local = readLocalLeaveTypes();
-  if (local && local.length > 0) {
+  if (local !== null) {
     memoryLeaveTypesCache = local;
     return local;
   }
@@ -362,10 +361,10 @@ export async function loadLeaveTypes(options?: {
 }): Promise<{ policies: LeaveTypePolicy[]; source: 'pocketbase' | 'local' | 'default' }> {
   const forceRefresh = Boolean(options?.forceRefresh);
 
-  if (!forceRefresh && memoryLeaveTypesCache && memoryLeaveTypesCache.length > 0) {
+  if (!forceRefresh && memoryLeaveTypesCache !== null) {
     return {
       policies: memoryLeaveTypesCache,
-      source: memoryLeaveTypesCache[0]?.source || 'default',
+      source: memoryLeaveTypesCache[0]?.source || 'local',
     };
   }
 
@@ -401,7 +400,7 @@ export async function loadLeaveTypes(options?: {
   }
 
   const local = readLocalLeaveTypes();
-  if (local && local.length > 0) {
+  if (local !== null) {
     memoryLeaveTypesCache = local;
     return { policies: local, source: 'local' };
   }
@@ -560,14 +559,33 @@ export async function saveLeaveTypePolicy(input: SaveLeaveTypeInput): Promise<{
   };
 }
 
-export async function deleteLeaveTypePolicy(policyId: string): Promise<{
+export async function deleteLeaveTypePolicy(
+  policyId: string,
+  policyCode?: string
+): Promise<{
   success: boolean;
   persistedToPocketBase: boolean;
 }> {
   let persistedToPocketBase = false;
-  if (isValidPocketBaseId(policyId)) {
+  let targetPbId: string | null = isValidPocketBaseId(policyId) ? policyId : null;
+
+  if (!targetPbId && policyCode) {
     try {
-      await pb.collection('leave_types').delete(policyId);
+      const existingByCode = await pb
+        .collection('leave_types')
+        .getFirstListItem(`code="${escapePbFilterValue(policyCode.trim().toLowerCase())}"`)
+        .catch(() => null);
+      if (existingByCode?.id && isValidPocketBaseId(String(existingByCode.id))) {
+        targetPbId = String(existingByCode.id);
+      }
+    } catch {
+      // ignore lookup error
+    }
+  }
+
+  if (targetPbId) {
+    try {
+      await pb.collection('leave_types').delete(targetPbId);
       persistedToPocketBase = true;
       invalidatePbCache('pb:list:leave_types');
       invalidatePbCache('pb:page:leave_types');
@@ -576,8 +594,11 @@ export async function deleteLeaveTypePolicy(policyId: string): Promise<{
     }
   }
 
-  const remaining = readCachedLeaveTypes().filter((p) => p.id !== policyId);
-  writeLocalLeaveTypes(remaining.length > 0 ? remaining : DEFAULT_LEAVE_TYPES);
+  const normalizedCode = policyCode ? policyCode.trim().toLowerCase() : '';
+  const remaining = readCachedLeaveTypes().filter(
+    (p) => p.id !== policyId && (!normalizedCode || p.code.toLowerCase() !== normalizedCode)
+  );
+  writeLocalLeaveTypes(remaining);
   emitLeaveTypesUpdated();
 
   return { success: true, persistedToPocketBase };
@@ -1053,89 +1074,18 @@ function findMatchingSnapshot(
   return fallbackMatch;
 }
 
-function resolveAnnualAllowanceOverride(
-  employeeIds: string[],
-  targetYear: number,
-  allowances: EmployeeAllowanceRecord[] | undefined,
+function resolvePolicyEntitlement(
   policy: LeaveTypePolicy,
   priorYearSnapshot?: LeaveYearSnapshotRecord | null
 ): { baseDays: number; carryOverDays: number } {
-  let baseDays = policy.permittedDays;
+  const baseDays = policy.permittedDays;
   let carryOverDays = 0;
-  let hasExplicitCarryOver = false;
 
-  if (Array.isArray(allowances) && allowances.length > 0) {
-    const keySet = new Set(employeeIds.map((k) => k.trim().toLowerCase()).filter(Boolean));
-    let matchedRow: EmployeeAllowanceRecord | null = null;
-    let matchedExactYear = false;
-
-    for (const row of allowances) {
-      if (!row?.employee_id) continue;
-      const empKey = String(row.employee_id).trim().toLowerCase();
-      if (!keySet.has(empKey)) continue;
-
-      const rowYear =
-        typeof row.year === 'number'
-          ? row.year
-          : typeof row.allowance_year === 'number'
-          ? row.allowance_year
-          : null;
-      if (rowYear !== null && rowYear !== targetYear) continue;
-
-      const isExact = rowYear === targetYear;
-      if (!matchedRow || (isExact && !matchedExactYear)) {
-        matchedRow = row;
-        matchedExactYear = isExact;
-      }
-    }
-
-    if (matchedRow) {
-      const candidates = [
-        matchedRow.annual_allowance,
-        matchedRow.annual_leave_days,
-        matchedRow.annual_days,
-        matchedRow.allowance_days,
-        matchedRow.total_days,
-      ];
-      const parsedBase = candidates.find(
-        (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
-      );
-      if (parsedBase !== undefined) {
-        baseDays = Math.round(parsedBase);
-      }
-
-      if (policy.allowCarryOver) {
-        const carryCandidates = [matchedRow.carry_over_days, matchedRow.carried_over_days];
-        const parsedCarry = carryCandidates.find(
-          (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
-        );
-        if (parsedCarry !== undefined) {
-          hasExplicitCarryOver = true;
-          carryOverDays =
-            policy.maxCarryOverDays > 0
-              ? Math.min(Math.round(parsedCarry), policy.maxCarryOverDays)
-              : Math.round(parsedCarry);
-        }
-      }
-    }
-  }
-
-  // If carry-over is enabled and no explicit allowance override exists, inherit from prior year's snapshot remaining days
-  if (
-    policy.allowCarryOver &&
-    !hasExplicitCarryOver &&
-    priorYearSnapshot &&
-    priorYearSnapshot.remaining_days > 0
-  ) {
+  if (policy.allowCarryOver && priorYearSnapshot && priorYearSnapshot.remaining_days > 0) {
     carryOverDays =
       policy.maxCarryOverDays > 0
         ? Math.min(Math.round(priorYearSnapshot.remaining_days), policy.maxCarryOverDays)
         : Math.round(priorYearSnapshot.remaining_days);
-  }
-
-  // If policy resets on Dec 31 with carry-over disabled, carryOverDays is strictly 0
-  if (!policy.allowCarryOver) {
-    carryOverDays = 0;
   }
 
   return { baseDays, carryOverDays };
@@ -1153,7 +1103,6 @@ export function buildLeaveBalanceReport(params: {
   employees: LeaveReportEmployeeInput[];
   leaveRequests: LeaveReportRequestInput[];
   leaveTypes?: LeaveTypePolicy[];
-  employeeAllowances?: EmployeeAllowanceRecord[];
   snapshots?: LeaveYearSnapshotRecord[];
   configuredHolidays?: PublicHolidayConfig[];
   includeInactiveTypes?: boolean;
@@ -1162,7 +1111,7 @@ export function buildLeaveBalanceReport(params: {
   const targetYear = params.year || currentYear;
   const isHistoricalYear = targetYear < currentYear;
   const allPolicies =
-    params.leaveTypes && params.leaveTypes.length > 0 ? params.leaveTypes : readCachedLeaveTypes();
+    params.leaveTypes !== undefined ? params.leaveTypes : readCachedLeaveTypes();
   const activePolicies = params.includeInactiveTypes
     ? allPolicies
     : allPolicies.filter((p) => p.isActive);
@@ -1257,26 +1206,9 @@ export function buildLeaveBalanceReport(params: {
         pendingDays = isHistoricalYear ? 0 : livePending;
         remainingDays = yearSnap.remaining_days;
       } else {
-        const isAnnual = policy.code === 'annual';
-        if (isAnnual) {
-          const resolved = resolveAnnualAllowanceOverride(
-            aliasIds,
-            targetYear,
-            params.employeeAllowances,
-            policy,
-            priorSnap
-          );
-          permittedDays = resolved.baseDays;
-          carryOverDays = resolved.carryOverDays;
-        } else {
-          permittedDays = policy.permittedDays;
-          carryOverDays =
-            policy.allowCarryOver && priorSnap && priorSnap.remaining_days > 0
-              ? policy.maxCarryOverDays > 0
-                ? Math.min(priorSnap.remaining_days, policy.maxCarryOverDays)
-                : priorSnap.remaining_days
-              : 0;
-        }
+        const resolved = resolvePolicyEntitlement(policy, priorSnap);
+        permittedDays = resolved.baseDays;
+        carryOverDays = resolved.carryOverDays;
         approvedDays = liveApproved;
         pendingDays = livePending;
         remainingDays = Math.max(0, permittedDays + carryOverDays - approvedDays);
@@ -1381,12 +1313,11 @@ export function checkLeaveBalanceWarning(params: {
   endDate?: string | null;
   leaveRequests: LeaveReportRequestInput[];
   leaveTypes?: LeaveTypePolicy[];
-  employeeAllowances?: EmployeeAllowanceRecord[];
   snapshots?: LeaveYearSnapshotRecord[];
   configuredHolidays?: PublicHolidayConfig[];
 }): LeaveBalanceCheckResult {
   const policies =
-    params.leaveTypes && params.leaveTypes.length > 0 ? params.leaveTypes : readCachedLeaveTypes();
+    params.leaveTypes !== undefined ? params.leaveTypes : readCachedLeaveTypes();
   const policy = matchLeaveTypePolicy(params.leaveTypeName, policies);
   const split = splitLeaveWorkingDaysByYear(
     params.startDate,
@@ -1421,29 +1352,12 @@ export function checkLeaveBalanceWarning(params: {
 
   const yearBreakdowns = years.map((yr) => {
     const requestedDays = split[yr] || 0;
-    const isAnnual = policy.code === 'annual';
     const priorSnap = policy.allowCarryOver
       ? findMatchingSnapshot(params.snapshots, Array.from(targetKeys), yr - 1, policy.code)
       : null;
 
-    const resolvedAllowance = isAnnual
-      ? resolveAnnualAllowanceOverride(
-          Array.from(targetKeys),
-          yr,
-          params.employeeAllowances,
-          policy,
-          priorSnap
-        )
-      : {
-          baseDays: policy.permittedDays,
-          carryOverDays:
-            policy.allowCarryOver && priorSnap && priorSnap.remaining_days > 0
-              ? policy.maxCarryOverDays > 0
-                ? Math.min(priorSnap.remaining_days, policy.maxCarryOverDays)
-                : priorSnap.remaining_days
-              : 0,
-        };
-    const permittedDays = resolvedAllowance.baseDays + resolvedAllowance.carryOverDays;
+    const resolvedEntitlement = resolvePolicyEntitlement(policy, priorSnap);
+    const permittedDays = resolvedEntitlement.baseDays + resolvedEntitlement.carryOverDays;
 
     let alreadyApproved = 0;
     let alreadyPending = 0;

@@ -9,7 +9,6 @@ import {
 } from '../../lib/pocketbase';
 import {
   submitLeaveRequest,
-  type EmployeeAllowanceRecord,
 } from '../../lib/hrSupabase';
 import {
   loadUnifiedDirectory,
@@ -158,7 +157,6 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   const [personalLeaves, setPersonalLeaves] = useState<WorkspaceLeaveItem[]>(() =>
     readLocalPersonalLeaves()
   );
-  const [employeeAllowances, setEmployeeAllowances] = useState<EmployeeAllowanceRecord[]>([]);
   const [leaveTypePolicies, setLeaveTypePolicies] = useState<LeaveTypePolicy[]>(() =>
     readCachedLeaveTypes()
   );
@@ -248,7 +246,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     [matchedUnified?.branchName, matchedUserRecord?.branchName, effectiveUser?.branchName]
   );
 
-  // Hydrate unified staff profile, personal leave requests, allowances, leave types & snapshots
+  // Hydrate unified staff profile, personal leave requests, leave types & snapshots
   const hydratePersonalData = useCallback(
     async (forceRefresh = false) => {
       try {
@@ -285,14 +283,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                 .join(' || ')
             : undefined;
 
-        const allowanceFilter =
-          idCandidates.length > 0
-            ? idCandidates
-                .map((id) => `employee_id="${escapePbFilterValue(id)}"`)
-                .join(' || ')
-            : undefined;
-
-        const [typesRes, snapsRes, pbLeavesRes, pbAllowancesRes] = await Promise.all([
+        const [typesRes, snapsRes, pbLeavesRes] = await Promise.all([
           loadLeaveTypes({ forceRefresh }),
           loadLeaveYearSnapshots({ employeeId: empId || undefined, forceRefresh }),
           !isCollectionKnownMissing('leave_requests')
@@ -303,23 +294,13 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                 cacheTtlMs: forceRefresh ? 0 : 30000,
               })
             : Promise.resolve({ data: null, error: null, missingCollection: true }),
-          !isCollectionKnownMissing('employee_allowances')
-            ? safePbGetFullList<EmployeeAllowanceRecord>('employee_allowances', {
-                filter: allowanceFilter,
-                pageSize: 100,
-                cacheTtlMs: forceRefresh ? 0 : 60000,
-              })
-            : Promise.resolve({ data: null, error: null, missingCollection: true }),
         ]);
 
-        if (typesRes?.policies?.length) {
+        if (typesRes?.policies) {
           setLeaveTypePolicies(typesRes.policies);
         }
         if (snapsRes?.snapshots) {
           setSnapshots(snapsRes.snapshots);
-        }
-        if (Array.isArray(pbAllowancesRes?.data)) {
-          setEmployeeAllowances(pbAllowancesRes.data);
         }
 
         const localAll = readLocalPersonalLeaves();
@@ -411,7 +392,10 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   useEffect(() => {
     void hydratePersonalData(false);
 
-    const onRefresh = () => void hydratePersonalData(true);
+    const onRefresh = () => {
+      setLeaveTypePolicies(readCachedLeaveTypes());
+      void hydratePersonalData(true);
+    };
     const onRequisitionsUpdated = () => {
       if (!Array.isArray(controlledRequisitions)) {
         setFallbackRequisitions(loadLocalRequisitions());
@@ -457,7 +441,6 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         ],
         leaveRequests: personalLeaves,
         leaveTypes: leaveTypePolicies,
-        employeeAllowances,
         snapshots,
         configuredHolidays,
       }),
@@ -475,7 +458,6 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       effectiveUser?.roleId,
       personalLeaves,
       leaveTypePolicies,
-      employeeAllowances,
       snapshots,
       configuredHolidays,
     ]
@@ -489,13 +471,16 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       .filter((r) => r.leaveTypeCode !== 'annual')
       .reduce((sum, r) => sum + r.approvedDays, 0);
 
-    const annualAllowance = annualRow?.totalEntitlement ?? 21;
+    const annualPolicy =
+      leaveTypePolicies.find((t) => t.code === 'annual' && t.isActive) ||
+      leaveTypePolicies.find((t) => t.code === 'annual');
+    const annualEntitlement = annualRow?.totalEntitlement ?? (annualPolicy?.permittedDays ?? 21);
     const usedLeaveDays = annualRow?.approvedDays ?? 0;
     const pendingLeaveDays = annualRow?.pendingDays ?? 0;
-    const leaveRemaining = annualRow?.remainingDays ?? Math.max(0, annualAllowance - usedLeaveDays);
+    const leaveRemaining = annualRow?.remainingDays ?? Math.max(0, annualEntitlement - usedLeaveDays);
     const leaveRemainingPercent =
-      annualAllowance > 0
-        ? Math.min(100, Math.max(0, Math.round((leaveRemaining / annualAllowance) * 100)))
+      annualEntitlement > 0
+        ? Math.min(100, Math.max(0, Math.round((leaveRemaining / annualEntitlement) * 100)))
         : 0;
 
     const dob =
@@ -547,7 +532,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       isActive: matchedUnified ? !matchedUnified.isSuspended && matchedUnified.status !== 'inactive' : true,
       statusLabel: matchedUnified?.status === 'on_leave' ? 'On Leave' : 'Active Staff',
       isCurrentUser: true,
-      annualAllowance,
+      annualEntitlement,
       usedLeaveDays,
       pendingLeaveDays,
       otherLeaveDays,
@@ -689,7 +674,6 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         tasks={tasks}
         onCycleTaskStatus={handleCycleTaskStatus}
         leaveRequests={personalLeaves}
-        employeeAllowances={employeeAllowances}
         approvals={approvals}
         requisitions={activeRequisitions}
         onApplyLeave={handleOpenLeaveModal}
@@ -714,7 +698,6 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         initialLeaveType={initialModalLeaveType}
         leaveTypes={activeLeaveTypes.length > 0 ? leaveTypePolicies : []}
         leaveRequests={personalLeaves}
-        employeeAllowances={employeeAllowances}
         snapshots={snapshots}
         configuredHolidays={configuredHolidays}
         unifiedStaffDirectory={unifiedStaffDirectory}
