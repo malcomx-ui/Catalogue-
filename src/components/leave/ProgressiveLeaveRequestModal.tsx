@@ -141,7 +141,7 @@ const LEAVE_APPLICATION_NOTES = [
 export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModalProps> = ({
   isOpen,
   title = 'Request Leave',
-  subtitle = 'Complete each step to verify your EAT balance and submit',
+  subtitle = 'Complete each step to verify your leave balance and submit',
   submitLabel = 'Submit Leave Request',
   onClose,
   onSubmit,
@@ -407,7 +407,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   const approvedDays = selectedBalanceRow?.approvedDays ?? 0;
   const pendingDays = selectedBalanceRow?.pendingDays ?? 0;
   const remainingDays = selectedBalanceRow?.remainingDays ?? totalEntitlement;
-  const isPaid = selectedBalanceRow?.isPaid ?? selectedPolicy?.isPaid ?? true;
   const ruleHint = selectedPolicy?.allowCarryOver
     ? selectedPolicy.maxCarryOverDays > 0
       ? `Carry-over up to ${selectedPolicy.maxCarryOverDays}d`
@@ -462,7 +461,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       return;
     }
     if (!hasBothDates || !dateBreakdown.isValidRange || dateBreakdown.workingDays <= 0) {
-      setSubmitError('Select a valid working-day date range in EAT.');
+      setSubmitError('Select a valid working-day date range.');
       return;
     }
     if (balanceCheck.isHardBlocked) {
@@ -596,7 +595,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     1
                   </span>
                   <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                    Leave Category &amp; EAT Balance
+                    Leave Category &amp; Balance
                   </h3>
                 </div>
                 {step1Complete && (
@@ -680,16 +679,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-[11px] font-bold uppercase tracking-wide text-[#556B82] dark:text-[#8A9DB2]">
-                          {currentEatYear} Balance (Africa/Kampala · EAT)
-                        </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border ${
-                            isPaid
-                              ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
-                              : 'bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border-[#D9DFE6] dark:border-slate-700'
-                          }`}
-                        >
-                          {isPaid ? 'Paid' : 'Unpaid'}
+                          {currentEatYear} Balance
                         </span>
                       </div>
                       <p className="text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] truncate mt-0.5">

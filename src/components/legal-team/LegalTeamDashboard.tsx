@@ -2242,7 +2242,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       <ProgressiveLeaveRequestModal
         isOpen={isLeaveModalOpen}
         title="Apply for Leave"
-        subtitle="Complete each step to verify EAT leave balance and attach supporting documents"
+        subtitle="Complete each step to verify leave balance and attach supporting documents"
         submitLabel="Submit Leave Request"
         onClose={() => setIsLeaveModalOpen(false)}
         onSubmit={handleSubmitLeave}

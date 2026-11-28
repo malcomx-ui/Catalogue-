@@ -1322,11 +1322,11 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                       ? staffLeaveYearSummary.hasArchivedSnapshots
                         ? `Archived Snapshot · ${selectedLeaveYear}`
                         : `Past Year · ${selectedLeaveYear}`
-                      : `Active EAT Cycle · Resets 31 Dec ${currentEatYear}`}
+                      : `Active Cycle · Resets 31 Dec ${currentEatYear}`}
                   </span>
                 </div>
                 <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                  Calendar year 01 Jan {selectedLeaveYear} – 31 Dec {selectedLeaveYear} (Africa/Kampala)
+                  Calendar year 01 Jan {selectedLeaveYear} – 31 Dec {selectedLeaveYear}
                 </p>
               </div>
             </div>

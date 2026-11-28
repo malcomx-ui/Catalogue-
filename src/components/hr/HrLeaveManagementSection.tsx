@@ -753,7 +753,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 </span>
               </div>
               <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                Cross-year spans (e.g., Dec 28 → Jan 4) are split automatically at Dec 31 / Jan 1 in EAT (Africa/Kampala). Historical leave records and year-end snapshots are permanently retained.
+                Cross-year spans (e.g., Dec 28 → Jan 4) are split automatically at Dec 31 / Jan 1. Historical leave records and year-end snapshots are permanently retained.
               </p>
             </div>
 

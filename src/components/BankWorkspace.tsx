@@ -89,7 +89,7 @@ const formatPrintTimestamp = (date: Date = new Date()): string => {
     }).formatToParts(date);
     const get = (type: Intl.DateTimeFormatPartTypes) =>
       parts.find((p) => p.type === type)?.value || '';
-    return `${get('day')} ${get('month')} ${get('year')}, ${get('hour')}:${get('minute')} EAT`;
+    return `${get('day')} ${get('month')} ${get('year')}, ${get('hour')}:${get('minute')}`;
   } catch {
     return `${date.toLocaleDateString('en-GB', {
       day: '2-digit',
@@ -99,7 +99,7 @@ const formatPrintTimestamp = (date: Date = new Date()): string => {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
-    })} EAT`;
+    })}`;
   }
 };
 
