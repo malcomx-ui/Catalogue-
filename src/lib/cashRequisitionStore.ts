@@ -28,6 +28,8 @@ export interface RequisitionDecisionLog {
 export interface CashRequisitionItem {
   id: string;
   referenceCode: string;
+  requesterId?: string;
+  requesterEmail?: string;
   requesterName: string;
   requesterRole: string;
   branch: string;
@@ -38,6 +40,7 @@ export interface CashRequisitionItem {
   stage: RequisitionStage;
   currentLevel: 1 | 2;
   createdAt: string;
+  approverNote?: string;
   logs: RequisitionDecisionLog[];
 }
 
@@ -59,12 +62,15 @@ export interface CreateCashRequisitionInput {
   currency: 'UGX' | 'USD';
   branch: string;
   caseRef?: string;
+  requesterId?: string;
+  requesterEmail?: string;
   requesterName: string;
   requesterRole: string;
 }
 
 export const REQUISITIONS_STORAGE_KEY = 'mk_cash_requisitions_v1';
 export const NOTIFICATIONS_STORAGE_KEY = 'mk_cash_requisition_notifications_v1';
+export const CASH_REQUISITIONS_UPDATED_EVENT = 'mk_cash_requisitions_updated';
 
 export const INITIAL_REQUISITIONS: CashRequisitionItem[] = [
   {
@@ -186,6 +192,7 @@ export function saveLocalRequisitions(items: CashRequisitionItem[]): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(REQUISITIONS_STORAGE_KEY, JSON.stringify(items));
+    window.dispatchEvent(new CustomEvent(CASH_REQUISITIONS_UPDATED_EVENT));
   } catch {
     // ignore storage quota errors
   }
@@ -226,6 +233,8 @@ export function buildNewCashRequisition(
   return {
     id: `req-${stamp}`,
     referenceCode: refCode,
+    requesterId: input.requesterId?.trim() || undefined,
+    requesterEmail: input.requesterEmail?.trim() || undefined,
     requesterName: input.requesterName.trim() || 'Firm Staff',
     requesterRole: input.requesterRole.trim() || 'Staff Member',
     branch: input.branch.trim() || 'Kampala Central (Head Office)',
@@ -327,6 +336,11 @@ export async function fetchCashRequisitionsFromSupabase(): Promise<CashRequisiti
     return data.map((row: any): CashRequisitionItem => ({
       id: String(row.id),
       referenceCode: String(row.reference_code || row.referenceCode || 'CR-2026-000'),
+      requesterId:
+        String(row.requester_id || row.requesterId || row.employee_id || row.user_id || '').trim() ||
+        undefined,
+      requesterEmail:
+        String(row.requester_email || row.requesterEmail || '').trim() || undefined,
       requesterName: String(row.requester_name || row.requesterName || 'Firm Staff'),
       requesterRole: String(row.requester_role || row.requesterRole || 'Staff Member'),
       branch: String(row.branch || 'Kampala Central (Head Office)'),
@@ -337,6 +351,15 @@ export async function fetchCashRequisitionsFromSupabase(): Promise<CashRequisiti
       stage: (row.stage as RequisitionStage) || 'Pending Review',
       currentLevel: Number(row.current_level || row.currentLevel) === 2 ? 2 : 1,
       createdAt: String(row.created_at_label || row.created_at || row.created || formatTimestampNow()),
+      approverNote:
+        String(
+          row.approver_note ||
+            row.reviewer_note ||
+            row.decision_reason ||
+            row.approver_comment ||
+            row.comment ||
+            ''
+        ).trim() || undefined,
       logs: Array.isArray(row.logs) ? row.logs : [],
     }));
   } catch {
@@ -352,6 +375,8 @@ export async function syncCashRequisitionToSupabase(item: CashRequisitionItem): 
   if (!isPocketBaseConfigured || isCollectionKnownMissing('cash_requisitions')) return;
   const payload = {
     reference_code: item.referenceCode,
+    requester_id: item.requesterId || null,
+    requester_email: item.requesterEmail || null,
     requester_name: item.requesterName,
     requester_role: item.requesterRole,
     branch: item.branch,
@@ -370,3 +395,197 @@ export async function syncCashRequisitionToSupabase(item: CashRequisitionItem): 
     await safePbCreate('cash_requisitions', payload);
   }
 }
+
+export interface RequisitionStaffIdentity {
+  id?: string | null;
+  employeeId?: string | null;
+  userId?: string | null;
+  name?: string | null;
+  email?: string | null;
+}
+
+const REQ_PLACEHOLDER_IDS = new Set(['me', 'current-staff', 'unknown', 'none', 'null', 'undefined']);
+const REQ_PLACEHOLDER_NAMES = new Set(['firm staff', 'staff member', 'unknown', 'n/a', 'none', '-']);
+const REQ_HONORIFIC_RE = /^(?:adv\.?|advocate|counsel|mr\.?|mrs\.?|ms\.?|miss|dr\.?|prof\.?|hon\.?)\s+/i;
+
+function normalizeReqToken(val?: string | null): string {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function stripReqHonorifics(val?: string | null): string {
+  let s = normalizeReqToken(val);
+  while (REQ_HONORIFIC_RE.test(s)) {
+    s = s.replace(REQ_HONORIFIC_RE, '').trim();
+  }
+  return s;
+}
+
+/**
+ * Matches whether a requisition was submitted by / belongs to the given staff member
+ * using requester ID, email, or normalized requester name.
+ */
+export function requisitionBelongsToStaff(
+  req: CashRequisitionItem,
+  identity: RequisitionStaffIdentity | null | undefined
+): boolean {
+  if (!req || !identity) return false;
+
+  const staffIds = new Set(
+    [identity.id, identity.employeeId, identity.userId]
+      .map((v) => normalizeReqToken(v))
+      .filter((v) => v && !REQ_PLACEHOLDER_IDS.has(v))
+  );
+  const reqId = normalizeReqToken(req.requesterId);
+  if (reqId && !REQ_PLACEHOLDER_IDS.has(reqId) && staffIds.has(reqId)) {
+    return true;
+  }
+
+  const staffEmail = normalizeReqToken(identity.email);
+  const reqEmail = normalizeReqToken(req.requesterEmail);
+  if (staffEmail && reqEmail && staffEmail === reqEmail) {
+    return true;
+  }
+
+  const reqNameRaw = normalizeReqToken(req.requesterName);
+  if (staffEmail && reqNameRaw && (reqNameRaw === staffEmail || reqNameRaw.includes(staffEmail))) {
+    return true;
+  }
+
+  const cleanReqName = stripReqHonorifics(req.requesterName);
+  const cleanStaffName = stripReqHonorifics(identity.name);
+  if (
+    !cleanReqName ||
+    !cleanStaffName ||
+    cleanReqName.length < 3 ||
+    cleanStaffName.length < 3 ||
+    REQ_PLACEHOLDER_NAMES.has(cleanReqName) ||
+    REQ_PLACEHOLDER_NAMES.has(cleanStaffName)
+  ) {
+    return false;
+  }
+
+  if (cleanReqName === cleanStaffName) return true;
+
+  const reqTokens = cleanReqName.split(' ').filter((t) => t.length >= 3);
+  const staffTokens = cleanStaffName.split(' ').filter((t) => t.length >= 3);
+  if (reqTokens.length >= 2 && staffTokens.length >= 2) {
+    const matched = staffTokens.filter((tok) => reqTokens.includes(tok));
+    if (matched.length >= 2) return true;
+  }
+
+  return false;
+}
+
+export interface RequisitionApprovalSummary {
+  statusLabel: string;
+  stageSummary: string;
+  stepNumber: 1 | 2;
+  isComplete: boolean;
+  isDenied: boolean;
+  latestApproverNote: {
+    reason: string;
+    actorName: string;
+    levelLabel: string;
+    action: ApprovalActionType;
+    timestamp: string;
+  } | null;
+}
+
+/**
+ * Extracts human-readable approval stage, level, and concise latest approver comment/reason
+ * for display inside a staff member's personal Requisition Status block.
+ */
+export function getRequisitionApprovalSummary(
+  req: CashRequisitionItem
+): RequisitionApprovalSummary {
+  const logs = Array.isArray(req.logs) ? req.logs : [];
+  const requesterNorm = stripReqHonorifics(req.requesterName);
+
+  let latestApproverLog: RequisitionDecisionLog | null = null;
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    const entry = logs[i];
+    const reasonText = String(entry?.reason || '').trim();
+    if (!reasonText) continue;
+    const isSubmissionAutoLog =
+      normalizeReqToken(entry.levelLabel) === 'submission logged' ||
+      normalizeReqToken(reasonText) === 'requisition submitted for level 1 review.';
+    if (isSubmissionAutoLog) continue;
+    // Prefer genuine approver / reviewer entries
+    const actorNorm = stripReqHonorifics(entry.actorName);
+    if (
+      entry.action === 'Approved' ||
+      entry.action === 'Denied' ||
+      (entry.action === 'Reviewed' && actorNorm !== requesterNorm)
+    ) {
+      latestApproverLog = entry;
+      break;
+    }
+  }
+
+  const fallbackNote = String(req.approverNote || '').trim();
+  const latestApproverNote = latestApproverLog
+    ? {
+        reason: latestApproverLog.reason.trim(),
+        actorName: latestApproverLog.actorName || 'Approver',
+        levelLabel: latestApproverLog.levelLabel || `Level ${req.currentLevel}`,
+        action: latestApproverLog.action,
+        timestamp: latestApproverLog.timestamp || '',
+      }
+    : fallbackNote
+    ? {
+        reason: fallbackNote,
+        actorName: 'Approver',
+        levelLabel: req.currentLevel === 2 ? 'Level 2 Approval' : 'Level 1 Review',
+        action: req.stage === 'Denied' ? ('Denied' as const) : req.stage === 'Approved' ? ('Approved' as const) : ('Reviewed' as const),
+        timestamp: '',
+      }
+    : null;
+
+  if (req.stage === 'Approved') {
+    return {
+      statusLabel: 'Approved',
+      stageSummary: 'Level 2 of 2 · Final Approval Complete',
+      stepNumber: 2,
+      isComplete: true,
+      isDenied: false,
+      latestApproverNote,
+    };
+  }
+
+  if (req.stage === 'Denied') {
+    const deniedLevel =
+      latestApproverLog?.levelLabel?.toLowerCase().includes('2') || req.currentLevel === 2 ? 2 : 1;
+    return {
+      statusLabel: 'Denied',
+      stageSummary: `Stopped at Level ${deniedLevel} of 2 · Denied`,
+      stepNumber: deniedLevel,
+      isComplete: false,
+      isDenied: true,
+      latestApproverNote,
+    };
+  }
+
+  if (req.stage === 'Level 1 Approved') {
+    return {
+      statusLabel: 'Level 1 Approved',
+      stageSummary: 'Level 2 of 2 · Awaiting Final Approval',
+      stepNumber: 2,
+      isComplete: false,
+      isDenied: false,
+      latestApproverNote,
+    };
+  }
+
+  return {
+    statusLabel: 'Pending Review',
+    stageSummary: 'Level 1 of 2 · Awaiting Initial Review',
+    stepNumber: 1,
+    isComplete: false,
+    isDenied: false,
+    latestApproverNote,
+  };
+}
+

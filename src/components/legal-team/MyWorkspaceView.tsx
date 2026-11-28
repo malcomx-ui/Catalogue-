@@ -37,6 +37,12 @@ import {
   type LeaveYearSnapshotRecord,
 } from '../../utils/leavePolicy';
 import { showCleanMessage } from '../../utils/notification';
+import {
+  CASH_REQUISITIONS_UPDATED_EVENT,
+  fetchCashRequisitionsFromSupabase,
+  loadLocalRequisitions,
+  type CashRequisitionItem,
+} from '../../lib/cashRequisitionStore';
 import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import {
   StaffMemberWorkspace,
@@ -52,6 +58,8 @@ const LEGACY_DEMO_TASK_IDS = new Set(['tsk-1', 'tsk-2', 'tsk-3', 'tsk-4', 'tsk-5
 
 export interface MyWorkspaceViewProps {
   approvals?: ApprovalWorkflowItem[];
+  requisitions?: CashRequisitionItem[];
+  onRefreshRequisitions?: () => Promise<void> | void;
 }
 
 function getNextTaskStatus(
@@ -128,6 +136,8 @@ function readLocalPersonalLeaves(): WorkspaceLeaveItem[] {
 
 export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   approvals = [],
+  requisitions: controlledRequisitions,
+  onRefreshRequisitions,
 }) => {
   const { currentUser, availableUsers, systemSettings, setActiveTab } = useApp();
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
@@ -151,6 +161,12 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     readCachedLeaveYearSnapshots()
   );
   const [tasks, setTasks] = useState<WorkspaceTaskItem[]>(() => readLocalPersonalTasks());
+  const [fallbackRequisitions, setFallbackRequisitions] = useState<CashRequisitionItem[]>(() =>
+    loadLocalRequisitions()
+  );
+  const activeRequisitions = Array.isArray(controlledRequisitions)
+    ? controlledRequisitions
+    : fallbackRequisitions;
 
   // Self-service Request Leave Modal state
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
@@ -345,29 +361,55 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
           )
         );
         setPersonalLeaves(combined);
+
+        // Keep requisitions synced with PocketBase & shared module state
+        if (onRefreshRequisitions) {
+          void onRefreshRequisitions();
+        } else {
+          const remoteReqs = await fetchCashRequisitionsFromSupabase().catch(() => null);
+          if (remoteReqs && remoteReqs.length > 0) {
+            setFallbackRequisitions((prev) => {
+              const seenIds = new Set(remoteReqs.map((r) => r.id));
+              const seenRefs = new Set(remoteReqs.map((r) => r.referenceCode));
+              const localOnly = prev.filter(
+                (p) => !seenIds.has(p.id) && !seenRefs.has(p.referenceCode)
+              );
+              return [...remoteReqs, ...localOnly];
+            });
+          } else {
+            setFallbackRequisitions(loadLocalRequisitions());
+          }
+        }
       } catch {
         // Keep cached/local state on transient failure
       }
     },
-    [effectiveUser, configuredHolidays]
+    [effectiveUser, configuredHolidays, onRefreshRequisitions]
   );
 
   useEffect(() => {
     void hydratePersonalData(false);
 
     const onRefresh = () => void hydratePersonalData(true);
+    const onRequisitionsUpdated = () => {
+      if (!Array.isArray(controlledRequisitions)) {
+        setFallbackRequisitions(loadLocalRequisitions());
+      }
+    };
     if (typeof window !== 'undefined') {
       window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, onRefresh);
       window.addEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onRefresh);
       window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, onRefresh);
+      window.addEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onRequisitionsUpdated);
       return () => {
         window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, onRefresh);
         window.removeEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onRefresh);
         window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, onRefresh);
+        window.removeEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onRequisitionsUpdated);
       };
     }
     return undefined;
-  }, [hydratePersonalData]);
+  }, [hydratePersonalData, controlledRequisitions]);
 
   // Compute live current-year leave balance metrics for the resolved staff profile
   const currentYearBalanceSummary = useMemo(
@@ -674,6 +716,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         leaveRequests={personalLeaves}
         employeeAllowances={employeeAllowances}
         approvals={approvals}
+        requisitions={activeRequisitions}
         onApplyLeave={handleOpenLeaveModal}
       />
 

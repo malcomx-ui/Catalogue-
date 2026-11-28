@@ -108,23 +108,25 @@ const MainLayout: React.FC = () => {
     saveLocalNotifications(cashNotifications);
   }, [cashNotifications]);
 
-  // Optional non-blocking sync with shared Supabase client once authenticated
+  const refreshCashRequisitions = useCallback(async () => {
+    const remote = await fetchCashRequisitionsFromSupabase();
+    if (remote && remote.length > 0) {
+      setCashRequisitions((prev) => {
+        const seenIds = new Set(remote.map((r) => r.id));
+        const seenRefs = new Set(remote.map((r) => r.referenceCode));
+        const localOnly = prev.filter(
+          (p) => !seenIds.has(p.id) && !seenRefs.has(p.referenceCode)
+        );
+        return [...remote, ...localOnly];
+      });
+    }
+  }, []);
+
+  // Optional non-blocking sync with shared PocketBase client once authenticated
   useEffect(() => {
     if (!isAuthenticated) return;
-    let active = true;
-    fetchCashRequisitionsFromSupabase().then((remote) => {
-      if (active && remote && remote.length > 0) {
-        setCashRequisitions((prev) => {
-          const seen = new Set(remote.map((r) => r.id));
-          const localOnly = prev.filter((p) => !seen.has(p.id));
-          return [...remote, ...localOnly];
-        });
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [isAuthenticated]);
+    void refreshCashRequisitions();
+  }, [isAuthenticated, refreshCashRequisitions]);
 
   const pendingCashRequisitionsCount = useMemo(
     () =>
@@ -309,7 +311,12 @@ const MainLayout: React.FC = () => {
 
   const handleCreateCashRequisition = useCallback(
     (input: CreateCashRequisitionInput): CashRequisitionItem => {
-      const created = buildNewCashRequisition(cashRequisitions, input);
+      const enrichedInput: CreateCashRequisitionInput = {
+        ...input,
+        requesterId: input.requesterId || effectiveUser?.employeeId || effectiveUser?.id || undefined,
+        requesterEmail: input.requesterEmail || effectiveUser?.email || undefined,
+      };
+      const created = buildNewCashRequisition(cashRequisitions, enrichedInput);
       setCashRequisitions((prev) => [created, ...prev]);
       void syncCashRequisitionToSupabase(created);
       showCleanMessage(
@@ -318,7 +325,7 @@ const MainLayout: React.FC = () => {
       );
       return created;
     },
-    [cashRequisitions]
+    [cashRequisitions, effectiveUser?.employeeId, effectiveUser?.id, effectiveUser?.email]
   );
 
   const handleDecideCashRequisition = useCallback(
@@ -415,7 +422,11 @@ const MainLayout: React.FC = () => {
       >
         {activeTab === 'dashboard' && renderStaffDashboard()}
         {activeTab === 'my_workspace' && (
-          <MyWorkspaceView approvals={unifiedApprovalsForStaff} />
+          <MyWorkspaceView
+            approvals={unifiedApprovalsForStaff}
+            requisitions={cashRequisitions}
+            onRefreshRequisitions={refreshCashRequisitions}
+          />
         )}
         {activeTab === 'catalogue' && <CaseList />}
         {activeTab === 'clients' && <ClientsDirectory />}

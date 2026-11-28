@@ -29,20 +29,23 @@ import {
 import type { CaseItem, CourtHearing } from '../../types';
 import type { EmployeeAllowanceRecord } from '../../lib/hrSupabase';
 import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
-import {
-  formatCalendarDateReadable,
-  partitionAndSortPersonalTasksEat,
-} from '../../utils/personalTasks';
+import { formatCalendarDateReadable } from '../../utils/personalTasks';
 import {
   caseMatchesStaffMember,
   isCaseConcludedOrClosed,
   sortCasesForStaffWorkspace,
   type StaffCaseIdentity,
 } from '../../utils/staffCaseMatching';
-import { getCurrentEatIsoDate } from '../../utils/leavePolicy';
+import {
+  formatRequisitionMoney,
+  getRequisitionApprovalSummary,
+  requisitionBelongsToStaff,
+  type CashRequisitionItem,
+} from '../../lib/cashRequisitionStore';
 import {
   AlertTriangle,
   ArrowLeft,
+  Banknote,
   Briefcase,
   Building2,
   Cake,
@@ -58,6 +61,7 @@ import {
   ListChecks,
   Loader2,
   Mail,
+  MessageSquareQuote,
   Phone,
   Plus,
   Send,
@@ -143,6 +147,7 @@ export interface StaffMemberWorkspaceProps {
   employeeAllowances?: EmployeeAllowanceRecord[];
   onLeaveStatusChange?: (record: WorkspaceLeaveItem, nextStatus: 'Approved' | 'Rejected') => void;
   approvals?: ApprovalWorkflowItem[];
+  requisitions?: CashRequisitionItem[];
   onDecideApproval?: (id: string, decision: 'Approved' | 'Rejected') => void;
   wishes?: WorkspaceWishItem[];
   onSendWish?: (message: string) => Promise<void> | void;
@@ -262,6 +267,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   employeeAllowances,
   onLeaveStatusChange,
   approvals = [],
+  requisitions = [],
   onDecideApproval,
   wishes = [],
   onSendWish,
@@ -590,18 +596,44 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     );
   }, [tasks, staff.name, staff.email]);
 
-  const todayEatIso = useMemo(() => getCurrentEatIsoDate(), []);
-
-  const {
-    openTasks: sortedOpenTasks,
-    completedTasks: sortedCompletedTasks,
-    counts: personalTaskCounts,
-  } = useMemo(
-    () => partitionAndSortPersonalTasksEat(staffTasks, todayEatIso),
-    [staffTasks, todayEatIso]
+  const openTasksCount = useMemo(
+    () => staffTasks.filter((t) => t.status !== 'Completed').length,
+    [staffTasks]
   );
 
-  const openTasksCount = personalTaskCounts.openTotal;
+  // Personal Cash Requisitions belonging to this staff member (in-progress first)
+  const staffRequisitions = useMemo(() => {
+    const stageOrder: Record<CashRequisitionItem['stage'], number> = {
+      'Pending Review': 0,
+      'Level 1 Approved': 1,
+      Approved: 2,
+      Denied: 3,
+    };
+    return requisitions
+      .filter((req) => requisitionBelongsToStaff(req, staffCaseIdentity))
+      .sort((a, b) => {
+        const orderDiff = (stageOrder[a.stage] ?? 9) - (stageOrder[b.stage] ?? 9);
+        if (orderDiff !== 0) return orderDiff;
+        return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      });
+  }, [requisitions, staffCaseIdentity]);
+
+  const requisitionCounts = useMemo(() => {
+    let inProgress = 0;
+    let approved = 0;
+    let denied = 0;
+    staffRequisitions.forEach((req) => {
+      if (req.stage === 'Approved') approved += 1;
+      else if (req.stage === 'Denied') denied += 1;
+      else inProgress += 1;
+    });
+    return {
+      total: staffRequisitions.length,
+      inProgress,
+      approved,
+      denied,
+    };
+  }, [staffRequisitions]);
 
   // Ordered cases for personal view: active matters first (soonest hearing / most recent), then concluded
   const prioritizedStaffCases = useMemo(
@@ -851,9 +883,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row items-stretch sm:items-center gap-3 pt-4 lg:pt-0 border-t lg:border-t-0 border-[#E5E8EC] dark:border-[#2E3742] shrink-0">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px]">
-                  <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Open Tasks</p>
+                  <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Requisitions</p>
                   <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
-                    {openTasksCount}
+                    {requisitionCounts.total}
                   </p>
                 </div>
                 <div className="px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px]">
@@ -890,200 +922,186 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
           </div>
         </section>
 
-        {/* TOP WORK QUEUE: ASSIGNED OPEN/DUE TASKS (EAT SORTED) + ASSIGNED CASES/MATTERS */}
+        {/* TOP WORK QUEUE: PERSONAL REQUISITION STATUS + MY CASES & MATTERS */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-          {/* 1. MY OPEN & DUE TASKS (Overdue -> Due Today -> Upcoming -> No Due Date; Completed Separated Below) */}
+          {/* 1. PERSONAL REQUISITION STATUS */}
           <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
             <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <ListChecks className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <Banknote className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                    Assigned Open &amp; Due Tasks
+                    Requisition Status
                   </h2>
                   <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                    Sorted by EAT date ({formatCalendarDateReadable(todayEatIso)}) · {personalTaskCounts.openTotal} open
+                    {requisitionCounts.total === 0
+                      ? '0 requisitions submitted'
+                      : `${requisitionCounts.inProgress} in progress · ${requisitionCounts.approved} approved${
+                          requisitionCounts.denied > 0 ? ` · ${requisitionCounts.denied} denied` : ''
+                        }`}
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-                {personalTaskCounts.overdue > 0 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border border-[#F7B9B9] dark:border-rose-800/60 tabular-nums">
-                    <AlertTriangle className="w-3 h-3 shrink-0" />
-                    {personalTaskCounts.overdue} Overdue
-                  </span>
-                )}
-                {personalTaskCounts.dueToday > 0 && (
+                {requisitionCounts.inProgress > 0 && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border border-[#FAD6A5] dark:border-amber-800/60 tabular-nums">
                     <Clock className="w-3 h-3 shrink-0" />
-                    {personalTaskCounts.dueToday} Due Today
+                    {requisitionCounts.inProgress} In Progress
+                  </span>
+                )}
+                {requisitionCounts.approved > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border border-[#B7E4C0] dark:border-emerald-800/60 tabular-nums">
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                    {requisitionCounts.approved} Approved
+                  </span>
+                )}
+                {requisitionCounts.denied > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border border-[#F7B9B9] dark:border-rose-800/60 tabular-nums">
+                    <XCircle className="w-3 h-3 shrink-0" />
+                    {requisitionCounts.denied} Denied
                   </span>
                 )}
               </div>
             </div>
 
-            {sortedOpenTasks.length === 0 && sortedCompletedTasks.length === 0 ? (
+            {staffRequisitions.length === 0 ? (
               <div className="p-8 text-center space-y-1.5">
-                <ListChecks className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+                <Banknote className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
                 <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                  No tasks assigned to you yet
+                  No requisitions submitted yet
                 </p>
                 <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                  Assigned workflow tasks will appear here prioritized by overdue, due today, and upcoming EAT dates.
+                  Cash requisitions you submit appear here with their live approval level, status, and reviewer notes.
                 </p>
               </div>
             ) : (
-              <div className="p-4 space-y-4">
-                {/* Open Tasks List */}
-                {sortedOpenTasks.length === 0 ? (
-                  <div className="p-5 rounded-lg bg-[#EBF8EE]/60 dark:bg-emerald-950/20 border border-[#B7E4C0] dark:border-emerald-900/50 text-center">
-                    <p className="text-xs font-semibold text-[#188918] dark:text-emerald-300">
-                      All assigned tasks are completed.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-0.5">
-                    {sortedOpenTasks.map(({ task, bucket, formattedDueDate, overdueDays }) => {
-                      const prioColor =
-                        task.priority === 'URGENT'
-                          ? 'text-[#AA0808] dark:text-rose-400'
-                          : task.priority === 'HIGH'
-                          ? 'text-[#C35500] dark:text-amber-400'
-                          : 'text-[#0064D9] dark:text-[#4DB1FF]';
+              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[440px] overflow-y-auto">
+                {staffRequisitions.map((req) => {
+                  const summary = getRequisitionApprovalSummary(req);
 
-                      const rowSurface =
-                        bucket === 'overdue'
-                          ? 'bg-[#FFEFEF]/55 dark:bg-rose-950/25 border-[#F7B9B9] dark:border-rose-900/60'
-                          : bucket === 'due_today'
-                          ? 'bg-[#FFF4E5]/60 dark:bg-amber-950/25 border-[#FAD6A5] dark:border-amber-900/60'
-                          : 'bg-[#F5F6F7]/70 dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742]';
+                  const statusBadgeStyle =
+                    req.stage === 'Approved'
+                      ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
+                      : req.stage === 'Denied'
+                      ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800/60'
+                      : req.stage === 'Level 1 Approved'
+                      ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40'
+                      : 'bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800/60';
 
-                      const statusColor =
-                        task.status === 'In Progress'
-                          ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40'
-                          : 'bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#D5DCE3] border-[#D9DFE6] dark:border-[#374350]';
+                  const StatusIcon =
+                    req.stage === 'Approved'
+                      ? CheckCircle2
+                      : req.stage === 'Denied'
+                      ? XCircle
+                      : req.stage === 'Level 1 Approved'
+                      ? ShieldCheck
+                      : Clock;
 
-                      return (
-                        <div
-                          key={task.id}
-                          className={`p-3.5 rounded-lg border flex items-start justify-between gap-3 transition ${rowSurface}`}
-                        >
-                          <div className="min-w-0 space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                              {bucket === 'overdue' && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] bg-[#AA0808] text-white font-semibold tabular-nums">
-                                  <AlertTriangle className="w-3 h-3 shrink-0" />
-                                  Overdue{overdueDays > 0 ? ` · ${overdueDays}d` : ''}
-                                </span>
-                              )}
-                              {bucket === 'due_today' && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] bg-[#C35500] text-white font-semibold">
-                                  <Clock className="w-3 h-3 shrink-0" />
-                                  Due Today
-                                </span>
-                              )}
-                              <span className={`font-bold ${prioColor}`}>{task.priority}</span>
-                              {task.caseCode && (
-                                <>
-                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
-                                    ·
-                                  </span>
-                                  <span className="font-mono font-semibold text-[#556B82] dark:text-slate-300">
-                                    {task.caseCode}
-                                  </span>
-                                </>
-                              )}
-                            </div>
+                  const l1Done = req.stage === 'Level 1 Approved' || req.stage === 'Approved';
+                  const l2Done = req.stage === 'Approved';
+                  const l1Denied = req.stage === 'Denied' && summary.stepNumber === 1;
+                  const l2Denied = req.stage === 'Denied' && summary.stepNumber === 2;
 
-                            <p className="text-xs sm:text-[13px] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
-                              {task.title}
-                            </p>
-
-                            <p
-                              className={`text-[11px] tabular-nums flex items-center gap-1 ${
-                                bucket === 'overdue'
-                                  ? 'text-[#AA0808] dark:text-rose-300 font-semibold'
-                                  : bucket === 'due_today'
-                                  ? 'text-[#C35500] dark:text-amber-300 font-semibold'
-                                  : 'text-[#556B82] dark:text-[#8A9DB2]'
-                              }`}
-                            >
-                              <Calendar className="w-3 h-3 shrink-0" />
-                              <span>
-                                {bucket === 'no_due_date'
-                                  ? 'No due date'
-                                  : `Due ${formattedDueDate}`}
-                              </span>
-                            </p>
-                          </div>
-
-                          {onCycleTaskStatus ? (
-                            <button
-                              type="button"
-                              onClick={() => onCycleTaskStatus(task.id)}
-                              title="Click to update status (Todo → In Progress → Completed)"
-                              className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition hover:opacity-90 ${statusColor}`}
-                            >
-                              {task.status}
-                            </button>
-                          ) : (
-                            <span
-                              className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap shrink-0 ${statusColor}`}
-                            >
-                              {task.status}
+                  return (
+                    <div key={req.id} className="px-5 py-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                            <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                              {req.referenceCode}
                             </span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Visually Separated Completed Tasks Section */}
-                {sortedCompletedTasks.length > 0 && (
-                  <div className="pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742] space-y-2">
-                    <div className="flex items-center justify-between text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                      <span className="inline-flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#188918] dark:text-emerald-400" />
-                        Completed Tasks
-                      </span>
-                      <span className="tabular-nums">{sortedCompletedTasks.length}</span>
-                    </div>
-                    <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
-                      {sortedCompletedTasks.map(({ task, formattedDueDate }) => (
-                        <div
-                          key={task.id}
-                          className="px-3 py-2 rounded-md bg-[#F5F6F7]/50 dark:bg-[#171C22]/60 border border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 opacity-80"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-medium line-through text-[#556B82] dark:text-slate-400 truncate">
-                              {task.title}
-                            </p>
-                            <p className="text-[10px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                              {task.caseCode ? `${task.caseCode} · ` : ''}
-                              {formattedDueDate}
-                            </p>
-                          </div>
-                          {onCycleTaskStatus ? (
-                            <button
-                              type="button"
-                              onClick={() => onCycleTaskStatus(task.id)}
-                              title="Click to reopen task"
-                              className="px-2 py-0.5 rounded-[4px] border bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60 text-[10px] font-semibold cursor-pointer shrink-0"
-                            >
-                              Completed
-                            </button>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-[4px] border bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60 text-[10px] font-semibold shrink-0">
-                              Completed
+                            <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                              ·
                             </span>
-                          )}
+                            <span className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                              {formatRequisitionMoney(req.amount, req.currency)}
+                            </span>
+                            {req.caseRef && (
+                              <>
+                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                                  ·
+                                </span>
+                                <span className="font-mono text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                                  {req.caseRef}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug line-clamp-2">
+                            {req.purpose}
+                          </p>
+                          <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                            Submitted {req.createdAt}
+                            {req.branch ? ` · ${req.branch}` : ''}
+                          </p>
                         </div>
-                      ))}
+
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold whitespace-nowrap shrink-0 ${statusBadgeStyle}`}
+                        >
+                          <StatusIcon className="w-3 h-3 shrink-0" />
+                          <span>{summary.statusLabel}</span>
+                        </span>
+                      </div>
+
+                      {/* Current Approval Level / Stage */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#F5F6F7]/80 dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] text-[11px]">
+                        <span className="font-semibold text-[#1D2D3E] dark:text-[#D5DCE3]">
+                          {summary.stageSummary}
+                        </span>
+                        <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold">
+                          <span
+                            className={`px-1.5 py-0.5 rounded-[3px] border ${
+                              l1Denied
+                                ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800'
+                                : l1Done
+                                ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800'
+                                : 'bg-[#FFF4E5] dark:bg-amber-950/50 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800'
+                            }`}
+                          >
+                            L1
+                          </span>
+                          <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                            →
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-[3px] border ${
+                              l2Denied
+                                ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800'
+                                : l2Done
+                                ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800'
+                                : req.stage === 'Level 1 Approved'
+                                ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40'
+                                : 'bg-white dark:bg-[#1D232A] text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]'
+                            }`}
+                          >
+                            L2
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Approver Reason / Comment / Note (when provided) */}
+                      {summary.latestApproverNote && (
+                        <div
+                          className={`px-3 py-2 rounded-md border flex items-start gap-2 text-[11px] leading-relaxed ${
+                            summary.isDenied
+                              ? 'bg-[#FFEFEF]/60 dark:bg-rose-950/25 border-[#F7B9B9] dark:border-rose-900/60 text-[#7A0909] dark:text-rose-200'
+                              : 'bg-[#F5F9FF] dark:bg-[#17212E] border-[#D9E6F7] dark:border-[#263B54] text-[#1D2D3E] dark:text-[#D5DCE3]'
+                          }`}
+                        >
+                          <MessageSquareQuote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="font-semibold text-[10px] uppercase tracking-wide text-[#556B82] dark:text-[#8A9DB2]">
+                              {summary.latestApproverNote.actorName} · {summary.latestApproverNote.levelLabel}
+                            </p>
+                            <p className="line-clamp-2">{summary.latestApproverNote.reason}</p>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                )}
+                  );
+                })}
               </div>
             )}
           </section>

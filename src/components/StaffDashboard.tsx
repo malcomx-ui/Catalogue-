@@ -1247,6 +1247,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       currency: reqCurrency,
       branch: activeBranchLabel,
       caseRef: reqCaseRef.trim() || undefined,
+      requesterId: effectiveUser?.employeeId || effectiveUser?.id || undefined,
+      requesterEmail: effectiveUser?.email || undefined,
       requesterName: effectiveUser?.name || 'Firm Staff',
       requesterRole: resolveRoleDisplayTitle(
         effectiveUser?.role,
