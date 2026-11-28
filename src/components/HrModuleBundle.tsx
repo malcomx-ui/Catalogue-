@@ -725,7 +725,7 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Team Birthdays &amp; Wishes
+                Staff Birthdays &amp; Wishes
               </h3>
               {todayCount > 0 && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">

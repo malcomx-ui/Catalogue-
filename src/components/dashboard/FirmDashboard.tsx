@@ -27,7 +27,6 @@ import {
 } from 'lucide-react';
 import { WeeklyMattersNotificationModal } from '../causelist/WeeklyMattersNotificationModal';
 import { StatusBadge } from '../common/StatusBadge';
-import { LockedBirthdayWidget } from '../LockedHrComponents';
 
 export const FirmDashboard: React.FC = () => {
   const {
@@ -535,12 +534,6 @@ export const FirmDashboard: React.FC = () => {
           </div>
         </section>
       )}
-
-      {/* 1.75 SUPER ADMIN TEAM BIRTHDAYS & HR SHORTCUT */}
-      <LockedBirthdayWidget
-        currentUser={effectiveUser}
-        onOpenHrModule={() => setActiveTab('hr')}
-      />
 
       {/* 2. 5 KPI STAT CARDS ROW */}
       <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
