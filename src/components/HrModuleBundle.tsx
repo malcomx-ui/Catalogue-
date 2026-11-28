@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   ActiveUser,
   isSuperAdminUser,
@@ -989,121 +989,161 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   });
 
   const [firmProfilesCount, setFirmProfilesCount] = useState<number>(0);
+  const hrFetchInFlightRef = useRef<Promise<void> | null>(null);
 
   const loadHrData = useCallback(
     async (options?: { forceRefresh?: boolean }) => {
       if (!isAuthorized) return;
       const forceRefresh = Boolean(options?.forceRefresh);
-      console.log('[HR Sync Debug] loadHrData() started', {
-        forceRefresh,
-        availableUsersCount: availableUsers.length,
-        availableUserEmails: availableUsers.map((u) => u.email),
-      });
-      setLoading(true);
-      setErrorMsg(null);
-      try {
-        if (forceRefresh) {
-          invalidatePbCache('pb:list:users');
-          invalidatePbCache('pb:page:users');
-          invalidatePbCache('pb:list:employees');
-          invalidatePbCache('pb:page:employees');
-        }
+      if (!forceRefresh && hrFetchInFlightRef.current) {
+        return hrFetchInFlightRef.current;
+      }
 
-        void getStaffLeaveBalances({ defaultAnnualAllowance: 21 }).then((res) => {
-          if (res.success) {
-            setLeaveBalancesById(res.byEmployeeId);
-            setLeaveBalancesByEmail(res.byEmail);
-          }
+      const run = (async () => {
+        console.log('[HR Sync Debug] loadHrData() started', {
+          forceRefresh,
+          availableUsersCount: availableUsers.length,
+          availableUserEmails: availableUsers.map((u) => u.email),
         });
-        // Automatically sync auth.users / firm profiles into the HR `employees` table on load
-        const [syncResult, leaveRes, firmProfiles] = await Promise.all([
-          syncFirmUsersToHrModule({ fallbackUsers: availableUsers, skipCache: forceRefresh }),
-          safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100, skipCache: forceRefresh }),
-          fetchConnectedFirmProfiles(availableUsers, forceRefresh),
-        ]);
+        if (employees.length === 0) {
+          setLoading(true);
+        }
+        setErrorMsg(null);
+        try {
+          if (forceRefresh) {
+            invalidatePbCache('pb:list:users');
+            invalidatePbCache('pb:page:users');
+            invalidatePbCache('pb:list:employees');
+            invalidatePbCache('pb:page:employees');
+          }
 
-        setFirmProfilesCount(Math.max(firmProfiles.length, syncResult.totalFetched || 0));
-
-        let dbEmployees: HrEmployee[] = Array.isArray(syncResult.employees)
-          ? (syncResult.employees as HrEmployee[])
-          : [];
-
-        // If sync returned empty, also try a direct read from `employees`
-        if (dbEmployees.length === 0) {
-          console.log('[HR Sync Debug] loadHrData() syncResult.employees empty; reading employees directly');
-          const empRes = await safePbGetFullList<any>('employees', {
-            sort: 'first_name',
-            pageSize: 150,
-            skipCache: forceRefresh,
+          void getStaffLeaveBalances({ defaultAnnualAllowance: 21 }).then((res) => {
+            if (res.success) {
+              setLeaveBalancesById(res.byEmployeeId);
+              setLeaveBalancesByEmail(res.byEmail);
+            }
           });
-          console.log('[HR Sync Debug] loadHrData() direct employees fallback result:', {
-            count: Array.isArray(empRes.data) ? empRes.data.length : 0,
-            error: empRes.error ? formatPocketBaseError(empRes.error) : null,
-          });
-          if (!empRes.error && Array.isArray(empRes.data)) {
-            dbEmployees = empRes.data.map((e: any) => {
-              const fallbackNames = splitStaffName(e.full_name || e.name, e.email);
-              const first_name = String(e.first_name || '').trim() || fallbackNames.first_name;
-              const last_name = String(e.last_name || '').trim() || fallbackNames.last_name;
-              return {
-                ...e,
-                full_name: resolveHrFullName({
-                  full_name: e.full_name,
-                  name: e.name,
+          // Automatically sync auth.users / firm profiles into the HR `employees` table on load
+          const [syncResult, leaveRes, firmProfiles] = await Promise.all([
+            syncFirmUsersToHrModule({ fallbackUsers: availableUsers, skipCache: forceRefresh }),
+            safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100, skipCache: forceRefresh }),
+            fetchConnectedFirmProfiles(availableUsers, forceRefresh),
+          ]);
+
+          setFirmProfilesCount(Math.max(firmProfiles.length, syncResult.totalFetched || 0));
+
+          let dbEmployees: HrEmployee[] = Array.isArray(syncResult.employees)
+            ? (syncResult.employees as HrEmployee[])
+            : [];
+
+          // If sync returned empty, also try a direct read from `employees`
+          if (dbEmployees.length === 0) {
+            console.log('[HR Sync Debug] loadHrData() syncResult.employees empty; reading employees directly');
+            const empRes = await safePbGetFullList<any>('employees', {
+              sort: 'first_name',
+              pageSize: 150,
+              skipCache: forceRefresh,
+            });
+            console.log('[HR Sync Debug] loadHrData() direct employees fallback result:', {
+              count: Array.isArray(empRes.data) ? empRes.data.length : 0,
+              error: empRes.error ? formatPocketBaseError(empRes.error) : null,
+            });
+            if (!empRes.error && Array.isArray(empRes.data)) {
+              dbEmployees = empRes.data.map((e: any) => {
+                const fallbackNames = splitStaffName(e.full_name || e.name, e.email);
+                const first_name = String(e.first_name || '').trim() || fallbackNames.first_name;
+                const last_name = String(e.last_name || '').trim() || fallbackNames.last_name;
+                return {
+                  ...e,
+                  full_name: resolveHrFullName({
+                    full_name: e.full_name,
+                    name: e.name,
+                    first_name,
+                    last_name,
+                    email: e.email,
+                  }),
                   first_name,
                   last_name,
-                  email: e.email,
-                }),
-                first_name,
-                last_name,
-                created_at: e.created_at || e.created,
-              };
-            }) as HrEmployee[];
+                  created_at: e.created_at || e.created,
+                };
+              }) as HrEmployee[];
+            }
           }
-        }
 
-        const finalMerge = mergeEmployeesWithFirmProfiles(dbEmployees, firmProfiles);
-        console.log('[HR Sync Debug] loadHrData() mergeEmployeesWithFirmProfiles output:', {
-          dbEmployeesCount: dbEmployees.length,
-          firmProfilesCount: firmProfiles.length,
-          mergedCount: finalMerge.merged.length,
-          unsyncedProfilesCount: finalMerge.unsyncedProfiles.length,
-          activeUiFilters: { searchQuery, departmentFilter, statusFilter },
-          mergedEmployees: finalMerge.merged.map((e) => ({
-            id: e.id,
-            full_name: e.full_name,
-            first_name: e.first_name,
-            last_name: e.last_name,
-            email: e.email,
-            department: e.department,
-            status: e.status,
-            source: e.source,
-          })),
-        });
-        setEmployees(finalMerge.merged);
+          const finalMerge = mergeEmployeesWithFirmProfiles(dbEmployees, firmProfiles);
+          let mergedToSet = finalMerge.merged;
+          if (mergedToSet.length === 0 && availableUsers.length > 0) {
+            mergedToSet = availableUsers.map((u) => ({
+              id: u.employeeId || u.id,
+              employee_id: u.employeeId || null,
+              user_id: u.userId || u.id,
+              full_name: u.name,
+              first_name: u.name.split(' ')[0] || u.name,
+              last_name: u.name.split(' ').slice(1).join(' ') || '',
+              email: u.email,
+              phone_number: (u as any).phone || (u as any).phone_number || null,
+              date_of_birth: (u as any).dateOfBirth || (u as any).date_of_birth || null,
+              job_title: u.roleTitle || u.role,
+              department: u.branchName || 'Kampala HQ',
+              status: u.isSuspended ? 'Inactive' : 'Active',
+              is_employee: true,
+              has_user_account: true,
+              source: 'hr_synced' as const,
+            }));
+          }
 
-        if (!leaveRes.error && Array.isArray(leaveRes.data)) {
-          setLeaveRequests(
-            leaveRes.data.map((lr: any) => ({ ...lr, created_at: lr.created_at || lr.created })) as HrLeaveRequest[]
-          );
-        } else if (leaveRes.error) {
-          setErrorMsg(`Leave requests notice: ${formatPocketBaseError(leaveRes.error)}`);
-        } else if (syncResult.error && syncResult.upsertedCount === 0) {
-          setErrorMsg(syncResult.error);
+          if (mergedToSet.length > 0) {
+            setEmployees(mergedToSet);
+          }
+
+          if (!leaveRes.error && Array.isArray(leaveRes.data)) {
+            setLeaveRequests(
+              leaveRes.data.map((lr: any) => ({ ...lr, created_at: lr.created_at || lr.created })) as HrLeaveRequest[]
+            );
+          } else if (leaveRes.error) {
+            setErrorMsg(`Leave requests notice: ${formatPocketBaseError(leaveRes.error)}`);
+          } else if (syncResult.error && syncResult.upsertedCount === 0) {
+            setErrorMsg(syncResult.error);
+          }
+        } catch (err: any) {
+          console.error('[HR Sync Debug] loadHrData() caught error:', err);
+          const fallbackProfiles = await fetchConnectedFirmProfiles(availableUsers, forceRefresh);
+          const fallbackMerge = mergeEmployeesWithFirmProfiles([], fallbackProfiles);
+          if (fallbackMerge.merged.length > 0) {
+            setEmployees(fallbackMerge.merged);
+          } else if (availableUsers.length > 0 && employees.length === 0) {
+            setEmployees(
+              availableUsers.map((u) => ({
+                id: u.employeeId || u.id,
+                employee_id: u.employeeId || null,
+                user_id: u.userId || u.id,
+                full_name: u.name,
+                first_name: u.name.split(' ')[0] || u.name,
+                last_name: u.name.split(' ').slice(1).join(' ') || '',
+                email: u.email,
+                phone_number: (u as any).phone || (u as any).phone_number || null,
+                date_of_birth: (u as any).dateOfBirth || (u as any).date_of_birth || null,
+                job_title: u.roleTitle || u.role,
+                department: u.branchName || 'Kampala HQ',
+                status: 'Active',
+                is_employee: true,
+                has_user_account: true,
+                source: 'hr_synced' as const,
+              }))
+            );
+          }
+          setFirmProfilesCount(fallbackProfiles.length);
+          setErrorMsg(err?.message || 'Loaded connected firm staff profiles (cloud HR sync notice).');
+        } finally {
+          setLoading(false);
+          hrFetchInFlightRef.current = null;
         }
-      } catch (err: any) {
-        console.error('[HR Sync Debug] loadHrData() caught error:', err);
-        // Even if PocketBase query fails, fall back cleanly to AppContext firm users
-        const fallbackProfiles = await fetchConnectedFirmProfiles(availableUsers, forceRefresh);
-        const fallbackMerge = mergeEmployeesWithFirmProfiles([], fallbackProfiles);
-        setEmployees(fallbackMerge.merged);
-        setFirmProfilesCount(fallbackProfiles.length);
-        setErrorMsg(err?.message || 'Loaded connected firm staff profiles (cloud HR sync notice).');
-      } finally {
-        setLoading(false);
-      }
+      })();
+
+      hrFetchInFlightRef.current = run;
+      return run;
     },
-    [isAuthorized, availableUsers]
+    [isAuthorized, availableUsers, employees.length]
   );
 
   useEffect(() => {
