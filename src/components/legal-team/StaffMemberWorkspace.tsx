@@ -11,6 +11,21 @@ import { showCleanMessage } from '../../utils/notification';
 import { calculateUgandaWorkingDays } from '../../utils/ugandaHolidays';
 import { extractBirthDateParts, formatBirthdayCardDate } from '../../utils/dob';
 import { computeEatBirthdayStatus } from '../../utils/monthlyBirthdayCache';
+import {
+  LEAVE_SNAPSHOTS_UPDATED_EVENT,
+  LEAVE_TYPES_UPDATED_EVENT,
+  buildLeaveBalanceReport,
+  doesLeaveOverlapYear,
+  getAvailableLeaveReportYears,
+  getCurrentEatYear,
+  loadLeaveTypes,
+  loadLeaveYearSnapshots,
+  readCachedLeaveTypes,
+  readCachedLeaveYearSnapshots,
+  splitLeaveWorkingDaysByYear,
+  type LeaveTypePolicy,
+  type LeaveYearSnapshotRecord,
+} from '../../utils/leavePolicy';
 import type { CaseItem, CourtHearing } from '../../types';
 import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import {
@@ -250,6 +265,55 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   const [sendingWish, setSendingWish] = useState(false);
   const [cloudWishes, setCloudWishes] = useState<WorkspaceWishItem[]>([]);
   const [loadingWishes, setLoadingWishes] = useState(false);
+
+  // Leave Types & Year-End Snapshots for this staff member (Dec 31 reset + past-year retrieval)
+  const currentEatYear = useMemo(() => getCurrentEatYear(), []);
+  const [selectedLeaveYear, setSelectedLeaveYear] = useState<number>(currentEatYear);
+  const [leaveTypePolicies, setLeaveTypePolicies] = useState<LeaveTypePolicy[]>(() =>
+    readCachedLeaveTypes()
+  );
+  const [staffSnapshots, setStaffSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
+    readCachedLeaveYearSnapshots().filter(
+      (s) => s.employee_id.trim().toLowerCase() === staff.id.trim().toLowerCase()
+    )
+  );
+
+  useEffect(() => {
+    let active = true;
+    const hydrateLeaveConfig = async (forceRefresh = false) => {
+      const [typesRes, snapsRes] = await Promise.all([
+        loadLeaveTypes({ forceRefresh }),
+        loadLeaveYearSnapshots({ employeeId: staff.id, forceRefresh }),
+      ]);
+      if (!active) return;
+      if (typesRes?.policies?.length) {
+        setLeaveTypePolicies(typesRes.policies);
+      }
+      if (snapsRes?.snapshots) {
+        setStaffSnapshots(snapsRes.snapshots);
+      }
+    };
+    void hydrateLeaveConfig(false);
+
+    const handleTypesChanged = () => {
+      setLeaveTypePolicies(readCachedLeaveTypes());
+      void hydrateLeaveConfig(true);
+    };
+    const handleSnapshotsChanged = () => {
+      void hydrateLeaveConfig(true);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
+      window.addEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, handleSnapshotsChanged);
+    }
+    return () => {
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
+        window.removeEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, handleSnapshotsChanged);
+      }
+    };
+  }, [staff.id]);
 
   // Hydrate persisted birthday_wishes for this staff member when they have a Supabase UUID
   useEffect(() => {
@@ -518,8 +582,97 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   // Birthday milestone calculation
   const birthdayMeta = useMemo(() => computeBirthdayMeta(staff.dateOfBirth), [staff.dateOfBirth]);
 
+  // Available years & per-leave-type balance summary for this staff member (current + past years)
+  const availableLeaveYears = useMemo(
+    () => getAvailableLeaveReportYears(staffLeaves, currentEatYear, staffSnapshots),
+    [staffLeaves, currentEatYear, staffSnapshots]
+  );
+
+  const staffLeaveYearSummary = useMemo(
+    () =>
+      buildLeaveBalanceReport({
+        year: selectedLeaveYear,
+        employees: [
+          {
+            id: staff.id,
+            full_name: staff.name,
+            email: staff.email,
+            department: staff.department || staff.branchName,
+            job_title: staff.roleTitle,
+          },
+        ],
+        leaveRequests: staffLeaves,
+        leaveTypes: leaveTypePolicies,
+        employeeAllowances:
+          selectedLeaveYear === currentEatYear && staff.annualAllowance > 0
+            ? [
+                {
+                  employee_id: staff.id,
+                  year: currentEatYear,
+                  annual_allowance: staff.annualAllowance,
+                },
+              ]
+            : undefined,
+        snapshots: staffSnapshots,
+        configuredHolidays,
+      }),
+    [
+      selectedLeaveYear,
+      currentEatYear,
+      staff.id,
+      staff.name,
+      staff.email,
+      staff.department,
+      staff.branchName,
+      staff.roleTitle,
+      staff.annualAllowance,
+      staffLeaves,
+      leaveTypePolicies,
+      staffSnapshots,
+      configuredHolidays,
+    ]
+  );
+
+  const selectedYearAnnualRow = useMemo(
+    () =>
+      staffLeaveYearSummary.rows.find((r) => r.leaveTypeCode === 'annual') ||
+      staffLeaveYearSummary.rows[0] ||
+      null,
+    [staffLeaveYearSummary.rows]
+  );
+
+  const leavesForSelectedYear = useMemo(
+    () =>
+      staffLeaves.filter((lr) =>
+        doesLeaveOverlapYear(lr.start_date, lr.end_date, selectedLeaveYear)
+      ),
+    [staffLeaves, selectedLeaveYear]
+  );
+
+  const displayedAllowance =
+    selectedLeaveYear === currentEatYear
+      ? staff.annualAllowance
+      : selectedYearAnnualRow?.totalEntitlement ?? staff.annualAllowance;
+  const displayedUsed =
+    selectedLeaveYear === currentEatYear
+      ? staff.usedLeaveDays
+      : selectedYearAnnualRow?.approvedDays ?? 0;
+  const displayedPending =
+    selectedLeaveYear === currentEatYear
+      ? staff.pendingLeaveDays
+      : selectedYearAnnualRow?.pendingDays ?? 0;
+  const displayedRemaining =
+    selectedLeaveYear === currentEatYear
+      ? staff.leaveRemaining
+      : selectedYearAnnualRow?.remainingDays ?? displayedAllowance;
+
   // Leave progress styling
-  const leavePct = Math.min(100, Math.max(0, staff.leaveRemainingPercent));
+  const leavePct =
+    selectedLeaveYear === currentEatYear
+      ? Math.min(100, Math.max(0, staff.leaveRemainingPercent))
+      : displayedAllowance > 0
+      ? Math.min(100, Math.max(0, Math.round((displayedRemaining / displayedAllowance) * 100)))
+      : 0;
   const leaveBarColor =
     leavePct >= 50
       ? 'bg-[#0070F2] dark:bg-[#4DB1FF]'
@@ -1211,21 +1364,56 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             )}
           </div>
 
-          {/* Annual Leave Progress Bar */}
-          <div className="p-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 space-y-2.5">
+          {/* Annual Leave Progress Bar & Year Selector (Current Cycle + Past-Year Snapshots) */}
+          <div className="p-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <p className="text-xs font-bold text-slate-900 dark:text-white">
+                  Annual Leave Balance ({selectedLeaveYear})
+                </p>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                    selectedLeaveYear < currentEatYear
+                      ? 'bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                      : 'bg-blue-100/70 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                  }`}
+                >
+                  {selectedLeaveYear < currentEatYear
+                    ? staffLeaveYearSummary.hasArchivedSnapshots
+                      ? 'Archived Snapshot'
+                      : 'Past Year'
+                    : `Resets 31 Dec ${currentEatYear}`}
+                </span>
+              </div>
+              <select
+                aria-label="Leave Balance Year"
+                value={selectedLeaveYear}
+                onChange={(e) => setSelectedLeaveYear(Number(e.target.value))}
+                className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              >
+                {availableLeaveYears.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr} {yr === currentEatYear ? '(Current)' : '(Archive)'}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="flex items-baseline justify-between gap-3">
               <div>
-                <p className="text-xs font-bold text-slate-900 dark:text-white">
-                  Annual Leave Balance ({new Date().getFullYear()})
-                </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  Used: {staff.usedLeaveDays}d · Pending: {staff.pendingLeaveDays}d
-                  {staff.otherLeaveDays > 0 ? ` · Other: ${staff.otherLeaveDays}d` : ''}
+                  Used: {displayedUsed}d · Pending: {displayedPending}d
+                  {selectedLeaveYear === currentEatYear && staff.otherLeaveDays > 0
+                    ? ` · Other: ${staff.otherLeaveDays}d`
+                    : ''}
+                  {selectedYearAnnualRow && selectedYearAnnualRow.carryOverDays > 0
+                    ? ` · Carry-over: +${selectedYearAnnualRow.carryOverDays}d`
+                    : ''}
                 </p>
               </div>
               <div className="text-right tabular-nums shrink-0">
-                <span className={`text-base font-bold ${leaveAccentColor}`}>{staff.leaveRemaining}</span>
-                <span className="text-xs font-semibold text-slate-400"> / {staff.annualAllowance}d</span>
+                <span className={`text-base font-bold ${leaveAccentColor}`}>{displayedRemaining}</span>
+                <span className="text-xs font-semibold text-slate-400"> / {displayedAllowance}d</span>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400">{leavePct}% remaining</p>
               </div>
             </div>
@@ -1233,9 +1421,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             <div
               role="progressbar"
               aria-label={`${staff.name} remaining annual leave days`}
-              aria-valuenow={staff.leaveRemaining}
+              aria-valuenow={displayedRemaining}
               aria-valuemin={0}
-              aria-valuemax={staff.annualAllowance}
+              aria-valuemax={displayedAllowance}
               className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-700/80 overflow-hidden"
             >
               <div
@@ -1243,27 +1431,63 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 style={{ width: `${leavePct}%` }}
               />
             </div>
+
+            {/* Per-Leave-Type Entitlements Breakdown */}
+            {staffLeaveYearSummary.rows.length > 0 && (
+              <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {staffLeaveYearSummary.rows.map((row) => (
+                  <div
+                    key={`${row.leaveTypeCode}-${row.year}`}
+                    className="px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-700/70"
+                  >
+                    <p className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 truncate">
+                      {row.leaveTypeName}
+                    </p>
+                    <p className="text-xs font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                      {row.remainingDays}d{' '}
+                      <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                        left / {row.totalEntitlement}d
+                      </span>
+                    </p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      Taken: {row.approvedDays}d{row.pendingDays > 0 ? ` · Pend: ${row.pendingDays}d` : ''}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* Recent Leave History */}
+          {/* Leave History for Selected Year */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-700 dark:text-slate-300">Leave History</span>
-              <span className="text-slate-400 tabular-nums">{staffLeaves.length} record(s)</span>
+              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                Leave History ({selectedLeaveYear})
+              </span>
+              <span className="text-slate-400 tabular-nums">
+                {leavesForSelectedYear.length} in {selectedLeaveYear} · {staffLeaves.length} total
+              </span>
             </div>
-            {staffLeaves.length === 0 ? (
+            {leavesForSelectedYear.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                No leave entries logged for {staff.name.split(' ')[0]} yet.
+                No leave entries logged for {staff.name.split(' ')[0]} in {selectedLeaveYear}.
               </p>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-xl overflow-hidden">
-                {staffLeaves.slice(0, 4).map((lr) => {
+                {leavesForSelectedYear.slice(0, 5).map((lr) => {
                   const badge = formatApprovalStatusBadge(lr.status);
                   const workingDays = calculateUgandaWorkingDays(
                     lr.start_date,
                     lr.end_date,
                     configuredHolidays
                   );
+                  const splitByYear = splitLeaveWorkingDaysByYear(
+                    lr.start_date,
+                    lr.end_date,
+                    configuredHolidays
+                  );
+                  const splitEntries = Object.entries(splitByYear);
+                  const isCrossYear = splitEntries.length > 1;
                   return (
                     <div
                       key={lr.id}
@@ -1275,6 +1499,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                           {lr.start_date} to {lr.end_date}
+                          {isCrossYear
+                            ? ` (${splitEntries.map(([y, d]) => `${y}: ${d}d`).join(' · ')})`
+                            : ''}
                         </p>
                       </div>
                       <span

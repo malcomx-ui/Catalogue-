@@ -24,6 +24,17 @@ import {
   type UpcomingWindowBirthdayRecord,
 } from '../utils/monthlyBirthdayCache';
 import { UPCOMING_BIRTHDAYS_WINDOW_DAYS } from '../utils/dob';
+import {
+  checkLeaveBalanceWarning,
+  getCurrentEatIsoDate,
+  LEAVE_TYPES_UPDATED_EVENT,
+  loadLeaveTypes,
+  loadLeaveYearSnapshots,
+  readCachedLeaveTypes,
+  readCachedLeaveYearSnapshots,
+  type LeaveTypePolicy,
+  type LeaveYearSnapshotRecord,
+} from '../utils/leavePolicy';
 import { readCachedUnifiedDirectory } from '../lib/staffDirectory';
 import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
@@ -1062,15 +1073,82 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [noteContent, setNoteContent] = useState('');
   const [submittingNote, setSubmittingNote] = useState(false);
 
-  const [leaveType, setLeaveType] = useState('Annual Leave');
-  const [leaveStart, setLeaveStart] = useState(() => new Date().toISOString().slice(0, 10));
-  const [leaveEnd, setLeaveEnd] = useState(() => new Date().toISOString().slice(0, 10));
+  const [leaveTypePolicies, setLeaveTypePolicies] = useState<LeaveTypePolicy[]>(() => readCachedLeaveTypes());
+  const activeLeaveTypePolicies = useMemo(
+    () => leaveTypePolicies.filter((lt) => lt.isActive),
+    [leaveTypePolicies]
+  );
+  const [myLeaveHistory, setMyLeaveHistory] = useState<
+    Array<{ id: string; employee_id: string; leave_type: string; start_date: string; end_date: string; status: string; employeeEmail?: string }>
+  >([]);
+  const [leaveType, setLeaveType] = useState(
+    () => readCachedLeaveTypes().find((t) => t.isActive)?.name || 'Annual Leave'
+  );
+  const [leaveStart, setLeaveStart] = useState(() => getCurrentEatIsoDate());
+  const [leaveEnd, setLeaveEnd] = useState(() => getCurrentEatIsoDate());
   const [leaveReason, setLeaveReason] = useState('');
   const [submittingLeave, setSubmittingLeave] = useState(false);
+  const [myLeaveSnapshots, setMyLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
+    readCachedLeaveYearSnapshots()
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleTypesChanged = () => setLeaveTypePolicies(readCachedLeaveTypes());
+    window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
+    return () => window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
+  }, []);
+
+  useEffect(() => {
+    if (activeModal !== 'leave') return;
+    void loadLeaveTypes().then((res) => {
+      if (res?.policies?.length) setLeaveTypePolicies(res.policies);
+    });
+    void loadLeaveYearSnapshots().then((res) => {
+      if (res?.snapshots) setMyLeaveSnapshots(res.snapshots);
+    });
+    void safePbGetFullList<any>('leave_requests', {
+      sort: '-created',
+      pageSize: 150,
+      cacheTtlMs: 45000,
+    }).then((res) => {
+      if (!res.error && Array.isArray(res.data)) {
+        setMyLeaveHistory(res.data);
+      }
+    });
+  }, [activeModal]);
 
   const leaveBreakdown = useMemo(
     () => calculateUgandaLeaveBreakdown(leaveStart, leaveEnd, systemSettings?.publicHolidays),
     [leaveStart, leaveEnd, systemSettings?.publicHolidays]
+  );
+
+  const quickLeaveBalanceCheck = useMemo(
+    () =>
+      checkLeaveBalanceWarning({
+        employeeId: effectiveUser?.employeeId || effectiveUser?.id,
+        employeeUserId: effectiveUser?.id,
+        employeeEmail: effectiveUser?.email,
+        leaveTypeName: leaveType,
+        startDate: leaveStart,
+        endDate: leaveEnd,
+        leaveRequests: myLeaveHistory,
+        leaveTypes: leaveTypePolicies,
+        snapshots: myLeaveSnapshots,
+        configuredHolidays: systemSettings?.publicHolidays,
+      }),
+    [
+      effectiveUser?.employeeId,
+      effectiveUser?.id,
+      effectiveUser?.email,
+      leaveType,
+      leaveStart,
+      leaveEnd,
+      myLeaveHistory,
+      leaveTypePolicies,
+      myLeaveSnapshots,
+      systemSettings?.publicHolidays,
+    ]
   );
 
   useEffect(() => {
@@ -1198,6 +1276,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     e.preventDefault();
     if (!leaveBreakdown.isValidRange || leaveBreakdown.workingDays <= 0 || !leaveReason.trim()) {
       showCleanMessage('Select a valid working-day date range and provide a reason.', 'warning');
+      return;
+    }
+    if (quickLeaveBalanceCheck.isHardBlocked) {
+      showCleanMessage(
+        quickLeaveBalanceCheck.message || 'Requested days exceed permitted leave balance.',
+        'error'
+      );
       return;
     }
     setSubmittingLeave(true);
@@ -2447,11 +2532,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       onChange={(e) => setLeaveType(e.target.value)}
                       className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
                     >
-                      <option value="Annual Leave">Annual Leave</option>
-                      <option value="Sick Leave">Sick Leave</option>
-                      <option value="Compassionate Leave">Compassionate Leave</option>
-                      <option value="Study / Bar Exam Leave">Study / Bar Exam Leave</option>
-                      <option value="Maternity / Paternity Leave">Maternity / Paternity Leave</option>
+                      {activeLeaveTypePolicies.map((lt) => (
+                        <option key={lt.id} value={lt.name}>
+                          {lt.name} ({lt.permittedDays}d/yr{lt.isPaid ? '' : ' · Unpaid'})
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div className="grid grid-cols-2 gap-3.5">
@@ -2480,7 +2565,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       />
                     </div>
                   </div>
-                  <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] p-3 space-y-1">
+                  <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] p-3 space-y-1.5">
                     {leaveBreakdown.isValidRange ? (
                       <>
                         <div className="flex items-center justify-between">
@@ -2499,6 +2584,14 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                 .join(', ')})`
                             : ''}
                         </p>
+                        {quickLeaveBalanceCheck.spansMultipleYears && (
+                          <p className="text-[11px] font-medium text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
+                            Cross-year Dec 31 split:{' '}
+                            {quickLeaveBalanceCheck.yearBreakdowns
+                              .map((b) => `${b.year}: ${b.requestedDays}d`)
+                              .join(' · ')}
+                          </p>
+                        )}
                       </>
                     ) : (
                       <div className="flex items-center gap-1.5 text-[#AA0808] font-medium">
@@ -2507,6 +2600,25 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       </div>
                     )}
                   </div>
+                  {quickLeaveBalanceCheck.hasWarning && quickLeaveBalanceCheck.message && (
+                    <div
+                      className={`rounded-md border p-3 text-[11px] flex items-start gap-2 ${
+                        quickLeaveBalanceCheck.isHardBlocked
+                          ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/70 text-rose-800 dark:text-rose-200'
+                          : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-200'
+                      }`}
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <p className="font-bold">
+                          {quickLeaveBalanceCheck.isHardBlocked
+                            ? 'Request blocked by HR leave policy'
+                            : 'Leave entitlement warning'}
+                        </p>
+                        <p>{quickLeaveBalanceCheck.message}</p>
+                      </div>
+                    </div>
+                  )}
                   <div>
                     <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Reason / Handover Note
@@ -2531,7 +2643,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   </button>
                   <button
                     type="submit"
-                    disabled={submittingLeave || !leaveBreakdown.isValidRange || leaveBreakdown.workingDays <= 0}
+                    disabled={
+                      submittingLeave ||
+                      !leaveBreakdown.isValidRange ||
+                      leaveBreakdown.workingDays <= 0 ||
+                      quickLeaveBalanceCheck.isHardBlocked
+                    }
                     className="h-9 px-4 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                   >
                     {submittingLeave ? 'Submitting...' : 'Submit Leave Request'}

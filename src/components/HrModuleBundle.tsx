@@ -5,6 +5,7 @@ import {
   syncFirmUsersToHrModule,
   getStaffLeaveBalances,
   type StaffLeaveBalance,
+  type EmployeeAllowanceRecord,
 } from '../lib/hrSupabase';
 import {
   pb,
@@ -55,6 +56,16 @@ import {
   calculateUgandaLeaveBreakdown,
   formatHolidayShortDate,
 } from '../utils/ugandaHolidays';
+import {
+  checkLeaveBalanceWarning,
+  getCurrentEatIsoDate,
+  LEAVE_TYPES_UPDATED_EVENT,
+  loadLeaveTypes,
+  readCachedLeaveTypes,
+  readCachedLeaveYearSnapshots,
+  type LeaveTypePolicy,
+} from '../utils/leavePolicy';
+import { HrLeaveManagementSection } from './hr/HrLeaveManagementSection';
 import {
   StaffMemberWorkspace,
   type WorkspaceLeaveItem,
@@ -162,15 +173,6 @@ const DEPARTMENTS = [
 ];
 
 const EMPLOYEE_STATUSES = ['Active', 'On Leave', 'Probation', 'Inactive', 'Terminated'];
-
-const LEAVE_TYPES = [
-  'Annual Leave',
-  'Sick Leave',
-  'Maternity / Paternity',
-  'Compassionate Leave',
-  'Study Leave',
-  'Unpaid Leave',
-];
 
 const QUICK_WISH_TEMPLATES = [
   'Happy Birthday! Wishing you a wonderful year filled with health and success.',
@@ -999,6 +1001,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     return cached && cached.length > 0 ? cached.map(unifiedStaffToHrEmployee) : [];
   });
   const [leaveRequests, setLeaveRequests] = useState<HrLeaveRequest[]>([]);
+  const [employeeAllowances, setEmployeeAllowances] = useState<EmployeeAllowanceRecord[]>([]);
+  const [leaveTypes, setLeaveTypes] = useState<LeaveTypePolicy[]>(() => readCachedLeaveTypes());
   const [leaveBalancesById, setLeaveBalancesById] = useState<Record<string, StaffLeaveBalance>>({});
   const [leaveBalancesByEmail, setLeaveBalancesByEmail] = useState<Record<string, StaffLeaveBalance>>({});
   const [loading, setLoading] = useState<boolean>(() => {
@@ -1013,8 +1017,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const [departmentFilter, setDepartmentFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
-  // Leave Filter
-  const [leaveStatusFilter, setLeaveStatusFilter] = useState<string>('ALL');
+  // Leave Actions
   const [updatingLeaveId, setUpdatingLeaveId] = useState<string | null>(null);
 
   // Employee Modal State
@@ -1042,12 +1045,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   // Leave Request Modal State
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState<boolean>(false);
   const [savingLeave, setSavingLeave] = useState<boolean>(false);
-  const [leaveForm, setLeaveForm] = useState({
-    employee_id: '',
-    leave_type: LEAVE_TYPES[0],
-    start_date: new Date().toISOString().slice(0, 10),
-    end_date: new Date().toISOString().slice(0, 10),
-    reason: '',
+  const [leaveForm, setLeaveForm] = useState(() => {
+    const todayEat = getCurrentEatIsoDate();
+    const firstActiveType = readCachedLeaveTypes().find((t) => t.isActive)?.name || 'Annual Leave';
+    return {
+      employee_id: '',
+      leave_type: firstActiveType,
+      start_date: todayEat,
+      end_date: todayEat,
+      reason: '',
+    };
   });
 
   const [firmProfilesCount, setFirmProfilesCount] = useState<number>(0);
@@ -1079,18 +1086,27 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             invalidatePbCache('pb:page:employees');
           }
 
-          void getStaffLeaveBalances({ defaultAnnualAllowance: 21 }).then((res) => {
+          void getStaffLeaveBalances().then((res) => {
             if (res.success) {
               setLeaveBalancesById(res.byEmployeeId);
               setLeaveBalancesByEmail(res.byEmail);
             }
           });
           // Automatically sync auth.users / firm profiles into the HR `employees` table on load
-          const [syncResult, leaveRes, firmProfiles] = await Promise.all([
+          const [syncResult, leaveRes, allowancesRes, leaveTypesRes, firmProfiles] = await Promise.all([
             syncFirmUsersToHrModule({ fallbackUsers: currentAvailableUsers, skipCache: forceRefresh }),
-            safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100, cacheTtlMs: 45000, skipCache: forceRefresh }),
+            safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 200, cacheTtlMs: 45000, skipCache: forceRefresh }),
+            safePbGetFullList<EmployeeAllowanceRecord>('employee_allowances', { pageSize: 200, cacheTtlMs: 60000, skipCache: forceRefresh }),
+            loadLeaveTypes({ forceRefresh }),
             fetchConnectedFirmProfiles(currentAvailableUsers, forceRefresh),
           ]);
+
+          if (leaveTypesRes?.policies?.length) {
+            setLeaveTypes(leaveTypesRes.policies);
+          }
+          if (!allowancesRes.error && Array.isArray(allowancesRes.data)) {
+            setEmployeeAllowances(allowancesRes.data);
+          }
 
           setFirmProfilesCount(Math.max(firmProfiles.length, syncResult.totalFetched || 0));
 
@@ -1286,12 +1302,25 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     });
   }, [employees, searchQuery, departmentFilter, statusFilter]);
 
-  const filteredLeaveRequests = useMemo(() => {
-    if (leaveStatusFilter === 'ALL') return leaveRequests;
-    return leaveRequests.filter(
-      (l) => (l.status || 'Pending').toLowerCase() === leaveStatusFilter.toLowerCase()
-    );
-  }, [leaveRequests, leaveStatusFilter]);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleTypesChanged = () => {
+      setLeaveTypes(readCachedLeaveTypes());
+      void getStaffLeaveBalances().then((res) => {
+        if (res.success) {
+          setLeaveBalancesById(res.byEmployeeId);
+          setLeaveBalancesByEmail(res.byEmail);
+        }
+      });
+    };
+    window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
+    return () => window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
+  }, []);
+
+  const activeLeaveTypes = useMemo(
+    () => leaveTypes.filter((lt) => lt.isActive),
+    [leaveTypes]
+  );
 
   // Employee CRUD handlers
   const openAddEmployee = () => {
@@ -1954,11 +1983,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   // Leave request handlers
   const openNewLeaveModal = (preselectedEmployeeId?: string) => {
     const defaultEmpId = preselectedEmployeeId || employees[0]?.id || '';
+    const todayEat = getCurrentEatIsoDate();
+    const defaultType = activeLeaveTypes[0]?.name || 'Annual Leave';
     setLeaveForm({
       employee_id: defaultEmpId,
-      leave_type: LEAVE_TYPES[0],
-      start_date: new Date().toISOString().slice(0, 10),
-      end_date: new Date().toISOString().slice(0, 10),
+      leave_type: defaultType,
+      start_date: todayEat,
+      end_date: todayEat,
       reason: '',
     });
     setIsLeaveModalOpen(true);
@@ -1986,6 +2017,29 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       );
       return;
     }
+
+    const targetEmpForCheck = employeeMap.get(leaveForm.employee_id);
+    const balanceCheck = checkLeaveBalanceWarning({
+      employeeId: leaveForm.employee_id,
+      employeeUserId: targetEmpForCheck?.user_id,
+      employeeEmail: targetEmpForCheck?.email,
+      leaveTypeName: leaveForm.leave_type,
+      startDate: leaveForm.start_date,
+      endDate: leaveForm.end_date,
+      leaveRequests,
+      leaveTypes,
+      employeeAllowances,
+      snapshots: readCachedLeaveYearSnapshots(),
+      configuredHolidays,
+    });
+    if (balanceCheck.isHardBlocked) {
+      showCleanMessage(
+        balanceCheck.message || 'Requested days exceed permitted balance for this leave type.',
+        'error'
+      );
+      return;
+    }
+
     setSavingLeave(true);
     setErrorMsg(null);
     try {
@@ -2007,9 +2061,18 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         status: 'Pending',
       });
       if (error) throw new Error(formatPocketBaseError(error, 'Failed to submit leave request.'));
+      invalidatePbCache('pb:list:leave_requests');
       setIsLeaveModalOpen(false);
-      showCleanMessage('Leave request submitted for approval.', 'success');
-      await loadHrData();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mk_leave_status_changed'));
+      }
+      showCleanMessage(
+        balanceCheck.hasWarning
+          ? `Leave request logged with balance notice: ${balanceCheck.message}`
+          : 'Leave request submitted for approval.',
+        balanceCheck.hasWarning ? 'warning' : 'success'
+      );
+      await loadHrData({ forceRefresh: true });
     } catch (err: any) {
       const msg = err?.message || 'Failed to submit leave request.';
       setErrorMsg(msg);
@@ -2034,6 +2097,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       const { error } = await safePbUpdate('leave_requests', leave.id, updatePayload);
       if (error) throw new Error(formatPocketBaseError(error, 'Failed to update leave request status.'));
 
+      invalidatePbCache('pb:list:leave_requests');
       setLeaveRequests((prev) =>
         prev.map((item) =>
           item.id === leave.id
@@ -2041,6 +2105,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             : item
         )
       );
+      void getStaffLeaveBalances().then((res) => {
+        if (res.success) {
+          setLeaveBalancesById(res.byEmployeeId);
+          setLeaveBalancesByEmail(res.byEmail);
+        }
+      });
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('mk_leave_status_changed'));
       }
@@ -2621,147 +2691,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         </div>
       )}
 
-      {/* TAB 2: LEAVE REQUESTS */}
+      {/* TAB 2: LEAVE MANAGEMENT (Requests, Taken vs. Remaining Report, Leave Types & Rules) */}
       {activeSubTab === 'leaves' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
-          <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5">
-              {(['ALL', 'Pending', 'Approved', 'Rejected'] as const).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setLeaveStatusFilter(st)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                    leaveStatusFilter === st
-                      ? 'bg-[#0070F2] text-white'
-                      : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40'
-                  }`}
-                >
-                  {st === 'ALL' ? 'All Requests' : st}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => openNewLeaveModal()}
-              disabled={employees.length === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
-            >
-              <CalendarClock className="w-3.5 h-3.5 text-white" />
-              <span>Log Leave Request</span>
-            </button>
-          </div>
-
-          {loading ? (
-            <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-500">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Loading leave requests...</span>
-            </div>
-          ) : filteredLeaveRequests.length === 0 ? (
-            <div className="py-14 px-6 text-center space-y-2">
-              <Clock className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                No leave requests found
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Submit a staff leave application to track schedules and approvals.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200/80 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  <tr>
-                    <th className="py-3 px-4 font-semibold">Employee</th>
-                    <th className="py-3 px-4 font-semibold">Leave Type</th>
-                    <th className="py-3 px-4 font-semibold">Period</th>
-                    <th className="py-3 px-4 font-semibold">Reason</th>
-                    <th className="py-3 px-4 font-semibold">Status</th>
-                    <th className="py-3 px-4 font-semibold text-right">Decision</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredLeaveRequests.map((leave) => {
-                    const emp = employeeMap.get(leave.employee_id);
-                    const days = calculateUgandaWorkingDays(
-                      leave.start_date,
-                      leave.end_date,
-                      configuredHolidays
-                    );
-                    const isPending = (leave.status || 'Pending').toLowerCase() === 'pending';
-                    return (
-                      <tr
-                        key={leave.id}
-                        className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
-                      >
-                        <td className="py-3.5 px-4">
-                          <div className="font-bold text-slate-900 dark:text-slate-100">
-                            {emp ? `${emp.first_name} ${emp.last_name}` : 'Staff Member'}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {emp?.department || emp?.job_title || '—'}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 font-semibold text-slate-800 dark:text-slate-200">
-                          {leave.leave_type}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                          <div>
-                            {formatShortDate(leave.start_date)} → {formatShortDate(leave.end_date)}
-                          </div>
-                          {days > 0 && (
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                              {days} {days === 1 ? 'working day' : 'working days'}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 max-w-xs">
-                          {leave.reason || <span className="italic text-slate-400">No notes</span>}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${getStatusPillClasses(
-                              leave.status || 'Pending'
-                            )}`}
-                          >
-                            {leave.status || 'Pending'}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          {isPending ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={updatingLeaveId === leave.id}
-                                onClick={() => handleLeaveDecision(leave, 'Approved')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition disabled:opacity-50 cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Approve</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={updatingLeaveId === leave.id}
-                                onClick={() => handleLeaveDecision(leave, 'Rejected')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition disabled:opacity-50 cursor-pointer"
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                                <span>Reject</span>
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-[11px] text-slate-400 font-medium">Reviewed</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+        <HrLeaveManagementSection
+          employees={employees}
+          leaveRequests={leaveRequests}
+          leaveTypes={leaveTypes}
+          employeeAllowances={employeeAllowances}
+          configuredHolidays={configuredHolidays}
+          loading={loading}
+          updatingLeaveId={updatingLeaveId}
+          onOpenNewLeaveModal={openNewLeaveModal}
+          onLeaveDecision={handleLeaveDecision}
+          onLeaveTypesChanged={() => setLeaveTypes(readCachedLeaveTypes())}
+        />
       )}
 
       {/* TAB 3: BIRTHDAYS & WISHES */}
@@ -3086,9 +3029,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   onChange={(e) => setLeaveForm((p) => ({ ...p, leave_type: e.target.value }))}
                   className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                 >
-                  {LEAVE_TYPES.map((lt) => (
-                    <option key={lt} value={lt}>
-                      {lt}
+                  {activeLeaveTypes.map((lt) => (
+                    <option key={lt.id} value={lt.name}>
+                      {lt.name} ({lt.permittedDays}d/yr{lt.isPaid ? '' : ' · Unpaid'})
                     </option>
                   ))}
                 </select>
@@ -3141,6 +3084,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   configuredHolidays
                 );
                 const zeroWorkingDays = breakdown.isValidRange && breakdown.workingDays === 0;
+                const selectedEmp = employeeMap.get(leaveForm.employee_id);
+                const balanceCheck = checkLeaveBalanceWarning({
+                  employeeId: leaveForm.employee_id,
+                  employeeUserId: selectedEmp?.user_id,
+                  employeeEmail: selectedEmp?.email,
+                  leaveTypeName: leaveForm.leave_type,
+                  startDate: leaveForm.start_date,
+                  endDate: leaveForm.end_date,
+                  leaveRequests,
+                  leaveTypes,
+                  employeeAllowances,
+                  snapshots: readCachedLeaveYearSnapshots(),
+                  configuredHolidays,
+                });
                 return (
                   <>
                     <div
@@ -3159,6 +3116,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                           Excludes weekends &amp; Uganda public holidays
                         </span>
                       </div>
+                      {balanceCheck.spansMultipleYears && (
+                        <p className="text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                          Cross-year Dec 31 split:{' '}
+                          {balanceCheck.yearBreakdowns
+                            .map((b) => `${b.year}: ${b.requestedDays}d`)
+                            .join(' · ')}
+                        </p>
+                      )}
+                      {balanceCheck.yearBreakdowns.length > 0 && !balanceCheck.hasWarning && (
+                        <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                          {balanceCheck.yearBreakdowns
+                            .map(
+                              (b) =>
+                                `${b.year} ${balanceCheck.policy?.name || leaveForm.leave_type}: ${b.remainingBeforeRequest}d remaining of ${b.permittedDays}d`
+                            )
+                            .join(' · ')}
+                        </p>
+                      )}
                       {(breakdown.weekendDays > 0 || breakdown.excludedHolidays.length > 0) && (
                         <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
                           {breakdown.weekendDays > 0 && (
@@ -3189,6 +3164,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                       )}
                     </div>
 
+                    {balanceCheck.hasWarning && balanceCheck.message && (
+                      <div
+                        className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+                          balanceCheck.isHardBlocked
+                            ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                            : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                        }`}
+                      >
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-semibold">
+                            {balanceCheck.isHardBlocked ? 'Leave Limit Exceeded (Blocked by Policy)' : 'Leave Balance Warning'}
+                          </p>
+                          <p className="text-[11px] mt-0.5">{balanceCheck.message}</p>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-[#E5E8EC] dark:border-[#2E3742]">
                       <button
                         type="button"
@@ -3199,7 +3192,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                       </button>
                       <button
                         type="submit"
-                        disabled={savingLeave || !breakdown.isValidRange || breakdown.workingDays <= 0}
+                        disabled={
+                          savingLeave ||
+                          !breakdown.isValidRange ||
+                          breakdown.workingDays <= 0 ||
+                          balanceCheck.isHardBlocked
+                        }
                         className="px-5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         {savingLeave && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

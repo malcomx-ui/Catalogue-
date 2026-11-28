@@ -27,6 +27,21 @@ import {
 import { extractDobFromRecord } from '../../utils/dob';
 import { computeEatBirthdayStatus } from '../../utils/monthlyBirthdayCache';
 import {
+  calculateWorkingDaysInYear,
+  checkLeaveBalanceWarning,
+  getCurrentEatIsoDate,
+  getCurrentEatYear,
+  isAnnualLeaveType,
+  LEAVE_SNAPSHOTS_UPDATED_EVENT,
+  LEAVE_TYPES_UPDATED_EVENT,
+  loadLeaveTypes,
+  loadLeaveYearSnapshots,
+  readCachedLeaveTypes,
+  readCachedLeaveYearSnapshots,
+  type LeaveTypePolicy,
+  type LeaveYearSnapshotRecord,
+} from '../../utils/leavePolicy';
+import {
   StaffMemberWorkspace,
   type WorkspaceStaffProfile,
 } from './StaffMemberWorkspace';
@@ -126,15 +141,6 @@ const TASKS_STORAGE_KEY = 'mk_staff_dashboard_tasks_v1';
 const LOCAL_LEAVES_STORAGE_KEY = 'mk_staff_leave_requests_v1';
 const LOCAL_WISHES_STORAGE_KEY = 'mk_staff_dashboard_wishes_v1';
 const LOCAL_HR_OVERRIDES_KEY = 'mk_hr_employee_overrides_v1';
-
-const LEAVE_TYPES = [
-  'Annual Leave',
-  'Sick Leave',
-  'Study Leave',
-  'Compassionate Leave',
-  'Maternity / Paternity',
-  'Unpaid Leave',
-];
 
 const DEFAULT_TASKS: DelegatedTask[] = [
   {
@@ -344,14 +350,24 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   });
 
   // Modals: Apply for Leave & Delegate Task
+  const [leaveTypes, setLeaveTypes] = useState<LeaveTypePolicy[]>(() => readCachedLeaveTypes());
+  const [leaveSnapshots, setLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
+    readCachedLeaveYearSnapshots()
+  );
+  const activeLeaveTypes = useMemo(() => leaveTypes.filter((t) => t.isActive), [leaveTypes]);
+  const currentEatYear = useMemo(() => getCurrentEatYear(), []);
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [submittingLeave, setSubmittingLeave] = useState(false);
-  const [leaveForm, setLeaveForm] = useState({
-    staffId: '',
-    leaveType: LEAVE_TYPES[0],
-    startDate: new Date().toISOString().slice(0, 10),
-    endDate: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
-    reason: '',
+  const [leaveForm, setLeaveForm] = useState(() => {
+    const todayEat = getCurrentEatIsoDate();
+    const defaultType = readCachedLeaveTypes().find((t) => t.isActive)?.name || 'Annual Leave';
+    return {
+      staffId: '',
+      leaveType: defaultType,
+      startDate: todayEat,
+      endDate: todayEat,
+      reason: '',
+    };
   });
 
   const [isDelegateModalOpen, setIsDelegateModalOpen] = useState(false);
@@ -386,11 +402,21 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     }
   }, [leaveRequests]);
 
-  // Fetch individual staff leave balances from Supabase via hrSupabase.getStaffLeaveBalances
+  // Fetch individual staff leave balances from PocketBase via hrSupabase.getStaffLeaveBalances
   const refreshLeaveBalances = useCallback(async () => {
     setLoadingBalances(true);
     try {
-      const res = await getStaffLeaveBalances({ defaultAnnualAllowance: 21 });
+      const [res, typesRes, snapshotsRes] = await Promise.all([
+        getStaffLeaveBalances({ year: currentEatYear }),
+        loadLeaveTypes(),
+        loadLeaveYearSnapshots(),
+      ]);
+      if (typesRes?.policies?.length) {
+        setLeaveTypes(typesRes.policies);
+      }
+      if (snapshotsRes?.snapshots) {
+        setLeaveSnapshots(snapshotsRes.snapshots);
+      }
       if (res.success) {
         setFetchedLeaveBalances(res.balances);
         setLeaveBalancesById(res.byEmployeeId);
@@ -399,7 +425,22 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     } finally {
       setLoadingBalances(false);
     }
-  }, []);
+  }, [currentEatYear]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePolicyOrSnapshotChanged = () => {
+      setLeaveTypes(readCachedLeaveTypes());
+      setLeaveSnapshots(readCachedLeaveYearSnapshots());
+      void refreshLeaveBalances();
+    };
+    window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
+    window.addEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
+    return () => {
+      window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
+      window.removeEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
+    };
+  }, [refreshLeaveBalances]);
 
   // Fetch live PocketBase users, employee DOBs, leave_requests, and leave balances on mount
   const loadLiveStaffMetadata = useCallback(async () => {
@@ -554,7 +595,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     };
   }, [loadLiveStaffMetadata]);
 
-  // Approved annual, pending annual, and non-annual approved leave days from state per staff member
+  // Approved annual, pending annual, and non-annual approved leave days strictly scoped to current EAT calendar year
   const leaveUsageByKey = useMemo(() => {
     const usedAll = new Map<string, number>();
     const pendingAll = new Map<string, number>();
@@ -569,11 +610,13 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     };
 
     leaveRequests.forEach((l) => {
-      const d = calculateUgandaWorkingDays(l.start_date, l.end_date, configuredHolidays);
+      // Strictly count only Uganda working days occurring inside currentEatYear (Dec 31 split)
+      const d = calculateWorkingDaysInYear(l.start_date, l.end_date, currentEatYear, configuredHolidays);
+      if (d <= 0) return;
+
       const idKey = l.employee_id ? l.employee_id.toLowerCase() : '';
       const emailKey = l.employeeEmail ? l.employeeEmail.trim().toLowerCase() : '';
-      const typeNorm = String(l.leave_type || '').trim().toLowerCase();
-      const isAnnual = !typeNorm || typeNorm.includes('annual');
+      const isAnnual = isAnnualLeaveType(l.leave_type, leaveTypes);
 
       if (l.status === 'Approved') {
         if (isAnnual) {
@@ -602,7 +645,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     });
 
     return { usedAll, pendingAll, otherUsedAll, usedLocalOnly, pendingLocalOnly, otherUsedLocalOnly };
-  }, [leaveRequests, configuredHolidays]);
+  }, [leaveRequests, configuredHolidays, currentEatYear, leaveTypes]);
 
   // Build unified Staff Directory & Attendance cards
   const allStaffCards = useMemo<StaffMemberCardData[]>(() => {
@@ -924,11 +967,13 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       allStaffCards.find((s) => s.isCurrentUser)?.id ||
       allStaffCards[0]?.id ||
       '';
+    const todayEat = getCurrentEatIsoDate();
+    const twoDaysAheadEat = getCurrentEatIsoDate(new Date(Date.now() + 2 * 86400000));
     setLeaveForm({
       staffId: defaultStaff,
-      leaveType: LEAVE_TYPES[0],
-      startDate: new Date().toISOString().slice(0, 10),
-      endDate: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+      leaveType: activeLeaveTypes[0]?.name || 'Annual Leave',
+      startDate: todayEat,
+      endDate: twoDaysAheadEat,
       reason: '',
     });
     setIsLeaveModalOpen(true);
@@ -1023,6 +1068,25 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       showCleanMessage(
         'Selected dates only fall on weekends or Uganda public holidays (0 working days). Please pick at least one working day.',
         'warning'
+      );
+      return;
+    }
+
+    const balanceCheck = checkLeaveBalanceWarning({
+      employeeId: staff.id,
+      employeeEmail: staff.email,
+      leaveTypeName: leaveForm.leaveType,
+      startDate: leaveForm.startDate,
+      endDate: leaveForm.endDate,
+      leaveRequests,
+      leaveTypes,
+      snapshots: leaveSnapshots,
+      configuredHolidays,
+    });
+    if (balanceCheck.isHardBlocked) {
+      showCleanMessage(
+        balanceCheck.message || 'Requested days exceed permitted balance for this leave type.',
+        'error'
       );
       return;
     }
@@ -2161,9 +2225,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                   onChange={(e) => setLeaveForm((f) => ({ ...f, leaveType: e.target.value }))}
                   className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 >
-                  {LEAVE_TYPES.map((lt) => (
-                    <option key={lt} value={lt}>
-                      {lt}
+                  {activeLeaveTypes.map((lt) => (
+                    <option key={lt.id} value={lt.name}>
+                      {lt.name} ({lt.permittedDays}d/yr{lt.isPaid ? '' : ' · Unpaid'})
                     </option>
                   ))}
                 </select>
@@ -2216,6 +2280,19 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                   configuredHolidays
                 );
                 const zeroWorkingDays = breakdown.isValidRange && breakdown.workingDays === 0;
+                const selectedStaffForCheck =
+                  allStaffCards.find((s) => s.id === leaveForm.staffId) || allStaffCards[0];
+                const balanceCheck = checkLeaveBalanceWarning({
+                  employeeId: selectedStaffForCheck?.id,
+                  employeeEmail: selectedStaffForCheck?.email,
+                  leaveTypeName: leaveForm.leaveType,
+                  startDate: leaveForm.startDate,
+                  endDate: leaveForm.endDate,
+                  leaveRequests,
+                  leaveTypes,
+                  snapshots: leaveSnapshots,
+                  configuredHolidays,
+                });
                 return (
                   <div className="space-y-3 pt-1">
                     <div
@@ -2234,6 +2311,15 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                           Weekends &amp; Uganda public holidays excluded
                         </span>
                       </div>
+
+                      {balanceCheck.spansMultipleYears && (
+                        <p className="text-[11px] font-semibold text-blue-700 dark:text-blue-400">
+                          Cross-year Dec 31 split:{' '}
+                          {balanceCheck.yearBreakdowns
+                            .map((b) => `${b.year}: ${b.requestedDays}d`)
+                            .join(' · ')}
+                        </p>
+                      )}
 
                       {(breakdown.weekendDays > 0 || breakdown.excludedHolidays.length > 0) && (
                         <div className="text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
@@ -2265,6 +2351,21 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                       )}
                     </div>
 
+                    {balanceCheck.hasWarning && balanceCheck.message && (
+                      <div
+                        className={`p-3 rounded-xl border text-xs ${
+                          balanceCheck.isHardBlocked
+                            ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                            : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                        }`}
+                      >
+                        <p className="font-semibold">
+                          {balanceCheck.isHardBlocked ? 'Leave Limit Exceeded (Blocked)' : 'Leave Balance Warning'}
+                        </p>
+                        <p className="text-[11px] mt-0.5">{balanceCheck.message}</p>
+                      </div>
+                    )}
+
                     <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"
@@ -2275,7 +2376,12 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                       </button>
                       <button
                         type="submit"
-                        disabled={submittingLeave || !breakdown.isValidRange || breakdown.workingDays <= 0}
+                        disabled={
+                          submittingLeave ||
+                          !breakdown.isValidRange ||
+                          breakdown.workingDays <= 0 ||
+                          balanceCheck.isHardBlocked
+                        }
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {submittingLeave && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

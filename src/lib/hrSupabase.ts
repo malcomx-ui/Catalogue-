@@ -18,6 +18,14 @@ import {
   buildDobPersistencePayload,
   extractDobFromRecord,
 } from '../utils/dob';
+import {
+  calculateWorkingDaysInYear,
+  getCurrentEatYear,
+  isAnnualLeaveType,
+  loadLeaveTypes,
+  loadLeaveYearSnapshots,
+  type LeaveYearSnapshotRecord,
+} from '../utils/leavePolicy';
 
 /**
  * Shared authenticated PocketBase client for the HR Module.
@@ -1006,25 +1014,14 @@ export interface FetchStaffLeaveBalancesResult {
 }
 
 function isAnnualLeaveCategory(leaveType?: string | null): boolean {
-  const normalized = String(leaveType || '').trim().toLowerCase();
-  return !normalized || normalized.includes('annual');
-}
-
-function calculateInclusiveLeaveDays(startDate?: string | null, endDate?: string | null): number {
-  return calculateUgandaWorkingDays(startDate, endDate);
-}
-
-function matchesTargetYear(startDate?: string | null, endDate?: string | null, targetYear?: number): boolean {
-  if (!targetYear) return true;
-  const sYear = startDate ? new Date(startDate).getFullYear() : NaN;
-  const eYear = endDate ? new Date(endDate).getFullYear() : NaN;
-  if (Number.isNaN(sYear) && Number.isNaN(eYear)) return true;
-  return sYear === targetYear || eYear === targetYear;
+  return isAnnualLeaveType(leaveType);
 }
 
 function resolveAllowanceDaysFromRow(
   row: EmployeeAllowanceRecord,
-  fallbackAllowance: number
+  fallbackAllowance: number,
+  allowCarryOver: boolean,
+  maxCarryOverDays: number
 ): { baseDays: number; carryOverDays: number; totalDays: number } {
   const candidates = [
     row.annual_allowance,
@@ -1038,11 +1035,17 @@ function resolveAllowanceDaysFromRow(
   );
   const baseDays = parsedBase ?? fallbackAllowance;
 
-  const carryCandidates = [row.carry_over_days, row.carried_over_days];
-  const parsedCarry = carryCandidates.find(
-    (val): val is number => typeof val === 'number' && Number.isFinite(val) && val > 0
-  );
-  const carryOverDays = parsedCarry ?? 0;
+  let carryOverDays = 0;
+  if (allowCarryOver) {
+    const carryCandidates = [row.carry_over_days, row.carried_over_days];
+    const parsedCarry = carryCandidates.find(
+      (val): val is number => typeof val === 'number' && Number.isFinite(val) && val > 0
+    );
+    if (parsedCarry !== undefined) {
+      carryOverDays =
+        maxCarryOverDays > 0 ? Math.min(parsedCarry, maxCarryOverDays) : parsedCarry;
+    }
+  }
 
   return {
     baseDays,
@@ -1053,13 +1056,21 @@ function resolveAllowanceDaysFromRow(
 
 /**
  * Queries `leave_requests` and `employee_allowances` (enriched with `employees` and `profiles`)
- * to calculate remaining annual leave days per employee for the target calendar year.
+ * to calculate remaining annual leave days per employee for the target calendar year
+ * in EAT (`Africa/Kampala`), splitting cross-year spans accurately at Dec 31 / Jan 1.
  */
 export async function getStaffLeaveBalances(
   options: FetchStaffLeaveBalancesOptions = {}
 ): Promise<FetchStaffLeaveBalancesResult> {
-  const targetYear = options.year ?? new Date().getFullYear();
-  const defaultAllowance = Math.max(1, options.defaultAnnualAllowance ?? 21);
+  const currentEatYear = getCurrentEatYear();
+  const targetYear = options.year ?? currentEatYear;
+  const isHistoricalYear = targetYear < currentEatYear;
+  const loadedTypes = await loadLeaveTypes().catch(() => null);
+  const annualPolicy = loadedTypes?.policies?.find((p) => p.code === 'annual');
+  const policyDefaultDays = annualPolicy?.permittedDays ?? 21;
+  const allowCarryOver = annualPolicy?.allowCarryOver ?? false;
+  const maxCarryOverDays = annualPolicy?.maxCarryOverDays ?? 0;
+  const defaultAllowance = Math.max(1, options.defaultAnnualAllowance ?? policyDefaultDays);
   const filterIdSet =
     options.employeeIds && options.employeeIds.length > 0
       ? new Set(options.employeeIds.map((id) => String(id).trim().toLowerCase()))
@@ -1076,22 +1087,47 @@ export async function getStaffLeaveBalances(
         ? validIdFilter.map((id) => `employee_id="${escapePbFilterValue(String(id).trim())}"`).join(' || ')
         : undefined;
 
-    const [allowancesRes, leavesRes, employeesRes, usersRes] = await Promise.all([
-      safePbGetFullList<EmployeeAllowanceRecord>('employee_allowances', {
-        ...(idFilterExpr ? { filter: idFilterExpr } : {}),
-        pageSize: 150,
-      }),
-      safePbGetFullList<any>('leave_requests', {
-        ...(idFilterExpr ? { filter: idFilterExpr } : {}),
-        sort: '-created',
-        pageSize: 100,
-        skipCache: true,
-      }),
-      safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
-      safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
-    ]);
+    const [allowancesRes, leavesRes, employeesRes, usersRes, yearSnapshotsRes, priorSnapshotsRes] =
+      await Promise.all([
+        safePbGetFullList<EmployeeAllowanceRecord>('employee_allowances', {
+          ...(idFilterExpr ? { filter: idFilterExpr } : {}),
+          pageSize: 150,
+        }),
+        safePbGetFullList<any>('leave_requests', {
+          ...(idFilterExpr ? { filter: idFilterExpr } : {}),
+          sort: '-created',
+          pageSize: 100,
+          skipCache: true,
+        }),
+        safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
+        safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
+        loadLeaveYearSnapshots({ year: targetYear }).catch(() => ({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const })),
+        allowCarryOver
+          ? loadLeaveYearSnapshots({ year: targetYear - 1 }).catch(() => ({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const }))
+          : Promise.resolve({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const }),
+      ]);
 
     const profilesRes = { data: usersRes.data, error: usersRes.error };
+
+    // Index annual leave snapshots for targetYear (past/closed archive) and targetYear - 1 (carry-over)
+    const annualSnapshotByEmp = new Map<string, LeaveYearSnapshotRecord>();
+    (yearSnapshotsRes?.snapshots || []).forEach((snap) => {
+      if (snap.leave_type_code.trim().toLowerCase() !== 'annual') return;
+      const empKey = snap.employee_id.trim().toLowerCase();
+      if (filterIdSet && !filterIdSet.has(empKey)) return;
+      const prev = annualSnapshotByEmp.get(empKey);
+      if (!prev || snap.status === 'closed') {
+        annualSnapshotByEmp.set(empKey, snap);
+      }
+    });
+
+    const priorAnnualSnapshotByEmp = new Map<string, LeaveYearSnapshotRecord>();
+    (priorSnapshotsRes?.snapshots || []).forEach((snap) => {
+      if (snap.leave_type_code.trim().toLowerCase() !== 'annual') return;
+      const empKey = snap.employee_id.trim().toLowerCase();
+      if (filterIdSet && !filterIdSet.has(empKey)) return;
+      priorAnnualSnapshotByEmp.set(empKey, snap);
+    });
 
     if (allowancesRes.error && leavesRes.error && employeesRes.error && profilesRes.error) {
       return {
@@ -1129,7 +1165,12 @@ export async function getStaffLeaveBalances(
           return;
         }
 
-        const { totalDays, carryOverDays } = resolveAllowanceDaysFromRow(row, defaultAllowance);
+        const { totalDays, carryOverDays } = resolveAllowanceDaysFromRow(
+          row,
+          defaultAllowance,
+          allowCarryOver,
+          maxCarryOverDays
+        );
         const existing = allowanceByEmp.get(empKey);
         const isExactYear = rowYear === targetYear;
 
@@ -1225,10 +1266,12 @@ export async function getStaffLeaveBalances(
       if (!lr?.employee_id) return;
       const empKey = String(lr.employee_id).trim().toLowerCase();
       if (filterIdSet && !filterIdSet.has(empKey)) return;
-      if (!matchesTargetYear(lr.start_date, lr.end_date, targetYear)) return;
+
+      // Split cross-year spans at Dec 31 / Jan 1 so only working days inside targetYear count
+      const days = calculateWorkingDaysInYear(lr.start_date, lr.end_date, targetYear);
+      if (days <= 0) return;
 
       const statusNorm = String(lr.status || '').trim().toLowerCase();
-      const days = calculateInclusiveLeaveDays(lr.start_date, lr.end_date);
       const isAnnual = isAnnualLeaveCategory(lr.leave_type);
 
       if (statusNorm === 'approved') {
@@ -1258,16 +1301,47 @@ export async function getStaffLeaveBalances(
 
     staffMap.forEach((member, empKey) => {
       const customAllowance = allowanceByEmp.get(empKey);
-      const allowance = Math.max(1, customAllowance?.totalDays ?? defaultAllowance);
-      const carryOverDays = customAllowance?.carryOverDays ?? 0;
+      const archivedAnnualSnap = annualSnapshotByEmp.get(empKey);
+      const priorAnnualSnap = priorAnnualSnapshotByEmp.get(empKey);
+      const useArchivedSnapshot = Boolean(
+        archivedAnnualSnap && (isHistoricalYear || archivedAnnualSnap.status === 'closed')
+      );
+
+      let allowance: number;
+      let carryOverDays: number;
+      let usedDays: number;
+      let pendingDays: number;
+      let remainingDays: number;
+
+      if (useArchivedSnapshot && archivedAnnualSnap) {
+        carryOverDays = archivedAnnualSnap.carried_over_days;
+        allowance = Math.max(1, archivedAnnualSnap.permitted_days + carryOverDays);
+        usedDays = archivedAnnualSnap.days_taken;
+        pendingDays = isHistoricalYear ? 0 : pendingAnnualByEmp.get(empKey) || 0;
+        remainingDays = archivedAnnualSnap.remaining_days;
+      } else {
+        const inheritedCarryOver =
+          allowCarryOver && !customAllowance?.carryOverDays && priorAnnualSnap && priorAnnualSnap.remaining_days > 0
+            ? maxCarryOverDays > 0
+              ? Math.min(priorAnnualSnap.remaining_days, maxCarryOverDays)
+              : priorAnnualSnap.remaining_days
+            : 0;
+        carryOverDays = allowCarryOver
+          ? customAllowance?.carryOverDays ?? inheritedCarryOver
+          : 0;
+        const baseDays = customAllowance
+          ? Math.max(0, customAllowance.totalDays - customAllowance.carryOverDays)
+          : defaultAllowance;
+        allowance = Math.max(1, baseDays + carryOverDays);
+        usedDays = usedAnnualByEmp.get(empKey) || 0;
+        pendingDays = pendingAnnualByEmp.get(empKey) || 0;
+        remainingDays = Math.max(0, allowance - usedDays);
+      }
+
       const allowanceSource: 'employee_allowances' | 'default' = customAllowance
         ? 'employee_allowances'
         : 'default';
-
-      const usedDays = usedAnnualByEmp.get(empKey) || 0;
-      const pendingDays = pendingAnnualByEmp.get(empKey) || 0;
       const otherUsedDays = otherUsedByEmp.get(empKey) || 0;
-      const remainingDays = Math.max(0, allowance - usedDays);
       const remainingPercent = Math.min(100, Math.max(0, Math.round((remainingDays / allowance) * 100)));
 
       const record: StaffLeaveBalance = {
