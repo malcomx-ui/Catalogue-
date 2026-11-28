@@ -24,6 +24,8 @@ import {
   calculateUgandaLeaveBreakdown,
   formatHolidayShortDate,
 } from '../../utils/ugandaHolidays';
+import { extractDobFromRecord } from '../../utils/dob';
+import { computeEatBirthdayStatus } from '../../utils/monthlyBirthdayCache';
 import {
   StaffMemberWorkspace,
   type WorkspaceStaffProfile,
@@ -264,17 +266,12 @@ function persistLocalWish(
 }
 
 function isBirthdayUpcomingWithin30Days(dob?: string | null): { eligible: boolean; label: string } {
-  if (!dob) return { eligible: false, label: '' };
-  const parts = String(dob).slice(0, 10).split('-').map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return { eligible: false, label: '' };
-  const [, month, day] = parts;
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  let next = new Date(now.getFullYear(), month - 1, day);
-  if (next < today) next = new Date(now.getFullYear() + 1, month - 1, day);
-  const diffDays = Math.round((next.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-  const label = next.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  return { eligible: diffDays <= 30, label: diffDays === 0 ? `${label} (Today)` : label };
+  const status = computeEatBirthdayStatus(dob, 30);
+  if (!status.isValid) return { eligible: false, label: '' };
+  return {
+    eligible: status.isWithinWindow,
+    label: status.isToday ? `${status.formattedDate} (Today)` : status.formattedDate,
+  };
 }
 
 export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
@@ -436,10 +433,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           const idKey = emp.id ? String(emp.id).toLowerCase() : '';
           const uidKey = emp.user_id ? String(emp.user_id).toLowerCase() : '';
           const emailKey = emp.email ? String(emp.email).trim().toLowerCase() : '';
-          if (emp.date_of_birth) {
-            if (idKey) dobLookup[idKey] = emp.date_of_birth;
-            if (uidKey) dobLookup[uidKey] = emp.date_of_birth;
-            if (emailKey) dobLookup[emailKey] = emp.date_of_birth;
+          const empDob = extractDobFromRecord(emp);
+          if (empDob) {
+            if (idKey) dobLookup[idKey] = empDob;
+            if (uidKey) dobLookup[uidKey] = empDob;
+            if (emailKey) dobLookup[emailKey] = empDob;
           }
           if (emp.phone_number) {
             if (idKey) phoneLookup[idKey] = emp.phone_number;
@@ -458,6 +456,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           const idKey = p.id ? String(p.id).toLowerCase() : '';
           const empIdKey = p.employee_id ? String(p.employee_id).toLowerCase() : '';
           const emailKey = p.email ? String(p.email).trim().toLowerCase() : '';
+          const profileDob = extractDobFromRecord(p);
+          if (profileDob) {
+            if (idKey && !dobLookup[idKey]) dobLookup[idKey] = profileDob;
+            if (emailKey && !dobLookup[emailKey]) dobLookup[emailKey] = profileDob;
+          }
           if (p.created_at) {
             if (idKey && !joinedLookup[idKey]) joinedLookup[idKey] = p.created_at;
             if (emailKey && !joinedLookup[emailKey]) joinedLookup[emailKey] = p.created_at;
@@ -474,7 +477,8 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           if (rawOv) {
             const parsedOv = JSON.parse(rawOv);
             Object.entries(parsedOv).forEach(([k, val]: [string, any]) => {
-              if (val?.date_of_birth) dobLookup[k.toLowerCase()] = val.date_of_birth;
+              const ovDob = extractDobFromRecord(val);
+              if (ovDob) dobLookup[k.toLowerCase()] = ovDob;
               if (val?.phone_number) phoneLookup[k.toLowerCase()] = val.phone_number;
             });
           }
@@ -705,7 +709,10 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           (effectiveUser?.id && String(effectiveUser.id) === idStr)
       );
 
-      const dob = employeeDobMap[idStr.toLowerCase()] || (em ? employeeDobMap[em] : undefined);
+      const dob =
+        employeeDobMap[idStr.toLowerCase()] ||
+        (em ? employeeDobMap[em] : undefined) ||
+        extractDobFromRecord(u);
       const bdayMeta = isBirthdayUpcomingWithin30Days(dob);
       // Mark staff with upcoming DOBs (or top 2 featured colleagues when DOBs are not yet filled) as birthday-eligible
       const hasAnyRealDob = Object.keys(employeeDobMap).length > 0;

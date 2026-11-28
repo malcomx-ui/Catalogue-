@@ -30,16 +30,26 @@ import {
   computeEatBirthdayStatus,
   getEatDateParts,
   getOrLoadMonthlyStaffBirthdays,
-  parseBirthMonthDay,
   patchMonthlyStaffBirthdaysCacheFromEmployee,
   readMonthlyStaffBirthdaysCache,
   type MonthlyBirthdayStaffRecord,
 } from '../utils/monthlyBirthdayCache';
 import {
-  invalidateUnifiedDirectoryCache,
+  patchCachedUnifiedDirectoryEntry,
   readCachedUnifiedDirectory,
   type UnifiedStaffMember,
 } from '../lib/staffDirectory';
+import {
+  buildDobPersistencePayload,
+  extractBirthDateParts,
+  extractDobFromRecord,
+  extractExplicitDobUpdate,
+  formatDobDisplay,
+  formatHrBirthDate,
+  isBirthDateInMonth,
+  normalizeDobIsoValue,
+  toDobInputValue,
+} from '../utils/dob';
 import {
   calculateUgandaWorkingDays,
   calculateUgandaLeaveBreakdown,
@@ -207,10 +217,7 @@ function calcCalendarDays(start: string, end: string): number {
 }
 
 function formatShortDate(raw?: string | null): string {
-  if (!raw) return '—';
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return String(raw);
-  return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  return formatDobDisplay(raw, { fallback: '—', style: 'short' });
 }
 
 function getInitials(first?: string | null, last?: string | null): string {
@@ -317,6 +324,7 @@ interface RawFirmUserProfile {
   created_at?: string | null;
   employee_id?: string | null;
   is_employee?: boolean | null;
+  date_of_birth?: string | null;
 }
 
 function resolveHrFullName(input: {
@@ -351,7 +359,7 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     last_name,
     email: profile.email ? profile.email.trim() : null,
     phone_number: profile.phone ? String(profile.phone).trim() : null,
-    date_of_birth: null,
+    date_of_birth: extractDobFromRecord(profile),
     job_title: formatFirmRoleTitle(profile.role, profile.role_title || profile.title, profile.role_id),
     department: branchLabel,
     status: profile.is_suspended ? 'Inactive' : 'Active',
@@ -441,6 +449,7 @@ async function fetchConnectedFirmProfiles(
           created_at: row.created || row.created_at || null,
           employee_id: row.employee_id || row.employeeId || null,
           is_employee: true,
+          date_of_birth: extractDobFromRecord(row),
         };
         const emailKey = String(mapped.email || '').trim().toLowerCase();
         if (emailKey) {
@@ -476,6 +485,7 @@ async function fetchConnectedFirmProfiles(
           is_suspended: u.isSuspended || u.isActive === false,
           employee_id: u.employeeId || u.employee_id || null,
           is_employee: true,
+          date_of_birth: extractDobFromRecord(u),
         });
       }
     });
@@ -536,10 +546,16 @@ function mergeEmployeesWithFirmProfiles(
         )
       : String(override.job_title || emp.job_title || '').trim() || 'Firm Staff';
 
+    const explicitOverrideDob = extractExplicitDobUpdate(override);
+    const resolvedDob = explicitOverrideDob.present
+      ? explicitOverrideDob.value
+      : extractDobFromRecord(emp, matchedProfile);
+
     const mergedRow: HrEmployee = {
       ...emp,
       ...override,
       id: emp.id,
+      date_of_birth: resolvedDob,
       job_title: resolvedMergedJobTitle,
       user_id: linkedUid,
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
@@ -568,12 +584,17 @@ function mergeEmployeesWithFirmProfiles(
         (emailKey ? localOverrides[emailKey] : undefined) ||
         localOverrides[profile.id.toLowerCase()] ||
         {};
+      const explicitOverrideDob = extractExplicitDobUpdate(override);
+      const resolvedDob = explicitOverrideDob.present
+        ? explicitOverrideDob.value
+        : extractDobFromRecord(baseEmp, profile);
       const dedupeKey = emailKey || `uid:${profile.id}`;
       if (!dedupedMap.has(dedupeKey)) {
         dedupedMap.set(dedupeKey, {
           ...baseEmp,
           ...override,
           id: baseEmp.id,
+          date_of_birth: resolvedDob,
           user_id: isValidPocketBaseId(profile.id) ? profile.id : null,
           is_employee: true,
           has_user_account: true,
@@ -1105,6 +1126,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   }),
                   first_name,
                   last_name,
+                  date_of_birth: extractDobFromRecord(e),
                   created_at: e.created_at || e.created,
                 };
               }) as HrEmployee[];
@@ -1123,7 +1145,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               last_name: u.name.split(' ').slice(1).join(' ') || '',
               email: u.email,
               phone_number: (u as any).phone || (u as any).phone_number || null,
-              date_of_birth: (u as any).dateOfBirth || (u as any).date_of_birth || null,
+              date_of_birth: extractDobFromRecord(u),
               job_title: u.roleTitle || u.role,
               department: u.branchName || 'Kampala HQ',
               status: u.isSuspended ? 'Inactive' : 'Active',
@@ -1164,7 +1186,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 last_name: u.name.split(' ').slice(1).join(' ') || '',
                 email: u.email,
                 phone_number: (u as any).phone || (u as any).phone_number || null,
-                date_of_birth: (u as any).dateOfBirth || (u as any).date_of_birth || null,
+                date_of_birth: extractDobFromRecord(u),
                 job_title: u.roleTitle || u.role,
                 department: u.branchName || 'Kampala HQ',
                 status: 'Active',
@@ -1233,9 +1255,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const upcomingBirthdaysCount = useMemo(() => {
     return employees.filter((e) => {
       const status = (e.status || '').toLowerCase();
-      if (!e.date_of_birth || status === 'terminated' || status === 'inactive') return false;
-      const parsed = parseBirthMonthDay(e.date_of_birth);
-      return Boolean(parsed && parsed.month === currentEatMonthInfo.month);
+      const dob = extractDobFromRecord(e);
+      if (!dob || status === 'terminated' || status === 'inactive') return false;
+      return isBirthDateInMonth(dob, currentEatMonthInfo.month);
     }).length;
   }, [employees, currentEatMonthInfo.month]);
 
@@ -1308,7 +1330,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       last_name: emp.last_name || '',
       email: emp.email || '',
       phone_number: emp.phone_number || '',
-      date_of_birth: emp.date_of_birth ? String(emp.date_of_birth).slice(0, 10) : '',
+      date_of_birth: toDobInputValue(extractDobFromRecord(emp)),
       job_title: emp.job_title || '',
       department: emp.department || DEPARTMENTS[0],
       status: emp.status || 'Active',
@@ -1342,7 +1364,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       last_name: emp.last_name,
       email: emp.email || null,
       phone_number: emp.phone_number || null,
-      date_of_birth: emp.date_of_birth || null,
+      ...buildDobPersistencePayload(extractDobFromRecord(emp), emp),
       job_title: emp.job_title || null,
       department: emp.department || null,
       status: emp.status || 'Active',
@@ -1407,13 +1429,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           : null)
       : null;
 
+    const normalizedDob = normalizeDobIsoValue(empForm.date_of_birth);
+    const dobPersistencePayload = buildDobPersistencePayload(normalizedDob, editingEmployee);
+
     const payload: Record<string, any> = {
       full_name: resolvedFullName,
       first_name: trimmedFirst,
       last_name: trimmedLast,
       email: cleanEmail || null,
       phone_number: empForm.phone_number.trim() || null,
-      date_of_birth: empForm.date_of_birth || null,
+      ...dobPersistencePayload,
       job_title: empForm.job_title.trim() || null,
       department: empForm.department.trim() || null,
       status: empForm.status || 'Active',
@@ -1436,9 +1461,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       payload,
     });
 
+    const previousDobInput = toDobInputValue(extractDobFromRecord(editingEmployee));
+    const nextDobInput = toDobInputValue(normalizedDob);
+
     const isBirthdayOnlyChange = Boolean(
       editingEmployee &&
-      (empForm.date_of_birth || '') !== (editingEmployee.date_of_birth ? String(editingEmployee.date_of_birth).slice(0, 10) : '') &&
+      nextDobInput !== previousDobInput &&
       trimmedFirst === (editingEmployee.first_name || '').trim() &&
       trimmedLast === (editingEmployee.last_name || '').trim() &&
       cleanEmail === (editingEmployee.email || '').trim().toLowerCase() &&
@@ -1451,24 +1479,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
     if (isBirthdayOnlyChange && editingEmployee) {
       try {
-        let returnedDob = payload.date_of_birth;
-        const targetEmployeeId = editingEmployee.id;
+        let returnedDob: string | null = normalizedDob;
+        let targetEmployeeId = editingEmployee.id;
 
         if (editingEmployee.source !== 'firm_profile' && isValidPocketBaseId(targetEmployeeId)) {
-          const upd = await safePbUpdate<any>('employees', targetEmployeeId, {
-            date_of_birth: payload.date_of_birth,
-          });
+          const upd = await safePbUpdate<any>('employees', targetEmployeeId, dobPersistencePayload);
           if (upd.error) {
             throw new Error(formatPocketBaseError(upd.error, 'Failed to update birthday.'));
           }
-          if (upd.data?.date_of_birth !== undefined) {
-            returnedDob = upd.data.date_of_birth;
-          }
+          returnedDob = normalizedDob ? (extractDobFromRecord(upd.data) ?? normalizedDob) : null;
         } else if (editingEmployee.source === 'firm_profile') {
           const res = await safePbCreate<any>('employees', payload);
           if (res.data?.id) {
-            editingEmployee.id = String(res.data.id);
-            returnedDob = res.data.date_of_birth ?? returnedDob;
+            targetEmployeeId = String(res.data.id);
+            returnedDob = normalizedDob ? (extractDobFromRecord(res.data) ?? normalizedDob) : null;
           }
         }
 
@@ -1476,15 +1500,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         const targetUserId = preservedUserId || editingEmployee.user_id;
         if (targetUserId && isValidPocketBaseId(targetUserId)) {
           pb.collection('users')
-            .update(targetUserId, { date_of_birth: payload.date_of_birth })
+            .update(targetUserId, dobPersistencePayload)
             .catch(() => {});
         }
+
+        invalidatePbCache('pb:list:employees');
+        invalidatePbCache('pb:page:employees');
 
         // Patch local HR override cache so all components immediately see the new birthday
         const overrideKey = cleanEmail || targetEmployeeId;
         if (overrideKey) {
           writeLocalHrOverride(overrideKey, {
             id: targetEmployeeId,
+            date_of_birth: returnedDob,
+            user_id: targetUserId || undefined,
+          });
+        }
+        if (targetEmployeeId && targetEmployeeId !== overrideKey) {
+          writeLocalHrOverride(targetEmployeeId, {
             date_of_birth: returnedDob,
             user_id: targetUserId || undefined,
           });
@@ -1498,14 +1531,25 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         // Patch local employees state in place immediately from returned record
         setEmployees((prev) =>
           prev.map((item) =>
+            item.id === editingEmployee.id ||
             item.id === targetEmployeeId ||
             (cleanEmail && item.email && item.email.toLowerCase() === cleanEmail)
-              ? { ...item, date_of_birth: returnedDob }
+              ? { ...item, id: targetEmployeeId, date_of_birth: returnedDob }
               : item
           )
         );
 
-        // Patch monthly birthday cache in place immediately so dashboard/widgets stay in sync without blocking re-fetch
+        // Patch unified directory snapshot & monthly birthday cache in place immediately
+        patchCachedUnifiedDirectoryEntry(
+          {
+            id: targetEmployeeId,
+            employeeId: targetEmployeeId,
+            userId: targetUserId,
+            email: cleanEmail || editingEmployee.email,
+          },
+          { dateOfBirth: returnedDob }
+        );
+
         patchMonthlyStaffBirthdaysCacheFromEmployee({
           id: targetEmployeeId,
           employeeId: targetEmployeeId,
@@ -1528,7 +1572,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           'success'
         );
 
-        invalidateUnifiedDirectoryCache();
         emitStaffBirthdaysUpdated();
         emitStaffEmployeesUpdated({
           source: 'hrBirthdaySave',
@@ -1554,6 +1597,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
     try {
       let persistedEmployeeId: string | null = editingEmployee?.id || null;
+      let persistedRecord: any = null;
       let savedLocalFallback = false;
 
       if (editingEmployee) {
@@ -1561,26 +1605,33 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           const res = await safePbCreate<any>('employees', payload);
           if (res.error) {
             const overrideKey = editingEmployee.email || editingEmployee.id;
-            writeLocalHrOverride(overrideKey, { id: editingEmployee.id, ...payload });
+            writeLocalHrOverride(overrideKey, { id: editingEmployee.id, ...payload, date_of_birth: normalizedDob });
             setEmployees((prev) =>
               prev.map((item) =>
-                item.id === editingEmployee.id ? { ...item, ...payload } : item
+                item.id === editingEmployee.id ? { ...item, ...payload, date_of_birth: normalizedDob } : item
               )
             );
             savedLocalFallback = true;
           } else if (res.data?.id) {
             persistedEmployeeId = String(res.data.id);
+            persistedRecord = res.data;
           }
         } else {
           const upd = await safePbUpdate<any>('employees', editingEmployee.id, payload);
           if (upd.error) throw new Error(formatPocketBaseError(upd.error, 'Failed to update employee record.'));
           persistedEmployeeId = String(upd.data?.id || editingEmployee.id);
+          persistedRecord = upd.data;
         }
       } else {
         const ins = await safePbCreate<any>('employees', payload);
         if (ins.error) throw new Error(formatPocketBaseError(ins.error, 'Failed to add employee record.'));
         persistedEmployeeId = ins.data?.id ? String(ins.data.id) : null;
+        persistedRecord = ins.data;
       }
+
+      const returnedDob = normalizedDob
+        ? (extractDobFromRecord(persistedRecord) ?? normalizedDob)
+        : null;
 
       let linkMessage = '';
       let linkedUserId: string | null = preservedUserId;
@@ -1600,6 +1651,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           {
             id: persistedEmployeeId || editingEmployee?.id || '',
             ...payload,
+            date_of_birth: returnedDob,
             user_id: preservedUserId,
           },
           {
@@ -1624,7 +1676,38 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         }
       }
 
+      if (linkedUserId && isValidPocketBaseId(linkedUserId) && nextDobInput !== previousDobInput) {
+        pb.collection('users')
+          .update(linkedUserId, dobPersistencePayload)
+          .catch(() => {});
+      }
+
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
+
       if (savedLocalFallback) {
+        patchCachedUnifiedDirectoryEntry(
+          {
+            id: editingEmployee?.id,
+            employeeId: editingEmployee?.id,
+            userId: linkedUserId,
+            email: payload.email,
+          },
+          { dateOfBirth: returnedDob }
+        );
+        patchMonthlyStaffBirthdaysCacheFromEmployee({
+          id: editingEmployee?.id,
+          employeeId: editingEmployee?.id,
+          userId: linkedUserId,
+          email: payload.email,
+          fullName: payload.full_name,
+          firstName: payload.first_name,
+          lastName: payload.last_name,
+          role: payload.job_title,
+          department: payload.department,
+          dateOfBirth: returnedDob,
+          status: payload.status,
+        });
         setIsEmpModalOpen(false);
         setSavingEmployee(false);
         emitStaffBirthdaysUpdated();
@@ -1644,7 +1727,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           last_name: payload.last_name,
           email: payload.email,
           phone_number: payload.phone_number,
-          date_of_birth: payload.date_of_birth,
+          date_of_birth: returnedDob,
           job_title: payload.job_title,
           department: payload.department,
           status: payload.status,
@@ -1657,6 +1740,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         if (editingEmployee) {
           return prev.map((item) =>
             item.id === editingEmployee.id ||
+            (persistedEmployeeId && item.id === persistedEmployeeId) ||
             (cleanEmail && item.email && item.email.toLowerCase() === cleanEmail)
               ? updatedRow
               : item
@@ -1670,9 +1754,41 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         writeLocalHrOverride(overrideKey, {
           id: persistedEmployeeId || editingEmployee?.id,
           ...payload,
+          date_of_birth: returnedDob,
           user_id: linkedUserId,
         });
       }
+      if (persistedEmployeeId && persistedEmployeeId !== overrideKey) {
+        writeLocalHrOverride(persistedEmployeeId, {
+          id: persistedEmployeeId,
+          date_of_birth: returnedDob,
+          user_id: linkedUserId,
+        });
+      }
+      if (linkedUserId) {
+        writeLocalHrOverride(linkedUserId, {
+          date_of_birth: returnedDob,
+        });
+      }
+
+      patchCachedUnifiedDirectoryEntry(
+        {
+          id: persistedEmployeeId || editingEmployee?.id,
+          employeeId: persistedEmployeeId || editingEmployee?.id,
+          userId: linkedUserId,
+          email: payload.email,
+        },
+        {
+          fullName: payload.full_name,
+          firstName: payload.first_name,
+          lastName: payload.last_name,
+          phone: payload.phone_number,
+          jobTitle: payload.job_title,
+          department: payload.department,
+          status: payload.status,
+          dateOfBirth: returnedDob,
+        }
+      );
 
       patchMonthlyStaffBirthdaysCacheFromEmployee({
         id: persistedEmployeeId || editingEmployee?.id,
@@ -1684,7 +1800,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         lastName: payload.last_name,
         role: payload.job_title,
         department: payload.department,
-        dateOfBirth: payload.date_of_birth,
+        dateOfBirth: returnedDob,
         status: payload.status,
       });
 
@@ -1696,7 +1812,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         'success'
       );
 
-      invalidateUnifiedDirectoryCache();
       emitStaffBirthdaysUpdated();
       emitStaffEmployeesUpdated({
         source: 'hrSave',
@@ -2039,7 +2154,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       otherLeaveDays,
       leaveRemaining,
       leaveRemainingPercent,
-      dateOfBirth: selectedEmployee.date_of_birth,
+      dateOfBirth: extractDobFromRecord(selectedEmployee),
       joinedAt: selectedEmployee.created_at || null,
       isUuid: isValidPocketBaseId(selectedEmployee.id),
     };
@@ -2430,7 +2545,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                         </span>
                       </td>
                       <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                        {formatShortDate(emp.date_of_birth)}
+                        {formatHrBirthDate(extractBirthDateParts(extractDobFromRecord(emp)))}
                       </td>
                       <td className="py-3.5 px-4">
                         <span

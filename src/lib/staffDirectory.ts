@@ -17,6 +17,11 @@ import {
   resolveSafeFullName,
   splitFullNameSafe,
 } from './staffEmployeeLink';
+import {
+  extractDobFromRecord,
+  extractExplicitDobUpdate,
+  normalizeDobIsoValue,
+} from '../utils/dob';
 
 export const UNIFIED_DIRECTORY_CACHE_KEY = 'pb:unified:directory';
 export const LOCAL_HR_OVERRIDES_STORAGE_KEY = 'mk_hr_employee_overrides_v1';
@@ -62,22 +67,7 @@ export interface UnifiedStaffMember {
 }
 
 export function normalizeDobIso(raw: unknown): string | null {
-  if (!raw) return null;
-  const clean = String(raw).trim();
-  if (!clean || clean === 'undefined' || clean === 'null') return null;
-  const prefixMatch = clean.match(/^(\d{4}-\d{2}-\d{2})/);
-  if (prefixMatch) {
-    const iso = prefixMatch[1];
-    const [y, m, d] = iso.split('-').map(Number);
-    if (y >= 1900 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      return iso;
-    }
-  }
-  const parsed = new Date(clean);
-  if (Number.isNaN(parsed.getTime())) return null;
-  const year = parsed.getUTCFullYear();
-  if (year < 1900 || year > 2100) return null;
-  return parsed.toISOString().slice(0, 10);
+  return normalizeDobIsoValue(raw);
 }
 
 import {
@@ -151,6 +141,45 @@ export function writeCachedUnifiedDirectory(items: UnifiedStaffMember[]): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+export function patchCachedUnifiedDirectoryEntry(
+  match: {
+    id?: string | null;
+    employeeId?: string | null;
+    userId?: string | null;
+    email?: string | null;
+  },
+  patch: Partial<UnifiedStaffMember>
+): UnifiedStaffMember[] | null {
+  const current = readCachedUnifiedDirectory();
+  if (!current || current.length === 0) return null;
+
+  const targetId = String(match.id || '').trim();
+  const targetEmpId = String(match.employeeId || '').trim();
+  const targetUserId = String(match.userId || '').trim();
+  const targetEmail = String(match.email || '').trim().toLowerCase();
+
+  let updatedAny = false;
+  const next = current.map((item) => {
+    const isMatch = Boolean(
+      (targetEmpId && (item.employeeId === targetEmpId || item.id === targetEmpId)) ||
+        (targetUserId && (item.userId === targetUserId || item.id === targetUserId)) ||
+        (targetId && (item.id === targetId || item.employeeId === targetId || item.userId === targetId)) ||
+        (targetEmail && item.email && item.email.toLowerCase() === targetEmail)
+    );
+    if (!isMatch) return item;
+    updatedAny = true;
+    return {
+      ...item,
+      ...patch,
+    };
+  });
+
+  if (updatedAny) {
+    writeCachedUnifiedDirectory(next);
+  }
+  return next;
 }
 
 export function invalidateUnifiedDirectoryCache(): void {
@@ -317,7 +346,7 @@ export function mergeUnifiedStaffRecords(
 
     if (existing) {
       existing.overrideRow = { ...(existing.overrideRow || {}), ...ov };
-    } else if (ov.first_name || ov.full_name || ov.date_of_birth) {
+    } else if (ov.first_name || ov.full_name || extractDobFromRecord(ov)) {
       const c = resolveOrCreateCluster(email, uid, empId);
       c.overrideRow = ov;
     }
@@ -424,9 +453,10 @@ export function mergeUnifiedStaffRecords(
     const department =
       String(ov.department || e.department || '').trim() || branchMeta.name;
 
-    const dob = normalizeDobIso(
-      ov.date_of_birth || e.date_of_birth || e.dateOfBirth || u.date_of_birth || u.dateOfBirth
-    );
+    const explicitOverrideDob = extractExplicitDobUpdate(ov);
+    const dob = explicitOverrideDob.present
+      ? explicitOverrideDob.value
+      : extractDobFromRecord(e, u, cluster.fallbackRow);
     const phone = String(ov.phone_number || e.phone_number || u.phone || u.phone_number || '').trim() || null;
 
     const isSuspended = Boolean(u.is_suspended ?? u.isSuspended) ||
@@ -528,6 +558,8 @@ export function unifiedMemberToUser(member: UnifiedStaffMember): User {
     employee_id: member.employeeId,
     userId: member.userId || userPrimaryId,
     user_id: member.userId || userPrimaryId,
+    dateOfBirth: member.dateOfBirth,
+    date_of_birth: member.dateOfBirth,
   };
 }
 

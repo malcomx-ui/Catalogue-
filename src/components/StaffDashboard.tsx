@@ -14,16 +14,17 @@ import { MortgageService } from '../services/mortgageService';
 import { calculateUgandaLeaveBreakdown } from '../utils/ugandaHolidays';
 import { showCleanMessage } from '../utils/notification';
 import {
-  computeBirthdayProximity,
   emitStaffBirthdaysUpdated,
   STAFF_BIRTHDAYS_UPDATED_EVENT,
 } from '../utils/birthdayAlerts';
 import {
+  computeEatBirthdayStatus,
+  computeUpcomingStaffBirthdaysWithinDays,
   getEatDateParts,
-  getOrLoadMonthlyStaffBirthdays,
-  readMonthlyStaffBirthdaysCache,
-  type MonthlyBirthdayStaffRecord,
+  type UpcomingWindowBirthdayRecord,
 } from '../utils/monthlyBirthdayCache';
+import { UPCOMING_BIRTHDAYS_WINDOW_DAYS } from '../utils/dob';
+import { readCachedUnifiedDirectory } from '../lib/staffDirectory';
 import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
   resolveSafeFullName,
@@ -233,12 +234,12 @@ function formatBirthdayDate(dob?: string | null): {
   isWithinThreeDays: boolean;
   daysUntil: number;
 } {
-  const prox = computeBirthdayProximity(dob);
+  const status = computeEatBirthdayStatus(dob, UPCOMING_BIRTHDAYS_WINDOW_DAYS);
   return {
-    label: prox.label,
-    isToday: prox.isToday,
-    isWithinThreeDays: prox.isWithinWindow,
-    daysUntil: prox.daysUntil,
+    label: status.label,
+    isToday: status.isToday,
+    isWithinThreeDays: status.daysUntil >= 0 && status.daysUntil <= 3,
+    daysUntil: status.daysUntil,
   };
 }
 
@@ -768,199 +769,170 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     effectiveUser?.branchName,
   ]);
 
-  // Current-month Staff Birthdays & Wishes (cached per YYYY-MM in EAT without redundant fetches on refresh)
-  const buildCelebrantsList = useCallback(
-    (
-      monthlyItems: MonthlyBirthdayStaffRecord[],
-      dbWishesByCelebrant?: Map<
-        string,
-        Array<{ id: string; sender: string; message: string; createdAt: string }>
-      >
-    ): BirthdayCelebrant[] => {
-      const localWishesMap = readLocalWishes();
-      return monthlyItems.map((member) => {
-        const meta = formatBirthdayDate(member.dateOfBirth);
-        const celebrantKeys = [member.id, member.employeeId, member.userId, member.email]
-          .filter(Boolean)
-          .map((k) => String(k).toLowerCase());
-
-        const wishMap = new Map<string, { id: string; sender: string; message: string; createdAt: string }>();
-        celebrantKeys.forEach((k) => {
-          (dbWishesByCelebrant?.get(k) || []).forEach((w) => wishMap.set(w.id, w));
-          (localWishesMap[k] || []).forEach((w) => wishMap.set(w.id, w));
-        });
-        if (localWishesMap[member.id]) {
-          localWishesMap[member.id].forEach((w) => wishMap.set(w.id, w));
-        }
-
-        return {
-          id: member.id,
-          name: member.fullName,
-          role: member.role || 'Firm Staff',
-          dateLabel: meta.label,
-          isToday: meta.isToday,
-          isWithinThreeDays: meta.isWithinThreeDays,
-          isUuid: member.isUuid,
-          wishes: Array.from(wishMap.values()),
-        };
-      });
-    },
-    []
-  );
-
-  const initialEatParts = useMemo(() => getEatDateParts(), []);
-  const [birthdayMonthName, setBirthdayMonthName] = useState<string>(initialEatParts.monthName);
-  const loadedBirthdayYearMonthRef = useRef<string>(initialEatParts.yearMonth);
-  const availableUsersRef = useRef(availableUsers);
-  availableUsersRef.current = availableUsers;
-
-  const [celebrants, setCelebrants] = useState<BirthdayCelebrant[]>(() => {
-    const cached = readMonthlyStaffBirthdaysCache();
-    return cached ? buildCelebrantsList(cached.items) : [];
-  });
-  const [loadingBirthdays, setLoadingBirthdays] = useState<boolean>(
-    () => !readMonthlyStaffBirthdaysCache()
-  );
+  // Next-10-days Staff Birthdays & Wishes (derived synchronously from cached/memoized staff in EAT without extra fetches or flicker)
+  const [eatTodayKey, setEatTodayKey] = useState<string>(() => getEatDateParts().dateKey);
+  const [birthdayRevision, setBirthdayRevision] = useState<number>(0);
+  const [dbWishesByCelebrant, setDbWishesByCelebrant] = useState<
+    Record<string, Array<{ id: string; sender: string; message: string; createdAt: string }>>
+  >({});
   const [activeWishId, setActiveWishId] = useState<string | null>(null);
   const [wishDraft, setWishDraft] = useState<string>('');
   const [sendingWishId, setSendingWishId] = useState<string | null>(null);
 
-  const loadBirthdayCelebrants = useCallback(
-    async (options?: { forceRefresh?: boolean; refreshWishes?: boolean }) => {
-      const eatNow = getEatDateParts();
-      setBirthdayMonthName(eatNow.monthName);
-      loadedBirthdayYearMonthRef.current = eatNow.yearMonth;
+  const upcomingBirthdayRecords = useMemo<UpcomingWindowBirthdayRecord[]>(() => {
+    // Re-evaluate whenever cached unified directory or EAT calendar day changes
+    void eatTodayKey;
+    void birthdayRevision;
+    const cachedUnified = readCachedUnifiedDirectory();
+    return computeUpcomingStaffBirthdaysWithinDays(
+      {
+        unifiedStaff: cachedUnified,
+        fallbackUsers: availableUsers,
+      },
+      UPCOMING_BIRTHDAYS_WINDOW_DAYS
+    );
+  }, [availableUsers, eatTodayKey, birthdayRevision]);
 
-      const existingCache = !options?.forceRefresh ? readMonthlyStaffBirthdaysCache() : null;
-      if (!existingCache) {
-        setLoadingBirthdays(true);
+  const celebrants = useMemo<BirthdayCelebrant[]>(() => {
+    void birthdayRevision;
+    const localWishesMap = readLocalWishes();
+    return upcomingBirthdayRecords.map((member) => {
+      const meta = formatBirthdayDate(member.dateOfBirth);
+      const celebrantKeys = [member.id, member.employeeId, member.userId, member.email]
+        .filter(Boolean)
+        .map((k) => String(k).toLowerCase());
+
+      const wishMap = new Map<string, { id: string; sender: string; message: string; createdAt: string }>();
+      celebrantKeys.forEach((k) => {
+        (dbWishesByCelebrant[k] || []).forEach((w) => wishMap.set(w.id, w));
+        (localWishesMap[k] || []).forEach((w) => wishMap.set(w.id, w));
+      });
+      if (localWishesMap[member.id]) {
+        localWishesMap[member.id].forEach((w) => wishMap.set(w.id, w));
+      }
+
+      return {
+        id: member.id,
+        name: member.fullName,
+        role: member.role || 'Firm Staff',
+        dateLabel: meta.label,
+        isToday: meta.isToday,
+        isWithinThreeDays: meta.isWithinThreeDays,
+        isUuid: member.isUuid,
+        wishes: Array.from(wishMap.values()),
+      };
+    });
+  }, [upcomingBirthdayRecords, dbWishesByCelebrant, birthdayRevision]);
+
+  const upcomingCelebrantIdsKey = useMemo(
+    () => upcomingBirthdayRecords.map((r) => r.id).join(','),
+    [upcomingBirthdayRecords]
+  );
+
+  // Silently hydrate persisted birthday wishes only when there is at least one celebrant in the next 10 days
+  const loadBirthdayWishes = useCallback(
+    async (options?: { skipCache?: boolean }) => {
+      if (!upcomingCelebrantIdsKey) {
+        setDbWishesByCelebrant({});
+        return;
       }
 
       try {
-        const monthlyPayload = await getOrLoadMonthlyStaffBirthdays({
-          forceRefresh: options?.forceRefresh,
-          fallbackUsers: availableUsersRef.current,
-        });
-
-        if (monthlyPayload.items.length === 0) {
-          setCelebrants([]);
-          return;
-        }
-
-        // Hydrate celebrants immediately before waiting on optional wishes network call
-        setCelebrants((prev) => (prev.length === 0 ? buildCelebrantsList(monthlyPayload.items) : prev));
-
-        const currentYear = eatNow.year;
+        const currentYear = getEatDateParts().year;
         const wishesRes = await safePbGetFullList<any>('birthday_wishes', {
           sort: '-created',
           pageSize: 100,
           cacheTtlMs: 60000,
-          skipCache: Boolean(options?.refreshWishes),
+          skipCache: Boolean(options?.skipCache),
         });
 
-        const dbWishesByCelebrant = new Map<
-          string,
-          Array<{ id: string; sender: string; message: string; createdAt: string }>
-        >();
+        if (wishesRes.error || !Array.isArray(wishesRes.data)) return;
 
         const senderLookup = new Map<string, string>();
-        monthlyPayload.items.forEach((s) => {
+        upcomingBirthdayRecords.forEach((s) => {
           if (s.id) senderLookup.set(s.id.toLowerCase(), s.fullName);
           if (s.userId) senderLookup.set(s.userId.toLowerCase(), s.fullName);
           if (s.employeeId) senderLookup.set(s.employeeId.toLowerCase(), s.fullName);
           if (s.email) senderLookup.set(s.email.toLowerCase(), s.fullName);
         });
-        availableUsersRef.current.forEach((u) => {
+        availableUsers.forEach((u) => {
           if (u.id) senderLookup.set(u.id.toLowerCase(), u.name);
           if (u.email) senderLookup.set(u.email.toLowerCase(), u.name);
         });
 
-        if (!wishesRes.error && Array.isArray(wishesRes.data)) {
-          wishesRes.data.forEach((w: any) => {
-            const wishYear = w.wish_year
-              ? Number(w.wish_year)
-              : w.created_at || w.created
-              ? new Date(w.created_at || w.created).getFullYear()
-              : currentYear;
-            if (wishYear !== currentYear) return;
-            const celebrantKey = String(w.celebrant_id || '').toLowerCase();
-            if (!celebrantKey) return;
-            const list = dbWishesByCelebrant.get(celebrantKey) || [];
-            const senderKey = String(w.sender_id || '').toLowerCase();
-            const senderName = senderLookup.get(senderKey) || 'Colleague';
-            list.push({
-              id: w.id,
-              sender: senderName,
-              message: w.message,
-              createdAt: w.created_at || w.created
+        const grouped: Record<string, Array<{ id: string; sender: string; message: string; createdAt: string }>> = {};
+        wishesRes.data.forEach((w: any) => {
+          const wishYear = w.wish_year
+            ? Number(w.wish_year)
+            : w.created_at || w.created
+            ? new Date(w.created_at || w.created).getFullYear()
+            : currentYear;
+          if (wishYear !== currentYear) return;
+          const celebrantKey = String(w.celebrant_id || '').toLowerCase();
+          if (!celebrantKey) return;
+          const senderKey = String(w.sender_id || '').toLowerCase();
+          const senderName = senderLookup.get(senderKey) || 'Colleague';
+          if (!grouped[celebrantKey]) grouped[celebrantKey] = [];
+          grouped[celebrantKey].push({
+            id: w.id,
+            sender: senderName,
+            message: w.message,
+            createdAt:
+              w.created_at || w.created
                 ? new Date(w.created_at || w.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                 : 'Just now',
-            });
-            dbWishesByCelebrant.set(celebrantKey, list);
           });
-        }
+        });
 
-        setCelebrants(buildCelebrantsList(monthlyPayload.items, dbWishesByCelebrant));
+        setDbWishesByCelebrant(grouped);
       } catch {
-        const cachedFallback = readMonthlyStaffBirthdaysCache();
-        setCelebrants(cachedFallback ? buildCelebrantsList(cachedFallback.items) : []);
-      } finally {
-        setLoadingBirthdays(false);
+        // Keep local/memoized wishes without disrupting dashboard render
       }
     },
-    [buildCelebrantsList]
+    [upcomingCelebrantIdsKey, upcomingBirthdayRecords, availableUsers]
   );
 
   useEffect(() => {
-    void loadBirthdayCelebrants();
+    void loadBirthdayWishes();
+  }, [loadBirthdayWishes]);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const handleBirthdaysUpdated = () => {
-      const patched = readMonthlyStaffBirthdaysCache();
-      if (patched) {
-        setCelebrants(buildCelebrantsList(patched.items));
-        void loadBirthdayCelebrants({ forceRefresh: false, refreshWishes: true });
-      } else {
-        void loadBirthdayCelebrants({ forceRefresh: true, refreshWishes: true });
-      }
+      setBirthdayRevision((r) => r + 1);
+      void loadBirthdayWishes({ skipCache: true });
     };
 
-    const handleEmployeesUpdated = (ev: Event) => {
-      const source = (ev as CustomEvent)?.detail?.source;
-      // Birthday saves already patched the monthly cache and emitted STAFF_BIRTHDAYS_UPDATED_EVENT
-      if (source === 'hrBirthdaySave') return;
-      if (source === 'hrSave') {
-        void loadBirthdayCelebrants({ forceRefresh: false });
-      }
+    const handleEmployeesUpdated = () => {
+      setBirthdayRevision((r) => r + 1);
     };
 
-    const checkMonthRollover = () => {
-      const nowParts = getEatDateParts();
-      if (nowParts.yearMonth !== loadedBirthdayYearMonthRef.current) {
-        void loadBirthdayCelebrants({ forceRefresh: false });
-      }
+    const checkDayRollover = () => {
+      const nextKey = getEatDateParts().dateKey;
+      setEatTodayKey((prev) => (prev === nextKey ? prev : nextKey));
     };
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        checkMonthRollover();
+        checkDayRollover();
       }
     };
 
-    const intervalId = window.setInterval(checkMonthRollover, 15 * 60 * 1000);
+    const intervalId = window.setInterval(checkDayRollover, 15 * 60 * 1000);
     window.addEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleBirthdaysUpdated);
     window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleEmployeesUpdated);
-    window.addEventListener('focus', checkMonthRollover);
+    window.addEventListener('focus', checkDayRollover);
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       window.clearInterval(intervalId);
       window.removeEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleBirthdaysUpdated);
       window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleEmployeesUpdated);
-      window.removeEventListener('focus', checkMonthRollover);
+      window.removeEventListener('focus', checkDayRollover);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [loadBirthdayCelebrants, buildCelebrantsList]);
+  }, [loadBirthdayWishes]);
 
   const handleSendBirthdayWish = async (celebrant: BirthdayCelebrant) => {
     const cleanMsg = wishDraft.trim();
@@ -987,7 +959,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           celebrant_id: celebrant.id,
           sender_id: senderUuid,
           message: cleanMsg,
-          wish_year: new Date().getFullYear(),
+          wish_year: getEatDateParts().year,
         });
 
         if (!error) {
@@ -1000,18 +972,19 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         saveLocalWish(celebrant.id, newWish);
       }
 
-      setCelebrants((prev) =>
-        prev.map((c) => (c.id === celebrant.id ? { ...c, wishes: [newWish, ...c.wishes] } : c))
-      );
+      const key = celebrant.id.toLowerCase();
+      setDbWishesByCelebrant((prev) => ({
+        ...prev,
+        [key]: [newWish, ...(prev[key] || [])],
+      }));
+      setBirthdayRevision((r) => r + 1);
       setWishDraft('');
       setActiveWishId(null);
       showCleanMessage(`Birthday wish sent to ${celebrant.name}!`, 'success');
       emitStaffBirthdaysUpdated();
     } catch {
       saveLocalWish(celebrant.id, newWish);
-      setCelebrants((prev) =>
-        prev.map((c) => (c.id === celebrant.id ? { ...c, wishes: [newWish, ...c.wishes] } : c))
-      );
+      setBirthdayRevision((r) => r + 1);
       setWishDraft('');
       setActiveWishId(null);
       showCleanMessage(`Birthday wish posted for ${celebrant.name}.`, 'success');
@@ -2008,16 +1981,15 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="text-[11px] font-medium text-[#556B82] dark:text-slate-400">
-                  {birthdayMonthName}
+                  Next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} Days
                 </span>
-                {loadingBirthdays && <Loader2 className="w-3.5 h-3.5 text-[#556B82] animate-spin shrink-0" />}
               </div>
             </div>
 
             <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
-              {!loadingBirthdays && celebrants.length === 0 ? (
+              {celebrants.length === 0 ? (
                 <div className="px-5 py-6 text-center text-xs text-[#556B82] dark:text-slate-400">
-                  No staff birthdays recorded for {birthdayMonthName}.
+                  No staff birthdays in the next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} days.
                 </div>
               ) : celebrants.map((celebrant) => {
                 const isWishOpen = activeWishId === celebrant.id;

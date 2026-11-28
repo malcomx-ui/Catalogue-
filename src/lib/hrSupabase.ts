@@ -14,6 +14,10 @@ import {
 import { resolveCanonicalBranchMeta } from './branchRegistry';
 import { calculateUgandaWorkingDays } from '../utils/ugandaHolidays';
 import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
+import {
+  buildDobPersistencePayload,
+  extractDobFromRecord,
+} from '../utils/dob';
 
 /**
  * Shared authenticated PocketBase client for the HR Module.
@@ -464,7 +468,7 @@ export async function syncFirmUsersToHrModule(options?: {
         last_name: finalLastName,
         email: email || existing?.email || null,
         phone_number: existing?.phone_number || (u.phone ? String(u.phone).trim() : null),
-        date_of_birth: existing?.date_of_birth || null,
+        date_of_birth: extractDobFromRecord(existing, u),
         job_title: resolvedJobTitle,
         department: resolveCanonicalBranchMeta(
           (u as any).branch_id || (u as any).branchId || (existing as any)?.branch_id,
@@ -511,7 +515,7 @@ export async function syncFirmUsersToHrModule(options?: {
           last_name: row.last_name,
           email: row.email,
           phone_number: row.phone_number,
-          date_of_birth: row.date_of_birth,
+          ...buildDobPersistencePayload(row.date_of_birth),
           job_title: row.job_title,
           department: row.department,
           status: row.status,
@@ -704,11 +708,19 @@ export async function syncFirmUsersToHrModule(options?: {
     };
 
     existingEmployees.forEach((emp) => {
-      const idx = findFinalIndex(emp);
+      const normalizedEmp: HrSyncedEmployee = {
+        ...emp,
+        date_of_birth: extractDobFromRecord(emp),
+      };
+      const idx = findFinalIndex(normalizedEmp);
       if (idx >= 0) {
-        mergedFinalList[idx] = { ...mergedFinalList[idx], ...emp };
+        mergedFinalList[idx] = {
+          ...mergedFinalList[idx],
+          ...normalizedEmp,
+          date_of_birth: extractDobFromRecord(normalizedEmp, mergedFinalList[idx]),
+        };
       } else {
-        mergedFinalList.push(emp);
+        mergedFinalList.push(normalizedEmp);
       }
     });
     mappedRows.forEach((row) => {
@@ -719,6 +731,7 @@ export async function syncFirmUsersToHrModule(options?: {
           ...prev,
           email: prev.email || row.email || null,
           full_name: prev.full_name || row.full_name,
+          date_of_birth: extractDobFromRecord(prev, row),
           user_id: row.user_id || prev.user_id || null,
           is_employee: row.is_employee ?? prev.is_employee ?? true,
           has_user_account: row.has_user_account ?? prev.has_user_account ?? true,

@@ -9,6 +9,11 @@ import {
   isMissingCollectionError,
 } from './pocketbase';
 import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
+import {
+  buildDobPersistencePayload,
+  extractDobFromRecord,
+  extractExplicitDobUpdate,
+} from '../utils/dob';
 
 export const STAFF_EMPLOYEES_UPDATED_EVENT = 'mk_staff_employees_changed';
 
@@ -325,6 +330,7 @@ export async function ensureEmployeeForUser(
     forceRoleSync?: boolean;
     forceBranchSync?: boolean;
     forceStatusSync?: boolean;
+    forceDobSync?: boolean;
     existingEmployees?: any[];
   }
 ): Promise<{
@@ -431,6 +437,13 @@ export async function ensureEmployeeForUser(
     if (options?.forceStatusSync || !String(matched.status || '').trim()) {
       updatePayload.status = derivedStatus;
     }
+    const userDobUpdate = extractExplicitDobUpdate(userRecord);
+    const existingMatchedDob = extractDobFromRecord(matched);
+    if (options?.forceDobSync && userDobUpdate.present) {
+      Object.assign(updatePayload, buildDobPersistencePayload(userDobUpdate.value, matched));
+    } else if (!existingMatchedDob && userDobUpdate.value) {
+      Object.assign(updatePayload, buildDobPersistencePayload(userDobUpdate.value, matched));
+    }
 
     const upd = await safePbUpdate<any>('employees', String(matched.id), updatePayload);
     const resultingEmp = upd.data || { ...matched, ...updatePayload };
@@ -482,13 +495,14 @@ export async function ensureEmployeeForUser(
     };
   }
 
+  const initialUserDob = extractDobFromRecord(userRecord);
   const createPayload: Record<string, any> = {
     full_name: safeFullName,
     first_name: split.first_name,
     last_name: split.last_name,
     email: cleanEmail || null,
     phone_number: userRecord?.phone ? String(userRecord.phone).trim() : null,
-    date_of_birth: null,
+    ...buildDobPersistencePayload(initialUserDob),
     job_title: jobTitleLabel,
     department: branchLabel,
     status: derivedStatus,

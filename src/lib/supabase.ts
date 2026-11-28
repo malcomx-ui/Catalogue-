@@ -29,8 +29,17 @@ import {
   resolveSafeFullName,
   emitStaffEmployeesUpdated,
 } from './staffEmployeeLink';
-import { writeLocalHrOverride } from './staffDirectory';
+import {
+  patchCachedUnifiedDirectoryEntry,
+  writeLocalHrOverride,
+} from './staffDirectory';
 import { emitStaffBirthdaysUpdated } from '../utils/birthdayAlerts';
+import { patchMonthlyStaffBirthdaysCacheFromEmployee } from '../utils/monthlyBirthdayCache';
+import {
+  buildDobPersistencePayload,
+  extractDobFromRecord,
+  extractExplicitDobUpdate,
+} from '../utils/dob';
 
 export { pb, pocketbaseUrl, isPocketBaseConfigured };
 export const supabaseUrl: string = pocketbaseUrl;
@@ -1530,9 +1539,9 @@ export const PocketBaseService = {
     if (updates.can_import_mortgages !== undefined || updates.canImportMortgages !== undefined) {
       payload.can_import_mortgages = Boolean(updates.can_import_mortgages ?? updates.canImportMortgages);
     }
-    const rawDob = (updates as any).date_of_birth ?? (updates as any).dateOfBirth;
-    if (rawDob !== undefined) {
-      payload.date_of_birth = rawDob ? String(rawDob).slice(0, 10) : null;
+    const dobUpdate = extractExplicitDobUpdate(updates as any);
+    if (dobUpdate.present) {
+      Object.assign(payload, buildDobPersistencePayload(dobUpdate.value));
     }
     payload.is_employee = true;
     payload.has_user_account = true;
@@ -1564,13 +1573,17 @@ export const PocketBaseService = {
         updated?.employee_id || (typeof explicitEmployeeId === 'string' ? explicitEmployeeId : null) || null;
       let syncWarning: string | undefined;
 
-      const empSync = await ensureEmployeeForUser(updated, {
-        isEmployee: true,
-        forceNameSync: updates.name !== undefined || (updates as any).full_name !== undefined,
-        forceRoleSync: hasRoleChange || updates.roleTitle !== undefined,
-        forceBranchSync: hasBranchChange,
-        forceStatusSync: updates.isSuspended !== undefined,
-      });
+      const empSync = await ensureEmployeeForUser(
+        dobUpdate.present ? { ...updated, ...buildDobPersistencePayload(dobUpdate.value) } : updated,
+        {
+          isEmployee: true,
+          forceNameSync: updates.name !== undefined || (updates as any).full_name !== undefined,
+          forceRoleSync: hasRoleChange || updates.roleTitle !== undefined,
+          forceBranchSync: hasBranchChange,
+          forceStatusSync: updates.isSuspended !== undefined,
+          forceDobSync: dobUpdate.present,
+        }
+      );
       if (empSync.employeeId) {
         linkedEmployeeId = empSync.employeeId;
       }
@@ -1583,8 +1596,30 @@ export const PocketBaseService = {
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
       invalidatePbCache('pb:unified:directory');
-      if (rawDob !== undefined && (lookupEmail || targetId)) {
-        writeLocalHrOverride(lookupEmail || targetId, { date_of_birth: rawDob });
+      if (dobUpdate.present) {
+        const persistedDob = extractDobFromRecord(empSync.employee, updated) ?? dobUpdate.value;
+        const overrideTarget = lookupEmail || linkedEmployeeId || targetId;
+        if (overrideTarget) {
+          writeLocalHrOverride(overrideTarget, { date_of_birth: persistedDob });
+        }
+        if (linkedEmployeeId) {
+          writeLocalHrOverride(linkedEmployeeId, { date_of_birth: persistedDob });
+        }
+        patchCachedUnifiedDirectoryEntry(
+          { id: linkedEmployeeId || targetId, employeeId: linkedEmployeeId, userId: targetId, email: lookupEmail || updated?.email },
+          { dateOfBirth: persistedDob }
+        );
+        patchMonthlyStaffBirthdaysCacheFromEmployee({
+          id: linkedEmployeeId || targetId,
+          employeeId: linkedEmployeeId,
+          userId: targetId,
+          email: lookupEmail || updated?.email,
+          fullName: updated?.full_name || updated?.name || updates.name,
+          role: updated?.role_title || updates.roleTitle || updates.role,
+          department: updated?.branch_name || updates.branchName,
+          dateOfBirth: persistedDob,
+          isSuspended: Boolean(updated?.is_suspended ?? updates.isSuspended),
+        });
         emitStaffBirthdaysUpdated();
       }
       if (pb.authStore.record?.id === updated.id) {
@@ -2309,6 +2344,7 @@ export function mapRowToUser(u: any): User {
   const hasUserAccountFlag = true;
   const isSystemUserFlag = true;
   const linkedEmployeeId = u.employee_id || u.employeeId || null;
+  const resolvedDob = extractDobFromRecord(u);
 
   return {
     id: String(u.id || ''),
@@ -2344,6 +2380,8 @@ export function mapRowToUser(u: any): User {
     employee_id: linkedEmployeeId ? String(linkedEmployeeId) : null,
     userId: u.id ? String(u.id) : null,
     user_id: u.id ? String(u.id) : null,
+    dateOfBirth: resolvedDob,
+    date_of_birth: resolvedDob,
   };
 }
 
@@ -2389,6 +2427,10 @@ export function mapUserToFirmUserRow(u: Partial<User>): any {
   }
   if (u.employeeId !== undefined || u.employee_id !== undefined) {
     row.employee_id = u.employeeId ?? u.employee_id ?? null;
+  }
+  const dobUpdate = extractExplicitDobUpdate(u as any);
+  if (dobUpdate.present) {
+    Object.assign(row, buildDobPersistencePayload(dobUpdate.value));
   }
 
   return row;

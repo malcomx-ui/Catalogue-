@@ -9,6 +9,8 @@ import {
 } from '../../lib/pocketbase';
 import { showCleanMessage } from '../../utils/notification';
 import { calculateUgandaWorkingDays } from '../../utils/ugandaHolidays';
+import { extractBirthDateParts, formatBirthdayCardDate } from '../../utils/dob';
+import { computeEatBirthdayStatus } from '../../utils/monthlyBirthdayCache';
 import type { CaseItem, CourtHearing } from '../../types';
 import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import {
@@ -172,18 +174,17 @@ function computeBirthdayMeta(dob?: string | null): {
   isToday: boolean;
 } {
   if (!dob) return { formattedDate: 'Not recorded', daysUntil: null, isToday: false };
-  const parts = String(dob).slice(0, 10).split('-').map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
-    return { formattedDate: String(dob), daysUntil: null, isToday: false };
+  const parts = extractBirthDateParts(dob);
+  const formattedDate = formatBirthdayCardDate(parts, 'long') || 'Not recorded';
+  const status = computeEatBirthdayStatus(dob);
+  if (!status.isValid) {
+    return { formattedDate, daysUntil: null, isToday: false };
   }
-  const [, month, day] = parts;
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  let next = new Date(now.getFullYear(), month - 1, day);
-  if (next < today) next = new Date(now.getFullYear() + 1, month - 1, day);
-  const diffDays = Math.round((next.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-  const formattedDate = next.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
-  return { formattedDate, daysUntil: diffDays, isToday: diffDays === 0 };
+  return {
+    formattedDate,
+    daysUntil: status.daysUntil,
+    isToday: status.isToday,
+  };
 }
 
 function isCaseClosed(c: CaseItem): boolean {

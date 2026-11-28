@@ -473,6 +473,9 @@ export interface User {
   employee_id?: string | null;
   userId?: string | null;
   user_id?: string | null;
+  dateOfBirth?: string | null;
+  date_of_birth?: string | null;
+  birth_date?: string | null;
 }
 
 export interface BranchStaffMember {

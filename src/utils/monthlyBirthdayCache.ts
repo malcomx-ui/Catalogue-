@@ -4,7 +4,16 @@ import {
   type UnifiedStaffMember,
 } from '../lib/staffDirectory';
 import { isValidPocketBaseId } from '../lib/pocketbase';
-import { EAT_TIME_ZONE } from './upcomingCases';
+import {
+  extractBirthDateParts,
+  extractDobFromRecord,
+  formatBirthdayCardDate,
+  formatCalendarIsoDate,
+  getDaysUntilNextBirthdayEat,
+  isBirthDateInMonth,
+  parseCalendarDob,
+  UPCOMING_BIRTHDAYS_WINDOW_DAYS,
+} from './dob';
 
 export const MONTHLY_BIRTHDAYS_CACHE_PREFIX = 'mk_monthly_staff_birthdays_';
 
@@ -63,21 +72,6 @@ const MONTH_NAMES = [
   'December',
 ] as const;
 
-const SHORT_MONTH_NAMES = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-] as const;
-
 const memoryMonthlyCache = new Map<string, MonthlyBirthdayCachePayload>();
 const inFlightMonthlyLookups = new Map<string, Promise<MonthlyBirthdayCachePayload>>();
 
@@ -85,38 +79,20 @@ const inFlightMonthlyLookups = new Map<string, Promise<MonthlyBirthdayCachePaylo
  * Extracts exact calendar date parts in EAT (`Africa/Kampala`) without UTC/local day-or-month shift bugs.
  */
 export function getEatDateParts(now: Date = new Date()): EatDateParts {
-  let year = now.getFullYear();
-  let month = now.getMonth() + 1;
-  let day = now.getDate();
-
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: EAT_TIME_ZONE,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(now);
-    const y = Number(parts.find((p) => p.type === 'year')?.value);
-    const m = Number(parts.find((p) => p.type === 'month')?.value);
-    const d = Number(parts.find((p) => p.type === 'day')?.value);
-    if (Number.isInteger(y) && Number.isInteger(m) && Number.isInteger(d) && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      year = y;
-      month = m;
-      day = d;
-    }
-  } catch {
-    // Fallback to local host date parts
-  }
+  const parts = extractBirthDateParts(now);
+  const year = parts?.year ?? 2026;
+  const month = parts?.month ?? 1;
+  const day = parts?.day ?? 1;
 
   const mm = String(month).padStart(2, '0');
-  const dd = String(day).padStart(2, '0');
   const yyyy = String(year).padStart(4, '0');
+  const dateKey = formatCalendarIsoDate({ year, month, day }) || `${yyyy}-${mm}-${String(day).padStart(2, '0')}`;
   return {
     year,
     month,
     day,
     yearMonth: `${yyyy}-${mm}`,
-    dateKey: `${yyyy}-${mm}-${dd}`,
+    dateKey,
     monthName: MONTH_NAMES[month - 1] || 'This Month',
   };
 }
@@ -130,56 +106,15 @@ export function getMonthlyStaffBirthdaysCacheKey(now: Date = new Date()): string
 }
 
 /**
- * Parses a DOB string (`YYYY-MM-DD`, `YYYY-MM-DD 00:00:00.000Z`, ISO datetime, etc.)
- * into calendar `{ year, month, day }` strictly without UTC day/month shift bugs.
+ * Parses a DOB string (`YYYY-MM-DD`, `YYYY-MM-DD 00:00:00.000Z`, ISO datetime, `DD/MM/YYYY`, etc.)
+ * into calendar `{ year, month, day, iso }` strictly without UTC day/month shift bugs.
  */
 export function parseBirthMonthDay(raw?: string | null): BirthMonthDay | null {
-  if (!raw) return null;
-  const trimmed = String(raw).trim();
-  if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
-  if (lower === 'null' || lower === 'undefined' || lower === 'n/a' || lower === 'none') {
-    return null;
-  }
-
-  const prefixMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/);
-  if (prefixMatch) {
-    const year = Number(prefixMatch[1]);
-    const month = Number(prefixMatch[2]);
-    const day = Number(prefixMatch[3]);
-    if (year >= 1900 && year <= 2100 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      const check = new Date(Date.UTC(year, month - 1, day));
-      if (
-        check.getUTCFullYear() === year &&
-        check.getUTCMonth() === month - 1 &&
-        check.getUTCDate() === day
-      ) {
-        return {
-          year,
-          month,
-          day,
-          iso: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
-        };
-      }
-    }
-    return null;
-  }
-
-  const parsed = new Date(trimmed);
-  if (Number.isNaN(parsed.getTime())) return null;
-  const eatParts = getEatDateParts(parsed);
-  if (eatParts.year < 1900 || eatParts.year > 2100) return null;
-  return {
-    year: eatParts.year,
-    month: eatParts.month,
-    day: eatParts.day,
-    iso: eatParts.dateKey,
-  };
+  return parseCalendarDob(raw);
 }
 
 export function formatBirthdayShortLabel(month: number, day: number): string {
-  const shortMonth = SHORT_MONTH_NAMES[month - 1] || '';
-  return shortMonth ? `${day} ${shortMonth}` : `${day}/${month}`;
+  return formatBirthdayCardDate({ year: 2000, month, day }, 'short') || `${day}/${month}`;
 }
 
 function getSafeDayInYear(year: number, month: number, day: number): number {
@@ -196,6 +131,7 @@ export function computeEatBirthdayStatus(
   windowDays: number = 3,
   now: Date = new Date()
 ): {
+  isValid: boolean;
   label: string;
   formattedDate: string;
   isToday: boolean;
@@ -209,6 +145,7 @@ export function computeEatBirthdayStatus(
   const parsed = parseBirthMonthDay(dob);
   if (!parsed) {
     return {
+      isValid: false,
       label: 'Upcoming',
       formattedDate: 'Upcoming',
       isToday: false,
@@ -222,20 +159,22 @@ export function computeEatBirthdayStatus(
   }
 
   const eatToday = getEatDateParts(now);
-  const todayUtcMs = Date.UTC(eatToday.year, eatToday.month - 1, eatToday.day);
   const safeDayThisYear = getSafeDayInYear(eatToday.year, parsed.month, parsed.day);
-  let nextUtcMs = Date.UTC(eatToday.year, parsed.month - 1, safeDayThisYear);
-
-  const isInCurrentMonth = parsed.month === eatToday.month;
+  const isInCurrentMonth = isBirthDateInMonth(parsed, eatToday.month, now);
   const hasPassedThisMonth = isInCurrentMonth && safeDayThisYear < eatToday.day;
 
-  if (nextUtcMs < todayUtcMs) {
-    const safeDayNextYear = getSafeDayInYear(eatToday.year + 1, parsed.month, parsed.day);
-    nextUtcMs = Date.UTC(eatToday.year + 1, parsed.month - 1, safeDayNextYear);
-  }
-
-  const daysUntil = Math.round((nextUtcMs - todayUtcMs) / (1000 * 60 * 60 * 24));
-  const formattedDate = formatBirthdayShortLabel(parsed.month, safeDayThisYear);
+  const daysUntil = getDaysUntilNextBirthdayEat(parsed, now) ?? 365;
+  const occurrenceYear =
+    daysUntil === 0 ||
+    Date.UTC(eatToday.year, parsed.month - 1, safeDayThisYear) >=
+      Date.UTC(eatToday.year, eatToday.month - 1, eatToday.day)
+      ? eatToday.year
+      : eatToday.year + 1;
+  const occurrenceDay = getSafeDayInYear(occurrenceYear, parsed.month, parsed.day);
+  const formattedDate = formatBirthdayCardDate(
+    { year: parsed.year, month: parsed.month, day: occurrenceDay },
+    'short'
+  );
 
   let label = formattedDate;
   if (daysUntil === 0) {
@@ -247,6 +186,7 @@ export function computeEatBirthdayStatus(
   }
 
   return {
+    isValid: true,
     label,
     formattedDate,
     isToday: daysUntil === 0,
@@ -404,11 +344,13 @@ export function computeCurrentMonthStaffBirthdays(
   const dedupe = new Map<string, MonthlyBirthdayStaffRecord>();
 
   (staff || []).forEach((member) => {
-    if (!member || !member.dateOfBirth) return;
+    if (!member) return;
+    const rawDob = extractDobFromRecord(member as any);
+    if (!rawDob) return;
     if (!isStaffEligibleForBirthdayList(member.status, member.isSuspended)) return;
 
-    const parsedDob = parseBirthMonthDay(member.dateOfBirth);
-    if (!parsedDob || parsedDob.month !== currentMonth) return;
+    const parsedDob = parseBirthMonthDay(rawDob);
+    if (!parsedDob || !isBirthDateInMonth(parsedDob, currentMonth, now)) return;
 
     const primaryId = member.employeeId || member.id || member.userId || member.key;
     const dedupeKey =
@@ -439,6 +381,123 @@ export function computeCurrentMonthStaffBirthdays(
   return sortMonthlyRecords(Array.from(dedupe.values()), now);
 }
 
+export interface UpcomingWindowBirthdayRecord extends MonthlyBirthdayStaffRecord {
+  daysUntil: number;
+}
+
+/**
+ * Pure synchronous selector: filters deduplicated staff/employees to only those whose
+ * birth `(month, day)` occurs within `[0, windowDays]` calendar days from today in
+ * `Africa/Kampala` (EAT), including clean month/year rollovers (e.g., late Nov -> early Dec),
+ * sorted chronologically from soonest (`0` / Today) to `+windowDays`.
+ */
+export function computeUpcomingStaffBirthdaysWithinDays(
+  sources: {
+    unifiedStaff?: UnifiedStaffMember[] | null;
+    fallbackUsers?: Array<Record<string, any>> | null;
+  },
+  windowDays: number = UPCOMING_BIRTHDAYS_WINDOW_DAYS,
+  now: Date = new Date()
+): UpcomingWindowBirthdayRecord[] {
+  const dedupe = new Map<string, UpcomingWindowBirthdayRecord>();
+
+  const registerRecord = (input: {
+    id: string;
+    employeeId: string | null;
+    userId: string | null;
+    email: string;
+    fullName: string;
+    firstName: string;
+    lastName: string;
+    role: string;
+    department: string;
+    rawDob: string | null;
+    status?: string | null;
+    isSuspended?: boolean;
+  }) => {
+    if (!input.rawDob) return;
+    if (!isStaffEligibleForBirthdayList(input.status, input.isSuspended)) return;
+
+    const parsedDob = parseBirthMonthDay(input.rawDob);
+    if (!parsedDob) return;
+
+    const daysUntil = getDaysUntilNextBirthdayEat(parsedDob, now);
+    if (daysUntil === null || daysUntil < 0 || daysUntil > windowDays) return;
+
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const dedupeKey =
+      (normalizedEmail ? `email:${normalizedEmail}` : '') ||
+      (input.employeeId ? `emp:${input.employeeId}` : '') ||
+      (input.userId ? `user:${input.userId}` : '') ||
+      `id:${input.id}`;
+
+    if (!dedupeKey || dedupe.has(dedupeKey)) return;
+
+    const primaryId = input.employeeId || input.id || input.userId || normalizedEmail;
+    dedupe.set(dedupeKey, {
+      id: primaryId,
+      employeeId: input.employeeId,
+      userId: input.userId,
+      email: normalizedEmail,
+      fullName: input.fullName,
+      firstName: input.firstName,
+      lastName: input.lastName,
+      role: input.role || 'Firm Staff',
+      department: input.department || '',
+      dateOfBirth: parsedDob.iso,
+      birthMonth: parsedDob.month,
+      birthDay: parsedDob.day,
+      isUuid: isValidPocketBaseId(primaryId),
+      daysUntil,
+    });
+  };
+
+  (sources.unifiedStaff || []).forEach((member) => {
+    if (!member) return;
+    registerRecord({
+      id: member.employeeId || member.id || member.userId || member.key,
+      employeeId: member.employeeId || null,
+      userId: member.userId || null,
+      email: member.email || '',
+      fullName: member.fullName,
+      firstName: member.firstName,
+      lastName: member.lastName,
+      role: member.roleTitle || member.jobTitle || 'Firm Staff',
+      department: member.department || member.branchName || '',
+      rawDob: extractDobFromRecord(member as any),
+      status: member.status,
+      isSuspended: member.isSuspended,
+    });
+  });
+
+  (sources.fallbackUsers || []).forEach((u) => {
+    if (!u) return;
+    const fullName = String(u.name || u.full_name || u.email || 'Firm Staff').trim();
+    const parts = fullName.split(/\s+/).filter(Boolean);
+    const employeeId = u.employeeId || u.employee_id || null;
+    const userId = u.userId || u.user_id || u.id || null;
+    registerRecord({
+      id: String(employeeId || userId || u.id || ''),
+      employeeId: employeeId ? String(employeeId) : null,
+      userId: userId ? String(userId) : null,
+      email: String(u.email || ''),
+      fullName,
+      firstName: parts[0] || fullName,
+      lastName: parts.slice(1).join(' '),
+      role: String(u.roleTitle || u.role || 'Firm Staff'),
+      department: String(u.branchName || u.department || ''),
+      rawDob: extractDobFromRecord(u),
+      status: u.status || (u.isActive === false ? 'Inactive' : 'Active'),
+      isSuspended: Boolean(u.isSuspended),
+    });
+  });
+
+  return Array.from(dedupe.values()).sort((a, b) => {
+    if (a.daysUntil !== b.daysUntil) return a.daysUntil - b.daysUntil;
+    return a.fullName.localeCompare(b.fullName);
+  });
+}
+
 /**
  * Patches the current month's cached birthday list in place immediately after an employee
  * is created or edited in the UI, avoiding a blocking re-fetch while keeping the monthly
@@ -456,6 +515,10 @@ export function patchMonthlyStaffBirthdaysCacheFromEmployee(
     role?: string | null;
     department?: string | null;
     dateOfBirth?: string | null;
+    date_of_birth?: string | null;
+    birth_date?: string | null;
+    dob?: string | null;
+    birthday?: string | null;
     status?: string | null;
     isSuspended?: boolean;
   },
@@ -463,7 +526,7 @@ export function patchMonthlyStaffBirthdaysCacheFromEmployee(
 ): MonthlyBirthdayCachePayload | null {
   const existing = readMonthlyStaffBirthdaysCache(now);
   if (!existing) {
-    // If the monthly cache hasn't been built yet, check if we have a cached unified directory
+    // If the monthly cache hasn't been built yet, seed from cached unified directory if available
     const cachedDir = readCachedUnifiedDirectory();
     if (!cachedDir) {
       invalidateMonthlyStaffBirthdaysCache(now);
@@ -489,10 +552,11 @@ export function patchMonthlyStaffBirthdaysCacheFromEmployee(
 
   const remaining = current.items.filter((item) => !matchesItem(item));
   const { month: currentMonth } = getEatDateParts(now);
-  const parsedDob = parseBirthMonthDay(employee.dateOfBirth);
+  const resolvedDob = extractDobFromRecord(employee as any);
+  const parsedDob = parseBirthMonthDay(resolvedDob);
   const eligible = isStaffEligibleForBirthdayList(employee.status, employee.isSuspended);
 
-  if (eligible && parsedDob && parsedDob.month === currentMonth) {
+  if (eligible && parsedDob && isBirthDateInMonth(parsedDob, currentMonth, now)) {
     const existingItem = current.items.find(matchesItem);
     const fullName =
       String(employee.fullName || '').trim() ||
