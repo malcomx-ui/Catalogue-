@@ -444,6 +444,15 @@ export async function ensureEmployeeForUser(
     } else if (!existingMatchedDob && userDobUpdate.value) {
       Object.assign(updatePayload, buildDobPersistencePayload(userDobUpdate.value, matched));
     }
+    if (userRecord?.is_level1_approver !== undefined || userRecord?.isLevel1Approver !== undefined) {
+      updatePayload.is_level1_approver = Boolean(userRecord.is_level1_approver ?? userRecord.isLevel1Approver);
+    }
+    if (userRecord?.is_level2_approver !== undefined || userRecord?.isLevel2Approver !== undefined) {
+      updatePayload.is_level2_approver = Boolean(userRecord.is_level2_approver ?? userRecord.isLevel2Approver);
+    }
+    if (userRecord?.is_final_approver !== undefined || userRecord?.isFinalApprover !== undefined) {
+      updatePayload.is_final_approver = Boolean(userRecord.is_final_approver ?? userRecord.isFinalApprover);
+    }
 
     const upd = await safePbUpdate<any>('employees', String(matched.id), updatePayload);
     const resultingEmp = upd.data || { ...matched, ...updatePayload };
@@ -510,6 +519,15 @@ export async function ensureEmployeeForUser(
     is_employee: true,
     has_user_account: true,
     is_system_user: true,
+    ...(userRecord?.is_level1_approver !== undefined || userRecord?.isLevel1Approver !== undefined
+      ? { is_level1_approver: Boolean(userRecord.is_level1_approver ?? userRecord.isLevel1Approver) }
+      : {}),
+    ...(userRecord?.is_level2_approver !== undefined || userRecord?.isLevel2Approver !== undefined
+      ? { is_level2_approver: Boolean(userRecord.is_level2_approver ?? userRecord.isLevel2Approver) }
+      : {}),
+    ...(userRecord?.is_final_approver !== undefined || userRecord?.isFinalApprover !== undefined
+      ? { is_final_approver: Boolean(userRecord.is_final_approver ?? userRecord.isFinalApprover) }
+      : {}),
   };
 
   const ins = await safePbCreate<any>('employees', createPayload);
@@ -668,6 +686,15 @@ export async function ensureUserForEmployee(
       updatePayload.branch_name = branchMeta.name;
       updatePayload.branch = branchMeta.name;
     }
+    if (employeeRecord?.is_level1_approver !== undefined || employeeRecord?.isLevel1Approver !== undefined) {
+      updatePayload.is_level1_approver = Boolean(employeeRecord.is_level1_approver ?? employeeRecord.isLevel1Approver);
+    }
+    if (employeeRecord?.is_level2_approver !== undefined || employeeRecord?.isLevel2Approver !== undefined) {
+      updatePayload.is_level2_approver = Boolean(employeeRecord.is_level2_approver ?? employeeRecord.isLevel2Approver);
+    }
+    if (employeeRecord?.is_final_approver !== undefined || employeeRecord?.isFinalApprover !== undefined) {
+      updatePayload.is_final_approver = Boolean(employeeRecord.is_final_approver ?? employeeRecord.isFinalApprover);
+    }
 
     try {
       const updatedUser = await pb.collection('users').update(String(matchedUser.id), updatePayload);
@@ -757,6 +784,15 @@ export async function ensureUserForEmployee(
       is_employee: effectiveIsEmployee,
       has_user_account: true,
       is_system_user: true,
+      ...(employeeRecord?.is_level1_approver !== undefined || employeeRecord?.isLevel1Approver !== undefined
+        ? { is_level1_approver: Boolean(employeeRecord.is_level1_approver ?? employeeRecord.isLevel1Approver) }
+        : {}),
+      ...(employeeRecord?.is_level2_approver !== undefined || employeeRecord?.isLevel2Approver !== undefined
+        ? { is_level2_approver: Boolean(employeeRecord.is_level2_approver ?? employeeRecord.isLevel2Approver) }
+        : {}),
+      ...(employeeRecord?.is_final_approver !== undefined || employeeRecord?.isFinalApprover !== undefined
+        ? { is_final_approver: Boolean(employeeRecord.is_final_approver ?? employeeRecord.isFinalApprover) }
+        : {}),
       ...(validEmployeeId ? { employee_id: validEmployeeId } : {}),
     };
 

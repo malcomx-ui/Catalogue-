@@ -57,6 +57,15 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     Boolean(user.can_import_mortgages ?? user.canImportMortgages)
   );
   const [isEmployeeFlag, setIsEmployeeFlag] = useState<boolean>(true);
+  const [isLevel1Approver, setIsLevel1Approver] = useState<boolean>(
+    Boolean(user.isLevel1Approver ?? user.is_level1_approver)
+  );
+  const [isLevel2Approver, setIsLevel2Approver] = useState<boolean>(
+    Boolean(user.isLevel2Approver ?? user.is_level2_approver)
+  );
+  const [isFinalApprover, setIsFinalApprover] = useState<boolean>(
+    Boolean(user.isFinalApprover ?? user.is_final_approver)
+  );
   const [error, setError] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -115,6 +124,12 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
       is_system_user: true,
       employeeId: user.employeeId || user.employee_id || null,
       employee_id: user.employeeId || user.employee_id || null,
+      isLevel1Approver,
+      is_level1_approver: isLevel1Approver,
+      isLevel2Approver,
+      is_level2_approver: isLevel2Approver,
+      isFinalApprover,
+      is_final_approver: isFinalApprover,
     };
 
     if (password.trim() !== '') {
@@ -386,6 +401,43 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                 </span>
               </div>
             </label>
+          </div>
+
+          {/* Leave Approval Eligibility Flags (Independent Booleans) */}
+          <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 rounded-xl space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-slate-800 dark:text-slate-200">Leave Approval Authority</span>
+              <span className="text-[10px] text-slate-500 dark:text-slate-400">Independent roles</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+              <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
+                <input
+                  type="checkbox"
+                  checked={isLevel1Approver}
+                  onChange={(e) => setIsLevel1Approver(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                />
+                <span className="font-semibold">Level 1 Approver</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
+                <input
+                  type="checkbox"
+                  checked={isLevel2Approver}
+                  onChange={(e) => setIsLevel2Approver(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                />
+                <span className="font-semibold">Level 2 Approver</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
+                <input
+                  type="checkbox"
+                  checked={isFinalApprover}
+                  onChange={(e) => setIsFinalApprover(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600"
+                />
+                <span className="font-semibold">Final Approver</span>
+              </label>
+            </div>
           </div>
 
           {/* Footer Buttons */}

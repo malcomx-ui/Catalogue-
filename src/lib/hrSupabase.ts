@@ -34,6 +34,8 @@ export const hrSupabase: any = pb;
 
 export interface ActiveUser {
   id?: string | null;
+  employeeId?: string | null;
+  employee_id?: string | null;
   role?: string | null;
   roleId?: string | null;
   role_id?: string | null;
@@ -61,6 +63,9 @@ export interface HrSyncedEmployee {
   is_employee?: boolean;
   has_user_account?: boolean;
   is_system_user?: boolean;
+  is_level1_approver?: boolean;
+  is_level2_approver?: boolean;
+  is_final_approver?: boolean;
 }
 
 export interface SyncFirmUserDebugTraceItem {
@@ -488,6 +493,15 @@ export async function syncFirmUsersToHrModule(options?: {
         is_employee: true,
         has_user_account: true,
         is_system_user: true,
+        is_level1_approver: Boolean(
+          (existing as any)?.is_level1_approver ?? u.is_level1_approver ?? u.isLevel1Approver
+        ),
+        is_level2_approver: Boolean(
+          (existing as any)?.is_level2_approver ?? u.is_level2_approver ?? u.isLevel2Approver
+        ),
+        is_final_approver: Boolean(
+          (existing as any)?.is_final_approver ?? u.is_final_approver ?? u.isFinalApprover
+        ),
       };
 
       const intermediateEmptyFields = inspectEmptyOrBlankFields(row);
@@ -744,6 +758,9 @@ export async function syncFirmUsersToHrModule(options?: {
           is_employee: row.is_employee ?? prev.is_employee ?? true,
           has_user_account: row.has_user_account ?? prev.has_user_account ?? true,
           is_system_user: row.is_system_user ?? prev.is_system_user ?? true,
+          is_level1_approver: prev.is_level1_approver ?? row.is_level1_approver,
+          is_level2_approver: prev.is_level2_approver ?? row.is_level2_approver,
+          is_final_approver: prev.is_final_approver ?? row.is_final_approver,
         };
       } else {
         mergedFinalList.push(row);
@@ -1272,15 +1289,27 @@ export async function getStaffLeaveBalances(
       if (days <= 0) return;
 
       const statusNorm = String(lr.status || '').trim().toLowerCase();
+      const stageNorm = String(lr.workflow_stage || '').trim().toLowerCase();
       const isAnnual = isAnnualLeaveCategory(lr.leave_type);
 
-      if (statusNorm === 'approved') {
+      const isFinalApproved = statusNorm === 'approved' && stageNorm !== 'level1_approved' && stageNorm !== 'awaiting_final_approval';
+      const isPendingStage =
+        statusNorm === 'pending' ||
+        statusNorm === 'level 1 approved' ||
+        statusNorm === 'awaiting final approval' ||
+        statusNorm === 'level1_approved' ||
+        statusNorm === 'awaiting_final_approval' ||
+        stageNorm === 'pending_level1' ||
+        stageNorm === 'level1_approved' ||
+        stageNorm === 'awaiting_final_approval';
+
+      if (isFinalApproved) {
         if (isAnnual) {
           usedAnnualByEmp.set(empKey, (usedAnnualByEmp.get(empKey) || 0) + days);
         } else {
           otherUsedByEmp.set(empKey, (otherUsedByEmp.get(empKey) || 0) + days);
         }
-      } else if (statusNorm === 'pending' && isAnnual) {
+      } else if (isPendingStage && isAnnual) {
         pendingAnnualByEmp.set(empKey, (pendingAnnualByEmp.get(empKey) || 0) + days);
       }
 

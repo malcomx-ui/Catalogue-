@@ -32,6 +32,7 @@ import {
 } from './staffEmployeeLink';
 import {
   patchCachedUnifiedDirectoryEntry,
+  readLocalHrOverrides,
   writeLocalHrOverride,
 } from './staffDirectory';
 import {
@@ -1693,29 +1694,58 @@ export const PocketBaseService = {
       addRecord(pb.authStore.record);
     }
 
-    // Attach live linked employee_id & employee/system flags across all returned users
-    if (empRows.length > 0) {
-      staffList.forEach((u, idx) => {
-        const matchedEmp = findMatchingEmployee(empRows, {
-          employeeId: u.employeeId || u.employee_id,
-          userId: u.id,
-          email: u.email,
-        });
-        if (matchedEmp?.id) {
-          staffList[idx] = {
-            ...u,
-            employeeId: String(matchedEmp.id),
-            employee_id: String(matchedEmp.id),
-            isEmployee: true,
-            is_employee: true,
-            hasUserAccount: true,
-            has_user_account: true,
-            isSystemUser: true,
-            is_system_user: true,
-          };
+    // Attach live linked employee_id, employee/system flags, and approver booleans across all returned users
+    const localOverrides = readLocalHrOverrides();
+    staffList.forEach((u, idx) => {
+      const matchedEmp = empRows.length > 0
+        ? findMatchingEmployee(empRows, {
+            employeeId: u.employeeId || u.employee_id,
+            userId: u.id,
+            email: u.email,
+          })
+        : undefined;
+      const emailKey = String(u.email || '').trim().toLowerCase();
+      const ov =
+        (emailKey ? localOverrides[emailKey] : undefined) ||
+        (matchedEmp?.id ? localOverrides[String(matchedEmp.id).trim().toLowerCase()] : undefined) ||
+        (u.id ? localOverrides[String(u.id).trim().toLowerCase()] : undefined);
+
+      const resolveFlag = (
+        snakeKey: 'is_level1_approver' | 'is_level2_approver' | 'is_final_approver',
+        camelKey: 'isLevel1Approver' | 'isLevel2Approver' | 'isFinalApprover'
+      ): boolean => {
+        if (ov && (ov[snakeKey] !== undefined || ov[camelKey] !== undefined)) {
+          return Boolean(ov[snakeKey] ?? ov[camelKey]);
         }
-      });
-    }
+        if (matchedEmp && (matchedEmp[snakeKey] !== undefined || matchedEmp[camelKey] !== undefined)) {
+          return Boolean(matchedEmp[snakeKey] ?? matchedEmp[camelKey]);
+        }
+        return Boolean((u as any)[camelKey] ?? (u as any)[snakeKey]);
+      };
+
+      const isL1 = resolveFlag('is_level1_approver', 'isLevel1Approver');
+      const isL2 = resolveFlag('is_level2_approver', 'isLevel2Approver');
+      const isFinal = resolveFlag('is_final_approver', 'isFinalApprover');
+      const resolvedEmpId = matchedEmp?.id ? String(matchedEmp.id) : u.employeeId || u.employee_id || null;
+
+      staffList[idx] = {
+        ...u,
+        employeeId: resolvedEmpId,
+        employee_id: resolvedEmpId,
+        isEmployee: true,
+        is_employee: true,
+        hasUserAccount: true,
+        has_user_account: true,
+        isSystemUser: true,
+        is_system_user: true,
+        isLevel1Approver: isL1,
+        is_level1_approver: isL1,
+        isLevel2Approver: isL2,
+        is_level2_approver: isL2,
+        isFinalApprover: isFinal,
+        is_final_approver: isFinal,
+      };
+    });
 
     staffList.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
     return staffList;
@@ -1786,6 +1816,24 @@ export const PocketBaseService = {
     if (updates.can_import_mortgages !== undefined || updates.canImportMortgages !== undefined) {
       payload.can_import_mortgages = Boolean(updates.can_import_mortgages ?? updates.canImportMortgages);
     }
+    const hasApproverFlagUpdate =
+      updates.isLevel1Approver !== undefined ||
+      updates.is_level1_approver !== undefined ||
+      updates.isLevel2Approver !== undefined ||
+      updates.is_level2_approver !== undefined ||
+      updates.isFinalApprover !== undefined ||
+      updates.is_final_approver !== undefined;
+
+    if (updates.isLevel1Approver !== undefined || updates.is_level1_approver !== undefined) {
+      payload.is_level1_approver = Boolean(updates.isLevel1Approver ?? updates.is_level1_approver);
+    }
+    if (updates.isLevel2Approver !== undefined || updates.is_level2_approver !== undefined) {
+      payload.is_level2_approver = Boolean(updates.isLevel2Approver ?? updates.is_level2_approver);
+    }
+    if (updates.isFinalApprover !== undefined || updates.is_final_approver !== undefined) {
+      payload.is_final_approver = Boolean(updates.isFinalApprover ?? updates.is_final_approver);
+    }
+
     const dobUpdate = extractExplicitDobUpdate(updates as any);
     if (dobUpdate.present) {
       Object.assign(payload, buildDobPersistencePayload(dobUpdate.value));
@@ -1815,13 +1863,33 @@ export const PocketBaseService = {
         return { success: false, profileUpdated: false, error: 'Staff record ID not found in PocketBase.' };
       }
 
-      const updated = await pb.collection('users').update(targetId, payload);
+      let updated: any;
+      try {
+        updated = await pb.collection('users').update(targetId, payload);
+      } catch (primaryErr: any) {
+        if (hasApproverFlagUpdate && primaryErr?.status === 400) {
+          const corePayload = { ...payload };
+          delete corePayload.is_level1_approver;
+          delete corePayload.is_level2_approver;
+          delete corePayload.is_final_approver;
+          updated = await pb.collection('users').update(targetId, corePayload);
+        } else {
+          throw primaryErr;
+        }
+      }
       let linkedEmployeeId: string | null =
         updated?.employee_id || (typeof explicitEmployeeId === 'string' ? explicitEmployeeId : null) || null;
       let syncWarning: string | undefined;
 
+      const empSyncInput = {
+        ...(dobUpdate.present ? { ...updated, ...buildDobPersistencePayload(dobUpdate.value) } : updated),
+        ...(payload.is_level1_approver !== undefined ? { is_level1_approver: payload.is_level1_approver } : {}),
+        ...(payload.is_level2_approver !== undefined ? { is_level2_approver: payload.is_level2_approver } : {}),
+        ...(payload.is_final_approver !== undefined ? { is_final_approver: payload.is_final_approver } : {}),
+      };
+
       const empSync = await ensureEmployeeForUser(
-        dobUpdate.present ? { ...updated, ...buildDobPersistencePayload(dobUpdate.value) } : updated,
+        empSyncInput,
         {
           isEmployee: true,
           forceNameSync: updates.name !== undefined || (updates as any).full_name !== undefined,
@@ -1843,6 +1911,26 @@ export const PocketBaseService = {
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
       invalidatePbCache('pb:unified:directory');
+
+      if (hasApproverFlagUpdate) {
+        const approverOverride: Record<string, any> = {};
+        if (payload.is_level1_approver !== undefined) approverOverride.is_level1_approver = payload.is_level1_approver;
+        if (payload.is_level2_approver !== undefined) approverOverride.is_level2_approver = payload.is_level2_approver;
+        if (payload.is_final_approver !== undefined) approverOverride.is_final_approver = payload.is_final_approver;
+        const ovEmail = cleanEmail || lookupEmail || String(updated?.email || '').trim().toLowerCase();
+        if (ovEmail) writeLocalHrOverride(ovEmail, approverOverride);
+        if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, approverOverride);
+        if (targetId) writeLocalHrOverride(targetId, approverOverride);
+        patchCachedUnifiedDirectoryEntry(
+          { id: linkedEmployeeId || targetId, employeeId: linkedEmployeeId, userId: targetId, email: ovEmail },
+          {
+            ...(payload.is_level1_approver !== undefined ? { isLevel1Approver: Boolean(payload.is_level1_approver) } : {}),
+            ...(payload.is_level2_approver !== undefined ? { isLevel2Approver: Boolean(payload.is_level2_approver) } : {}),
+            ...(payload.is_final_approver !== undefined ? { isFinalApprover: Boolean(payload.is_final_approver) } : {}),
+          }
+        );
+      }
+
       if (dobUpdate.present) {
         const persistedDob = extractDobFromRecord(empSync.employee, updated) ?? dobUpdate.value;
         const overrideTarget = lookupEmail || linkedEmployeeId || targetId;
@@ -1888,6 +1976,9 @@ export const PocketBaseService = {
           is_employee: true,
           has_user_account: true,
           is_system_user: true,
+          ...(payload.is_level1_approver !== undefined ? { is_level1_approver: payload.is_level1_approver } : {}),
+          ...(payload.is_level2_approver !== undefined ? { is_level2_approver: payload.is_level2_approver } : {}),
+          ...(payload.is_final_approver !== undefined ? { is_final_approver: payload.is_final_approver } : {}),
         },
       };
     } catch (err: any) {
@@ -2087,6 +2178,10 @@ export const PocketBaseService = {
         .getFirstListItem(`email="${escapePbFilterValue(cleanEmail)}"`)
         .catch(() => null);
 
+      const isL1 = Boolean(u.isLevel1Approver ?? u.is_level1_approver);
+      const isL2 = Boolean(u.isLevel2Approver ?? u.is_level2_approver);
+      const isFinal = Boolean(u.isFinalApprover ?? u.is_final_approver);
+
       const userPayload: Record<string, any> = {
         email: cleanEmail,
         emailVisibility: true,
@@ -2102,6 +2197,9 @@ export const PocketBaseService = {
         branch_id: bMeta.id,
         is_super_admin: roleMeta.isSuperAdmin,
         is_branch_admin: roleMeta.isBranchAdmin,
+        is_level1_approver: isL1,
+        is_level2_approver: isL2,
+        is_final_approver: isFinal,
         can_import_mortgages: Boolean(u.can_import_mortgages ?? u.canImportMortgages),
         must_change_password: Boolean(u.mustChangePassword),
         is_suspended: Boolean(u.isSuspended),
@@ -2112,13 +2210,28 @@ export const PocketBaseService = {
         ...(requestedEmployeeId ? { employee_id: requestedEmployeeId } : {}),
       };
 
+      const saveUserSafe = async (fn: (p: Record<string, any>) => Promise<any>) => {
+        try {
+          return await fn(userPayload);
+        } catch (err: any) {
+          if (err?.status === 400) {
+            const corePayload = { ...userPayload };
+            delete corePayload.is_level1_approver;
+            delete corePayload.is_level2_approver;
+            delete corePayload.is_final_approver;
+            return await fn(corePayload);
+          }
+          throw err;
+        }
+      };
+
       let savedRecord: any;
       if (existing?.id) {
         if (cleanPass.length >= 8) {
           userPayload.password = cleanPass;
           userPayload.passwordConfirm = cleanPass;
         }
-        savedRecord = await pb.collection('users').update(existing.id, userPayload);
+        savedRecord = await saveUserSafe((p) => pb.collection('users').update(existing.id, p));
       } else {
         if (cleanPass.length < 8) {
           return {
@@ -2130,19 +2243,27 @@ export const PocketBaseService = {
 
         userPayload.password = cleanPass;
         userPayload.passwordConfirm = cleanPass;
-        savedRecord = await pb.collection('users').create(userPayload);
+        savedRecord = await saveUserSafe((p) => pb.collection('users').create(p));
       }
 
       let linkedEmployeeId: string | null = savedRecord?.employee_id || requestedEmployeeId || null;
       let linkWarning: string | undefined;
 
-      const empSync = await ensureEmployeeForUser(savedRecord, {
-        isEmployee: true,
-        forceNameSync: true,
-        forceRoleSync: true,
-        forceBranchSync: true,
-        forceStatusSync: true,
-      });
+      const empSync = await ensureEmployeeForUser(
+        {
+          ...savedRecord,
+          is_level1_approver: isL1,
+          is_level2_approver: isL2,
+          is_final_approver: isFinal,
+        },
+        {
+          isEmployee: true,
+          forceNameSync: true,
+          forceRoleSync: true,
+          forceBranchSync: true,
+          forceStatusSync: true,
+        }
+      );
       if (empSync.employeeId) {
         linkedEmployeeId = empSync.employeeId;
       }
@@ -2150,10 +2271,22 @@ export const PocketBaseService = {
         linkWarning = `User saved, HR employee link notice: ${empSync.error}`;
       }
 
+      if (isL1 || isL2 || isFinal) {
+        const approverOv = {
+          is_level1_approver: isL1,
+          is_level2_approver: isL2,
+          is_final_approver: isFinal,
+        };
+        if (cleanEmail) writeLocalHrOverride(cleanEmail, approverOv);
+        if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, approverOv);
+        if (savedRecord?.id) writeLocalHrOverride(String(savedRecord.id), approverOv);
+      }
+
       invalidatePbCache('pb:list:users');
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
+      invalidatePbCache('pb:unified:directory');
       emitStaffEmployeesUpdated({
         source: 'insertStaff',
         userId: String(savedRecord.id),
@@ -2171,6 +2304,9 @@ export const PocketBaseService = {
           is_employee: isEmployeeFlag,
           has_user_account: true,
           is_system_user: true,
+          is_level1_approver: isL1,
+          is_level2_approver: isL2,
+          is_final_approver: isFinal,
         },
       };
     } catch (err: any) {
@@ -2629,6 +2765,12 @@ export function mapRowToUser(u: any): User {
     user_id: u.id ? String(u.id) : null,
     dateOfBirth: resolvedDob,
     date_of_birth: resolvedDob,
+    isLevel1Approver: Boolean(u.is_level1_approver ?? u.isLevel1Approver),
+    is_level1_approver: Boolean(u.is_level1_approver ?? u.isLevel1Approver),
+    isLevel2Approver: Boolean(u.is_level2_approver ?? u.isLevel2Approver),
+    is_level2_approver: Boolean(u.is_level2_approver ?? u.isLevel2Approver),
+    isFinalApprover: Boolean(u.is_final_approver ?? u.isFinalApprover),
+    is_final_approver: Boolean(u.is_final_approver ?? u.isFinalApprover),
   };
 }
 
@@ -2659,6 +2801,15 @@ export function mapUserToFirmUserRow(u: Partial<User>): any {
   }
   if (u.isSuperAdmin !== undefined) row.is_super_admin = Boolean(u.isSuperAdmin);
   if (u.isBranchAdmin !== undefined) row.is_branch_admin = Boolean(u.isBranchAdmin);
+  if (u.isLevel1Approver !== undefined || u.is_level1_approver !== undefined) {
+    row.is_level1_approver = Boolean(u.isLevel1Approver ?? u.is_level1_approver);
+  }
+  if (u.isLevel2Approver !== undefined || u.is_level2_approver !== undefined) {
+    row.is_level2_approver = Boolean(u.isLevel2Approver ?? u.is_level2_approver);
+  }
+  if (u.isFinalApprover !== undefined || u.is_final_approver !== undefined) {
+    row.is_final_approver = Boolean(u.isFinalApprover ?? u.is_final_approver);
+  }
   if (u.isSuspended !== undefined) row.is_suspended = Boolean(u.isSuspended);
   if (u.advocateRollNo !== undefined) {
     row.advocate_roll_no = u.advocateRollNo.split(':::[PW]:')[0].trim();

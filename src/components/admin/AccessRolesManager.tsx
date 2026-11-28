@@ -153,6 +153,9 @@ export const AccessRolesManager: React.FC = () => {
   const [userBranchId, setUserBranchId] = useState(branches[0]?.id || 'kla-hq');
   const [userRollNo, setUserRollNo] = useState('');
   const [userIsEmployee, setUserIsEmployee] = useState(true);
+  const [userIsLevel1Approver, setUserIsLevel1Approver] = useState(false);
+  const [userIsLevel2Approver, setUserIsLevel2Approver] = useState(false);
+  const [userIsFinalApprover, setUserIsFinalApprover] = useState(false);
   const [userError, setUserError] = useState<string | null>(null);
   const [isSubmittingUser, setIsSubmittingUser] = useState(false);
 
@@ -337,6 +340,12 @@ export const AccessRolesManager: React.FC = () => {
         has_user_account: true,
         isSystemUser: true,
         is_system_user: true,
+        isLevel1Approver: userIsLevel1Approver,
+        is_level1_approver: userIsLevel1Approver,
+        isLevel2Approver: userIsLevel2Approver,
+        is_level2_approver: userIsLevel2Approver,
+        isFinalApprover: userIsFinalApprover,
+        is_final_approver: userIsFinalApprover,
       });
 
       if (result.success) {
@@ -346,6 +355,9 @@ export const AccessRolesManager: React.FC = () => {
         setUserRollNo('');
         setUserPassword('MK@Law2026');
         setUserIsEmployee(true);
+        setUserIsLevel1Approver(false);
+        setUserIsLevel2Approver(false);
+        setUserIsFinalApprover(false);
         setUserBranchId(
           branches.find((b) => b.id === 'kla-hq' || b.isHeadquarters)?.id ||
             branches[0]?.id ||
@@ -1454,6 +1466,41 @@ NOTIFY pgrst, 'reload schema';`;
                     </span>
                   </div>
                 </label>
+
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px]">
+                    Leave Approval Authority (Independent Flags)
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5">
+                      <input
+                        type="checkbox"
+                        checked={userIsLevel1Approver}
+                        onChange={(e) => setUserIsLevel1Approver(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                      />
+                      <span className="font-semibold">Level 1 Approver</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5">
+                      <input
+                        type="checkbox"
+                        checked={userIsLevel2Approver}
+                        onChange={(e) => setUserIsLevel2Approver(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                      />
+                      <span className="font-semibold">Level 2 Approver</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5">
+                      <input
+                        type="checkbox"
+                        checked={userIsFinalApprover}
+                        onChange={(e) => setUserIsFinalApprover(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600"
+                      />
+                      <span className="font-semibold">Final Approver</span>
+                    </label>
+                  </div>
+                </div>
               </div>
 
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">

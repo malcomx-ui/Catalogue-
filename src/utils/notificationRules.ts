@@ -5,8 +5,14 @@ import {
   type FirmAnnouncement,
 } from '../lib/announcementsStore';
 import { DEFAULT_NOTIFICATION_RULES } from '../data/defaultSettings';
+import {
+  isLeaveNotificationForUser,
+  isLeaveNotificationReadByUser,
+  type LeaveActorIdentity,
+  type LeaveNotificationItem,
+} from '../lib/leaveWorkflow';
 
-export type UnifiedNotificationCategory = 'announcement' | 'requisition' | 'hearing' | 'approval';
+export type UnifiedNotificationCategory = 'announcement' | 'requisition' | 'hearing' | 'approval' | 'leave';
 
 export interface UnifiedNotificationItem {
   id: string;
@@ -21,9 +27,15 @@ export interface UnifiedNotificationItem {
   subtitle: string;
   body: string;
   timestampLabel: string;
-  targetTab: 'announcements' | 'cash_requisitions' | 'causelist' | 'approvals';
+  targetTab: 'announcements' | 'cash_requisitions' | 'causelist' | 'approvals' | 'my_workspace';
   /** Original RequisitionNotification id when category === 'requisition' */
   requisitionNotificationId?: string;
+  /** Leave request id when category === 'leave' */
+  leaveRequestId?: string;
+  /** Original LeaveNotificationItem id when category === 'leave' */
+  leaveNotificationId?: string;
+  /** Leave notification type when category === 'leave' */
+  leaveNotificationType?: LeaveNotificationItem['type'];
   /** Days until hearing/deadline (0 = today, >0 = future) when category === 'hearing' */
   daysUntil?: number;
   /** Epoch ms for recency sorting on newly posted announcements */
@@ -43,6 +55,8 @@ export interface EvaluateNotificationRulesParams {
   approvalsBadgeCount: number;
   readAlertIds: string[];
   announcements?: FirmAnnouncement[];
+  leaveNotifications?: LeaveNotificationItem[];
+  currentUserIdentity?: LeaveActorIdentity | null;
 }
 
 export function resolveNotificationRules(
@@ -242,6 +256,42 @@ export function evaluateNotificationRules(
         timestampLabel: n.createdAt,
         targetTab: 'cash_requisitions',
         requisitionNotificationId: n.id,
+      });
+    });
+  }
+
+  // 1b. Leave Workflow & All-Staff Leave-Start Notifications (visible to targeted actors and all staff)
+  if (Array.isArray(params.leaveNotifications) && params.leaveNotifications.length > 0 && params.currentUserIdentity) {
+    params.leaveNotifications.forEach((ln) => {
+      if (!isLeaveNotificationForUser(ln, params.currentUserIdentity)) return;
+      const alertId = `leave_notif_${ln.id}`;
+      const isRead =
+        readSet.has(alertId) || isLeaveNotificationReadByUser(ln, params.currentUserIdentity);
+      const isReviewNeeded =
+        ln.type === 'level1_review_requested' || ln.type === 'final_review_requested';
+      const isRejected = ln.type === 'leave_rejected';
+      items.push({
+        id: alertId,
+        category: 'leave',
+        priority: isReviewNeeded || isRejected ? 1 : 2,
+        unread: !isRead,
+        code:
+          ln.type === 'staff_on_leave_started'
+            ? 'ON LEAVE'
+            : isReviewNeeded
+            ? 'LEAVE REVIEW'
+            : 'LEAVE UPDATE',
+        badgeLabel: ln.badgeLabel,
+        badgeTone: ln.badgeTone,
+        title: ln.title,
+        subtitle: ln.subtitle,
+        body: ln.body,
+        timestampLabel: ln.createdAt ? ln.createdAt.slice(0, 10) : todayIso,
+        targetTab: 'my_workspace',
+        leaveRequestId: ln.leaveRequestId,
+        leaveNotificationId: ln.id,
+        leaveNotificationType: ln.type,
+        createdAtMs: ln.createdAtMs,
       });
     });
   }

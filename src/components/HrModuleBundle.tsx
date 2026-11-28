@@ -36,6 +36,7 @@ import {
   type MonthlyBirthdayStaffRecord,
 } from '../utils/monthlyBirthdayCache';
 import {
+  loadUnifiedDirectory,
   patchCachedUnifiedDirectoryEntry,
   readCachedUnifiedDirectory,
   type UnifiedStaffMember,
@@ -59,12 +60,22 @@ import {
 import {
   checkLeaveBalanceWarning,
   getCurrentEatIsoDate,
+  getCurrentEatYear,
   LEAVE_TYPES_UPDATED_EVENT,
   loadLeaveTypes,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
   type LeaveTypePolicy,
 } from '../utils/leavePolicy';
+import {
+  assertCanReviewLeave,
+  getEligibleLevel1Approvers,
+  getLeaveDisplayStatus,
+  isPendingLeaveStatus,
+  LEAVE_WORKFLOW_UPDATED_EVENT,
+  submitLeaveWorkflowSubmission,
+} from '../lib/leaveWorkflow';
+import { LeaveReviewModal } from './leave/LeaveReviewModal';
 import { HrLeaveManagementSection } from './hr/HrLeaveManagementSection';
 import {
   StaffMemberWorkspace,
@@ -123,6 +134,9 @@ export interface HrEmployee {
   is_employee?: boolean;
   has_user_account?: boolean;
   is_system_user?: boolean;
+  is_level1_approver?: boolean;
+  is_level2_approver?: boolean;
+  is_final_approver?: boolean;
   /** Client-only connection metadata */
   source?: 'hr_synced' | 'hr_only' | 'firm_profile';
   linked_profile_id?: string | null;
@@ -209,6 +223,9 @@ function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
     is_employee: member.isEmployee,
     has_user_account: member.hasUserAccount,
     is_system_user: member.isSystemUser,
+    is_level1_approver: Boolean(member.isLevel1Approver),
+    is_level2_approver: Boolean(member.isLevel2Approver),
+    is_final_approver: Boolean(member.isFinalApprover),
     source: member.source === 'user_only' ? 'firm_profile' : member.source === 'linked' ? 'hr_synced' : 'hr_only',
     linked_profile_id: member.userId || null,
   };
@@ -327,6 +344,9 @@ interface RawFirmUserProfile {
   employee_id?: string | null;
   is_employee?: boolean | null;
   date_of_birth?: string | null;
+  is_level1_approver?: boolean | null;
+  is_level2_approver?: boolean | null;
+  is_final_approver?: boolean | null;
 }
 
 function resolveHrFullName(input: {
@@ -370,6 +390,9 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     is_employee: profile.is_employee !== undefined && profile.is_employee !== null ? Boolean(profile.is_employee) : true,
     has_user_account: true,
     is_system_user: true,
+    is_level1_approver: Boolean(profile.is_level1_approver),
+    is_level2_approver: Boolean(profile.is_level2_approver),
+    is_final_approver: Boolean(profile.is_final_approver),
     source: 'firm_profile',
     linked_profile_id: profile.id,
   };
@@ -452,6 +475,9 @@ async function fetchConnectedFirmProfiles(
           employee_id: row.employee_id || row.employeeId || null,
           is_employee: true,
           date_of_birth: extractDobFromRecord(row),
+          is_level1_approver: Boolean(row.is_level1_approver ?? row.isLevel1Approver),
+          is_level2_approver: Boolean(row.is_level2_approver ?? row.isLevel2Approver),
+          is_final_approver: Boolean(row.is_final_approver ?? row.isFinalApprover),
         };
         const emailKey = String(mapped.email || '').trim().toLowerCase();
         if (emailKey) {
@@ -488,6 +514,9 @@ async function fetchConnectedFirmProfiles(
           employee_id: u.employeeId || u.employee_id || null,
           is_employee: true,
           date_of_birth: extractDobFromRecord(u),
+          is_level1_approver: Boolean(u.isLevel1Approver ?? u.is_level1_approver),
+          is_level2_approver: Boolean(u.isLevel2Approver ?? u.is_level2_approver),
+          is_final_approver: Boolean(u.isFinalApprover ?? u.is_final_approver),
         });
       }
     });
@@ -563,6 +592,15 @@ function mergeEmployeesWithFirmProfiles(
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasSystemAccount,
       is_system_user: emp.is_system_user !== undefined ? Boolean(emp.is_system_user) : hasSystemAccount,
+      is_level1_approver: Boolean(
+        override.is_level1_approver ?? emp.is_level1_approver ?? matchedProfile?.is_level1_approver
+      ),
+      is_level2_approver: Boolean(
+        override.is_level2_approver ?? emp.is_level2_approver ?? matchedProfile?.is_level2_approver
+      ),
+      is_final_approver: Boolean(
+        override.is_final_approver ?? emp.is_final_approver ?? matchedProfile?.is_final_approver
+      ),
       source: matchedProfile || hasSystemAccount ? 'hr_synced' : 'hr_only',
       linked_profile_id: matchedProfile?.id || linkedUid,
     };
@@ -601,6 +639,9 @@ function mergeEmployeesWithFirmProfiles(
           is_employee: true,
           has_user_account: true,
           is_system_user: true,
+          is_level1_approver: Boolean(override.is_level1_approver ?? profile.is_level1_approver),
+          is_level2_approver: Boolean(override.is_level2_approver ?? profile.is_level2_approver),
+          is_final_approver: Boolean(override.is_final_approver ?? profile.is_final_approver),
           source: 'firm_profile',
           linked_profile_id: profile.id,
         });
@@ -1019,6 +1060,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   // Leave Actions
   const [updatingLeaveId, setUpdatingLeaveId] = useState<string | null>(null);
+  const [reviewingLeaveId, setReviewingLeaveId] = useState<string | null>(null);
+  const [unifiedStaffDirectory, setUnifiedStaffDirectory] = useState<UnifiedStaffMember[]>(
+    () => readCachedUnifiedDirectory() || []
+  );
+  const currentEatYear = useMemo(() => getCurrentEatYear(), []);
 
   // Employee Modal State
   const [isEmpModalOpen, setIsEmpModalOpen] = useState<boolean>(false);
@@ -1040,6 +1086,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     user_role_id: 'role-advocate',
     user_branch_id: 'kla-hq',
     user_password: 'MK@Law2026',
+    is_level1_approver: false,
+    is_level2_approver: false,
+    is_final_approver: false,
   });
 
   // Leave Request Modal State
@@ -1053,6 +1102,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       leave_type: firstActiveType,
       start_date: todayEat,
       end_date: todayEat,
+      approver_id: '',
       reason: '',
     };
   });
@@ -1231,6 +1281,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   }, [loadHrData]);
 
   useEffect(() => {
+    let active = true;
+    const refreshDirectory = async () => {
+      try {
+        const res = await loadUnifiedDirectory({ fallbackUsers: availableUsers });
+        if (active && Array.isArray(res) && res.length > 0) {
+          setUnifiedStaffDirectory(res);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    void refreshDirectory();
+    return () => {
+      active = false;
+    };
+  }, [availableUsers, employees.length]);
+
+  useEffect(() => {
     if (!isAuthorized) return;
     const handleCrossModuleChange = (ev: Event) => {
       const detail = (ev as CustomEvent)?.detail;
@@ -1243,9 +1311,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       }
       void loadHrData({ forceRefresh: true });
     };
+    const handleWorkflowChanged = () => {
+      void loadHrData({ forceRefresh: false });
+    };
     window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleCrossModuleChange);
+    window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
     return () => {
       window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleCrossModuleChange);
+      window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
     };
   }, [isAuthorized, loadHrData]);
 
@@ -1262,7 +1335,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   );
 
   const pendingLeaveCount = useMemo(
-    () => leaveRequests.filter((l) => (l.status || '').toLowerCase() === 'pending').length,
+    () => leaveRequests.filter((l) => isPendingLeaveStatus(l.status, (l as any).workflow_stage, l.id)).length,
     [leaveRequests]
   );
 
@@ -1340,6 +1413,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       user_role_id: roles.find((r) => r.id === 'role-advocate')?.id || roles[0]?.id || 'role-advocate',
       user_branch_id: branches.find((b) => b.id === 'kla-hq' || b.isHeadquarters)?.id || branches[0]?.id || 'kla-hq',
       user_password: 'MK@Law2026',
+      is_level1_approver: false,
+      is_level2_approver: false,
+      is_final_approver: false,
     });
     setIsEmpModalOpen(true);
   };
@@ -1373,6 +1449,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         branches[0]?.id ||
         'kla-hq',
       user_password: 'MK@Law2026',
+      is_level1_approver: Boolean(
+        emp.is_level1_approver ?? matchedUser?.isLevel1Approver ?? matchedUser?.is_level1_approver
+      ),
+      is_level2_approver: Boolean(
+        emp.is_level2_approver ?? matchedUser?.isLevel2Approver ?? matchedUser?.is_level2_approver
+      ),
+      is_final_approver: Boolean(
+        emp.is_final_approver ?? matchedUser?.isFinalApprover ?? matchedUser?.is_final_approver
+      ),
     });
     setIsEmpModalOpen(true);
   };
@@ -1475,6 +1560,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       has_user_account: Boolean(empForm.has_user_account),
       is_system_user: Boolean(empForm.has_user_account),
       user_id: preservedUserId,
+      is_level1_approver: Boolean(empForm.is_level1_approver),
+      is_level2_approver: Boolean(empForm.is_level2_approver),
+      is_final_approver: Boolean(empForm.is_final_approver),
     };
     const saveEmptyFields = Object.entries(payload)
       .filter(([, v]) => v === undefined || v === null || (typeof v === 'string' && v.trim() === ''))
@@ -1503,7 +1591,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       empForm.job_title.trim() === (editingEmployee.job_title || '').trim() &&
       empForm.department.trim() === (editingEmployee.department || '').trim() &&
       empForm.status === (editingEmployee.status || 'Active') &&
-      Boolean(empForm.has_user_account) === Boolean(editingEmployee.has_user_account)
+      Boolean(empForm.has_user_account) === Boolean(editingEmployee.has_user_account) &&
+      Boolean(empForm.is_level1_approver) === Boolean(editingEmployee.is_level1_approver) &&
+      Boolean(empForm.is_level2_approver) === Boolean(editingEmployee.is_level2_approver) &&
+      Boolean(empForm.is_final_approver) === Boolean(editingEmployee.is_final_approver)
     );
 
     if (isBirthdayOnlyChange && editingEmployee) {
@@ -1629,9 +1720,22 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       let persistedRecord: any = null;
       let savedLocalFallback = false;
 
+      const stripApproverCols = (src: Record<string, any>) => {
+        const {
+          is_level1_approver: _l1,
+          is_level2_approver: _l2,
+          is_final_approver: _lf,
+          ...rest
+        } = src;
+        return rest;
+      };
+
       if (editingEmployee) {
         if (editingEmployee.source === 'firm_profile') {
-          const res = await safePbCreate<any>('employees', payload);
+          let res = await safePbCreate<any>('employees', payload);
+          if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
+            res = await safePbCreate<any>('employees', stripApproverCols(payload));
+          }
           if (res.error) {
             const overrideKey = editingEmployee.email || editingEmployee.id;
             writeLocalHrOverride(overrideKey, { id: editingEmployee.id, ...payload, date_of_birth: normalizedDob });
@@ -1646,13 +1750,19 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             persistedRecord = res.data;
           }
         } else {
-          const upd = await safePbUpdate<any>('employees', editingEmployee.id, payload);
+          let upd = await safePbUpdate<any>('employees', editingEmployee.id, payload);
+          if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 400) {
+            upd = await safePbUpdate<any>('employees', editingEmployee.id, stripApproverCols(payload));
+          }
           if (upd.error) throw new Error(formatPocketBaseError(upd.error, 'Failed to update employee record.'));
           persistedEmployeeId = String(upd.data?.id || editingEmployee.id);
           persistedRecord = upd.data;
         }
       } else {
-        const ins = await safePbCreate<any>('employees', payload);
+        let ins = await safePbCreate<any>('employees', payload);
+        if (ins.error && Number(ins.error?.status ?? ins.error?.response?.code ?? 0) === 400) {
+          ins = await safePbCreate<any>('employees', stripApproverCols(payload));
+        }
         if (ins.error) throw new Error(formatPocketBaseError(ins.error, 'Failed to add employee record.'));
         persistedEmployeeId = ins.data?.id ? String(ins.data.id) : null;
         persistedRecord = ins.data;
@@ -1763,6 +1873,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           is_employee: payload.is_employee,
           has_user_account: payload.has_user_account,
           user_id: linkedUserId,
+          is_level1_approver: Boolean(payload.is_level1_approver),
+          is_level2_approver: Boolean(payload.is_level2_approver),
+          is_final_approver: Boolean(payload.is_final_approver),
           source: editingEmployee ? editingEmployee.source : 'hr_synced',
           created_at: editingEmployee?.created_at || new Date().toISOString(),
         };
@@ -1816,6 +1929,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           department: payload.department,
           status: payload.status,
           dateOfBirth: returnedDob,
+          isLevel1Approver: Boolean(payload.is_level1_approver),
+          isLevel2Approver: Boolean(payload.is_level2_approver),
+          isFinalApprover: Boolean(payload.is_final_approver),
         }
       );
 
@@ -1990,10 +2106,46 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       leave_type: defaultType,
       start_date: todayEat,
       end_date: todayEat,
+      approver_id: '',
       reason: '',
     });
     setIsLeaveModalOpen(true);
   };
+
+  const selectedLeaveEmployee = useMemo(
+    () => (leaveForm.employee_id ? employeeMap.get(leaveForm.employee_id) || null : null),
+    [leaveForm.employee_id, employeeMap]
+  );
+
+  const eligibleHrApprovers = useMemo(() => {
+    const requesterIdentity = selectedLeaveEmployee
+      ? {
+          id: selectedLeaveEmployee.user_id || selectedLeaveEmployee.id,
+          userId: selectedLeaveEmployee.user_id || null,
+          employeeId: selectedLeaveEmployee.id,
+          email: selectedLeaveEmployee.email,
+          name: `${selectedLeaveEmployee.first_name} ${selectedLeaveEmployee.last_name}`.trim(),
+        }
+      : currentUser
+      ? {
+          id: currentUser.id,
+          userId: currentUser.id,
+          employeeId: currentUser.employeeId || currentUser.employee_id || null,
+          email: currentUser.email,
+          name: currentUser.name,
+        }
+      : null;
+    return getEligibleLevel1Approvers(unifiedStaffDirectory, requesterIdentity);
+  }, [unifiedStaffDirectory, selectedLeaveEmployee, currentUser]);
+
+  useEffect(() => {
+    if (
+      leaveForm.approver_id &&
+      !eligibleHrApprovers.some((opt) => opt.id === leaveForm.approver_id)
+    ) {
+      setLeaveForm((p) => ({ ...p, approver_id: '' }));
+    }
+  }, [eligibleHrApprovers, leaveForm.approver_id]);
 
   const handleSaveLeave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2015,6 +2167,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         'Selected dates only fall on weekends or Uganda public holidays (0 working days). Please select at least one working day.',
         'warning'
       );
+      return;
+    }
+
+    if (eligibleHrApprovers.length > 0 && !leaveForm.approver_id) {
+      showCleanMessage('Please select an approver for this leave request.', 'warning');
       return;
     }
 
@@ -2052,7 +2209,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         }
       }
 
-      const { error } = await safePbCreate('leave_requests', {
+      const { data: createdLeave, error } = await safePbCreate<any>('leave_requests', {
         employee_id: persistedEmployeeId,
         leave_type: leaveForm.leave_type,
         start_date: leaveForm.start_date,
@@ -2061,6 +2218,31 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         status: 'Pending',
       });
       if (error) throw new Error(formatPocketBaseError(error, 'Failed to submit leave request.'));
+
+      const chosenApprover = eligibleHrApprovers.find((a) => a.id === leaveForm.approver_id);
+      if (chosenApprover && createdLeave?.id) {
+        const empFullName = targetEmp
+          ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim()
+          : 'Firm Staff';
+        await submitLeaveWorkflowSubmission({
+          requestRecord: {
+            ...createdLeave,
+            employee_id: persistedEmployeeId,
+            employeeName: empFullName,
+            employeeEmail: targetEmp?.email || '',
+          },
+          requester: {
+            id: targetEmp?.user_id || persistedEmployeeId,
+            userId: targetEmp?.user_id || null,
+            employeeId: persistedEmployeeId,
+            email: targetEmp?.email || null,
+            name: empFullName,
+          },
+          level1Approver: chosenApprover,
+          workingDays,
+        });
+      }
+
       invalidatePbCache('pb:list:leave_requests');
       setIsLeaveModalOpen(false);
       if (typeof window !== 'undefined') {
@@ -2069,6 +2251,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       showCleanMessage(
         balanceCheck.hasWarning
           ? `Leave request logged with balance notice: ${balanceCheck.message}`
+          : chosenApprover
+          ? `Leave request submitted and routed to ${chosenApprover.label}.`
           : 'Leave request submitted for approval.',
         balanceCheck.hasWarning ? 'warning' : 'success'
       );
@@ -2086,6 +2270,23 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     setUpdatingLeaveId(leave.id);
     setErrorMsg(null);
     try {
+      const targetEmp = employeeMap.get(leave.employee_id);
+      assertCanReviewLeave({
+        leave: {
+          ...leave,
+          employeeEmail: targetEmp?.email || undefined,
+          employeeName: targetEmp ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim() : undefined,
+        },
+        actor: {
+          id: currentUser?.id || null,
+          userId: currentUser?.id || null,
+          employeeId: currentUser?.employeeId || currentUser?.employee_id || null,
+          email: currentUser?.email || null,
+          name: currentUser?.name || null,
+        },
+        stage: 'final',
+      });
+
       const safeApproverId = await resolveSafeActorUuid(currentUser?.id);
       const updatePayload: Record<string, any> = {
         status: decision,
@@ -2134,7 +2335,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     return leaveRequests.map((lr) => {
       const emp = byId.get(lr.employee_id);
       const fullName = emp ? `${emp.first_name} ${emp.last_name}`.trim() : 'Firm Staff';
-      const normStatus = String(lr.status || 'Pending').toLowerCase();
+      const display = getLeaveDisplayStatus(lr);
       return {
         id: lr.id,
         employee_id: lr.employee_id,
@@ -2146,12 +2347,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         end_date: lr.end_date,
         days: calculateUgandaWorkingDays(lr.start_date, lr.end_date, configuredHolidays),
         reason: lr.reason || '',
-        status:
-          normStatus === 'approved'
-            ? 'Approved'
-            : normStatus === 'rejected'
-            ? 'Rejected'
-            : 'Pending',
+        status: display.statusBucket,
+        workflowStage: display.stage,
+        stageLabel: display.stageLabel,
+        rejectionReason: display.meta.rejectionReason || undefined,
         created_at: lr.created_at || new Date().toISOString(),
         persistedInSupabase: true,
       };
@@ -2260,6 +2459,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               void handleLeaveDecision(matched, nextStatus);
             }
           }}
+          onOpenLeaveReview={(record) => setReviewingLeaveId(record.id)}
           approvals={INITIAL_APPROVAL_ITEMS}
           onApplyLeave={(empId) => openNewLeaveModal(empId)}
         />
@@ -2703,6 +2903,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           updatingLeaveId={updatingLeaveId}
           onOpenNewLeaveModal={openNewLeaveModal}
           onLeaveDecision={handleLeaveDecision}
+          onReviewLeave={(leave) => setReviewingLeaveId(leave.id)}
           onLeaveTypesChanged={() => setLeaveTypes(readCachedLeaveTypes())}
         />
       )}
@@ -2893,6 +3094,41 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   </div>
                 </label>
 
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px]">
+                    Leave Approval Authority Flags
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
+                      <input
+                        type="checkbox"
+                        checked={empForm.is_level1_approver}
+                        onChange={(e) => setEmpForm((p) => ({ ...p, is_level1_approver: e.target.checked }))}
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                      />
+                      <span className="font-medium">Level 1 Approver</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
+                      <input
+                        type="checkbox"
+                        checked={empForm.is_level2_approver}
+                        onChange={(e) => setEmpForm((p) => ({ ...p, is_level2_approver: e.target.checked }))}
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                      />
+                      <span className="font-medium">Level 2 Approver</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
+                      <input
+                        type="checkbox"
+                        checked={empForm.is_final_approver}
+                        onChange={(e) => setEmpForm((p) => ({ ...p, is_final_approver: e.target.checked }))}
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                      />
+                      <span className="font-medium">Final Approver</span>
+                    </label>
+                  </div>
+                </div>
+
                 {empForm.has_user_account && (() => {
                   const matchedExisting = findMatchingUser(availableUsers, {
                     userId: empForm.user_id,
@@ -3037,6 +3273,66 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 </select>
               </div>
 
+              {leaveForm.employee_id && (() => {
+                const selectedEmpForBal = employeeMap.get(leaveForm.employee_id);
+                const liveBalCheck = checkLeaveBalanceWarning({
+                  employeeId: leaveForm.employee_id,
+                  employeeUserId: selectedEmpForBal?.user_id,
+                  employeeEmail: selectedEmpForBal?.email,
+                  leaveTypeName: leaveForm.leave_type,
+                  startDate: leaveForm.start_date,
+                  endDate: leaveForm.end_date,
+                  leaveRequests,
+                  leaveTypes,
+                  employeeAllowances,
+                  snapshots: readCachedLeaveYearSnapshots(),
+                  configuredHolidays,
+                });
+                const currentYearSummary =
+                  liveBalCheck.yearBreakdowns.find((b) => b.year === currentEatYear) ||
+                  liveBalCheck.yearBreakdowns[0];
+                if (!currentYearSummary) return null;
+                const remaining = currentYearSummary.remainingBeforeRequest;
+                const reqDays = currentYearSummary.requestedDays;
+                const exceeds = reqDays > 0 && reqDays > remaining;
+                return (
+                  <div
+                    className={`rounded-lg border p-3 flex items-center justify-between gap-2 text-xs ${
+                      exceeds
+                        ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70'
+                        : remaining === 0
+                        ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60'
+                        : 'bg-[#F5F9FF] dark:bg-[#1C2735] border-[#CFE3FC] dark:border-[#2B415C]'
+                    }`}
+                  >
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-[#556B82] dark:text-[#8A9DB2]">
+                        {currentEatYear} Balance (EAT)
+                      </p>
+                      <p className="font-semibold text-slate-900 dark:text-slate-100">
+                        {liveBalCheck.policy?.name || leaveForm.leave_type}
+                      </p>
+                    </div>
+                    <div className="text-right tabular-nums">
+                      <p
+                        className={`text-sm font-bold ${
+                          exceeds
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : remaining === 0
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-[#0070F2] dark:text-[#4DB1FF]'
+                        }`}
+                      >
+                        {remaining}d remaining
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        of {currentYearSummary.permittedDays}d permitted
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -3062,6 +3358,30 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Approver <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  required={eligibleHrApprovers.length > 0}
+                  value={leaveForm.approver_id}
+                  onChange={(e) => setLeaveForm((p) => ({ ...p, approver_id: e.target.value }))}
+                  className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                >
+                  <option value="">Select approver...</option>
+                  {eligibleHrApprovers.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                {eligibleHrApprovers.length === 0 && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
+                    No eligible approver is configured yet.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -3196,6 +3516,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                           savingLeave ||
                           !breakdown.isValidRange ||
                           breakdown.workingDays <= 0 ||
+                          (eligibleHrApprovers.length > 0 && !leaveForm.approver_id) ||
                           balanceCheck.isHardBlocked
                         }
                         className="px-5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 cursor-pointer"
@@ -3210,6 +3531,18 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {reviewingLeaveId && (
+        <LeaveReviewModal
+          leaveId={reviewingLeaveId}
+          initialLeave={leaveRequests.find((l) => l.id === reviewingLeaveId) || null}
+          onClose={() => setReviewingLeaveId(null)}
+          onDecisionComplete={() => {
+            setReviewingLeaveId(null);
+            void loadHrData({ forceRefresh: true });
+          }}
+        />
       )}
     </div>
   );

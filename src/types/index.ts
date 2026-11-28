@@ -476,6 +476,12 @@ export interface User {
   dateOfBirth?: string | null;
   date_of_birth?: string | null;
   birth_date?: string | null;
+  isLevel1Approver?: boolean;
+  is_level1_approver?: boolean;
+  isLevel2Approver?: boolean;
+  is_level2_approver?: boolean;
+  isFinalApprover?: boolean;
+  is_final_approver?: boolean;
 }
 
 export interface BranchStaffMember {
@@ -489,6 +495,9 @@ export interface BranchStaffMember {
   advocateRollNo?: string;
   branchId?: string;
   branchName?: string;
+  isLevel1Approver?: boolean;
+  isLevel2Approver?: boolean;
+  isFinalApprover?: boolean;
 }
 
 export interface Branch {

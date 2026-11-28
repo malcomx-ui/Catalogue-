@@ -939,7 +939,49 @@ export interface LeaveReportRequestInput {
   start_date: string;
   end_date: string;
   status: string;
+  workflow_stage?: string | null;
   employeeEmail?: string | null;
+}
+
+function classifyLeaveStatusBucket(lr: {
+  id?: string | null;
+  status?: string | null;
+  workflow_stage?: string | null;
+}): 'approved' | 'pending' | 'other' {
+  let stageNorm = String(lr.workflow_stage || '').trim().toLowerCase();
+  if (!stageNorm && lr.id && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem('mk_leave_workflow_meta_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const storedStage = parsed?.[String(lr.id).trim()]?.workflowStage;
+        if (storedStage) stageNorm = String(storedStage).trim().toLowerCase();
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (stageNorm === 'approved') return 'approved';
+  if (stageNorm === 'rejected') return 'other';
+  if (
+    stageNorm === 'pending_level1' ||
+    stageNorm === 'level1_approved' ||
+    stageNorm === 'awaiting_final_approval'
+  ) {
+    return 'pending';
+  }
+  const statusNorm = String(lr.status || '').trim().toLowerCase();
+  if (statusNorm === 'approved' || statusNorm === 'active' || statusNorm === 'on leave') {
+    return 'approved';
+  }
+  if (
+    statusNorm === 'pending' ||
+    statusNorm === 'level 1 approved' ||
+    statusNorm === 'awaiting final approval'
+  ) {
+    return 'pending';
+  }
+  return 'other';
 }
 
 export interface EmployeeLeaveTypeBalanceRow {
@@ -1149,8 +1191,8 @@ export function buildLeaveBalanceReport(params: {
     );
     if (daysInYear <= 0) return;
 
-    const statusNorm = String(lr.status || '').trim().toLowerCase();
-    if (statusNorm !== 'approved' && statusNorm !== 'pending') return;
+    const bucket = classifyLeaveStatusBucket(lr);
+    if (bucket === 'other') return;
 
     const empKeyRaw = String(lr.employee_id || '').trim().toLowerCase();
     const emailRaw = String(lr.employeeEmail || '').trim().toLowerCase();
@@ -1164,9 +1206,9 @@ export function buildLeaveBalanceReport(params: {
     const typeCode = matchedPolicy?.code || slugifyLeaveCode(lr.leave_type);
     const compositeKey = `${canonicalEmpId.toLowerCase()}::${typeCode}`;
 
-    if (statusNorm === 'approved') {
+    if (bucket === 'approved') {
       approvedByEmpType.set(compositeKey, (approvedByEmpType.get(compositeKey) || 0) + daysInYear);
-    } else if (statusNorm === 'pending') {
+    } else if (bucket === 'pending') {
       pendingByEmpType.set(compositeKey, (pendingByEmpType.get(compositeKey) || 0) + daysInYear);
     }
   });
@@ -1423,9 +1465,9 @@ export function checkLeaveBalanceWarning(params: {
         );
         if (daysInYr <= 0) return;
 
-        const statusNorm = String(lr.status || '').trim().toLowerCase();
-        if (statusNorm === 'approved') alreadyApproved += daysInYr;
-        else if (statusNorm === 'pending') alreadyPending += daysInYr;
+        const bucket = classifyLeaveStatusBucket(lr);
+        if (bucket === 'approved') alreadyApproved += daysInYr;
+        else if (bucket === 'pending') alreadyPending += daysInYr;
       });
     }
 

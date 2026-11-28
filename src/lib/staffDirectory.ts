@@ -58,6 +58,9 @@ export interface UnifiedStaffMember {
   isSystemUser: boolean;
   isSuperAdmin: boolean;
   isBranchAdmin: boolean;
+  isLevel1Approver: boolean;
+  isLevel2Approver: boolean;
+  isFinalApprover: boolean;
   canImportMortgages: boolean;
   mustChangePassword: boolean;
   isSuspended: boolean;
@@ -486,6 +489,32 @@ export function mergeUnifiedStaffRecords(
       .split(':::[PW]:')[0]
       .trim();
 
+    const resolveApproverBoolean = (
+      snakeKey: 'is_level1_approver' | 'is_level2_approver' | 'is_final_approver',
+      camelKey: 'isLevel1Approver' | 'isLevel2Approver' | 'isFinalApprover'
+    ): boolean => {
+      if (ov[snakeKey] !== undefined || ov[camelKey] !== undefined) {
+        return Boolean(ov[snakeKey] ?? ov[camelKey]);
+      }
+      if (e[snakeKey] !== undefined || e[camelKey] !== undefined) {
+        return Boolean(e[snakeKey] ?? e[camelKey]);
+      }
+      if (u[snakeKey] !== undefined || u[camelKey] !== undefined) {
+        return Boolean(u[snakeKey] ?? u[camelKey]);
+      }
+      if (
+        cluster.fallbackRow &&
+        (cluster.fallbackRow[snakeKey] !== undefined || cluster.fallbackRow[camelKey] !== undefined)
+      ) {
+        return Boolean(cluster.fallbackRow[snakeKey] ?? cluster.fallbackRow[camelKey]);
+      }
+      return false;
+    };
+
+    const isLevel1Approver = resolveApproverBoolean('is_level1_approver', 'isLevel1Approver');
+    const isLevel2Approver = resolveApproverBoolean('is_level2_approver', 'isLevel2Approver');
+    const isFinalApprover = resolveApproverBoolean('is_final_approver', 'isFinalApprover');
+
     return {
       key: uniqueKey,
       id: primaryId,
@@ -513,6 +542,9 @@ export function mergeUnifiedStaffRecords(
       isSystemUser: hasAccountFlag,
       isSuperAdmin: roleMeta.isSuperAdmin,
       isBranchAdmin: roleMeta.isBranchAdmin,
+      isLevel1Approver,
+      isLevel2Approver,
+      isFinalApprover,
       canImportMortgages: Boolean(
         roleMeta.isSuperAdmin || u.can_import_mortgages || u.canImportMortgages
       ),
@@ -541,6 +573,12 @@ export function unifiedMemberToUser(member: UnifiedStaffMember): User {
     branch: member.branchName,
     isSuperAdmin: member.isSuperAdmin,
     isBranchAdmin: member.isBranchAdmin,
+    isLevel1Approver: member.isLevel1Approver,
+    is_level1_approver: member.isLevel1Approver,
+    isLevel2Approver: member.isLevel2Approver,
+    is_level2_approver: member.isLevel2Approver,
+    isFinalApprover: member.isFinalApprover,
+    is_final_approver: member.isFinalApprover,
     can_import_mortgages: member.canImportMortgages,
     canImportMortgages: member.canImportMortgages,
     isSuspended: member.isSuspended,
@@ -575,6 +613,9 @@ export function unifiedMemberToBranchStaff(member: UnifiedStaffMember): BranchSt
     advocateRollNo: member.advocateRollNo || undefined,
     branchId: member.branchId,
     branchName: member.branchName,
+    isLevel1Approver: member.isLevel1Approver,
+    isLevel2Approver: member.isLevel2Approver,
+    isFinalApprover: member.isFinalApprover,
   };
 }
 
@@ -730,6 +771,9 @@ export async function loadUnifiedDirectory(options?: {
           is_employee: m.isEmployee,
           has_user_account: m.hasUserAccount,
           is_system_user: m.isSystemUser,
+          is_level1_approver: m.isLevel1Approver,
+          is_level2_approver: m.isLevel2Approver,
+          is_final_approver: m.isFinalApprover,
         }));
       const reMerged = mergeUnifiedStaffRecords(baseUsers, baseEmps, {
         fallbackUsers,

@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { getEffectiveUser } from '../lib/supabase';
-import { isSuperAdminUser, canAccessRestrictedWorkflowNav } from '../lib/hrSupabase';
+import {
+  isSuperAdminUser,
+  canAccessRestrictedWorkflowNav,
+  submitLeaveRequest,
+} from '../lib/hrSupabase';
 import {
   pb,
   isValidPocketBaseId,
@@ -38,7 +42,15 @@ import {
   type LeaveTypePolicy,
   type LeaveYearSnapshotRecord,
 } from '../utils/leavePolicy';
-import { readCachedUnifiedDirectory } from '../lib/staffDirectory';
+import {
+  loadUnifiedDirectory,
+  readCachedUnifiedDirectory,
+  type UnifiedStaffMember,
+} from '../lib/staffDirectory';
+import {
+  getEligibleLevel1Approvers,
+  submitLeaveWorkflowSubmission,
+} from '../lib/leaveWorkflow';
 import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
   resolveSafeFullName,
@@ -1086,6 +1098,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   );
   const [leaveStart, setLeaveStart] = useState(() => getCurrentEatIsoDate());
   const [leaveEnd, setLeaveEnd] = useState(() => getCurrentEatIsoDate());
+  const [unifiedStaffDirectory, setUnifiedStaffDirectory] = useState<UnifiedStaffMember[]>(
+    () => readCachedUnifiedDirectory() || []
+  );
+  const [selectedLeaveApproverId, setSelectedLeaveApproverId] = useState('');
   const [leaveReason, setLeaveReason] = useState('');
   const [submittingLeave, setSubmittingLeave] = useState(false);
   const [myLeaveSnapshots, setMyLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
@@ -1104,6 +1120,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
   useEffect(() => {
     if (activeModal !== 'leave') return;
+    void loadUnifiedDirectory({ fallbackUsers: availableUsers }).then((list) => {
+      if (Array.isArray(list) && list.length > 0) setUnifiedStaffDirectory(list);
+    });
     void loadLeaveTypes().then((res) => {
       if (res?.policies?.length) setLeaveTypePolicies(res.policies);
     });
@@ -1343,10 +1362,29 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     }
   };
 
+  const eligibleQuickLeaveApprovers = useMemo(
+    () =>
+      getEligibleLevel1Approvers(unifiedStaffDirectory, {
+        id: effectiveUser?.employeeId || effectiveUser?.id,
+        userId: effectiveUser?.id,
+        employeeId: effectiveUser?.employeeId || effectiveUser?.employee_id,
+        email: effectiveUser?.email,
+        name: effectiveUser?.name,
+      }),
+    [unifiedStaffDirectory, effectiveUser]
+  );
+
   const handleSubmitLeaveRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leaveBreakdown.isValidRange || leaveBreakdown.workingDays <= 0 || !leaveReason.trim()) {
       showCleanMessage('Select a valid working-day date range and provide a reason.', 'warning');
+      return;
+    }
+    const chosenApprover = eligibleQuickLeaveApprovers.find(
+      (opt) => opt.id === selectedLeaveApproverId
+    );
+    if (!chosenApprover) {
+      showCleanMessage('Please select an approver for your leave request.', 'warning');
       return;
     }
     if (quickLeaveBalanceCheck.isHardBlocked) {
@@ -1358,61 +1396,69 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     }
     setSubmittingLeave(true);
     try {
-      if (typeof window !== 'undefined') {
+      const requesterEmpId = effectiveUser?.employeeId || effectiveUser?.employee_id || effectiveUser?.id || '';
+      const res = await submitLeaveRequest({
+        employee_id: requesterEmpId,
+        employee_name: effectiveUser?.name || 'Firm Staff',
+        employee_email: effectiveUser?.email || '',
+        department: effectiveUser?.branchName || 'Kampala HQ',
+        job_title: effectiveUser?.roleTitle || effectiveUser?.role || 'Staff',
+        leave_type: leaveType,
+        start_date: leaveStart,
+        end_date: leaveEnd,
+        reason: leaveReason.trim(),
+        status: 'Pending',
+      });
+
+      const createdRecordId = res.data?.id || `lv-${Date.now()}`;
+      const localRecord = {
+        id: createdRecordId,
+        employee_id: res.data?.employee_id || requesterEmpId,
+        employee_name: effectiveUser?.name || 'Firm Staff',
+        employeeEmail: effectiveUser?.email || '',
+        leave_type: leaveType,
+        start_date: leaveStart,
+        end_date: leaveEnd,
+        days_requested: leaveBreakdown.workingDays,
+        reason: leaveReason.trim(),
+        status: 'Pending',
+      };
+
+      if (!res.persistedInSupabase && typeof window !== 'undefined') {
         try {
           const prev = JSON.parse(window.localStorage.getItem(LOCAL_LEAVE_REQUESTS_KEY) || '[]');
           window.localStorage.setItem(
             LOCAL_LEAVE_REQUESTS_KEY,
-            JSON.stringify([
-              {
-                id: `lv-${Date.now()}`,
-                employee_name: effectiveUser?.name || 'Firm Staff',
-                leave_type: leaveType,
-                start_date: leaveStart,
-                end_date: leaveEnd,
-                days_requested: leaveBreakdown.workingDays,
-                reason: leaveReason.trim(),
-                status: 'Pending',
-              },
-              ...prev,
-            ])
+            JSON.stringify([localRecord, ...prev])
           );
         } catch {
           // ignore
         }
       }
-      if (effectiveUser?.email) {
-        try {
-          const emp = await pb
-            .collection('employees')
-            .getFirstListItem(`email~"${escapePbFilterValue(effectiveUser.email)}"`);
-          if (emp?.id) {
-            await safePbCreate('leave_requests', {
-              employee_id: emp.id,
-              leave_type: leaveType,
-              start_date: leaveStart,
-              end_date: leaveEnd,
-              total_days: leaveBreakdown.workingDays,
-              reason: leaveReason.trim(),
-              status: 'Pending',
-            });
-          }
-        } catch {
-          // Best-effort PocketBase sync; local record already captured
-        }
-      }
+
+      await submitLeaveWorkflowSubmission({
+        requestRecord: { ...res.data, ...localRecord },
+        requester: {
+          id: requesterEmpId,
+          userId: effectiveUser?.id,
+          employeeId: effectiveUser?.employeeId || effectiveUser?.employee_id,
+          email: effectiveUser?.email,
+          name: effectiveUser?.name,
+        },
+        level1Approver: chosenApprover,
+        workingDays: leaveBreakdown.workingDays,
+      });
+
       setLeaveReason('');
+      setSelectedLeaveApproverId('');
       setLeaveRefreshKey((k) => k + 1);
       setActiveModal(null);
       showCleanMessage(
         `${leaveType} (${leaveBreakdown.workingDays} working day${leaveBreakdown.workingDays === 1 ? '' : 's'}) submitted for approval.`,
         'success'
       );
-    } catch {
-      setLeaveReason('');
-      setLeaveRefreshKey((k) => k + 1);
-      setActiveModal(null);
-      showCleanMessage('Leave request recorded and queued for HR approval.', 'success');
+    } catch (err: any) {
+      showCleanMessage(err?.message || 'Unable to submit leave request.', 'error');
     } finally {
       setSubmittingLeave(false);
     }
@@ -2820,6 +2866,29 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   )}
                   <div>
                     <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
+                      Approver <span className="text-rose-500">*</span>
+                    </label>
+                    <select
+                      required
+                      value={selectedLeaveApproverId}
+                      onChange={(e) => setSelectedLeaveApproverId(e.target.value)}
+                      className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
+                    >
+                      <option value="">Select approver...</option>
+                      {eligibleQuickLeaveApprovers.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    {eligibleQuickLeaveApprovers.length === 0 && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
+                        No eligible approver is configured yet.
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
                       Reason / Handover Note
                     </label>
                     <textarea
@@ -2846,6 +2915,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       submittingLeave ||
                       !leaveBreakdown.isValidRange ||
                       leaveBreakdown.workingDays <= 0 ||
+                      !selectedLeaveApproverId ||
                       quickLeaveBalanceCheck.isHardBlocked
                     }
                     className="h-9 px-4 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"

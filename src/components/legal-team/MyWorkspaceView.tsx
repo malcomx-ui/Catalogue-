@@ -50,6 +50,12 @@ import {
   type WorkspaceStaffProfile,
   type WorkspaceTaskItem,
 } from './StaffMemberWorkspace';
+import {
+  getEligibleLevel1Approvers,
+  getLeaveDisplayStatus,
+  LEAVE_WORKFLOW_UPDATED_EVENT,
+  submitLeaveWorkflowSubmission,
+} from '../../lib/leaveWorkflow';
 import { AlertTriangle, CalendarDays, Loader2, X } from 'lucide-react';
 
 const TASKS_STORAGE_KEY = 'mk_staff_dashboard_tasks_v1';
@@ -168,12 +174,17 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     ? controlledRequisitions
     : fallbackRequisitions;
 
+  const [unifiedStaffDirectory, setUnifiedStaffDirectory] = useState<UnifiedStaffMember[]>(
+    () => readCachedUnifiedDirectory() || []
+  );
+
   // Self-service Request Leave Modal state
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [leaveType, setLeaveType] = useState<string>('Annual Leave');
   const [leaveStart, setLeaveStart] = useState<string>(() => getCurrentEatIsoDate());
   const [leaveEnd, setLeaveEnd] = useState<string>(() => getCurrentEatIsoDate());
   const [leaveReason, setLeaveReason] = useState<string>('');
+  const [selectedApproverId, setSelectedApproverId] = useState<string>('');
   const [submittingLeave, setSubmittingLeave] = useState(false);
 
   const activeLeaveTypes = useMemo(
@@ -247,6 +258,9 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     async (forceRefresh = false) => {
       try {
         const unifiedList = await loadUnifiedDirectory({ forceRefresh }).catch(() => null);
+        if (Array.isArray(unifiedList) && unifiedList.length > 0) {
+          setUnifiedStaffDirectory(unifiedList);
+        }
         const foundUnified = Array.isArray(unifiedList)
           ? matchUnifiedStaffForUser(unifiedList, effectiveUser)
           : null;
@@ -333,21 +347,29 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                   employeeEmail: row.employee_email,
                 });
               })
-              .map((row: any) => ({
-                id: String(row.id),
-                employee_id: String(row.employee_id || empId),
-                employeeName: String(row.employee_name || foundUnified?.fullName || effectiveUser?.name || ''),
-                employeeEmail: String(row.employee_email || email),
-                branchName: String(row.branch_name || foundUnified?.branchName || effectiveUser?.branchName || ''),
-                leave_type: String(row.leave_type || 'Annual Leave'),
-                start_date: String(row.start_date || '').slice(0, 10),
-                end_date: String(row.end_date || '').slice(0, 10),
-                days: Number(row.days) || calculateUgandaWorkingDays(String(row.start_date || ''), String(row.end_date || ''), configuredHolidays),
-                reason: String(row.reason || ''),
-                status: normalizeLeaveStatus(row.status),
-                created_at: String(row.created_at || row.created || new Date().toISOString()),
-                persistedInSupabase: true,
-              }))
+              .map((row: any) => {
+                const display = getLeaveDisplayStatus(row);
+                return {
+                  id: String(row.id),
+                  employee_id: String(row.employee_id || empId),
+                  employeeName: String(row.employee_name || foundUnified?.fullName || effectiveUser?.name || ''),
+                  employeeEmail: String(row.employee_email || email),
+                  branchName: String(row.branch_name || foundUnified?.branchName || effectiveUser?.branchName || ''),
+                  leave_type: String(row.leave_type || 'Annual Leave'),
+                  start_date: String(row.start_date || '').slice(0, 10),
+                  end_date: String(row.end_date || '').slice(0, 10),
+                  days: Number(row.days) || calculateUgandaWorkingDays(String(row.start_date || ''), String(row.end_date || ''), configuredHolidays),
+                  reason: String(row.reason || ''),
+                  status: display.statusBucket,
+                  workflowStage: display.stage,
+                  stageLabel: display.stageLabel,
+                  rejectionReason: display.meta.rejectionReason || undefined,
+                  level1ApproverName: display.meta.level1ApproverName || undefined,
+                  finalApproverName: display.meta.finalApproverName || undefined,
+                  created_at: String(row.created_at || row.created || new Date().toISOString()),
+                  persistedInSupabase: true,
+                };
+              })
           : [];
 
         const remoteIds = new Set(mappedRemote.map((r) => r.id));
@@ -400,11 +422,13 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, onRefresh);
       window.addEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onRefresh);
       window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, onRefresh);
+      window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onRefresh);
       window.addEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onRequisitionsUpdated);
       return () => {
         window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, onRefresh);
         window.removeEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onRefresh);
         window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, onRefresh);
+        window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onRefresh);
         window.removeEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onRequisitionsUpdated);
       };
     }
@@ -633,6 +657,18 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     );
   }, [currentYearBalanceSummary.rows, selectedLeavePolicy]);
 
+  const eligibleApprovers = useMemo(
+    () =>
+      getEligibleLevel1Approvers(unifiedStaffDirectory, {
+        id: resolvedEmployeeId,
+        userId: resolvedUserId,
+        employeeId: resolvedEmployeeId,
+        email: resolvedEmail,
+        name: resolvedName,
+      }),
+    [unifiedStaffDirectory, resolvedEmployeeId, resolvedUserId, resolvedEmail, resolvedName]
+  );
+
   const handleSubmitPersonalLeave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leaveStart || !leaveEnd) {
@@ -648,6 +684,11 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         'Selected dates fall only on weekends or Uganda public holidays (0 working days).',
         'warning'
       );
+      return;
+    }
+    const chosenApprover = eligibleApprovers.find((opt) => opt.id === selectedApproverId);
+    if (!chosenApprover) {
+      showCleanMessage('Please select an approver for your leave request.', 'warning');
       return;
     }
     if (leaveBalanceCheck.isHardBlocked) {
@@ -678,8 +719,9 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         return;
       }
 
+      const createdRecordId = res.data?.id || `lv-${Date.now()}`;
       const newRecord: WorkspaceLeaveItem = {
-        id: res.data?.id || `lv-${Date.now()}`,
+        id: createdRecordId,
         employee_id: res.data?.employee_id || resolvedEmployeeId || resolvedUserId,
         employeeName: resolvedName,
         employeeEmail: resolvedEmail,
@@ -690,9 +732,25 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         days: requestedWorkingDays,
         reason: leaveReason.trim(),
         status: 'Pending',
+        workflowStage: 'pending_level1',
+        stageLabel: `Awaiting Review (${chosenApprover.label})`,
+        level1ApproverName: chosenApprover.label,
         created_at: new Date().toISOString(),
         persistedInSupabase: res.persistedInSupabase,
       };
+
+      await submitLeaveWorkflowSubmission({
+        requestRecord: { ...res.data, ...newRecord },
+        requester: {
+          id: resolvedEmployeeId,
+          userId: resolvedUserId,
+          employeeId: resolvedEmployeeId,
+          email: resolvedEmail,
+          name: resolvedName,
+        },
+        level1Approver: chosenApprover,
+        workingDays: requestedWorkingDays,
+      });
 
       setPersonalLeaves((prev) => [newRecord, ...prev.filter((item) => item.id !== newRecord.id)]);
 
@@ -710,6 +768,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
 
       setIsLeaveModalOpen(false);
       setLeaveReason('');
+      setSelectedApproverId('');
       showCleanMessage(
         `Leave request submitted (${leaveType} · ${requestedWorkingDays} working day${requestedWorkingDays === 1 ? '' : 's'}).`,
         'success'
@@ -947,6 +1006,30 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
 
               <div>
                 <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">
+                  Approver <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  required
+                  value={selectedApproverId}
+                  onChange={(e) => setSelectedApproverId(e.target.value)}
+                  className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE]"
+                >
+                  <option value="">Select approver...</option>
+                  {eligibleApprovers.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                {eligibleApprovers.length === 0 && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
+                    No eligible approver is currently configured. Contact HR or an administrator.
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">
                   Reason / Handover Notes (Optional)
                 </label>
                 <textarea
@@ -968,7 +1051,12 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={submittingLeave || requestedWorkingDays <= 0 || leaveBalanceCheck.isHardBlocked}
+                  disabled={
+                    submittingLeave ||
+                    requestedWorkingDays <= 0 ||
+                    !selectedApproverId ||
+                    leaveBalanceCheck.isHardBlocked
+                  }
                   className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white font-semibold cursor-pointer"
                 >
                   {submittingLeave && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

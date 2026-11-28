@@ -5,6 +5,8 @@ import { STAFF_EMPLOYEES_UPDATED_EVENT } from '../lib/staffEmployeeLink';
 import { loadUnifiedDirectory } from '../lib/staffDirectory';
 import { resolveRoleDisplayTitle } from '../types';
 import { getNextWorkingReturnDate } from '../utils/ugandaHolidays';
+import { getCurrentEatIsoDate } from '../utils/leavePolicy';
+import { isApprovedLeaveStatus as isFinalApprovedLeaveStatus } from '../lib/leaveWorkflow';
 import { useApp } from '../context/AppContext';
 
 const STAFF_ON_LEAVE_SNAPSHOT_KEY = 'mk_staff_on_leave_snapshot_v1';
@@ -63,11 +65,7 @@ const LOCAL_LEAVES_STORAGE_KEYS = [
 export const LEAVE_STATUS_CHANGED_EVENT = 'mk_leave_status_changed';
 
 function getTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getCurrentEatIsoDate();
 }
 
 function parseIsoToMidnight(iso?: string | null): Date | null {
@@ -104,9 +102,8 @@ function getInitials(name?: string | null): string {
   return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
 }
 
-function isApprovedLeaveStatus(status?: string | null): boolean {
-  const s = String(status || '').trim().toLowerCase();
-  return s === 'approved' || s === 'active' || s === 'on leave';
+function isApprovedLeaveStatus(row: Record<string, any>): boolean {
+  return isFinalApprovedLeaveStatus(row?.status, row?.workflow_stage, row?.id);
 }
 
 export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
@@ -213,7 +210,7 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
       const activeEmployeeIds = new Set<string>();
 
       const ingestLeaveRow = (row: Record<string, any>) => {
-        if (!isApprovedLeaveStatus(row.status)) return;
+        if (!isApprovedLeaveStatus(row)) return;
         const startIso = String(row.start_date || row.startDate || '').trim().slice(0, 10);
         const endIso = String(row.end_date || row.endDate || '').trim().slice(0, 10);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) {

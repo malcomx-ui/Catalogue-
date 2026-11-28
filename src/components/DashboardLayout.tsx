@@ -19,6 +19,16 @@ import {
   type FirmAnnouncement,
 } from '../lib/announcementsStore';
 import {
+  LEAVE_WORKFLOW_UPDATED_EVENT,
+  loadLeaveNotifications,
+  loadUnifiedStaffDirectorySafe,
+  markAllLeaveNotificationsRead,
+  markLeaveNotificationRead,
+  syncStartedLeaveNotifications,
+  type LeaveNotificationItem,
+} from '../lib/leaveWorkflow';
+import { LeaveReviewModal } from './leave/LeaveReviewModal';
+import {
   LayoutGrid,
   Briefcase,
   FilePlus2,
@@ -144,6 +154,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [logoErrorStep, setLogoErrorStep] = useState(0);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
+  const [activeReviewLeaveId, setActiveReviewLeaveId] = useState<string | null>(null);
+  const [leaveNotifications, setLeaveNotifications] = useState<LeaveNotificationItem[]>(() =>
+    loadLeaveNotifications()
+  );
   const notifRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -231,6 +245,51 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const refreshLeaveAlerts = async () => {
+      try {
+        const dir = await loadUnifiedStaffDirectorySafe();
+        syncStartedLeaveNotifications({
+          staffDirectory: dir,
+          configuredHolidays: systemSettings?.publicHolidays,
+        });
+      } catch {
+        syncStartedLeaveNotifications({
+          configuredHolidays: systemSettings?.publicHolidays,
+        });
+      }
+      if (active) {
+        setLeaveNotifications(loadLeaveNotifications());
+      }
+    };
+    void refreshLeaveAlerts();
+
+    const onLeaveChanged = () => {
+      if (active) setLeaveNotifications(loadLeaveNotifications());
+    };
+    window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveChanged);
+    const interval = window.setInterval(() => {
+      void refreshLeaveAlerts();
+    }, 60000);
+    return () => {
+      active = false;
+      window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveChanged);
+      window.clearInterval(interval);
+    };
+  }, [systemSettings?.publicHolidays]);
+
+  const currentUserLeaveIdentity = useMemo(
+    () => ({
+      id: effectiveUser?.id,
+      userId: effectiveUser?.id,
+      employeeId: (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id,
+      email: effectiveUser?.email,
+      name: effectiveUser?.name,
+    }),
+    [effectiveUser]
+  );
+
   const {
     rules: activeNotificationRules,
     allItems: unifiedNotifications,
@@ -251,6 +310,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         approvalsBadgeCount,
         readAlertIds,
         announcements: firmAnnouncements,
+        leaveNotifications,
+        currentUserIdentity: currentUserLeaveIdentity,
       }),
     [
       systemSettings?.notificationRules,
@@ -265,6 +326,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       approvalsBadgeCount,
       readAlertIds,
       firmAnnouncements,
+      leaveNotifications,
+      currentUserLeaveIdentity,
     ]
   );
 
@@ -278,6 +341,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       onMarkDecisionNotificationRead?.(item.requisitionNotificationId);
       return;
     }
+    if (item.leaveNotificationId) {
+      markLeaveNotificationRead(item.leaveNotificationId, currentUserLeaveIdentity);
+      setLeaveNotifications(loadLeaveNotifications());
+    }
     setReadAlertIds((prev) => {
       if (prev.includes(item.id)) return prev;
       const next = [...prev, item.id];
@@ -289,6 +356,13 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const markAllUnifiedNotificationsRead = () => {
     if (canAccessRestrictedWorkflow && onMarkAllDecisionNotificationsRead) {
       onMarkAllDecisionNotificationsRead();
+    }
+    const leaveNotifIds = unifiedNotifications
+      .map((item) => item.leaveNotificationId)
+      .filter((id): id is string => Boolean(id));
+    if (leaveNotifIds.length > 0) {
+      markAllLeaveNotificationsRead(leaveNotifIds, currentUserLeaveIdentity);
+      setLeaveNotifications(loadLeaveNotifications());
     }
     const localIds = unifiedNotifications
       .filter((item) => !item.requisitionNotificationId)
@@ -305,6 +379,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const handleOpenUnifiedNotification = (item: UnifiedNotificationItem) => {
     if (activeNotificationRules.markReadOnOpen) {
       markUnifiedNotificationRead(item);
+    }
+    if (item.category === 'leave' && item.leaveRequestId) {
+      setActiveReviewLeaveId(item.leaveRequestId);
+      setNotifPopoverOpen(false);
+      return;
     }
     setActiveTab(item.targetTab);
     setNotifPopoverOpen(false);
@@ -331,6 +410,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     if (category === 'announcement') return 'Firm Announcement';
     if (category === 'requisition') return 'Cash Requisition';
     if (category === 'approval') return 'Approvals Queue';
+    if (category === 'leave') return 'Leave Workflow';
     return 'Court & Deadline';
   };
 
@@ -1102,6 +1182,16 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             </div>
           </div>
         </aside>
+      )}
+
+      {activeReviewLeaveId && (
+        <LeaveReviewModal
+          leaveId={activeReviewLeaveId}
+          onClose={() => setActiveReviewLeaveId(null)}
+          onDecisionComplete={() => {
+            setLeaveNotifications(loadLeaveNotifications());
+          }}
+        />
       )}
     </div>
   );

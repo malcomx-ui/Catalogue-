@@ -1,0 +1,1687 @@
+import { pb, safePbCreate, safePbGetFullList, safePbUpdate, invalidatePbCache } from './pocketbase';
+import {
+  loadUnifiedDirectory,
+  type UnifiedStaffMember,
+} from './staffDirectory';
+import { personNameMatchesStrict } from '../utils/staffCaseMatching';
+import { getCurrentEatIsoDate } from '../utils/leavePolicy';
+import {
+  calculateUgandaWorkingDays,
+  getNextWorkingReturnDate,
+  type PublicHolidayConfig,
+} from '../utils/ugandaHolidays';
+
+export type LeaveWorkflowStage =
+  | 'pending_level1'
+  | 'level1_approved'
+  | 'awaiting_final_approval'
+  | 'approved'
+  | 'rejected';
+
+export type LeaveFinalRouteType = 'final_approver' | 'kampala_admin_partner_proxy';
+
+export interface LeaveActorIdentity {
+  id?: string | null;
+  userId?: string | null;
+  employeeId?: string | null;
+  email?: string | null;
+  name?: string | null;
+}
+
+export interface LeaveWorkflowMetadata {
+  leaveId: string;
+  workflowStage: LeaveWorkflowStage;
+  requesterUserId?: string | null;
+  requesterEmployeeId?: string | null;
+  requesterEmail?: string | null;
+  requesterName?: string | null;
+  level1ApproverId?: string | null;
+  level1ApproverUserId?: string | null;
+  level1ApproverEmployeeId?: string | null;
+  level1ApproverEmail?: string | null;
+  level1ApproverName?: string | null;
+  level1Decision?: 'Approved' | 'Rejected' | null;
+  level1Note?: string | null;
+  level1DecidedAt?: string | null;
+  finalRouteType?: LeaveFinalRouteType | null;
+  finalApproverId?: string | null;
+  finalApproverUserId?: string | null;
+  finalApproverEmployeeId?: string | null;
+  finalApproverEmail?: string | null;
+  finalApproverName?: string | null;
+  actingOnBehalfOfPartner?: boolean;
+  finalDecision?: 'Approved' | 'Rejected' | null;
+  finalNote?: string | null;
+  finalDecidedAt?: string | null;
+  rejectionReason?: string | null;
+  rejectedBy?: string | null;
+  rejectedStage?: 'level1' | 'final' | null;
+  requestedWorkingDays?: number | null;
+  countedWorkingDays?: number | null;
+  updatedAt?: string;
+}
+
+export type LeaveNotificationType =
+  | 'level1_review_requested'
+  | 'level1_approved'
+  | 'final_review_requested'
+  | 'final_approved'
+  | 'leave_rejected'
+  | 'staff_on_leave_started';
+
+export interface LeaveNotificationItem {
+  id: string;
+  type: LeaveNotificationType;
+  leaveRequestId: string;
+  employeeId?: string | null;
+  employeeName: string;
+  leaveType: string;
+  startDate: string;
+  endDate: string;
+  workingDays?: number;
+  title: string;
+  subtitle: string;
+  body: string;
+  badgeLabel: string;
+  badgeTone: 'gold' | 'navy' | 'success' | 'danger' | 'warning';
+  audience: 'targeted' | 'all_staff';
+  recipientUserIds?: string[];
+  recipientEmployeeIds?: string[];
+  recipientEmails?: string[];
+  recipientNames?: string[];
+  actorName?: string;
+  createdAt: string;
+  createdAtMs: number;
+  readByKeys: string[];
+  dedupeKey?: string;
+}
+
+export interface CleanApproverOption {
+  /** Primary identifier (UnifiedStaffMember.id) */
+  id: string;
+  userId?: string | null;
+  employeeId?: string | null;
+  email?: string | null;
+  /** Strictly clean staff name — never contains stage words */
+  label: string;
+  member: UnifiedStaffMember;
+}
+
+export const LEAVE_WORKFLOW_META_STORAGE_KEY = 'mk_leave_workflow_meta_v1';
+export const LEAVE_NOTIFICATIONS_STORAGE_KEY = 'mk_leave_notifications_v1';
+export const LEAVE_WORKFLOW_UPDATED_EVENT = 'mk_leave_workflow_updated';
+export const LEAVE_STATUS_CHANGED_EVENT = 'mk_leave_status_changed';
+
+const LOCAL_LEAVES_STORAGE_KEYS = [
+  'mk_staff_leave_requests_v1',
+  'mk_clio_quick_leave_requests_v1',
+];
+
+function cleanToken(v?: string | null): string {
+  return String(v || '').trim().toLowerCase();
+}
+
+export function emitLeaveWorkflowUpdated(detail?: Record<string, any>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(LEAVE_WORKFLOW_UPDATED_EVENT, { detail }));
+    window.dispatchEvent(new CustomEvent(LEAVE_STATUS_CHANGED_EVENT, { detail }));
+  } catch {
+    // ignore event dispatch errors
+  }
+}
+
+export function readLeaveWorkflowMetaMap(): Record<string, LeaveWorkflowMetadata> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(LEAVE_WORKFLOW_META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLeaveWorkflowMetaMap(map: Record<string, LeaveWorkflowMetadata>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(LEAVE_WORKFLOW_META_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function saveLeaveWorkflowMeta(
+  leaveId: string,
+  patch: Partial<LeaveWorkflowMetadata>
+): LeaveWorkflowMetadata {
+  const key = String(leaveId || '').trim();
+  const map = readLeaveWorkflowMetaMap();
+  const existing = map[key] || { leaveId: key, workflowStage: 'pending_level1' as LeaveWorkflowStage };
+  const merged: LeaveWorkflowMetadata = {
+    ...existing,
+    ...patch,
+    leaveId: key,
+    updatedAt: new Date().toISOString(),
+  };
+  if (key) {
+    map[key] = merged;
+    writeLeaveWorkflowMetaMap(map);
+  }
+  return merged;
+}
+
+export function inferStageFromRow(
+  row?: Record<string, any> | null,
+  meta?: LeaveWorkflowMetadata | null
+): LeaveWorkflowStage {
+  const rawStage = cleanToken(meta?.workflowStage || row?.workflow_stage || row?.workflowStage);
+  if (
+    rawStage === 'pending_level1' ||
+    rawStage === 'level1_approved' ||
+    rawStage === 'awaiting_final_approval' ||
+    rawStage === 'approved' ||
+    rawStage === 'rejected'
+  ) {
+    return rawStage as LeaveWorkflowStage;
+  }
+
+  const rawStatus = cleanToken(row?.status);
+  if (rawStatus === 'rejected' || rawStatus === 'denied') return 'rejected';
+  if (rawStatus === 'level 1 approved' || rawStatus === 'level1_approved') return 'level1_approved';
+  if (rawStatus === 'awaiting final approval' || rawStatus === 'awaiting_final_approval') {
+    return 'awaiting_final_approval';
+  }
+  if (rawStatus === 'approved' || rawStatus === 'active' || rawStatus === 'on leave') {
+    return 'approved';
+  }
+  return 'pending_level1';
+}
+
+export function getLeaveWorkflowMeta(
+  leaveId: string,
+  row?: Record<string, any> | null
+): LeaveWorkflowMetadata {
+  const key = String(leaveId || '').trim();
+  const stored = key ? readLeaveWorkflowMetaMap()[key] : undefined;
+  const stage = inferStageFromRow(row, stored);
+
+  return {
+    leaveId: key,
+    workflowStage: stage,
+    requesterUserId: stored?.requesterUserId ?? row?.requester_user_id ?? row?.user_id ?? null,
+    requesterEmployeeId: stored?.requesterEmployeeId ?? row?.requester_employee_id ?? row?.employee_id ?? row?.employeeId ?? null,
+    requesterEmail: stored?.requesterEmail ?? row?.requester_email ?? row?.employeeEmail ?? row?.employee_email ?? null,
+    requesterName: stored?.requesterName ?? row?.requester_name ?? row?.employeeName ?? row?.employee_name ?? null,
+    level1ApproverId: stored?.level1ApproverId ?? row?.level1_approver_id ?? null,
+    level1ApproverUserId: stored?.level1ApproverUserId ?? row?.level1_approver_user_id ?? null,
+    level1ApproverEmployeeId: stored?.level1ApproverEmployeeId ?? row?.level1_approver_employee_id ?? null,
+    level1ApproverEmail: stored?.level1ApproverEmail ?? row?.level1_approver_email ?? null,
+    level1ApproverName: stored?.level1ApproverName ?? row?.level1_approver_name ?? null,
+    level1Decision: stored?.level1Decision ?? row?.level1_decision ?? null,
+    level1Note: stored?.level1Note ?? row?.level1_note ?? null,
+    level1DecidedAt: stored?.level1DecidedAt ?? row?.level1_decided_at ?? null,
+    finalRouteType: stored?.finalRouteType ?? row?.final_route_type ?? null,
+    finalApproverId: stored?.finalApproverId ?? row?.final_approver_id ?? null,
+    finalApproverUserId: stored?.finalApproverUserId ?? row?.final_approver_user_id ?? null,
+    finalApproverEmployeeId: stored?.finalApproverEmployeeId ?? row?.final_approver_employee_id ?? null,
+    finalApproverEmail: stored?.finalApproverEmail ?? row?.final_approver_email ?? null,
+    finalApproverName: stored?.finalApproverName ?? row?.final_approver_name ?? null,
+    actingOnBehalfOfPartner: Boolean(
+      stored?.actingOnBehalfOfPartner ?? row?.acting_on_behalf_of_partner
+    ),
+    finalDecision: stored?.finalDecision ?? row?.final_decision ?? null,
+    finalNote: stored?.finalNote ?? row?.final_note ?? null,
+    finalDecidedAt: stored?.finalDecidedAt ?? row?.final_decided_at ?? null,
+    rejectionReason: stored?.rejectionReason ?? row?.rejection_reason ?? null,
+    rejectedBy: stored?.rejectedBy ?? row?.rejected_by ?? null,
+    rejectedStage: stored?.rejectedStage ?? row?.rejected_stage ?? null,
+    requestedWorkingDays: stored?.requestedWorkingDays ?? row?.requested_working_days ?? null,
+    countedWorkingDays: stored?.countedWorkingDays ?? row?.counted_working_days ?? row?.days ?? null,
+    updatedAt: stored?.updatedAt ?? row?.updated ?? row?.created,
+  };
+}
+
+export function isApprovedLeaveStatus(
+  status?: string | null,
+  workflowStage?: string | null,
+  leaveId?: string | null
+): boolean {
+  const stored = leaveId ? readLeaveWorkflowMetaMap()[String(leaveId).trim()] : undefined;
+  const stage = cleanToken(workflowStage || stored?.workflowStage);
+  if (stage === 'approved') return true;
+  if (
+    stage === 'pending_level1' ||
+    stage === 'level1_approved' ||
+    stage === 'awaiting_final_approval' ||
+    stage === 'rejected'
+  ) {
+    return false;
+  }
+  const s = cleanToken(status);
+  return s === 'approved' || s === 'active' || s === 'on leave';
+}
+
+export function isRejectedLeaveStatus(
+  status?: string | null,
+  workflowStage?: string | null,
+  leaveId?: string | null
+): boolean {
+  const stored = leaveId ? readLeaveWorkflowMetaMap()[String(leaveId).trim()] : undefined;
+  const stage = cleanToken(workflowStage || stored?.workflowStage);
+  if (stage === 'rejected') return true;
+  const s = cleanToken(status);
+  return s === 'rejected' || s === 'denied';
+}
+
+export function isPendingLeaveStatus(
+  status?: string | null,
+  workflowStage?: string | null,
+  leaveId?: string | null
+): boolean {
+  if (isApprovedLeaveStatus(status, workflowStage, leaveId)) return false;
+  if (isRejectedLeaveStatus(status, workflowStage, leaveId)) return false;
+  return true;
+}
+
+export function getLeaveDisplayStatus(leave: Record<string, any>): {
+  stage: LeaveWorkflowStage;
+  statusBucket: 'Approved' | 'Rejected' | 'Pending';
+  badgeLabel: string;
+  stageLabel: string;
+  meta: LeaveWorkflowMetadata;
+} {
+  const id = String(leave?.id || '').trim();
+  const meta = getLeaveWorkflowMeta(id, leave);
+  const stage = meta.workflowStage;
+
+  if (stage === 'approved') {
+    return {
+      stage,
+      statusBucket: 'Approved',
+      badgeLabel: 'Approved',
+      stageLabel: meta.actingOnBehalfOfPartner
+        ? `Final Approved (${meta.finalApproverName || 'Kampala Admin'} · Partner Proxy)`
+        : meta.finalApproverName
+        ? `Final Approved (${meta.finalApproverName})`
+        : 'Final Approved',
+      meta,
+    };
+  }
+  if (stage === 'rejected') {
+    return {
+      stage,
+      statusBucket: 'Rejected',
+      badgeLabel: 'Rejected',
+      stageLabel: meta.rejectedStage === 'level1' ? 'Rejected at Level 1' : 'Rejected at Final Review',
+      meta,
+    };
+  }
+  if (stage === 'awaiting_final_approval') {
+    return {
+      stage,
+      statusBucket: 'Pending',
+      badgeLabel: 'Pending Final',
+      stageLabel: meta.actingOnBehalfOfPartner
+        ? `Awaiting Partner Proxy (${meta.finalApproverName || 'Kampala Admin'})`
+        : meta.finalApproverName
+        ? `Awaiting ${meta.finalApproverName}`
+        : 'Awaiting Final Approval',
+      meta,
+    };
+  }
+  if (stage === 'level1_approved') {
+    return {
+      stage,
+      statusBucket: 'Pending',
+      badgeLabel: 'Level 1 Approved',
+      stageLabel: meta.level1ApproverName
+        ? `Approved by ${meta.level1ApproverName} · Select Final Approver`
+        : 'Level 1 Approved · Ready to Route',
+      meta,
+    };
+  }
+  return {
+    stage: 'pending_level1',
+    statusBucket: 'Pending',
+    badgeLabel: 'Pending',
+    stageLabel: meta.level1ApproverName
+      ? `Awaiting Review (${meta.level1ApproverName})`
+      : 'Awaiting Initial Review',
+    meta,
+  };
+}
+
+function collectIdentityTokens(actor?: LeaveActorIdentity | null): {
+  ids: Set<string>;
+  emails: Set<string>;
+  name: string;
+} {
+  const ids = new Set<string>();
+  const emails = new Set<string>();
+  [actor?.id, actor?.userId, actor?.employeeId].forEach((val) => {
+    const t = cleanToken(val);
+    if (t) ids.add(t);
+  });
+  const em = cleanToken(actor?.email);
+  if (em) emails.add(em);
+  return {
+    ids,
+    emails,
+    name: String(actor?.name || '').trim(),
+  };
+}
+
+export function isSameLeaveIdentity(
+  a?: LeaveActorIdentity | null,
+  b?: LeaveActorIdentity | null
+): boolean {
+  if (!a || !b) return false;
+  const tokA = collectIdentityTokens(a);
+  const tokB = collectIdentityTokens(b);
+
+  for (const id of tokA.ids) {
+    if (tokB.ids.has(id)) return true;
+  }
+  for (const em of tokA.emails) {
+    if (tokB.emails.has(em)) return true;
+  }
+  if (tokA.name && tokB.name && personNameMatchesStrict(tokA.name, tokB.name)) {
+    return true;
+  }
+  return false;
+}
+
+export function extractRequesterIdentity(
+  leave: Record<string, any>,
+  meta?: LeaveWorkflowMetadata | null
+): LeaveActorIdentity {
+  const resolvedMeta = meta || getLeaveWorkflowMeta(String(leave?.id || ''), leave);
+  return {
+    id: leave?.employee_id || leave?.employeeId || resolvedMeta.requesterEmployeeId || null,
+    userId: resolvedMeta.requesterUserId || leave?.user_id || leave?.requester_user_id || null,
+    employeeId:
+      resolvedMeta.requesterEmployeeId || leave?.employee_id || leave?.employeeId || null,
+    email:
+      resolvedMeta.requesterEmail ||
+      leave?.employeeEmail ||
+      leave?.employee_email ||
+      leave?.requester_email ||
+      null,
+    name:
+      resolvedMeta.requesterName ||
+      leave?.employeeName ||
+      leave?.employee_name ||
+      leave?.requester_name ||
+      null,
+  };
+}
+
+export function extractLevel1Identity(meta: LeaveWorkflowMetadata): LeaveActorIdentity | null {
+  if (
+    !meta.level1ApproverId &&
+    !meta.level1ApproverUserId &&
+    !meta.level1ApproverEmployeeId &&
+    !meta.level1ApproverEmail &&
+    !meta.level1ApproverName
+  ) {
+    return null;
+  }
+  return {
+    id: meta.level1ApproverId,
+    userId: meta.level1ApproverUserId,
+    employeeId: meta.level1ApproverEmployeeId,
+    email: meta.level1ApproverEmail,
+    name: meta.level1ApproverName,
+  };
+}
+
+export function extractFinalIdentity(meta: LeaveWorkflowMetadata): LeaveActorIdentity | null {
+  if (
+    !meta.finalApproverId &&
+    !meta.finalApproverUserId &&
+    !meta.finalApproverEmployeeId &&
+    !meta.finalApproverEmail &&
+    !meta.finalApproverName
+  ) {
+    return null;
+  }
+  return {
+    id: meta.finalApproverId,
+    userId: meta.finalApproverUserId,
+    employeeId: meta.finalApproverEmployeeId,
+    email: meta.finalApproverEmail,
+    name: meta.finalApproverName,
+  };
+}
+
+export function isLeaveRequester(
+  actor?: LeaveActorIdentity | null,
+  leave?: Record<string, any> | null
+): boolean {
+  if (!actor || !leave) return false;
+  return isSameLeaveIdentity(actor, extractRequesterIdentity(leave));
+}
+
+export function isLeaveLevel1Approver(
+  actor?: LeaveActorIdentity | null,
+  leave?: Record<string, any> | null
+): boolean {
+  if (!actor || !leave) return false;
+  const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
+  const l1 = extractLevel1Identity(meta);
+  return l1 ? isSameLeaveIdentity(actor, l1) : false;
+}
+
+function memberToIdentity(member: UnifiedStaffMember): LeaveActorIdentity {
+  return {
+    id: member.id,
+    userId: member.userId,
+    employeeId: member.employeeId,
+    email: member.email,
+    name: member.fullName,
+  };
+}
+
+function isMemberActive(member: UnifiedStaffMember): boolean {
+  if (member.isSuspended) return false;
+  const st = cleanToken(member.status);
+  if (st === 'inactive' || st === 'terminated' || st === 'suspended') return false;
+  return true;
+}
+
+export function isKampalaAdminPartnerProxyMember(member: UnifiedStaffMember): boolean {
+  if (!isMemberActive(member)) return false;
+  const branchTokens = [
+    member.branchId,
+    member.branchName,
+    member.branch,
+    member.department,
+  ]
+    .map((v) => cleanToken(v))
+    .join(' ');
+  const isKampala =
+    cleanToken(member.branchId) === 'kla-hq' || branchTokens.includes('kampala');
+  if (!isKampala) return false;
+
+  const roleNorm = cleanToken(member.role);
+  const roleIdNorm = cleanToken(member.roleId);
+  const roleTitleNorm = cleanToken(member.roleTitle);
+  const jobTitleNorm = cleanToken(member.jobTitle);
+  return Boolean(
+    member.isBranchAdmin ||
+      member.isSuperAdmin ||
+      roleNorm === 'branch_admin' ||
+      roleNorm === 'super_admin' ||
+      roleNorm === 'partner' ||
+      roleIdNorm === 'role-branch-admin' ||
+      roleIdNorm === 'role-super-admin' ||
+      roleTitleNorm.includes('branch admin') ||
+      jobTitleNorm.includes('branch admin') ||
+      roleTitleNorm.includes('managing partner')
+  );
+}
+
+function toCleanApproverOption(member: UnifiedStaffMember): CleanApproverOption {
+  const cleanName = String(member.fullName || member.email || 'Staff Member').trim();
+  return {
+    id: member.id,
+    userId: member.userId,
+    employeeId: member.employeeId,
+    email: member.email,
+    label: cleanName,
+    member,
+  };
+}
+
+/**
+ * Clean-name Level 1 approver options.
+ * Strictly filters by `isLevel1Approver` and excludes the requester.
+ */
+export function getEligibleLevel1Approvers(
+  staff: UnifiedStaffMember[],
+  requester?: LeaveActorIdentity | null
+): CleanApproverOption[] {
+  return (staff || [])
+    .filter((m) => isMemberActive(m) && Boolean(m.isLevel1Approver))
+    .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
+    .map(toCleanApproverOption)
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/**
+ * Clean-name Final approver options (staff flagged as Final or Level 2 approvers).
+ * Strictly excludes BOTH the requester AND the Level 1 approver.
+ */
+export function getEligibleFinalApprovers(
+  staff: UnifiedStaffMember[],
+  requester?: LeaveActorIdentity | null,
+  level1Approver?: LeaveActorIdentity | null
+): CleanApproverOption[] {
+  return (staff || [])
+    .filter((m) => isMemberActive(m) && Boolean(m.isFinalApprover || m.isLevel2Approver))
+    .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
+    .filter((m) => !level1Approver || !isSameLeaveIdentity(memberToIdentity(m), level1Approver))
+    .map(toCleanApproverOption)
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/**
+ * Clean-name Admin from Kampala (acting on behalf of the partner) options.
+ * Strictly excludes BOTH the requester AND the Level 1 approver.
+ */
+export function getEligibleKampalaPartnerAdmins(
+  staff: UnifiedStaffMember[],
+  requester?: LeaveActorIdentity | null,
+  level1Approver?: LeaveActorIdentity | null
+): CleanApproverOption[] {
+  return (staff || [])
+    .filter((m) => isKampalaAdminPartnerProxyMember(m))
+    .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
+    .filter((m) => !level1Approver || !isSameLeaveIdentity(memberToIdentity(m), level1Approver))
+    .map(toCleanApproverOption)
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export function canActorReviewLevel1(
+  actor: (LeaveActorIdentity & {
+    isLevel1Approver?: boolean;
+    isSuperAdmin?: boolean;
+    isBranchAdmin?: boolean;
+  }) | null | undefined,
+  leave: Record<string, any>
+): boolean {
+  if (!actor) return false;
+  if (isLeaveRequester(actor, leave)) return false;
+  const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
+  if (meta.workflowStage !== 'pending_level1') return false;
+  const assignedL1 = extractLevel1Identity(meta);
+  if (assignedL1) {
+    return isSameLeaveIdentity(actor, assignedL1) || Boolean(actor.isSuperAdmin);
+  }
+  return Boolean(actor.isLevel1Approver || actor.isSuperAdmin || actor.isBranchAdmin);
+}
+
+export function canActorRouteLevel1(
+  actor: (LeaveActorIdentity & {
+    isLevel1Approver?: boolean;
+    isSuperAdmin?: boolean;
+  }) | null | undefined,
+  leave: Record<string, any>
+): boolean {
+  if (!actor) return false;
+  if (isLeaveRequester(actor, leave)) return false;
+  const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
+  if (meta.workflowStage !== 'level1_approved') return false;
+  const assignedL1 = extractLevel1Identity(meta);
+  if (assignedL1) {
+    return isSameLeaveIdentity(actor, assignedL1) || Boolean(actor.isSuperAdmin);
+  }
+  return Boolean(actor.isLevel1Approver || actor.isSuperAdmin);
+}
+
+export function canActorReviewFinal(
+  actor: (LeaveActorIdentity & {
+    isFinalApprover?: boolean;
+    isLevel2Approver?: boolean;
+    isSuperAdmin?: boolean;
+    isBranchAdmin?: boolean;
+    branchId?: string | null;
+    branchName?: string | null;
+  }) | null | undefined,
+  leave: Record<string, any>
+): boolean {
+  if (!actor) return false;
+  if (isLeaveRequester(actor, leave)) return false;
+  if (isLeaveLevel1Approver(actor, leave)) return false;
+
+  const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
+  if (meta.workflowStage !== 'awaiting_final_approval') return false;
+
+  const assignedFinal = extractFinalIdentity(meta);
+  if (assignedFinal) {
+    return isSameLeaveIdentity(actor, assignedFinal) || Boolean(actor.isSuperAdmin);
+  }
+  return Boolean(
+    actor.isFinalApprover ||
+      actor.isLevel2Approver ||
+      actor.isSuperAdmin ||
+      (actor.isBranchAdmin &&
+        (cleanToken(actor.branchId) === 'kla-hq' ||
+          cleanToken(actor.branchName).includes('kampala')))
+  );
+}
+
+export function assertCanReviewLeave(params: {
+  leave: Record<string, any>;
+  actor: LeaveActorIdentity;
+  stage: 'level1' | 'final';
+}): void {
+  const { leave, actor, stage } = params;
+  if (isLeaveRequester(actor, leave)) {
+    throw new Error('Self-approval is not permitted. You cannot approve or reject your own leave request.');
+  }
+  if (stage === 'final' && isLeaveLevel1Approver(actor, leave)) {
+    throw new Error('The Level 1 approver cannot also perform Final approval on the same leave request.');
+  }
+}
+
+export function loadLeaveNotifications(): LeaveNotificationItem[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(LEAVE_NOTIFICATIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLeaveNotifications(items: LeaveNotificationItem[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const sorted = [...items]
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+      .slice(0, 200);
+    window.localStorage.setItem(LEAVE_NOTIFICATIONS_STORAGE_KEY, JSON.stringify(sorted));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function pushLeaveNotification(
+  input: Omit<LeaveNotificationItem, 'id' | 'createdAt' | 'createdAtMs' | 'readByKeys'>
+): LeaveNotificationItem {
+  const current = loadLeaveNotifications();
+  if (input.dedupeKey && current.some((n) => n.dedupeKey === input.dedupeKey)) {
+    return current.find((n) => n.dedupeKey === input.dedupeKey)!;
+  }
+  const now = new Date();
+  const created: LeaveNotificationItem = {
+    ...input,
+    id: `leave_notif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    createdAt: now.toISOString(),
+    createdAtMs: now.getTime(),
+    readByKeys: [],
+  };
+  saveLeaveNotifications([created, ...current]);
+
+  // Best-effort sync to optional PocketBase collection (silently ignores if absent)
+  void safePbCreate('leave_notifications', {
+    notification_id: created.id,
+    type: created.type,
+    leave_request_id: created.leaveRequestId,
+    employee_id: created.employeeId || null,
+    employee_name: created.employeeName,
+    leave_type: created.leaveType,
+    start_date: created.startDate,
+    end_date: created.endDate,
+    title: created.title,
+    subtitle: created.subtitle,
+    body: created.body,
+    audience: created.audience,
+    dedupe_key: created.dedupeKey || null,
+  }).catch(() => {});
+
+  return created;
+}
+
+function getUserReadKeys(user?: LeaveActorIdentity | null): string[] {
+  const keys = new Set<string>();
+  [user?.id, user?.userId, user?.employeeId, user?.email]
+    .filter(Boolean)
+    .forEach((v) => keys.add(cleanToken(v)));
+  if (keys.size === 0) keys.add('anonymous');
+  return Array.from(keys);
+}
+
+export function isLeaveNotificationReadByUser(
+  notif: LeaveNotificationItem,
+  user?: LeaveActorIdentity | null
+): boolean {
+  const userKeys = getUserReadKeys(user);
+  const readSet = new Set((notif.readByKeys || []).map((k) => cleanToken(k)));
+  return userKeys.some((k) => readSet.has(k));
+}
+
+export function isLeaveNotificationForUser(
+  notif: LeaveNotificationItem,
+  user?: LeaveActorIdentity | null
+): boolean {
+  if (!user) return false;
+  if (notif.audience === 'all_staff') return true;
+  const tok = collectIdentityTokens(user);
+  if ((notif.recipientUserIds || []).some((id) => tok.ids.has(cleanToken(id)))) return true;
+  if ((notif.recipientEmployeeIds || []).some((id) => tok.ids.has(cleanToken(id)))) return true;
+  if ((notif.recipientEmails || []).some((em) => tok.emails.has(cleanToken(em)))) return true;
+  if (
+    tok.name &&
+    (notif.recipientNames || []).some((name) => personNameMatchesStrict(tok.name, name))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function markLeaveNotificationRead(
+  notificationId: string,
+  user?: LeaveActorIdentity | null
+): void {
+  const keys = getUserReadKeys(user);
+  const list = loadLeaveNotifications();
+  let changed = false;
+  const next = list.map((n) => {
+    if (n.id !== notificationId) return n;
+    const readSet = new Set(n.readByKeys || []);
+    keys.forEach((k) => {
+      if (!readSet.has(k)) {
+        readSet.add(k);
+        changed = true;
+      }
+    });
+    return { ...n, readByKeys: Array.from(readSet) };
+  });
+  if (changed) {
+    saveLeaveNotifications(next);
+    emitLeaveWorkflowUpdated({ source: 'notification_read' });
+  }
+}
+
+export function markAllLeaveNotificationsRead(
+  notificationIds: string[],
+  user?: LeaveActorIdentity | null
+): void {
+  if (notificationIds.length === 0) return;
+  const targetSet = new Set(notificationIds);
+  const keys = getUserReadKeys(user);
+  const list = loadLeaveNotifications();
+  let changed = false;
+  const next = list.map((n) => {
+    if (!targetSet.has(n.id)) return n;
+    const readSet = new Set(n.readByKeys || []);
+    keys.forEach((k) => {
+      if (!readSet.has(k)) {
+        readSet.add(k);
+        changed = true;
+      }
+    });
+    return { ...n, readByKeys: Array.from(readSet) };
+  });
+  if (changed) {
+    saveLeaveNotifications(next);
+    emitLeaveWorkflowUpdated({ source: 'notification_read_all' });
+  }
+}
+
+function buildRecipientFields(target: LeaveActorIdentity | UnifiedStaffMember) {
+  const isUnified = 'fullName' in target;
+  const userIds = [
+    isUnified ? target.userId : target.userId,
+    isUnified ? target.id : target.id,
+  ].filter(Boolean) as string[];
+  const employeeIds = [
+    isUnified ? target.employeeId : target.employeeId,
+    isUnified ? target.id : target.id,
+  ].filter(Boolean) as string[];
+  const emails = [target.email].filter(Boolean) as string[];
+  const names = [isUnified ? target.fullName : target.name].filter(Boolean) as string[];
+  return {
+    recipientUserIds: Array.from(new Set(userIds)),
+    recipientEmployeeIds: Array.from(new Set(employeeIds)),
+    recipientEmails: Array.from(new Set(emails)),
+    recipientNames: Array.from(new Set(names)),
+  };
+}
+
+async function persistLeaveFieldsToPocketBase(
+  leaveId: string,
+  fullPayload: Record<string, any>,
+  coreFallbackPayload: Record<string, any>
+): Promise<void> {
+  if (!leaveId) return;
+  // Also patch any local storage leave arrays first
+  if (typeof window !== 'undefined' && window.localStorage) {
+    LOCAL_LEAVES_STORAGE_KEYS.forEach((storageKey) => {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return;
+        let touched = false;
+        const next = parsed.map((row: any) => {
+          if (String(row?.id || '') !== String(leaveId)) return row;
+          touched = true;
+          return { ...row, ...fullPayload };
+        });
+        if (touched) {
+          window.localStorage.setItem(storageKey, JSON.stringify(next));
+        }
+      } catch {
+        // ignore local storage issues
+      }
+    });
+  }
+
+  // Try updating PocketBase with full metadata; retry core fields if PB rejects unknown columns or status enum
+  if (leaveId.startsWith('local_') || leaveId.startsWith('leave_')) {
+    return;
+  }
+  const firstRes = await safePbUpdate('leave_requests', leaveId, fullPayload);
+  if (firstRes.error) {
+    const code = Number(firstRes.error?.status ?? firstRes.error?.response?.code ?? 0);
+    if (code === 400) {
+      const retryRes = await safePbUpdate('leave_requests', leaveId, coreFallbackPayload);
+      if (retryRes.error) {
+        console.warn('[LeaveWorkflow] PocketBase core fallback update failed:', retryRes.error);
+      }
+    } else if (code !== 404) {
+      console.warn('[LeaveWorkflow] PocketBase update notice:', firstRes.error);
+    }
+  }
+  invalidatePbCache('pb:list:leave_requests');
+  invalidatePbCache('pb:page:leave_requests');
+}
+
+export async function submitLeaveWorkflowSubmission(params: {
+  requestRecord: Record<string, any>;
+  requester: LeaveActorIdentity;
+  level1Approver: CleanApproverOption | UnifiedStaffMember | LeaveActorIdentity;
+  workingDays: number;
+}): Promise<LeaveWorkflowMetadata> {
+  const { requestRecord, requester, workingDays } = params;
+  const leaveId = String(requestRecord?.id || `local_leave_${Date.now()}`).trim();
+  const approverMember = 'member' in params.level1Approver ? params.level1Approver.member : null;
+  const approverId =
+    approverMember?.id ||
+    ('id' in params.level1Approver ? params.level1Approver.id : null) ||
+    null;
+  const approverUserId =
+    approverMember?.userId ||
+    ('userId' in params.level1Approver ? params.level1Approver.userId : null) ||
+    null;
+  const approverEmpId =
+    approverMember?.employeeId ||
+    ('employeeId' in params.level1Approver ? params.level1Approver.employeeId : null) ||
+    null;
+  const approverEmail =
+    approverMember?.email ||
+    ('email' in params.level1Approver ? params.level1Approver.email : null) ||
+    null;
+  const approverName =
+    approverMember?.fullName ||
+    ('label' in params.level1Approver ? params.level1Approver.label : null) ||
+    ('name' in params.level1Approver ? params.level1Approver.name : null) ||
+    'Designated Approver';
+
+  if (
+    isSameLeaveIdentity(requester, {
+      id: approverId,
+      userId: approverUserId,
+      employeeId: approverEmpId,
+      email: approverEmail,
+      name: approverName,
+    })
+  ) {
+    throw new Error('You cannot select yourself as the approver on your own leave request.');
+  }
+
+  const requesterName = String(
+    requester.name || requestRecord.employeeName || requestRecord.employee_name || 'Firm Staff'
+  ).trim();
+  const leaveType = String(requestRecord.leave_type || requestRecord.leaveType || 'Leave').trim();
+  const startDate = String(requestRecord.start_date || requestRecord.startDate || '').slice(0, 10);
+  const endDate = String(requestRecord.end_date || requestRecord.endDate || '').slice(0, 10);
+
+  const meta = saveLeaveWorkflowMeta(leaveId, {
+    workflowStage: 'pending_level1',
+    requesterUserId: requester.userId || requester.id || null,
+    requesterEmployeeId: requester.employeeId || requestRecord.employee_id || null,
+    requesterEmail: requester.email || null,
+    requesterName,
+    level1ApproverId: approverId,
+    level1ApproverUserId: approverUserId,
+    level1ApproverEmployeeId: approverEmpId,
+    level1ApproverEmail: approverEmail,
+    level1ApproverName: approverName,
+    requestedWorkingDays: workingDays,
+  });
+
+  await persistLeaveFieldsToPocketBase(
+    leaveId,
+    {
+      workflow_stage: 'pending_level1',
+      requester_user_id: meta.requesterUserId,
+      requester_employee_id: meta.requesterEmployeeId,
+      requester_email: meta.requesterEmail,
+      requester_name: meta.requesterName,
+      level1_approver_id: approverId,
+      level1_approver_user_id: approverUserId,
+      level1_approver_employee_id: approverEmpId,
+      level1_approver_email: approverEmail,
+      level1_approver_name: approverName,
+      requested_working_days: workingDays,
+    },
+    { status: 'Pending' }
+  );
+
+  const recipientTarget: LeaveActorIdentity = {
+    id: approverId,
+    userId: approverUserId,
+    employeeId: approverEmpId,
+    email: approverEmail,
+    name: approverName,
+  };
+
+  pushLeaveNotification({
+    type: 'level1_review_requested',
+    leaveRequestId: leaveId,
+    employeeId: meta.requesterEmployeeId,
+    employeeName: requesterName,
+    leaveType,
+    startDate,
+    endDate,
+    workingDays,
+    title: `Leave Approval Needed: ${requesterName}`,
+    subtitle: `${leaveType} · ${startDate} to ${endDate} (${workingDays}d)`,
+    body: `${requesterName} submitted a ${leaveType} request (${workingDays} working day${
+      workingDays === 1 ? '' : 's'
+    }) awaiting your review.`,
+    badgeLabel: 'Review Needed',
+    badgeTone: 'gold',
+    audience: 'targeted',
+    ...buildRecipientFields(recipientTarget),
+    actorName: requesterName,
+    dedupeKey: `l1_req::${leaveId}::${approverEmail || approverId}`,
+  });
+
+  emitLeaveWorkflowUpdated({ source: 'leave_submitted', leaveId });
+  return meta;
+}
+
+export async function decideLeaveLevel1(params: {
+  leave: Record<string, any>;
+  actor: LeaveActorIdentity;
+  decision: 'Approved' | 'Rejected';
+  noteOrReason?: string;
+  routeType?: LeaveFinalRouteType | null;
+  finalApprover?: CleanApproverOption | UnifiedStaffMember | LeaveActorIdentity | null;
+}): Promise<LeaveWorkflowMetadata> {
+  const { leave, actor, decision, noteOrReason, routeType, finalApprover } = params;
+  assertCanReviewLeave({ leave, actor, stage: 'level1' });
+
+  const leaveId = String(leave?.id || '').trim();
+  const existingMeta = getLeaveWorkflowMeta(leaveId, leave);
+  const requester = extractRequesterIdentity(leave, existingMeta);
+  const requesterName = String(requester.name || 'Firm Staff').trim();
+  const leaveType = String(leave.leave_type || leave.leaveType || 'Leave').trim();
+  const startDate = String(leave.start_date || leave.startDate || '').slice(0, 10);
+  const endDate = String(leave.end_date || leave.endDate || '').slice(0, 10);
+  const nowIso = new Date().toISOString();
+  const actorName = String(actor.name || actor.email || 'Approver').trim();
+  const cleanNote = String(noteOrReason || '').trim();
+
+  if (decision === 'Rejected') {
+    if (!cleanNote) {
+      throw new Error('Please provide a reason for rejecting this leave request.');
+    }
+    const meta = saveLeaveWorkflowMeta(leaveId, {
+      ...existingMeta,
+      workflowStage: 'rejected',
+      level1ApproverId: existingMeta.level1ApproverId || actor.id || null,
+      level1ApproverUserId: existingMeta.level1ApproverUserId || actor.userId || null,
+      level1ApproverEmployeeId: existingMeta.level1ApproverEmployeeId || actor.employeeId || null,
+      level1ApproverEmail: existingMeta.level1ApproverEmail || actor.email || null,
+      level1ApproverName: existingMeta.level1ApproverName || actorName,
+      level1Decision: 'Rejected',
+      level1Note: cleanNote,
+      level1DecidedAt: nowIso,
+      rejectionReason: cleanNote,
+      rejectedBy: actorName,
+      rejectedStage: 'level1',
+    });
+
+    await persistLeaveFieldsToPocketBase(
+      leaveId,
+      {
+        status: 'Rejected',
+        workflow_stage: 'rejected',
+        approved_by: actor.userId || actor.id || null,
+        level1_decision: 'Rejected',
+        level1_note: cleanNote,
+        level1_decided_at: nowIso,
+        rejection_reason: cleanNote,
+        rejected_by: actorName,
+        rejected_stage: 'level1',
+      },
+      {
+        status: 'Rejected',
+        approved_by: actor.userId || actor.id || undefined,
+      }
+    );
+
+    pushLeaveNotification({
+      type: 'leave_rejected',
+      leaveRequestId: leaveId,
+      employeeId: requester.employeeId,
+      employeeName: requesterName,
+      leaveType,
+      startDate,
+      endDate,
+      title: `Leave Request Declined: ${leaveType}`,
+      subtitle: `Declined by ${actorName} · ${startDate} to ${endDate}`,
+      body: `Reason: ${cleanNote}`,
+      badgeLabel: 'Rejected',
+      badgeTone: 'danger',
+      audience: 'targeted',
+      ...buildRecipientFields(requester),
+      actorName,
+      dedupeKey: `l1_rejected::${leaveId}`,
+    });
+
+    emitLeaveWorkflowUpdated({ source: 'level1_rejected', leaveId });
+    return meta;
+  }
+
+  // Approved at Level 1
+  const resolvedLevel1: LeaveActorIdentity = {
+    id: existingMeta.level1ApproverId || actor.id,
+    userId: existingMeta.level1ApproverUserId || actor.userId,
+    employeeId: existingMeta.level1ApproverEmployeeId || actor.employeeId,
+    email: existingMeta.level1ApproverEmail || actor.email,
+    name: existingMeta.level1ApproverName || actorName,
+  };
+
+  let nextStage: LeaveWorkflowStage = 'level1_approved';
+  let finalMetaPatch: Partial<LeaveWorkflowMetadata> = {};
+  let finalRecipient: LeaveActorIdentity | null = null;
+  let actingProxy = false;
+
+  if (finalApprover) {
+    const finalMember = 'member' in finalApprover ? finalApprover.member : null;
+    finalRecipient = {
+      id: finalMember?.id || ('id' in finalApprover ? finalApprover.id : null),
+      userId: finalMember?.userId || ('userId' in finalApprover ? finalApprover.userId : null),
+      employeeId:
+        finalMember?.employeeId ||
+        ('employeeId' in finalApprover ? finalApprover.employeeId : null),
+      email: finalMember?.email || ('email' in finalApprover ? finalApprover.email : null),
+      name:
+        finalMember?.fullName ||
+        ('label' in finalApprover ? finalApprover.label : null) ||
+        ('name' in finalApprover ? finalApprover.name : null) ||
+        'Final Approver',
+    };
+
+    if (isSameLeaveIdentity(finalRecipient, requester)) {
+      throw new Error('The requester cannot be selected as the Final Approver on their own leave request.');
+    }
+    if (
+      isSameLeaveIdentity(finalRecipient, actor) ||
+      isSameLeaveIdentity(finalRecipient, resolvedLevel1)
+    ) {
+      throw new Error('The Level 1 approver cannot also be selected as the Final Approver on the same request.');
+    }
+
+    nextStage = 'awaiting_final_approval';
+    actingProxy = routeType === 'kampala_admin_partner_proxy';
+    finalMetaPatch = {
+      finalRouteType: routeType || 'final_approver',
+      finalApproverId: finalRecipient.id || null,
+      finalApproverUserId: finalRecipient.userId || null,
+      finalApproverEmployeeId: finalRecipient.employeeId || null,
+      finalApproverEmail: finalRecipient.email || null,
+      finalApproverName: finalRecipient.name || null,
+      actingOnBehalfOfPartner: actingProxy,
+    };
+  }
+
+  const meta = saveLeaveWorkflowMeta(leaveId, {
+    ...existingMeta,
+    workflowStage: nextStage,
+    level1ApproverId: resolvedLevel1.id || null,
+    level1ApproverUserId: resolvedLevel1.userId || null,
+    level1ApproverEmployeeId: resolvedLevel1.employeeId || null,
+    level1ApproverEmail: resolvedLevel1.email || null,
+    level1ApproverName: resolvedLevel1.name || actorName,
+    level1Decision: 'Approved',
+    level1Note: cleanNote || null,
+    level1DecidedAt: nowIso,
+    ...finalMetaPatch,
+  });
+
+  await persistLeaveFieldsToPocketBase(
+    leaveId,
+    {
+      status: 'Pending',
+      workflow_stage: nextStage,
+      level1_approver_id: meta.level1ApproverId,
+      level1_approver_user_id: meta.level1ApproverUserId,
+      level1_approver_employee_id: meta.level1ApproverEmployeeId,
+      level1_approver_email: meta.level1ApproverEmail,
+      level1_approver_name: meta.level1ApproverName,
+      level1_decision: 'Approved',
+      level1_note: meta.level1Note,
+      level1_decided_at: nowIso,
+      final_route_type: meta.finalRouteType || null,
+      final_approver_id: meta.finalApproverId || null,
+      final_approver_user_id: meta.finalApproverUserId || null,
+      final_approver_employee_id: meta.finalApproverEmployeeId || null,
+      final_approver_email: meta.finalApproverEmail || null,
+      final_approver_name: meta.finalApproverName || null,
+      acting_on_behalf_of_partner: Boolean(meta.actingOnBehalfOfPartner),
+    },
+    { status: 'Pending' }
+  );
+
+  // Notify requester immediately that Level 1 approved
+  pushLeaveNotification({
+    type: 'level1_approved',
+    leaveRequestId: leaveId,
+    employeeId: requester.employeeId,
+    employeeName: requesterName,
+    leaveType,
+    startDate,
+    endDate,
+    title: `Level 1 Approved: ${leaveType}`,
+    subtitle: `Approved by ${actorName} · ${startDate} to ${endDate}`,
+    body: finalRecipient
+      ? `${actorName} approved your ${leaveType} request and routed it to ${finalRecipient.name}${
+          actingProxy ? ' (acting on behalf of the partner)' : ''
+        } for final approval.`
+      : `${actorName} approved your ${leaveType} request at initial review. Next: routing to final approval.`,
+    badgeLabel: 'Stage 1 Approved',
+    badgeTone: 'navy',
+    audience: 'targeted',
+    ...buildRecipientFields(requester),
+    actorName,
+    dedupeKey: `l1_approved::${leaveId}`,
+  });
+
+  // Notify Final Approver / Kampala Admin Partner Proxy if already selected
+  if (finalRecipient) {
+    pushLeaveNotification({
+      type: 'final_review_requested',
+      leaveRequestId: leaveId,
+      employeeId: requester.employeeId,
+      employeeName: requesterName,
+      leaveType,
+      startDate,
+      endDate,
+      title: `Final Leave Approval Needed: ${requesterName}`,
+      subtitle: `${leaveType} · ${startDate} to ${endDate}${
+        actingProxy ? ' · Partner Proxy' : ''
+      }`,
+      body: `${actorName} approved initial review and forwarded ${requesterName}'s ${leaveType} request to you${
+        actingProxy ? ' as Kampala Admin acting on behalf of the partner' : ''
+      } for final sign-off.`,
+      badgeLabel: 'Final Review',
+      badgeTone: 'gold',
+      audience: 'targeted',
+      ...buildRecipientFields(finalRecipient),
+      actorName,
+      dedupeKey: `final_req::${leaveId}::${finalRecipient.email || finalRecipient.id}`,
+    });
+  }
+
+  emitLeaveWorkflowUpdated({ source: 'level1_approved', leaveId });
+  return meta;
+}
+
+export async function routeLevel1ApprovedLeave(params: {
+  leave: Record<string, any>;
+  actor: LeaveActorIdentity;
+  routeType: LeaveFinalRouteType;
+  finalApprover: CleanApproverOption | UnifiedStaffMember | LeaveActorIdentity;
+}): Promise<LeaveWorkflowMetadata> {
+  const { leave, actor, routeType, finalApprover } = params;
+  assertCanReviewLeave({ leave, actor, stage: 'level1' });
+
+  const leaveId = String(leave?.id || '').trim();
+  const existingMeta = getLeaveWorkflowMeta(leaveId, leave);
+  const requester = extractRequesterIdentity(leave, existingMeta);
+  const level1Identity = extractLevel1Identity(existingMeta) || actor;
+
+  const finalMember = 'member' in finalApprover ? finalApprover.member : null;
+  const finalRecipient: LeaveActorIdentity = {
+    id: finalMember?.id || ('id' in finalApprover ? finalApprover.id : null),
+    userId: finalMember?.userId || ('userId' in finalApprover ? finalApprover.userId : null),
+    employeeId:
+      finalMember?.employeeId || ('employeeId' in finalApprover ? finalApprover.employeeId : null),
+    email: finalMember?.email || ('email' in finalApprover ? finalApprover.email : null),
+    name:
+      finalMember?.fullName ||
+      ('label' in finalApprover ? finalApprover.label : null) ||
+      ('name' in finalApprover ? finalApprover.name : null) ||
+      'Final Approver',
+  };
+
+  if (isSameLeaveIdentity(finalRecipient, requester)) {
+    throw new Error('The requester cannot be selected as the Final Approver on their own leave request.');
+  }
+  if (
+    isSameLeaveIdentity(finalRecipient, actor) ||
+    isSameLeaveIdentity(finalRecipient, level1Identity)
+  ) {
+    throw new Error('The Level 1 approver cannot also be selected as the Final Approver on the same request.');
+  }
+
+  const actingProxy = routeType === 'kampala_admin_partner_proxy';
+  const meta = saveLeaveWorkflowMeta(leaveId, {
+    ...existingMeta,
+    workflowStage: 'awaiting_final_approval',
+    finalRouteType: routeType,
+    finalApproverId: finalRecipient.id || null,
+    finalApproverUserId: finalRecipient.userId || null,
+    finalApproverEmployeeId: finalRecipient.employeeId || null,
+    finalApproverEmail: finalRecipient.email || null,
+    finalApproverName: finalRecipient.name || null,
+    actingOnBehalfOfPartner: actingProxy,
+  });
+
+  await persistLeaveFieldsToPocketBase(
+    leaveId,
+    {
+      status: 'Pending',
+      workflow_stage: 'awaiting_final_approval',
+      final_route_type: routeType,
+      final_approver_id: meta.finalApproverId,
+      final_approver_user_id: meta.finalApproverUserId,
+      final_approver_employee_id: meta.finalApproverEmployeeId,
+      final_approver_email: meta.finalApproverEmail,
+      final_approver_name: meta.finalApproverName,
+      acting_on_behalf_of_partner: actingProxy,
+    },
+    { status: 'Pending' }
+  );
+
+  const requesterName = String(requester.name || 'Firm Staff').trim();
+  const leaveType = String(leave.leave_type || leave.leaveType || 'Leave').trim();
+  const startDate = String(leave.start_date || leave.startDate || '').slice(0, 10);
+  const endDate = String(leave.end_date || leave.endDate || '').slice(0, 10);
+  const actorName = String(actor.name || actor.email || 'Approver').trim();
+
+  pushLeaveNotification({
+    type: 'final_review_requested',
+    leaveRequestId: leaveId,
+    employeeId: requester.employeeId,
+    employeeName: requesterName,
+    leaveType,
+    startDate,
+    endDate,
+    title: `Final Leave Approval Needed: ${requesterName}`,
+    subtitle: `${leaveType} · ${startDate} to ${endDate}${
+      actingProxy ? ' · Partner Proxy' : ''
+    }`,
+    body: `${actorName} forwarded ${requesterName}'s ${leaveType} request to you${
+      actingProxy ? ' as Kampala Admin acting on behalf of the partner' : ''
+    } for final decision.`,
+    badgeLabel: 'Final Review',
+    badgeTone: 'gold',
+    audience: 'targeted',
+    ...buildRecipientFields(finalRecipient),
+    actorName,
+    dedupeKey: `final_req::${leaveId}::${finalRecipient.email || finalRecipient.id}`,
+  });
+
+  emitLeaveWorkflowUpdated({ source: 'level1_routed', leaveId });
+  return meta;
+}
+
+export async function decideLeaveFinal(params: {
+  leave: Record<string, any>;
+  actor: LeaveActorIdentity;
+  decision: 'Approved' | 'Rejected';
+  noteOrReason?: string;
+  configuredHolidays?: PublicHolidayConfig[];
+}): Promise<LeaveWorkflowMetadata> {
+  const { leave, actor, decision, noteOrReason, configuredHolidays } = params;
+  assertCanReviewLeave({ leave, actor, stage: 'final' });
+
+  const leaveId = String(leave?.id || '').trim();
+  const existingMeta = getLeaveWorkflowMeta(leaveId, leave);
+  const requester = extractRequesterIdentity(leave, existingMeta);
+  const requesterName = String(requester.name || 'Firm Staff').trim();
+  const leaveType = String(leave.leave_type || leave.leaveType || 'Leave').trim();
+  const startDate = String(leave.start_date || leave.startDate || '').slice(0, 10);
+  const endDate = String(leave.end_date || leave.endDate || '').slice(0, 10);
+  const nowIso = new Date().toISOString();
+  const actorName = String(actor.name || actor.email || 'Final Approver').trim();
+  const cleanNote = String(noteOrReason || '').trim();
+
+  if (decision === 'Rejected') {
+    if (!cleanNote) {
+      throw new Error('Please provide a reason for rejecting this leave request.');
+    }
+    const meta = saveLeaveWorkflowMeta(leaveId, {
+      ...existingMeta,
+      workflowStage: 'rejected',
+      finalApproverId: existingMeta.finalApproverId || actor.id || null,
+      finalApproverUserId: existingMeta.finalApproverUserId || actor.userId || null,
+      finalApproverEmployeeId: existingMeta.finalApproverEmployeeId || actor.employeeId || null,
+      finalApproverEmail: existingMeta.finalApproverEmail || actor.email || null,
+      finalApproverName: existingMeta.finalApproverName || actorName,
+      finalDecision: 'Rejected',
+      finalNote: cleanNote,
+      finalDecidedAt: nowIso,
+      rejectionReason: cleanNote,
+      rejectedBy: actorName,
+      rejectedStage: 'final',
+    });
+
+    await persistLeaveFieldsToPocketBase(
+      leaveId,
+      {
+        status: 'Rejected',
+        workflow_stage: 'rejected',
+        approved_by: actor.userId || actor.id || null,
+        final_decision: 'Rejected',
+        final_note: cleanNote,
+        final_decided_at: nowIso,
+        rejection_reason: cleanNote,
+        rejected_by: actorName,
+        rejected_stage: 'final',
+      },
+      {
+        status: 'Rejected',
+        approved_by: actor.userId || actor.id || undefined,
+      }
+    );
+
+    pushLeaveNotification({
+      type: 'leave_rejected',
+      leaveRequestId: leaveId,
+      employeeId: requester.employeeId,
+      employeeName: requesterName,
+      leaveType,
+      startDate,
+      endDate,
+      title: `Leave Request Declined: ${leaveType}`,
+      subtitle: `Declined by ${actorName} · ${startDate} to ${endDate}`,
+      body: `Reason: ${cleanNote}`,
+      badgeLabel: 'Rejected',
+      badgeTone: 'danger',
+      audience: 'targeted',
+      ...buildRecipientFields(requester),
+      actorName,
+      dedupeKey: `final_rejected::${leaveId}`,
+    });
+
+    emitLeaveWorkflowUpdated({ source: 'final_rejected', leaveId });
+    return meta;
+  }
+
+  // Final Approval: count leave days accurately in EAT
+  const countedWorkingDays = calculateUgandaWorkingDays(startDate, endDate, configuredHolidays);
+  const actingProxy = Boolean(existingMeta.actingOnBehalfOfPartner);
+
+  const meta = saveLeaveWorkflowMeta(leaveId, {
+    ...existingMeta,
+    workflowStage: 'approved',
+    finalApproverId: existingMeta.finalApproverId || actor.id || null,
+    finalApproverUserId: existingMeta.finalApproverUserId || actor.userId || null,
+    finalApproverEmployeeId: existingMeta.finalApproverEmployeeId || actor.employeeId || null,
+    finalApproverEmail: existingMeta.finalApproverEmail || actor.email || null,
+    finalApproverName: existingMeta.finalApproverName || actorName,
+    finalDecision: 'Approved',
+    finalNote: cleanNote || null,
+    finalDecidedAt: nowIso,
+    countedWorkingDays,
+  });
+
+  await persistLeaveFieldsToPocketBase(
+    leaveId,
+    {
+      status: 'Approved',
+      workflow_stage: 'approved',
+      approved_by: actor.userId || actor.id || null,
+      final_approver_id: meta.finalApproverId,
+      final_approver_user_id: meta.finalApproverUserId,
+      final_approver_employee_id: meta.finalApproverEmployeeId,
+      final_approver_email: meta.finalApproverEmail,
+      final_approver_name: meta.finalApproverName,
+      acting_on_behalf_of_partner: actingProxy,
+      final_decision: 'Approved',
+      final_note: meta.finalNote,
+      final_decided_at: nowIso,
+      counted_working_days: countedWorkingDays,
+    },
+    {
+      status: 'Approved',
+      approved_by: actor.userId || actor.id || undefined,
+    }
+  );
+
+  pushLeaveNotification({
+    type: 'final_approved',
+    leaveRequestId: leaveId,
+    employeeId: requester.employeeId,
+    employeeName: requesterName,
+    leaveType,
+    startDate,
+    endDate,
+    workingDays: countedWorkingDays,
+    title: `Leave Approved: ${leaveType}`,
+    subtitle: `${countedWorkingDays} working day${
+      countedWorkingDays === 1 ? '' : 's'
+    } · ${startDate} to ${endDate}`,
+    body: `${actorName}${
+      actingProxy ? ' (acting on behalf of the partner)' : ''
+    } granted final approval for your ${leaveType} (${countedWorkingDays} working day${
+      countedWorkingDays === 1 ? '' : 's'
+    }).`,
+    badgeLabel: 'Approved',
+    badgeTone: 'success',
+    audience: 'targeted',
+    ...buildRecipientFields(requester),
+    actorName,
+    dedupeKey: `final_approved::${leaveId}`,
+  });
+
+  // Immediately evaluate whether the leave period has already started in EAT
+  syncStartedLeaveNotifications({
+    leaveRequests: [{ ...leave, id: leaveId, status: 'Approved', workflow_stage: 'approved' }],
+    configuredHolidays,
+  });
+
+  emitLeaveWorkflowUpdated({ source: 'final_approved', leaveId });
+  return meta;
+}
+
+export function syncStartedLeaveNotifications(params?: {
+  leaveRequests?: Record<string, any>[];
+  staffDirectory?: UnifiedStaffMember[];
+  currentDateEat?: string;
+  configuredHolidays?: PublicHolidayConfig[];
+}): LeaveNotificationItem[] {
+  const todayEat = params?.currentDateEat || getCurrentEatIsoDate();
+  const created: LeaveNotificationItem[] = [];
+  const staffMap = new Map<string, UnifiedStaffMember>();
+  (params?.staffDirectory || []).forEach((m) => {
+    if (m.id) staffMap.set(cleanToken(m.id), m);
+    if (m.employeeId) staffMap.set(cleanToken(m.employeeId), m);
+    if (m.userId) staffMap.set(cleanToken(m.userId), m);
+    if (m.email) staffMap.set(cleanToken(m.email), m);
+  });
+
+  const candidates: Record<string, any>[] = [...(params?.leaveRequests || [])];
+  if (typeof window !== 'undefined' && window.localStorage) {
+    LOCAL_LEAVES_STORAGE_KEYS.forEach((key) => {
+      try {
+        const raw = window.localStorage.getItem(key);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          candidates.push(...parsed);
+        }
+      } catch {
+        // ignore parse errors
+      }
+    });
+  }
+
+  const seenLeaveIds = new Set<string>();
+  candidates.forEach((row) => {
+    const leaveId = String(row?.id || '').trim();
+    if (!leaveId || seenLeaveIds.has(leaveId)) return;
+    seenLeaveIds.add(leaveId);
+
+    const meta = getLeaveWorkflowMeta(leaveId, row);
+    if (!isApprovedLeaveStatus(row?.status, meta.workflowStage, leaveId)) return;
+
+    const startDate = String(row?.start_date || row?.startDate || '').trim().slice(0, 10);
+    const endDate = String(row?.end_date || row?.endDate || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      return;
+    }
+
+    if (startDate <= todayEat && endDate >= todayEat) {
+      const empId = String(row?.employee_id || row?.employeeId || meta.requesterEmployeeId || '').trim();
+      const empEmail = String(row?.employee_email || row?.employeeEmail || meta.requesterEmail || '').trim();
+      const matchedStaff =
+        staffMap.get(cleanToken(empId)) ||
+        staffMap.get(cleanToken(empEmail));
+      const employeeName = String(
+        matchedStaff?.fullName ||
+          meta.requesterName ||
+          row?.employeeName ||
+          row?.employee_name ||
+          'Staff Member'
+      ).trim();
+      const leaveType = String(row?.leave_type || row?.leaveType || 'Leave').trim();
+      const returnDate = getNextWorkingReturnDate(endDate);
+      const workingDays = calculateUgandaWorkingDays(
+        startDate,
+        endDate,
+        params?.configuredHolidays
+      );
+      const dedupeKey = `started::${leaveId}::${startDate}`;
+      const existing = loadLeaveNotifications().some((n) => n.dedupeKey === dedupeKey);
+      if (!existing) {
+        const item = pushLeaveNotification({
+          type: 'staff_on_leave_started',
+          leaveRequestId: leaveId,
+          employeeId: empId || null,
+          employeeName,
+          leaveType,
+          startDate,
+          endDate,
+          workingDays,
+          title: `${employeeName} is now on ${leaveType}`,
+          subtitle: `${startDate} to ${endDate}${returnDate ? ` · Returns ${returnDate}` : ''}`,
+          body: `${employeeName} commenced ${leaveType} (${workingDays} working day${
+            workingDays === 1 ? '' : 's'
+          })${returnDate ? ` and is scheduled to resume on ${returnDate}.` : '.'}`,
+          badgeLabel: 'On Leave',
+          badgeTone: 'navy',
+          audience: 'all_staff',
+          dedupeKey,
+        });
+        created.push(item);
+      }
+    }
+  });
+
+  if (created.length > 0) {
+    emitLeaveWorkflowUpdated({ source: 'leave_started_all_staff', count: created.length });
+  }
+  return created;
+}
+
+export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false): Promise<Record<string, any>[]> {
+  const res = await safePbGetFullList<any>('leave_requests', {
+    sort: '-created',
+    pageSize: 150,
+    cacheTtlMs: 15000,
+    skipCache: forceRefresh,
+  });
+
+  const merged: Record<string, any>[] = [];
+  const seen = new Set<string>();
+  if (!res.error && Array.isArray(res.data)) {
+    res.data.forEach((row) => {
+      const id = String(row?.id || '').trim();
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        merged.push(row);
+      }
+    });
+  }
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    LOCAL_LEAVES_STORAGE_KEYS.forEach((key) => {
+      try {
+        const raw = window.localStorage.getItem(key);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((row: any) => {
+            const id = String(row?.id || '').trim();
+            if (id && !seen.has(id)) {
+              seen.add(id);
+              merged.push(row);
+            }
+          });
+        }
+      } catch {
+        // ignore parse issues
+      }
+    });
+  }
+
+  const metaMap = readLeaveWorkflowMetaMap();
+  return merged.map((row) => {
+    const id = String(row?.id || '').trim();
+    const meta = id ? metaMap[id] : undefined;
+    if (!meta) return row;
+    return {
+      ...row,
+      workflow_stage: meta.workflowStage || row.workflow_stage,
+      level1_approver_id: meta.level1ApproverId ?? row.level1_approver_id,
+      level1_approver_name: meta.level1ApproverName ?? row.level1_approver_name,
+      level1_approver_email: meta.level1ApproverEmail ?? row.level1_approver_email,
+      level1_decision: meta.level1Decision ?? row.level1_decision,
+      level1_note: meta.level1Note ?? row.level1_note,
+      final_route_type: meta.finalRouteType ?? row.final_route_type,
+      final_approver_id: meta.finalApproverId ?? row.final_approver_id,
+      final_approver_name: meta.finalApproverName ?? row.final_approver_name,
+      final_approver_email: meta.finalApproverEmail ?? row.final_approver_email,
+      acting_on_behalf_of_partner: meta.actingOnBehalfOfPartner ?? row.acting_on_behalf_of_partner,
+      rejection_reason: meta.rejectionReason ?? row.rejection_reason,
+      rejected_by: meta.rejectedBy ?? row.rejected_by,
+      requester_user_id: meta.requesterUserId ?? row.requester_user_id,
+      requester_employee_id: meta.requesterEmployeeId ?? row.requester_employee_id,
+      requester_email: meta.requesterEmail ?? row.requester_email,
+      requester_name: meta.requesterName ?? row.requester_name,
+      status:
+        meta.workflowStage === 'approved'
+          ? 'Approved'
+          : meta.workflowStage === 'rejected'
+          ? 'Rejected'
+          : row.status,
+    };
+  });
+}
+
+export async function findLeaveRequestById(
+  leaveId: string,
+  candidates?: Record<string, any>[]
+): Promise<Record<string, any> | null> {
+  const key = String(leaveId || '').trim();
+  if (!key) return null;
+  const fromCandidates = (candidates || []).find((r) => String(r?.id || '').trim() === key);
+  if (fromCandidates) return fromCandidates;
+  const all = await loadAllLeaveRequestsMerged(true);
+  return all.find((r) => String(r?.id || '').trim() === key) || null;
+}
+
+export async function loadUnifiedStaffDirectorySafe(
+  fallbackUsers?: any[]
+): Promise<UnifiedStaffMember[]> {
+  return loadUnifiedDirectory({
+    forceRefresh: false,
+    reconcile: false,
+    fallbackUsers,
+  });
+}

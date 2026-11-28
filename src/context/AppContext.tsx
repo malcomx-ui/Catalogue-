@@ -1837,6 +1837,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_system_user: true,
       employeeId: requestedEmployeeId,
       employee_id: requestedEmployeeId,
+      isLevel1Approver: Boolean(userData.isLevel1Approver ?? userData.is_level1_approver),
+      is_level1_approver: Boolean(userData.isLevel1Approver ?? userData.is_level1_approver),
+      isLevel2Approver: Boolean(userData.isLevel2Approver ?? userData.is_level2_approver),
+      is_level2_approver: Boolean(userData.isLevel2Approver ?? userData.is_level2_approver),
+      isFinalApprover: Boolean(userData.isFinalApprover ?? userData.is_final_approver),
+      is_final_approver: Boolean(userData.isFinalApprover ?? userData.is_final_approver),
     };
 
     const insertRes = await SupabaseService.insertStaff(newUser);
@@ -1856,6 +1862,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       employee_id: linkedEmployeeId,
       userId: insertRes.data?.id ? String(insertRes.data.id) : null,
       user_id: insertRes.data?.id ? String(insertRes.data.id) : null,
+      isLevel1Approver: Boolean(insertRes.data?.is_level1_approver ?? newUser.isLevel1Approver),
+      is_level1_approver: Boolean(insertRes.data?.is_level1_approver ?? newUser.isLevel1Approver),
+      isLevel2Approver: Boolean(insertRes.data?.is_level2_approver ?? newUser.isLevel2Approver),
+      is_level2_approver: Boolean(insertRes.data?.is_level2_approver ?? newUser.isLevel2Approver),
+      isFinalApprover: Boolean(insertRes.data?.is_final_approver ?? newUser.isFinalApprover),
+      is_final_approver: Boolean(insertRes.data?.is_final_approver ?? newUser.isFinalApprover),
     };
 
     setAvailableUsers((prev) => {
@@ -1971,6 +1983,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_system_user: true,
       employeeId: nextEmployeeId,
       employee_id: nextEmployeeId,
+      isLevel1Approver:
+        updates.isLevel1Approver !== undefined || updates.is_level1_approver !== undefined
+          ? Boolean(updates.isLevel1Approver ?? updates.is_level1_approver)
+          : Boolean(target.isLevel1Approver ?? target.is_level1_approver),
+      is_level1_approver:
+        updates.isLevel1Approver !== undefined || updates.is_level1_approver !== undefined
+          ? Boolean(updates.isLevel1Approver ?? updates.is_level1_approver)
+          : Boolean(target.isLevel1Approver ?? target.is_level1_approver),
+      isLevel2Approver:
+        updates.isLevel2Approver !== undefined || updates.is_level2_approver !== undefined
+          ? Boolean(updates.isLevel2Approver ?? updates.is_level2_approver)
+          : Boolean(target.isLevel2Approver ?? target.is_level2_approver),
+      is_level2_approver:
+        updates.isLevel2Approver !== undefined || updates.is_level2_approver !== undefined
+          ? Boolean(updates.isLevel2Approver ?? updates.is_level2_approver)
+          : Boolean(target.isLevel2Approver ?? target.is_level2_approver),
+      isFinalApprover:
+        updates.isFinalApprover !== undefined || updates.is_final_approver !== undefined
+          ? Boolean(updates.isFinalApprover ?? updates.is_final_approver)
+          : Boolean(target.isFinalApprover ?? target.is_final_approver),
+      is_final_approver:
+        updates.isFinalApprover !== undefined || updates.is_final_approver !== undefined
+          ? Boolean(updates.isFinalApprover ?? updates.is_final_approver)
+          : Boolean(target.isFinalApprover ?? target.is_final_approver),
       password: updates.password !== undefined && updates.password.trim() !== '' ? updates.password.trim() : undefined,
       mustChangePassword: updates.mustChangePassword !== undefined ? updates.mustChangePassword : target.mustChangePassword,
       advocateRollNo: updates.advocateRollNo !== undefined ? updates.advocateRollNo.trim() : target.advocateRollNo,
@@ -2001,6 +2037,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_system_user: true,
       employeeId: nextEmployeeId,
       employee_id: nextEmployeeId,
+      isLevel1Approver: mergedUpdates.isLevel1Approver,
+      is_level1_approver: mergedUpdates.is_level1_approver,
+      isLevel2Approver: mergedUpdates.isLevel2Approver,
+      is_level2_approver: mergedUpdates.is_level2_approver,
+      isFinalApprover: mergedUpdates.isFinalApprover,
+      is_final_approver: mergedUpdates.is_final_approver,
       updatedAt: nowIso,
     };
 
@@ -2072,6 +2114,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           is_system_user: true,
           employeeId: resolvedEmployeeId,
           employee_id: resolvedEmployeeId,
+          isLevel1Approver:
+            p.is_level1_approver !== undefined
+              ? Boolean(p.is_level1_approver)
+              : optimisticUpdatedUser.isLevel1Approver,
+          is_level1_approver:
+            p.is_level1_approver !== undefined
+              ? Boolean(p.is_level1_approver)
+              : optimisticUpdatedUser.isLevel1Approver,
+          isLevel2Approver:
+            p.is_level2_approver !== undefined
+              ? Boolean(p.is_level2_approver)
+              : optimisticUpdatedUser.isLevel2Approver,
+          is_level2_approver:
+            p.is_level2_approver !== undefined
+              ? Boolean(p.is_level2_approver)
+              : optimisticUpdatedUser.isLevel2Approver,
+          isFinalApprover:
+            p.is_final_approver !== undefined
+              ? Boolean(p.is_final_approver)
+              : optimisticUpdatedUser.isFinalApprover,
+          is_final_approver:
+            p.is_final_approver !== undefined
+              ? Boolean(p.is_final_approver)
+              : optimisticUpdatedUser.isFinalApprover,
           updatedAt: nowIso,
         };
 

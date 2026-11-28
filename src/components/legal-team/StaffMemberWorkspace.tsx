@@ -47,6 +47,15 @@ import {
   type CashRequisitionItem,
 } from '../../lib/cashRequisitionStore';
 import {
+  canActorReviewFinal,
+  canActorReviewLevel1,
+  canActorRouteLevel1,
+  getLeaveDisplayStatus,
+  isLeaveRequester,
+  LEAVE_WORKFLOW_UPDATED_EVENT,
+} from '../../lib/leaveWorkflow';
+import { LeaveReviewModal } from '../leave/LeaveReviewModal';
+import {
   AlertTriangle,
   ArrowLeft,
   Banknote,
@@ -119,6 +128,11 @@ export interface WorkspaceLeaveItem {
   status: 'Pending' | 'Approved' | 'Rejected';
   created_at: string;
   persistedInSupabase?: boolean;
+  workflowStage?: string;
+  stageLabel?: string;
+  rejectionReason?: string;
+  level1ApproverName?: string;
+  finalApproverName?: string;
 }
 
 export interface WorkspaceTaskItem {
@@ -151,6 +165,7 @@ export interface StaffMemberWorkspaceProps {
   leaveRequests?: WorkspaceLeaveItem[];
   employeeAllowances?: EmployeeAllowanceRecord[];
   onLeaveStatusChange?: (record: WorkspaceLeaveItem, nextStatus: 'Approved' | 'Rejected') => void;
+  onOpenLeaveReview?: (record: WorkspaceLeaveItem) => void;
   approvals?: ApprovalWorkflowItem[];
   requisitions?: CashRequisitionItem[];
   onDecideApproval?: (id: string, decision: 'Approved' | 'Rejected') => void;
@@ -253,6 +268,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   leaveRequests = [],
   employeeAllowances,
   onLeaveStatusChange,
+  onOpenLeaveReview,
   approvals = [],
   requisitions = [],
   onDecideApproval,
@@ -266,6 +282,34 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   const configuredHolidays = systemSettings?.publicHolidays;
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isAdmin = !isPersonalMode && isUserAdmin(effectiveUser);
+  const currentActorIdentity = useMemo(
+    () =>
+      effectiveUser
+        ? {
+            id: effectiveUser.id,
+            userId: effectiveUser.id,
+            employeeId: (effectiveUser as any).employeeId || (effectiveUser as any).employee_id || null,
+            email: effectiveUser.email,
+            name: effectiveUser.name,
+            isLevel1Approver: Boolean(
+              (effectiveUser as any).isLevel1Approver ?? (effectiveUser as any).is_level1_approver
+            ),
+            isLevel2Approver: Boolean(
+              (effectiveUser as any).isLevel2Approver ?? (effectiveUser as any).is_level2_approver
+            ),
+            isFinalApprover: Boolean(
+              (effectiveUser as any).isFinalApprover ?? (effectiveUser as any).is_final_approver
+            ),
+            isSuperAdmin: Boolean((effectiveUser as any).isSuperAdmin),
+            isBranchAdmin: Boolean((effectiveUser as any).isBranchAdmin),
+            branchId: effectiveUser.branchId,
+            branchName: effectiveUser.branchName,
+          }
+        : null,
+    [effectiveUser]
+  );
+  const [internalReviewingLeave, setInternalReviewingLeave] = useState<WorkspaceLeaveItem | null>(null);
+  const [leaveWorkflowTick, setLeaveWorkflowTick] = useState(0);
 
   // Local wish composer + cloud wishes hydration for this specific staff member
   const [wishDraft, setWishDraft] = useState('');
@@ -309,15 +353,20 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     const handleSnapshotsChanged = () => {
       void hydrateLeaveConfig(true);
     };
+    const handleWorkflowChanged = () => {
+      setLeaveWorkflowTick((v) => v + 1);
+    };
     if (typeof window !== 'undefined') {
       window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
       window.addEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, handleSnapshotsChanged);
+      window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
     }
     return () => {
       active = false;
       if (typeof window !== 'undefined') {
         window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
         window.removeEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, handleSnapshotsChanged);
+        window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
       }
     };
   }, [staff.id]);
@@ -524,6 +573,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   }, [approvals, staff.name, staff.email]);
 
   const unifiedApprovals = useMemo(() => {
+    void leaveWorkflowTick;
     const items: Array<{
       id: string;
       kind: 'leave' | 'workflow';
@@ -531,6 +581,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       title: string;
       subtitle: string;
       status: 'Pending' | 'Approved' | 'Rejected';
+      badgeLabel?: string;
+      stageLabel?: string;
+      rejectionReason?: string | null;
       rawLeave?: WorkspaceLeaveItem;
       rawApproval?: ApprovalWorkflowItem;
     }> = [];
@@ -541,13 +594,17 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         lr.end_date,
         configuredHolidays
       );
+      const display = getLeaveDisplayStatus(lr);
       items.push({
         id: `lv-${lr.id}`,
         kind: 'leave',
         code: lr.leave_type,
         title: `${lr.start_date} to ${lr.end_date} (${workingDays} working day${workingDays === 1 ? '' : 's'})`,
         subtitle: lr.reason || 'Leave request submitted via staff portal',
-        status: lr.status,
+        status: display.statusBucket,
+        badgeLabel: display.badgeLabel,
+        stageLabel: lr.stageLabel || display.stageLabel,
+        rejectionReason: lr.rejectionReason || display.meta.rejectionReason,
         rawLeave: lr,
       });
     });
@@ -565,7 +622,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     });
 
     return items;
-  }, [staffLeaves, staffWorkflowApprovals, configuredHolidays]);
+  }, [staffLeaves, staffWorkflowApprovals, configuredHolidays, leaveWorkflowTick]);
 
   // 6. Assigned Tasks for this staff member
   const staffTasks = useMemo(() => {
@@ -1418,7 +1475,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             ) : (
               <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[360px] overflow-y-auto">
                 {leavesForSelectedYear.map((lr) => {
-                  const badge = formatApprovalStatusBadge(lr.status);
+                  const display = getLeaveDisplayStatus(lr);
+                  const badge = formatApprovalStatusBadge(display.statusBucket);
                   const StatusIcon = badge.Icon;
                   const workingDays = calculateUgandaWorkingDays(
                     lr.start_date,
@@ -1432,6 +1490,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   );
                   const splitEntries = Object.entries(splitByYear);
                   const isCrossYear = splitEntries.length > 1;
+                  const stageSubline = lr.stageLabel || display.stageLabel;
+                  const rejectionReason = lr.rejectionReason || display.meta.rejectionReason;
                   return (
                     <div
                       key={lr.id}
@@ -1455,9 +1515,19 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                             ? ` (${splitEntries.map(([y, d]) => `${y}: ${d}d`).join(' · ')})`
                             : ''}
                         </p>
+                        {stageSubline && (
+                          <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
+                            {stageSubline}
+                          </p>
+                        )}
                         {lr.reason && (
                           <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] line-clamp-2">
                             {lr.reason}
+                          </p>
+                        )}
+                        {rejectionReason && (
+                          <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            Rejection reason: {rejectionReason}
                           </p>
                         )}
                       </div>
@@ -1466,7 +1536,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold whitespace-nowrap self-start sm:self-center shrink-0 ${badge.className}`}
                       >
                         <StatusIcon className="w-3.5 h-3.5 shrink-0" />
-                        <span>{badge.label}</span>
+                        <span>{display.badgeLabel}</span>
                       </span>
                     </div>
                   );
@@ -1975,11 +2045,29 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               {unifiedApprovals.map((item) => {
                 const badge = formatApprovalStatusBadge(item.status);
                 const StatusIcon = badge.Icon;
-                const canDecide =
-                  item.status === 'Pending' &&
-                  isAdmin &&
-                  ((item.kind === 'leave' && Boolean(onLeaveStatusChange && item.rawLeave)) ||
-                    (item.kind === 'workflow' && Boolean(onDecideApproval && item.rawApproval)));
+                const isSelfLeave = Boolean(
+                  item.kind === 'leave' &&
+                    item.rawLeave &&
+                    isLeaveRequester(currentActorIdentity, item.rawLeave)
+                );
+                const canReviewLeave = Boolean(
+                  item.kind === 'leave' &&
+                    item.rawLeave &&
+                    item.status === 'Pending' &&
+                    !isSelfLeave &&
+                    (canActorReviewLevel1(currentActorIdentity, item.rawLeave) ||
+                      canActorRouteLevel1(currentActorIdentity, item.rawLeave) ||
+                      canActorReviewFinal(currentActorIdentity, item.rawLeave) ||
+                      isAdmin ||
+                      Boolean(onOpenLeaveReview))
+                );
+                const canDecideWorkflow = Boolean(
+                  item.kind === 'workflow' &&
+                    item.status === 'Pending' &&
+                    isAdmin &&
+                    onDecideApproval &&
+                    item.rawApproval
+                );
 
                 return (
                   <div
@@ -1991,6 +2079,11 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                         <span className="font-mono font-semibold text-blue-700 dark:text-blue-400">
                           {item.code}
                         </span>
+                        {item.stageLabel && (
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            · {item.stageLabel}
+                          </span>
+                        )}
                       </div>
                       <p className="text-sm font-semibold text-slate-900 dark:text-white leading-snug">
                         {item.title}
@@ -1998,17 +2091,35 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                       <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
                         {item.subtitle}
                       </p>
+                      {item.rejectionReason && (
+                        <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                          Rejection reason: {item.rejectionReason}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      {canDecide ? (
+                      {canReviewLeave && item.rawLeave ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onOpenLeaveReview) {
+                              onOpenLeaveReview(item.rawLeave!);
+                            } else {
+                              setInternalReviewingLeave(item.rawLeave!);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Review
+                        </button>
+                      ) : canDecideWorkflow ? (
                         <>
                           <button
                             type="button"
                             onClick={() => {
-                              if (item.kind === 'leave' && item.rawLeave && onLeaveStatusChange) {
-                                onLeaveStatusChange(item.rawLeave, 'Approved');
-                              } else if (item.kind === 'workflow' && item.rawApproval && onDecideApproval) {
+                              if (item.rawApproval && onDecideApproval) {
                                 onDecideApproval(item.rawApproval.id, 'Approved');
                               }
                             }}
@@ -2020,9 +2131,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              if (item.kind === 'leave' && item.rawLeave && onLeaveStatusChange) {
-                                onLeaveStatusChange(item.rawLeave, 'Rejected');
-                              } else if (item.kind === 'workflow' && item.rawApproval && onDecideApproval) {
+                              if (item.rawApproval && onDecideApproval) {
                                 onDecideApproval(item.rawApproval.id, 'Rejected');
                               }
                             }}
@@ -2037,7 +2146,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold whitespace-nowrap ${badge.className}`}
                         >
                           <StatusIcon className="w-3.5 h-3.5 shrink-0" />
-                          <span>{badge.label}</span>
+                          <span>{item.badgeLabel || badge.label}</span>
                         </span>
                       )}
                     </div>
@@ -2575,6 +2684,18 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
           </div>
         </section>
       </div>
+
+      {internalReviewingLeave && (
+        <LeaveReviewModal
+          leaveId={internalReviewingLeave.id}
+          initialLeave={internalReviewingLeave}
+          onClose={() => setInternalReviewingLeave(null)}
+          onDecisionComplete={() => {
+            setLeaveWorkflowTick((v) => v + 1);
+            setInternalReviewingLeave(null);
+          }}
+        />
+      )}
     </div>
   );
 };

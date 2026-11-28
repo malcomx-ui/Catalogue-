@@ -41,6 +41,12 @@ import {
 import { formatDobDisplay } from '../../utils/dob';
 import type { EmployeeAllowanceRecord } from '../../lib/hrSupabase';
 import { showCleanMessage } from '../../utils/notification';
+import { useApp } from '../../context/AppContext';
+import {
+  getLeaveDisplayStatus,
+  isLeaveRequester,
+  LEAVE_WORKFLOW_UPDATED_EVENT,
+} from '../../lib/leaveWorkflow';
 
 export interface HrLeaveSectionEmployee {
   id: string;
@@ -64,6 +70,8 @@ export interface HrLeaveSectionRequest {
   status: string;
   approved_by: string | null;
   created_at?: string;
+  workflow_stage?: string | null;
+  rejection_reason?: string | null;
 }
 
 export interface HrLeaveManagementSectionProps {
@@ -76,6 +84,7 @@ export interface HrLeaveManagementSectionProps {
   updatingLeaveId: string | null;
   onOpenNewLeaveModal: (preselectedEmployeeId?: string) => void;
   onLeaveDecision: (leave: HrLeaveSectionRequest, decision: 'Approved' | 'Rejected') => void;
+  onReviewLeave?: (leave: HrLeaveSectionRequest) => void;
   onLeaveTypesChanged: () => void;
 }
 
@@ -105,8 +114,24 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   updatingLeaveId,
   onOpenNewLeaveModal,
   onLeaveDecision,
+  onReviewLeave,
   onLeaveTypesChanged,
 }) => {
+  const { currentUser } = useApp();
+  const currentActor = useMemo(
+    () =>
+      currentUser
+        ? {
+            id: currentUser.id,
+            userId: currentUser.id,
+            employeeId: currentUser.employeeId || currentUser.employee_id || null,
+            email: currentUser.email,
+            name: currentUser.name,
+          }
+        : null,
+    [currentUser]
+  );
+  const [workflowTick, setWorkflowTick] = useState(0);
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
   const [leaveSnapshots, setLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
     readCachedLeaveYearSnapshots()
@@ -122,13 +147,18 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
     const onSnapshotsChanged = () => {
       void hydrateSnapshots(true);
     };
+    const onWorkflowChanged = () => {
+      setWorkflowTick((v) => v + 1);
+    };
     if (typeof window !== 'undefined') {
       window.addEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onSnapshotsChanged);
+      window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onWorkflowChanged);
     }
     return () => {
       active = false;
       if (typeof window !== 'undefined') {
         window.removeEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onSnapshotsChanged);
+        window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onWorkflowChanged);
       }
     };
   }, []);
@@ -191,10 +221,12 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   }, [employees]);
 
   const filteredRequests = useMemo(() => {
+    void workflowTick;
     return leaveRequests.filter((l) => {
+      const display = getLeaveDisplayStatus(l);
       if (
         leaveStatusFilter !== 'ALL' &&
-        (l.status || 'Pending').toLowerCase() !== leaveStatusFilter.toLowerCase()
+        display.statusBucket.toLowerCase() !== leaveStatusFilter.toLowerCase()
       ) {
         return false;
       }
@@ -206,7 +238,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
       }
       return true;
     });
-  }, [leaveRequests, leaveStatusFilter, requestsYearFilter]);
+  }, [leaveRequests, leaveStatusFilter, requestsYearFilter, workflowTick]);
 
   const reportSummary = useMemo(
     () =>
@@ -531,7 +563,13 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                     );
                     const splitEntries = Object.entries(splitYears);
                     const isCrossYear = splitEntries.length > 1;
-                    const isPending = (leave.status || 'Pending').toLowerCase() === 'pending';
+                    const display = getLeaveDisplayStatus(leave);
+                    const isPending = display.statusBucket === 'Pending';
+                    const isSelfRequest = isLeaveRequester(currentActor, {
+                      ...leave,
+                      employeeEmail: emp?.email || undefined,
+                      employeeName: emp ? `${emp.first_name} ${emp.last_name}` : undefined,
+                    });
 
                     return (
                       <tr
@@ -567,19 +605,40 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                           )}
                         </td>
                         <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 max-w-xs">
-                          {leave.reason || <span className="italic text-slate-400">No notes</span>}
+                          <div>{leave.reason || <span className="italic text-slate-400">No notes</span>}</div>
+                          {display.meta.rejectionReason && (
+                            <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                              Rejection note: {display.meta.rejectionReason}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3.5 px-4">
                           <span
                             className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${getStatusPillClasses(
-                              leave.status || 'Pending'
+                              display.statusBucket
                             )}`}
                           >
-                            {leave.status || 'Pending'}
+                            {display.badgeLabel}
                           </span>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                            {display.stageLabel}
+                          </div>
                         </td>
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          {isPending ? (
+                          {isSelfRequest ? (
+                            <span className="text-[11px] text-slate-400 font-medium">
+                              Your Request
+                            </span>
+                          ) : isPending && onReviewLeave ? (
+                            <button
+                              type="button"
+                              onClick={() => onReviewLeave(leave)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-[11px] font-semibold transition cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>{display.stage === 'level1_approved' ? 'Route / Review' : 'Review'}</span>
+                            </button>
+                          ) : isPending ? (
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"

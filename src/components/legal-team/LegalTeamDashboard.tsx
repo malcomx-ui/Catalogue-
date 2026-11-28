@@ -48,6 +48,23 @@ import {
 import { caseMatchesStaffMember } from '../../utils/staffCaseMatching';
 import { INITIAL_APPROVAL_ITEMS, type ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import {
+  loadUnifiedDirectory,
+  readCachedUnifiedDirectory,
+  type UnifiedStaffMember,
+} from '../../lib/staffDirectory';
+import {
+  assertCanReviewLeave,
+  canActorReviewFinal,
+  canActorReviewLevel1,
+  canActorRouteLevel1,
+  getEligibleLevel1Approvers,
+  getLeaveDisplayStatus,
+  isLeaveRequester,
+  LEAVE_WORKFLOW_UPDATED_EVENT,
+  submitLeaveWorkflowSubmission,
+} from '../../lib/leaveWorkflow';
+import { LeaveReviewModal } from '../leave/LeaveReviewModal';
+import {
   CalendarDays,
   Plus,
   Users,
@@ -258,6 +275,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   const [loadingBalances, setLoadingBalances] = useState(false);
   const [hasCloudLeavesLoaded, setHasCloudLeavesLoaded] = useState(false);
   const [balanceFilter, setBalanceFilter] = useState<'all' | 'healthy' | 'low'>('all');
+  const [unifiedStaffDirectory, setUnifiedStaffDirectory] = useState<UnifiedStaffMember[]>(
+    () => readCachedUnifiedDirectory() || []
+  );
+  const [reviewingLeaveId, setReviewingLeaveId] = useState<string | null>(null);
+  const [workflowTick, setWorkflowTick] = useState(0);
 
   // Birthday wishes inline composer state
   const [openWishStaffId, setOpenWishStaffId] = useState<string | null>(null);
@@ -320,6 +342,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       leaveType: defaultType,
       startDate: todayEat,
       endDate: todayEat,
+      approverId: '',
       reason: '',
     };
   });
@@ -399,12 +422,16 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   // Fetch live PocketBase users, employee DOBs, leave_requests, and leave balances on mount
   const loadLiveStaffMetadata = useCallback(async () => {
     try {
-      const [profilesRes, employeesRes, leavesRes] = await Promise.all([
+      const [profilesRes, employeesRes, leavesRes, unifiedRes] = await Promise.all([
         safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
         safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
         safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100, skipCache: true }),
+        loadUnifiedDirectory({ fallbackUsers: availableUsers }),
         refreshLeaveBalances(),
       ]);
+      if (Array.isArray(unifiedRes) && unifiedRes.length > 0) {
+        setUnifiedStaffDirectory(unifiedRes);
+      }
 
       if (!profilesRes.error && Array.isArray(profilesRes.data)) {
         setSupabaseProfiles(
@@ -543,9 +570,15 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     const handleStaffChange = () => {
       void loadLiveStaffMetadata();
     };
+    const handleWorkflowChanged = () => {
+      setWorkflowTick((v) => v + 1);
+      void loadLiveStaffMetadata();
+    };
     window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffChange);
+    window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
     return () => {
       window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffChange);
+      window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
     };
   }, [loadLiveStaffMetadata]);
 
@@ -571,8 +604,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       const idKey = l.employee_id ? l.employee_id.toLowerCase() : '';
       const emailKey = l.employeeEmail ? l.employeeEmail.trim().toLowerCase() : '';
       const isAnnual = isAnnualLeaveType(l.leave_type, leaveTypes);
+      const bucket = getLeaveDisplayStatus(l).statusBucket;
 
-      if (l.status === 'Approved') {
+      if (bucket === 'Approved') {
         if (isAnnual) {
           addTo(usedAll, idKey, d);
           addTo(usedAll, emailKey, d);
@@ -588,7 +622,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             addTo(otherUsedLocalOnly, emailKey, d);
           }
         }
-      } else if (l.status === 'Pending' && isAnnual) {
+      } else if (bucket === 'Pending' && isAnnual) {
         addTo(pendingAll, idKey, d);
         addTo(pendingAll, emailKey, d);
         if (!l.persistedInSupabase) {
@@ -599,7 +633,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     });
 
     return { usedAll, pendingAll, otherUsedAll, usedLocalOnly, pendingLocalOnly, otherUsedLocalOnly };
-  }, [leaveRequests, configuredHolidays, currentEatYear, leaveTypes]);
+  }, [leaveRequests, configuredHolidays, currentEatYear, leaveTypes, workflowTick]);
 
   // Build unified Staff Directory & Attendance cards
   const allStaffCards = useMemo<StaffMemberCardData[]>(() => {
@@ -900,8 +934,70 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   }, [leaveRequests, matchesActiveBranch, searchQuery]);
 
   const pendingLeaveCount = useMemo(
-    () => filteredLeaves.filter((l) => l.status === 'Pending').length,
-    [filteredLeaves]
+    () => filteredLeaves.filter((l) => getLeaveDisplayStatus(l).statusBucket === 'Pending').length,
+    [filteredLeaves, workflowTick]
+  );
+
+  const selectedModalStaff = useMemo(
+    () => allStaffCards.find((s) => s.id === leaveForm.staffId) || allStaffCards[0] || null,
+    [allStaffCards, leaveForm.staffId]
+  );
+
+  const eligibleModalApprovers = useMemo(() => {
+    const requesterIdentity = selectedModalStaff
+      ? {
+          id: selectedModalStaff.id,
+          userId: (selectedModalStaff as any).userId || selectedModalStaff.id,
+          employeeId: (selectedModalStaff as any).employeeId || null,
+          email: selectedModalStaff.email,
+          name: selectedModalStaff.name,
+        }
+      : effectiveUser
+      ? {
+          id: effectiveUser.id,
+          userId: effectiveUser.id,
+          employeeId: (effectiveUser as any).employeeId || null,
+          email: effectiveUser.email,
+          name: effectiveUser.name,
+        }
+      : null;
+    return getEligibleLevel1Approvers(unifiedStaffDirectory, requesterIdentity);
+  }, [unifiedStaffDirectory, selectedModalStaff, effectiveUser]);
+
+  useEffect(() => {
+    if (
+      leaveForm.approverId &&
+      !eligibleModalApprovers.some((opt) => opt.id === leaveForm.approverId)
+    ) {
+      setLeaveForm((f) => ({ ...f, approverId: '' }));
+    }
+  }, [eligibleModalApprovers, leaveForm.approverId]);
+
+  const currentActorIdentity = useMemo(
+    () =>
+      effectiveUser
+        ? {
+            id: effectiveUser.id,
+            userId: effectiveUser.id,
+            employeeId: (effectiveUser as any).employeeId || (effectiveUser as any).employee_id || null,
+            email: effectiveUser.email,
+            name: effectiveUser.name,
+            isLevel1Approver: Boolean(
+              (effectiveUser as any).isLevel1Approver ?? (effectiveUser as any).is_level1_approver
+            ),
+            isLevel2Approver: Boolean(
+              (effectiveUser as any).isLevel2Approver ?? (effectiveUser as any).is_level2_approver
+            ),
+            isFinalApprover: Boolean(
+              (effectiveUser as any).isFinalApprover ?? (effectiveUser as any).is_final_approver
+            ),
+            isSuperAdmin: Boolean((effectiveUser as any).isSuperAdmin),
+            isBranchAdmin: Boolean((effectiveUser as any).isBranchAdmin),
+            branchId: effectiveUser.branchId,
+            branchName: effectiveUser.branchName,
+          }
+        : null,
+    [effectiveUser]
   );
 
   // Handlers
@@ -918,6 +1014,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       leaveType: activeLeaveTypes[0]?.name || 'Annual Leave',
       startDate: todayEat,
       endDate: twoDaysAheadEat,
+      approverId: '',
       reason: '',
     });
     setIsLeaveModalOpen(true);
@@ -1016,6 +1113,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       return;
     }
 
+    if (eligibleModalApprovers.length > 0 && !leaveForm.approverId) {
+      showCleanMessage('Please select an approver for this leave request.', 'warning');
+      return;
+    }
+
     const balanceCheck = checkLeaveBalanceWarning({
       employeeId: staff.id,
       employeeEmail: staff.email,
@@ -1072,6 +1174,22 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         persistedInSupabase: result.persistedInSupabase,
       };
 
+      const selectedApprover = eligibleModalApprovers.find((a) => a.id === leaveForm.approverId);
+      if (selectedApprover) {
+        await submitLeaveWorkflowSubmission({
+          requestRecord: newRecord,
+          requester: {
+            id: staff.id,
+            userId: (staff as any).userId || staff.id,
+            employeeId: (staff as any).employeeId || null,
+            email: staff.email,
+            name: staff.name,
+          },
+          level1Approver: selectedApprover,
+          workingDays: days,
+        });
+      }
+
       setLeaveRequests((prev) => [newRecord, ...prev]);
       setIsLeaveModalOpen(false);
       setActiveSubTab('leaves');
@@ -1079,7 +1197,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         void refreshLeaveBalances();
       }
       showCleanMessage(
-        result.persistedInSupabase
+        selectedApprover
+          ? `Leave request submitted for ${staff.name} and routed to ${selectedApprover.label}.`
+          : result.persistedInSupabase
           ? `Leave request saved to HR register for ${staff.name} (${days} day${days > 1 ? 's' : ''}).`
           : `Leave request logged for ${staff.name} (${days} day${days > 1 ? 's' : ''}).`,
         'success'
@@ -1110,6 +1230,17 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   };
 
   const handleLeaveStatusChange = async (record: LeaveRequestRecord, nextStatus: 'Approved' | 'Rejected') => {
+    try {
+      assertCanReviewLeave({
+        leave: record,
+        actor: currentActorIdentity || {},
+        stage: 'final',
+      });
+    } catch (err: any) {
+      showCleanMessage(err?.message || 'Self-approval is not permitted.', 'error');
+      return;
+    }
+
     setLeaveRequests((prev) => prev.map((l) => (l.id === record.id ? { ...l, status: nextStatus } : l)));
     if (record.persistedInSupabase && isValidPocketBaseId(record.id)) {
       try {
@@ -1246,6 +1377,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           onCycleTaskStatus={handleCycleTaskStatus}
           leaveRequests={leaveRequests}
           onLeaveStatusChange={handleLeaveStatusChange}
+          onOpenLeaveReview={(lr) => setReviewingLeaveId(lr.id)}
           approvals={approvals}
           onDecideApproval={onDecideApproval}
           wishes={wishesByStaff[selectedStaff.id] || []}
@@ -2047,68 +2179,77 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredLeaves.map((lr) => (
-                    <div
-                      key={lr.id}
-                      className="p-4 sm:px-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
-                    >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <button
-                            type="button"
-                            onClick={() => openStaffWorkspaceByName(lr.employeeEmail || lr.employeeName)}
-                            className="font-bold text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 hover:underline cursor-pointer"
-                          >
-                            {lr.employeeName}
-                          </button>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-semibold text-blue-700 dark:text-blue-400">{lr.leave_type}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-slate-500 tabular-nums">
-                            {lr.start_date} to {lr.end_date} ({calculateUgandaWorkingDays(lr.start_date, lr.end_date, configuredHolidays)} working day
-                            {calculateUgandaWorkingDays(lr.start_date, lr.end_date, configuredHolidays) === 1 ? '' : 's'})
-                          </span>
+                  {filteredLeaves.map((lr) => {
+                    const display = getLeaveDisplayStatus(lr);
+                    const isSelfRequest = isLeaveRequester(currentActorIdentity, lr);
+                    const canReview =
+                      display.statusBucket === 'Pending' &&
+                      !isSelfRequest &&
+                      (canActorReviewLevel1(currentActorIdentity, lr) ||
+                        canActorRouteLevel1(currentActorIdentity, lr) ||
+                        canActorReviewFinal(currentActorIdentity, lr) ||
+                        isAdmin);
+                    return (
+                      <div
+                        key={lr.id}
+                        className="p-4 sm:px-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => openStaffWorkspaceByName(lr.employeeEmail || lr.employeeName)}
+                              className="font-bold text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 hover:underline cursor-pointer"
+                            >
+                              {lr.employeeName}
+                            </button>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-blue-700 dark:text-blue-400">{lr.leave_type}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-slate-500 tabular-nums">
+                              {lr.start_date} to {lr.end_date} ({calculateUgandaWorkingDays(lr.start_date, lr.end_date, configuredHolidays)} working day
+                              {calculateUgandaWorkingDays(lr.start_date, lr.end_date, configuredHolidays) === 1 ? '' : 's'})
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-400">{lr.reason}</p>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                            <span>{lr.branchName}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{display.stageLabel}</span>
+                          </div>
+                          {display.meta.rejectionReason && (
+                            <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                              Rejection reason: {display.meta.rejectionReason}
+                            </p>
+                          )}
                         </div>
-                        <p className="text-xs text-slate-600 dark:text-slate-400">{lr.reason}</p>
-                        <p className="text-[11px] text-slate-400">{lr.branchName}</p>
-                      </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {lr.status === 'Pending' && isAdmin ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleLeaveStatusChange(lr, 'Approved')}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Approve
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleLeaveStatusChange(lr, 'Rejected')}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-rose-50 hover:text-rose-700 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
-                            >
-                              <XCircle className="w-3.5 h-3.5" />
-                              Reject
-                            </button>
-                          </>
-                        ) : (
+                        <div className="flex items-center gap-2 shrink-0">
                           <span
                             className={`px-3 py-1 rounded-full text-xs font-semibold border ${
-                              lr.status === 'Approved'
+                              display.statusBucket === 'Approved'
                                 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                                : lr.status === 'Rejected'
+                                : display.statusBucket === 'Rejected'
                                 ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
                                 : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                             }`}
                           >
-                            {lr.status}
+                            {display.badgeLabel}
                           </span>
-                        )}
+                          {canReview && (
+                            <button
+                              type="button"
+                              onClick={() => setReviewingLeaveId(lr.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {display.stage === 'level1_approved' ? 'Route / Review' : 'Review'}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2179,6 +2320,64 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                 </select>
               </div>
 
+              {selectedModalStaff && (() => {
+                const liveBalCheck = checkLeaveBalanceWarning({
+                  employeeId: selectedModalStaff.id,
+                  employeeEmail: selectedModalStaff.email,
+                  leaveTypeName: leaveForm.leaveType,
+                  startDate: leaveForm.startDate,
+                  endDate: leaveForm.endDate,
+                  leaveRequests,
+                  leaveTypes,
+                  snapshots: leaveSnapshots,
+                  configuredHolidays,
+                });
+                const currentYearSummary =
+                  liveBalCheck.yearBreakdowns.find((b) => b.year === currentEatYear) ||
+                  liveBalCheck.yearBreakdowns[0];
+                if (!currentYearSummary) return null;
+                const remaining = currentYearSummary.remainingBeforeRequest;
+                const exceeds =
+                  currentYearSummary.requestedDays > 0 &&
+                  currentYearSummary.requestedDays > remaining;
+                return (
+                  <div
+                    className={`rounded-xl border p-3 flex items-center justify-between gap-2 text-xs ${
+                      exceeds
+                        ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70'
+                        : remaining === 0
+                        ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60'
+                        : 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900/50'
+                    }`}
+                  >
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        {currentEatYear} Balance (EAT)
+                      </p>
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        {liveBalCheck.policy?.name || leaveForm.leaveType}
+                      </p>
+                    </div>
+                    <div className="text-right tabular-nums">
+                      <p
+                        className={`text-sm font-bold ${
+                          exceeds
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : remaining === 0
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-blue-700 dark:text-blue-400'
+                        }`}
+                      >
+                        {remaining}d remaining
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        of {currentYearSummary.permittedDays}d permitted
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -2204,6 +2403,30 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                     className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Approver <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  required={eligibleModalApprovers.length > 0}
+                  value={leaveForm.approverId}
+                  onChange={(e) => setLeaveForm((f) => ({ ...f, approverId: e.target.value }))}
+                  className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  <option value="">Select approver...</option>
+                  {eligibleModalApprovers.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                {eligibleModalApprovers.length === 0 && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
+                    No eligible approver is configured yet.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -2326,6 +2549,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                           submittingLeave ||
                           !breakdown.isValidRange ||
                           breakdown.workingDays <= 0 ||
+                          (eligibleModalApprovers.length > 0 && !leaveForm.approverId) ||
                           balanceCheck.isHardBlocked
                         }
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
@@ -2464,6 +2688,17 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             </form>
           </div>
         </div>
+      )}
+      {reviewingLeaveId && (
+        <LeaveReviewModal
+          leaveId={reviewingLeaveId}
+          initialLeave={leaveRequests.find((l) => l.id === reviewingLeaveId) || null}
+          onClose={() => setReviewingLeaveId(null)}
+          onDecisionComplete={() => {
+            setReviewingLeaveId(null);
+            void loadLiveStaffMetadata();
+          }}
+        />
       )}
     </div>
   );
