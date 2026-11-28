@@ -620,12 +620,17 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
           </button>
         </div>
 
-        {/* Progressive Stepper Strip */}
+        {/* Progressive Stepper Strip (3 Steps) */}
         <div className="px-5 py-2.5 bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#E5E8EC] dark:border-[#2E3742] grid grid-cols-3 gap-2 text-[11px] shrink-0">
           {[
-            { num: 1, label: 'Category & Balance', done: step1Complete, unlocked: true },
-            { num: 2, label: 'Dates & Report', done: step2Complete, unlocked: step1Complete },
-            { num: 3, label: 'Approver & Submit', done: step3Complete, unlocked: step2Complete },
+            { num: 1, label: 'Step 1: Category & Balance', done: step1Complete, unlocked: true },
+            { num: 2, label: 'Step 2: Dates & Report', done: step2Complete, unlocked: step1Complete },
+            {
+              num: 3,
+              label: 'Step 3: Approver & Submit',
+              done: step3Complete,
+              unlocked: step1Complete && step2Complete,
+            },
           ].map((step) => (
             <div
               key={step.num}
@@ -661,20 +666,27 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               </div>
             )}
 
-            {/* STEP 1: CATEGORY & BALANCE VERIFICATION */}
-            <section className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5">
+            {/* STEP 1 (ALWAYS VISIBLE): CATEGORY & BALANCE VERIFICATION */}
+            <section
+              data-leave-step="1"
+              className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5"
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="w-5 h-5 rounded-full bg-[#0070F2] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                      step1Complete ? 'bg-[#188918] text-white' : 'bg-[#0070F2] text-white'
+                    }`}
+                  >
                     1
                   </span>
                   <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                    Leave Category &amp; Balance
+                    Step 1: Leave Category &amp; Balance
                   </h3>
                 </div>
                 {step1Complete && (
                   <span className="text-[10px] font-semibold text-[#188918] dark:text-emerald-300">
-                    Verified
+                    Step 1 Complete
                   </span>
                 )}
               </div>
@@ -815,8 +827,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                 </div>
               )}
 
-              {/* Policy & Application Notes shown in Step 1 before a leave type is selected */}
-              {!leaveType && (
+              {/* Policy & Application Notes shown only while on Step 1 before advancing */}
+              {!step1Complete && (
                 <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] px-3.5 py-3 space-y-1.5">
                   <p className="text-[11px] font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
                     Please note:
@@ -832,7 +844,10 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
             {/* STEP 2: DATES, UGANDA WORKING DAYS, BALANCE CHECK & ATTACH STAFF LEAVE REPORT (CONDITIONALLY VISIBLE ONLY WHEN STEP 1 IS VALID) */}
             {step1Complete && (
-              <section className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5">
+              <section
+                data-leave-step="2"
+                className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span
@@ -845,12 +860,12 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       2
                     </span>
                     <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Leave Dates &amp; Working Days
+                      Step 2: Leave Dates, Working Days &amp; Staff Leave Report
                     </h3>
                   </div>
                   {step2Complete && (
                     <span className="text-[10px] font-semibold text-[#188918] dark:text-emerald-300 tabular-nums">
-                      {dateBreakdown.workingDays} working day
+                      Step 2 Complete · {dateBreakdown.workingDays} working day
                       {dateBreakdown.workingDays === 1 ? '' : 's'}
                     </span>
                   )}
@@ -1123,9 +1138,12 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               </section>
             )}
 
-            {/* STEP 3: DESIGNATED APPROVER & HANDOVER NOTES (CONDITIONALLY VISIBLE ONLY WHEN STEP 1 & STEP 2 ARE VALID) */}
-            {step2Complete && (
-              <section className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5">
+            {/* STEP 3: HANDOVER NOTES & DESIGNATED APPROVER (CONDITIONALLY VISIBLE ONLY WHEN STEP 1 & STEP 2 ARE VALID) */}
+            {step1Complete && step2Complete && (
+              <section
+                data-leave-step="3"
+                className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span
@@ -1138,9 +1156,38 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       3
                     </span>
                     <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Approver &amp; Handover Notes
+                      Step 3: Handover Notes &amp; Approver
                     </h3>
                   </div>
+                  {step3Complete && (
+                    <span className="text-[10px] font-semibold text-[#188918] dark:text-emerald-300">
+                      Ready to Submit
+                    </span>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">
+                    Handover Notes / Reason{' '}
+                    {requireReason ? (
+                      <span className="text-rose-500">*</span>
+                    ) : (
+                      <span className="font-normal text-[#556B82] dark:text-[#8A9DB2]">
+                        (Optional)
+                      </span>
+                    )}
+                  </label>
+                  <textarea
+                    rows={3}
+                    required={requireReason}
+                    value={reason}
+                    onChange={(e) => {
+                      setReason(e.target.value);
+                      setSubmitError(null);
+                    }}
+                    placeholder="Provide covering advocate details and brief handover summary..."
+                    className="w-full p-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
+                  />
                 </div>
 
                 <div>
@@ -1168,30 +1215,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       No eligible approver is configured yet. Contact HR or an administrator.
                     </p>
                   )}
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">
-                    Handover Notes / Reason{' '}
-                    {requireReason ? (
-                      <span className="text-rose-500">*</span>
-                    ) : (
-                      <span className="font-normal text-[#556B82] dark:text-[#8A9DB2]">
-                        (Optional)
-                      </span>
-                    )}
-                  </label>
-                  <textarea
-                    rows={3}
-                    required={requireReason}
-                    value={reason}
-                    onChange={(e) => {
-                      setReason(e.target.value);
-                      setSubmitError(null);
-                    }}
-                    placeholder="Provide covering advocate details and brief handover summary..."
-                    className="w-full p-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
-                  />
                 </div>
               </section>
             )}
