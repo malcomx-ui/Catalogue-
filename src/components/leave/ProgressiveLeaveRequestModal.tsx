@@ -168,7 +168,32 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   requireReason = false,
   submitting = false,
 }) => {
-  const isStaffSelectable = Array.isArray(staffOptions) && staffOptions.length > 0;
+  const safeStaffOptions = useMemo(
+    () => (Array.isArray(staffOptions) ? staffOptions : []),
+    [staffOptions]
+  );
+  const safeLeaveTypes = useMemo(
+    () => (Array.isArray(leaveTypes) ? leaveTypes : []),
+    [leaveTypes]
+  );
+  const safeLeaveRequests = useMemo(
+    () => (Array.isArray(leaveRequests) ? leaveRequests : []),
+    [leaveRequests]
+  );
+  const safeAllowances = useMemo(
+    () => (Array.isArray(employeeAllowances) ? employeeAllowances : []),
+    [employeeAllowances]
+  );
+  const safeSnapshots = useMemo(
+    () => (Array.isArray(snapshots) ? snapshots : []),
+    [snapshots]
+  );
+  const safeDirectory = useMemo(
+    () => (Array.isArray(unifiedStaffDirectory) ? unifiedStaffDirectory : []),
+    [unifiedStaffDirectory]
+  );
+
+  const isStaffSelectable = safeStaffOptions.length > 0;
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
   const todayEatIso = useMemo(() => getCurrentEatIsoDate(), [isOpen]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -196,7 +221,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     wasOpenRef.current = true;
 
     const defaultStaff = isStaffSelectable
-      ? initialStaffId || (staffOptions!.length === 1 ? staffOptions![0].id : '')
+      ? initialStaffId || (safeStaffOptions.length === 1 ? safeStaffOptions[0].id : '')
       : fixedRequester?.id || '';
     setSelectedStaffId(defaultStaff);
     setLeaveType(initialLeaveType || '');
@@ -211,7 +236,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
-  }, [isOpen, isStaffSelectable, initialStaffId, initialLeaveType, fixedRequester?.id, staffOptions]);
+  }, [isOpen, isStaffSelectable, initialStaffId, initialLeaveType, fixedRequester?.id, safeStaffOptions]);
 
   // Escape key close
   useEffect(() => {
@@ -226,13 +251,13 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   }, [isOpen, submitting, onClose]);
 
   const activeLeaveTypes = useMemo(
-    () => leaveTypes.filter((lt) => lt.isActive),
-    [leaveTypes]
+    () => safeLeaveTypes.filter((lt) => lt && lt.isActive),
+    [safeLeaveTypes]
   );
 
   const activeRequester = useMemo(() => {
     if (isStaffSelectable) {
-      const matched = staffOptions!.find((s) => s.id === selectedStaffId) || null;
+      const matched = safeStaffOptions.find((s) => s.id === selectedStaffId) || null;
       if (!matched) return null;
       return {
         staffId: matched.id,
@@ -254,7 +279,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       department: fixedRequester.department || null,
       jobTitle: fixedRequester.jobTitle || null,
     };
-  }, [isStaffSelectable, staffOptions, selectedStaffId, fixedRequester]);
+  }, [isStaffSelectable, safeStaffOptions, selectedStaffId, fixedRequester]);
 
   const currentYearReport = useMemo(() => {
     if (!activeRequester) return null;
@@ -270,25 +295,25 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
           job_title: activeRequester.jobTitle || undefined,
         },
       ],
-      leaveRequests,
-      leaveTypes,
-      employeeAllowances,
-      snapshots,
+      leaveRequests: safeLeaveRequests,
+      leaveTypes: safeLeaveTypes,
+      employeeAllowances: safeAllowances,
+      snapshots: safeSnapshots,
       configuredHolidays,
     });
   }, [
     activeRequester,
     currentEatYear,
-    leaveRequests,
-    leaveTypes,
-    employeeAllowances,
-    snapshots,
+    safeLeaveRequests,
+    safeLeaveTypes,
+    safeAllowances,
+    safeSnapshots,
     configuredHolidays,
   ]);
 
   const selectedPolicy = useMemo(
-    () => (leaveType ? matchLeaveTypePolicy(leaveType, leaveTypes) : undefined),
-    [leaveType, leaveTypes]
+    () => (leaveType ? matchLeaveTypePolicy(leaveType, safeLeaveTypes) : undefined),
+    [leaveType, safeLeaveTypes]
   );
 
   const selectedBalanceRow = useMemo(() => {
@@ -313,6 +338,14 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     [hasBothDates, startDate, endDate, configuredHolidays]
   );
 
+  const workingDaysInAdvance = useMemo(() => {
+    if (!startDate) return null;
+    if (startDate < todayEatIso) return -1;
+    if (startDate === todayEatIso) return 0;
+    const tomorrowIso = addOneCalendarDayIso(todayEatIso);
+    return calculateUgandaWorkingDays(tomorrowIso, startDate, configuredHolidays);
+  }, [startDate, todayEatIso, configuredHolidays]);
+
   const balanceCheck = useMemo<LeaveBalanceCheckResult>(() => {
     if (!activeRequester || !leaveType) {
       return {
@@ -332,10 +365,10 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       leaveTypeName: leaveType,
       startDate: hasBothDates ? startDate : `${currentEatYear}-01-01`,
       endDate: hasBothDates ? endDate : `${currentEatYear}-01-01`,
-      leaveRequests,
-      leaveTypes,
-      employeeAllowances,
-      snapshots,
+      leaveRequests: safeLeaveRequests,
+      leaveTypes: safeLeaveTypes,
+      employeeAllowances: safeAllowances,
+      snapshots: safeSnapshots,
       configuredHolidays,
     });
   }, [
@@ -346,10 +379,10 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     startDate,
     endDate,
     currentEatYear,
-    leaveRequests,
-    leaveTypes,
-    employeeAllowances,
-    snapshots,
+    safeLeaveRequests,
+    safeLeaveTypes,
+    safeAllowances,
+    safeSnapshots,
     configuredHolidays,
   ]);
 
@@ -363,8 +396,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
           name: activeRequester.name || null,
         }
       : null;
-    return getEligibleLevel1Approvers(unifiedStaffDirectory, requesterIdentity);
-  }, [unifiedStaffDirectory, activeRequester]);
+    return getEligibleLevel1Approvers(safeDirectory, requesterIdentity);
+  }, [safeDirectory, activeRequester]);
 
   useEffect(() => {
     if (approverId && !eligibleApprovers.some((opt) => opt.id === approverId)) {
@@ -425,14 +458,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   const isSickLeave =
     normalizedLeaveType.includes('sick') || normalizedLeaveType.includes('medical');
   const isEmergencyLeave = normalizedLeaveType.includes('emergency');
-
-  const workingDaysInAdvance = useMemo(() => {
-    if (!startDate) return null;
-    if (startDate < todayEatIso) return -1;
-    if (startDate === todayEatIso) return 0;
-    const tomorrowIso = addOneCalendarDayIso(todayEatIso);
-    return calculateUgandaWorkingDays(tomorrowIso, startDate, configuredHolidays);
-  }, [startDate, todayEatIso, configuredHolidays]);
 
   const isShortAdvanceNotice = Boolean(
     startDate &&
@@ -633,7 +658,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
                   >
                     <option value="">Select staff member...</option>
-                    {staffOptions!.map((s) => (
+                    {safeStaffOptions.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name}
                         {s.subtitle ? ` — ${s.subtitle}` : s.department ? ` (${s.department})` : ''}
