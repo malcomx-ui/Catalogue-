@@ -12,7 +12,10 @@ import {
   emitStaffEmployeesUpdated,
 } from './staffEmployeeLink';
 import { resolveCanonicalBranchMeta } from './branchRegistry';
-import { calculateUgandaWorkingDays } from '../utils/ugandaHolidays';
+import {
+  calculateUgandaWorkingDays,
+  type PublicHolidayConfig,
+} from '../utils/ugandaHolidays';
 import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
 import {
   buildDobPersistencePayload,
@@ -20,6 +23,7 @@ import {
 } from '../utils/dob';
 import {
   calculateWorkingDaysInYear,
+  checkLeaveBalanceWarning,
   findMatchingInitialAllocation,
   getCurrentEatYear,
   getMatchingLeaveAdjustments,
@@ -33,7 +37,10 @@ import {
   validateLeaveDatesCurrentForward,
   type LeaveYearSnapshotRecord,
 } from '../utils/leavePolicy';
-import { checkActiveLeaveRequestRestriction } from './leaveWorkflow';
+import {
+  checkActiveLeaveRequestRestriction,
+  getLeaveDisplayStatus,
+} from './leaveWorkflow';
 
 /**
  * Shared authenticated PocketBase client for the HR Module.
@@ -934,7 +941,7 @@ export interface HrLeaveRequestRecord {
   start_date: string;
   end_date: string;
   reason: string | null;
-  status: 'Pending' | 'Approved' | 'Rejected' | string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled' | string;
   approved_by: string | null;
   created_at: string;
   supporting_document?: string | string[] | null;
@@ -952,7 +959,7 @@ export interface SubmitLeaveRequestInput {
   start_date: string;
   end_date: string;
   reason?: string | null;
-  status?: 'Pending' | 'Approved' | 'Rejected';
+  status?: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
   /** Optional supporting document file uploaded from the progressive leave form */
   attachmentFile?: File | null;
   /** Optional multiple supporting document files (up to 5 files, max 50 MB each) */
@@ -962,6 +969,8 @@ export interface SubmitLeaveRequestInput {
   employee_email?: string | null;
   job_title?: string | null;
   department?: string | null;
+  /** Optional custom public holiday schedule configured in System Settings */
+  configuredHolidays?: PublicHolidayConfig[];
 }
 
 export interface SubmitLeaveRequestResult {
@@ -1019,7 +1028,11 @@ export async function submitLeaveRequest(
       error: 'End date cannot be earlier than start date.',
     };
   }
-  const workingDays = calculateUgandaWorkingDays(startDate, endDate);
+  const workingDays = calculateUgandaWorkingDays(
+    startDate,
+    endDate,
+    input.configuredHolidays
+  );
   if (workingDays <= 0) {
     return {
       success: false,
@@ -1093,10 +1106,17 @@ export async function submitLeaveRequest(
     }
 
     // Enforce active Pending Approval or Approved / Running leave period restriction
+    const idCandidatesForFilter = Array.from(
+      new Set([resolvedEmployeeId, employeeId].filter(Boolean))
+    );
+    const employeeFilterExpr = idCandidatesForFilter
+      .map((id) => `employee_id="${escapePbFilterValue(id)}"`)
+      .join(' || ');
+
     const existingEmployeeLeaves = await pb
       .collection('leave_requests')
       .getFullList({
-        filter: `employee_id="${escapePbFilterValue(resolvedEmployeeId)}"`,
+        filter: employeeFilterExpr,
         requestKey: null,
       })
       .catch(() => [] as any[]);
@@ -1104,6 +1124,7 @@ export async function submitLeaveRequest(
     const activeRestriction = checkActiveLeaveRequestRestriction({
       requester: {
         id: resolvedEmployeeId,
+        userId: employeeId !== resolvedEmployeeId ? employeeId : null,
         employeeId: resolvedEmployeeId,
         email: input.employee_email || null,
         name: input.employee_name || null,
@@ -1119,6 +1140,43 @@ export async function submitLeaveRequest(
         error:
           activeRestriction.message ||
           'A new leave request cannot be submitted while you have an active pending or approved leave period.',
+      };
+    }
+
+    // Enforce remaining balance limit against PocketBase records before creating
+    const [loadedTypes, loadedInitialAllocs, loadedAdjustments] = await Promise.all([
+      loadLeaveTypes().catch(() => null),
+      loadInitialLeaveAllocations().catch(() => readCachedInitialLeaveAllocations()),
+      loadLeaveBalanceAdjustments().catch(() => readCachedLeaveBalanceAdjustments()),
+    ]);
+    const pbBalanceCheck = checkLeaveBalanceWarning({
+      employeeId: resolvedEmployeeId,
+      employeeUserId: employeeId !== resolvedEmployeeId ? employeeId : null,
+      employeeEmail: input.employee_email || null,
+      leaveTypeName: leaveType,
+      startDate,
+      endDate,
+      leaveRequests: existingEmployeeLeaves.map((lr: any) => ({
+        id: String(lr?.id || ''),
+        employee_id: String(lr?.employee_id || ''),
+        leave_type: String(lr?.leave_type || ''),
+        start_date: String(lr?.start_date || ''),
+        end_date: String(lr?.end_date || ''),
+        status: String(lr?.status || ''),
+        workflow_stage: lr?.workflow_stage ?? null,
+        employeeEmail: lr?.employee_email ?? lr?.employeeEmail ?? null,
+      })),
+      leaveTypes: loadedTypes?.policies,
+      initialAllocations: loadedInitialAllocs,
+      adjustments: loadedAdjustments,
+      configuredHolidays: input.configuredHolidays,
+    });
+    if (pbBalanceCheck.isHardBlocked && pbBalanceCheck.message) {
+      return {
+        success: false,
+        data: null,
+        persistedInSupabase: false,
+        error: pbBalanceCheck.message,
       };
     }
 
@@ -1543,28 +1601,16 @@ export async function getStaffLeaveBalances(
       const days = calculateWorkingDaysInYear(lr.start_date, lr.end_date, targetYear);
       if (days <= 0) return;
 
-      const statusNorm = String(lr.status || '').trim().toLowerCase();
-      const stageNorm = String(lr.workflow_stage || '').trim().toLowerCase();
+      const display = getLeaveDisplayStatus(lr);
       const isAnnual = isAnnualLeaveCategory(lr.leave_type);
 
-      const isFinalApproved = statusNorm === 'approved' && stageNorm !== 'level1_approved' && stageNorm !== 'awaiting_final_approval';
-      const isPendingStage =
-        statusNorm === 'pending' ||
-        statusNorm === 'level 1 approved' ||
-        statusNorm === 'awaiting final approval' ||
-        statusNorm === 'level1_approved' ||
-        statusNorm === 'awaiting_final_approval' ||
-        stageNorm === 'pending_level1' ||
-        stageNorm === 'level1_approved' ||
-        stageNorm === 'awaiting_final_approval';
-
-      if (isFinalApproved) {
+      if (display.statusBucket === 'Approved') {
         if (isAnnual) {
           usedAnnualByEmp.set(empKey, (usedAnnualByEmp.get(empKey) || 0) + days);
         } else {
           otherUsedByEmp.set(empKey, (otherUsedByEmp.get(empKey) || 0) + days);
         }
-      } else if (isPendingStage && isAnnual) {
+      } else if (display.statusBucket === 'Pending' && isAnnual) {
         pendingAnnualByEmp.set(empKey, (pendingAnnualByEmp.get(empKey) || 0) + days);
       }
 

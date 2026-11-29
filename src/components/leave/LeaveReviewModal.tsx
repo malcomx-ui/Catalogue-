@@ -19,6 +19,7 @@ import {
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
+  cancelLeaveRequest,
   decideLeaveFinal,
   decideLeaveLevel1,
   extractLevel1Identity,
@@ -100,6 +101,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
 
   const [reviewNote, setReviewNote] = useState<string>('');
   const [rejectMode, setRejectMode] = useState<boolean>(false);
+  const [withdrawReason, setWithdrawReason] = useState<string>('');
   const [routeType, setRouteType] = useState<LeaveFinalRouteType>('final_approver');
   const [selectedFinalApproverId, setSelectedFinalApproverId] = useState<string>('');
 
@@ -307,6 +309,11 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
           projectedRemainingDays: remainingAfterApproval,
           updatedRemainingDays: updatedRemainingWhenApproved,
           declineReason: displayInfo.meta.rejectionReason || leave?.rejectionReason || null,
+          cancellationReason:
+            displayInfo.meta.cancellationReason ||
+            leave?.cancellation_reason ||
+            leave?.cancellationReason ||
+            null,
         })
       : '';
 
@@ -466,6 +473,42 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     }
   };
 
+  const handleWithdrawRequest = async () => {
+    if (!leave) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setSubmitting(true);
+    try {
+      const updatedMeta = await cancelLeaveRequest({
+        leave,
+        actor: {
+          ...currentActor,
+          isHrAdmin: Boolean(currentActor.isSuperAdmin || currentActor.isBranchAdmin),
+        },
+        reason: withdrawReason.trim() || undefined,
+      });
+      setLeave((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'Cancelled',
+              workflow_stage: 'cancelled',
+              cancellation_reason: updatedMeta.cancellationReason,
+            }
+          : prev
+      );
+      setSuccessMsg(
+        'Leave request withdrawn. Dates and balance have been released so you can submit a new request if needed.'
+      );
+      onDecisionComplete?.();
+      setTimeout(onClose, 700);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to withdraw leave request.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl shadow-2xl w-full max-w-xl overflow-hidden">
@@ -555,6 +598,8 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                       ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                       : displayInfo.statusBucket === 'Rejected'
                       ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                      : displayInfo.statusBucket === 'Cancelled'
+                      ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
                       : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                   }`}
                 >
@@ -569,6 +614,8 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                       ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
                       : displayInfo.statusBucket === 'Rejected'
                       ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                      : displayInfo.statusBucket === 'Cancelled'
+                      ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                       : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
                   }`}
                 >
@@ -696,13 +743,44 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
               </div>
             )}
 
-            {/* Self-approval block notice */}
+            {/* Self-approval block notice & requester withdrawal control */}
             {isRequesterSelf && (
-              <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[#1D2D3E] dark:text-slate-200 flex items-start gap-2">
-                <ShieldAlert className="w-4 h-4 text-[#0070F2] shrink-0 mt-0.5" />
-                <span>
-                  Your leave request — you cannot approve or reject your own application.
-                </span>
+              <div className="space-y-3">
+                <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[#1D2D3E] dark:text-slate-200 flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 text-[#0070F2] shrink-0 mt-0.5" />
+                  <span>
+                    Your leave request — you cannot approve or decline your own application.
+                  </span>
+                </div>
+
+                {displayInfo.statusBucket === 'Pending' && (
+                  <div className="border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5 space-y-2.5">
+                    <p className="text-xs font-bold text-[#1D2D3E] dark:text-white">
+                      Withdraw Pending Request
+                    </p>
+                    <p className="text-[11px] text-[#556B82] dark:text-slate-400">
+                      Withdrawing this request immediately releases the dates and pending balance so you can submit a new leave request if needed.
+                    </p>
+                    <textarea
+                      rows={2}
+                      value={withdrawReason}
+                      onChange={(e) => setWithdrawReason(e.target.value)}
+                      placeholder="Optional reason for withdrawing this request..."
+                      className="w-full bg-white dark:bg-slate-800 border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg px-3 py-2 text-xs text-[#1D2D3E] dark:text-white"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleWithdrawRequest()}
+                        className="px-3.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Withdraw Request</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

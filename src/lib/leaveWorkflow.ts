@@ -23,7 +23,8 @@ export type LeaveWorkflowStage =
   | 'level1_approved'
   | 'awaiting_final_approval'
   | 'approved'
-  | 'rejected';
+  | 'rejected'
+  | 'cancelled';
 
 export type LeaveFinalRouteType = 'final_approver' | 'kampala_admin_partner_proxy';
 
@@ -63,6 +64,9 @@ export interface LeaveWorkflowMetadata {
   rejectionReason?: string | null;
   rejectedBy?: string | null;
   rejectedStage?: 'level1' | 'final' | null;
+  cancellationReason?: string | null;
+  cancelledBy?: string | null;
+  cancelledAt?: string | null;
   requestedWorkingDays?: number | null;
   countedWorkingDays?: number | null;
   attachmentName?: string | null;
@@ -88,6 +92,7 @@ export type LeaveNotificationType =
   | 'final_review_requested'
   | 'final_approved'
   | 'leave_rejected'
+  | 'leave_cancelled'
   | 'staff_on_leave_started';
 
 export interface LeaveNotificationItem {
@@ -197,25 +202,66 @@ export function inferStageFromRow(
   row?: Record<string, any> | null,
   meta?: LeaveWorkflowMetadata | null
 ): LeaveWorkflowStage {
-  const rawStage = cleanToken(meta?.workflowStage || row?.workflow_stage || row?.workflowStage);
+  const rowStage = cleanToken(row?.workflow_stage || row?.workflowStage);
+  const metaStage = cleanToken(meta?.workflowStage);
+  const rawStatus = cleanToken(row?.status);
+
+  // 1. Explicit Canceled / Withdrawn always releases lock & balance
   if (
-    rawStage === 'pending_level1' ||
-    rawStage === 'level1_approved' ||
-    rawStage === 'awaiting_final_approval' ||
-    rawStage === 'approved' ||
-    rawStage === 'rejected'
+    rowStage === 'cancelled' ||
+    rowStage === 'canceled' ||
+    rowStage === 'withdrawn' ||
+    rawStatus === 'cancelled' ||
+    rawStatus === 'canceled' ||
+    rawStatus === 'withdrawn'
   ) {
-    return rawStage as LeaveWorkflowStage;
+    return 'cancelled';
+  }
+  // Honor locally persisted cancellation even if PocketBase status enum fell back to Rejected/Pending
+  if (
+    (metaStage === 'cancelled' || metaStage === 'canceled' || metaStage === 'withdrawn') &&
+    rawStatus !== 'approved' &&
+    rawStatus !== 'active' &&
+    rawStatus !== 'on leave'
+  ) {
+    return 'cancelled';
   }
 
-  const rawStatus = cleanToken(row?.status);
-  if (rawStatus === 'rejected' || rawStatus === 'denied') return 'rejected';
+  // 2. Explicit terminal PocketBase row statuses take precedence over stale local pending cache
+  if (
+    rowStage === 'approved' ||
+    ((rawStatus === 'approved' || rawStatus === 'active' || rawStatus === 'on leave') &&
+      rowStage !== 'level1_approved' &&
+      rowStage !== 'awaiting_final_approval')
+  ) {
+    return 'approved';
+  }
+  if (
+    rowStage === 'rejected' ||
+    rowStage === 'declined' ||
+    rawStatus === 'rejected' ||
+    rawStatus === 'declined' ||
+    rawStatus === 'denied'
+  ) {
+    return 'rejected';
+  }
+
+  // 3. Explicit multi-stage workflow states from row or metadata
+  const stageCandidate = rowStage || metaStage;
+  if (
+    stageCandidate === 'pending_level1' ||
+    stageCandidate === 'level1_approved' ||
+    stageCandidate === 'awaiting_final_approval' ||
+    stageCandidate === 'approved' ||
+    stageCandidate === 'rejected' ||
+    stageCandidate === 'cancelled'
+  ) {
+    return stageCandidate as LeaveWorkflowStage;
+  }
+
   if (rawStatus === 'level 1 approved' || rawStatus === 'level1_approved') return 'level1_approved';
   if (rawStatus === 'awaiting final approval' || rawStatus === 'awaiting_final_approval') {
     return 'awaiting_final_approval';
-  }
-  if (rawStatus === 'approved' || rawStatus === 'active' || rawStatus === 'on leave') {
-    return 'approved';
   }
   return 'pending_level1';
 }
@@ -258,6 +304,9 @@ export function getLeaveWorkflowMeta(
     rejectionReason: stored?.rejectionReason ?? row?.rejection_reason ?? null,
     rejectedBy: stored?.rejectedBy ?? row?.rejected_by ?? null,
     rejectedStage: stored?.rejectedStage ?? row?.rejected_stage ?? null,
+    cancellationReason: stored?.cancellationReason ?? row?.cancellation_reason ?? row?.cancellationReason ?? null,
+    cancelledBy: stored?.cancelledBy ?? row?.cancelled_by ?? row?.cancelledBy ?? null,
+    cancelledAt: stored?.cancelledAt ?? row?.cancelled_at ?? row?.cancelledAt ?? null,
     requestedWorkingDays: stored?.requestedWorkingDays ?? row?.requested_working_days ?? null,
     countedWorkingDays: stored?.countedWorkingDays ?? row?.counted_working_days ?? row?.days ?? null,
     attachmentName:
@@ -382,24 +431,56 @@ export function resolveLeaveAttachment(
   return list[0] || null;
 }
 
-export function isApprovedLeaveStatus(
+export function isCancelledLeaveStatus(
   status?: string | null,
   workflowStage?: string | null,
   leaveId?: string | null
 ): boolean {
   const stored = leaveId ? readLeaveWorkflowMetaMap()[String(leaveId).trim()] : undefined;
   const stage = cleanToken(workflowStage || stored?.workflowStage);
+  const s = cleanToken(status);
+  if (
+    stage === 'cancelled' ||
+    stage === 'canceled' ||
+    stage === 'withdrawn' ||
+    s === 'cancelled' ||
+    s === 'canceled' ||
+    s === 'withdrawn'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isApprovedLeaveStatus(
+  status?: string | null,
+  workflowStage?: string | null,
+  leaveId?: string | null
+): boolean {
+  if (isCancelledLeaveStatus(status, workflowStage, leaveId)) return false;
+  const stored = leaveId ? readLeaveWorkflowMetaMap()[String(leaveId).trim()] : undefined;
+  const s = cleanToken(status);
+  const rowStage = cleanToken(workflowStage);
+  if (rowStage === 'approved') return true;
+  if (
+    (s === 'approved' || s === 'active' || s === 'on leave') &&
+    rowStage !== 'level1_approved' &&
+    rowStage !== 'awaiting_final_approval'
+  ) {
+    return true;
+  }
+  const stage = cleanToken(workflowStage || stored?.workflowStage);
   if (stage === 'approved') return true;
   if (
     stage === 'pending_level1' ||
     stage === 'level1_approved' ||
     stage === 'awaiting_final_approval' ||
-    stage === 'rejected'
+    stage === 'rejected' ||
+    stage === 'cancelled'
   ) {
     return false;
   }
-  const s = cleanToken(status);
-  return s === 'approved' || s === 'active' || s === 'on leave';
+  return false;
 }
 
 export function isRejectedLeaveStatus(
@@ -407,11 +488,12 @@ export function isRejectedLeaveStatus(
   workflowStage?: string | null,
   leaveId?: string | null
 ): boolean {
+  if (isCancelledLeaveStatus(status, workflowStage, leaveId)) return false;
   const stored = leaveId ? readLeaveWorkflowMetaMap()[String(leaveId).trim()] : undefined;
   const stage = cleanToken(workflowStage || stored?.workflowStage);
-  if (stage === 'rejected') return true;
   const s = cleanToken(status);
-  return s === 'rejected' || s === 'denied';
+  if (stage === 'rejected' || stage === 'declined') return true;
+  return s === 'rejected' || s === 'declined' || s === 'denied';
 }
 
 export function isPendingLeaveStatus(
@@ -419,6 +501,7 @@ export function isPendingLeaveStatus(
   workflowStage?: string | null,
   leaveId?: string | null
 ): boolean {
+  if (isCancelledLeaveStatus(status, workflowStage, leaveId)) return false;
   if (isApprovedLeaveStatus(status, workflowStage, leaveId)) return false;
   if (isRejectedLeaveStatus(status, workflowStage, leaveId)) return false;
   return true;
@@ -462,11 +545,12 @@ export function getLeaveAssignedApproverName(
 }
 
 export interface BuildHrisLeaveStatusMessageParams {
-  statusBucket: 'Approved' | 'Rejected' | 'Pending';
+  statusBucket: 'Approved' | 'Rejected' | 'Cancelled' | 'Pending';
   approverName?: string | null;
   projectedRemainingDays?: number | null;
   updatedRemainingDays?: number | null;
   declineReason?: string | null;
+  cancellationReason?: string | null;
   weekendDays?: number;
   excludedHolidays?: Array<{ name: string }>;
   includeExclusions?: boolean;
@@ -479,6 +563,7 @@ export function buildHrisLeaveStatusMessage(params: BuildHrisLeaveStatusMessageP
     projectedRemainingDays,
     updatedRemainingDays,
     declineReason,
+    cancellationReason,
     weekendDays,
     excludedHolidays,
     includeExclusions = false,
@@ -499,6 +584,16 @@ export function buildHrisLeaveStatusMessage(params: BuildHrisLeaveStatusMessageP
       parts.push(`Remaining balance: ${safeDays} day${safeDays === 1 ? '' : 's'}.`);
     }
     return parts.join(' ');
+  }
+
+  if (statusBucket === 'Cancelled') {
+    const cleanReason = String(cancellationReason || '')
+      .trim()
+      .replace(/\.+$/, '');
+    if (cleanReason) {
+      return `Withdrawn: ${cleanReason}. No leave balance deducted.`;
+    }
+    return 'Withdrawn. No leave balance deducted.';
   }
 
   if (statusBucket === 'Rejected') {
@@ -759,8 +854,8 @@ export function checkActiveLeaveRequestRestriction(params: {
 
 export function getLeaveDisplayStatus(leave: Record<string, any>): {
   stage: LeaveWorkflowStage;
-  statusBucket: 'Approved' | 'Rejected' | 'Pending';
-  badgeLabel: 'Pending Approval' | 'Approved' | 'Declined';
+  statusBucket: 'Approved' | 'Rejected' | 'Cancelled' | 'Pending';
+  badgeLabel: 'Pending Approval' | 'Approved' | 'Declined' | 'Withdrawn';
   stageLabel: string;
   meta: LeaveWorkflowMetadata;
 } {
@@ -775,6 +870,22 @@ export function getLeaveDisplayStatus(leave: Record<string, any>): {
       statusBucket: 'Approved',
       badgeLabel: 'Approved',
       stageLabel: approver ? `Approved by ${approver}.` : 'Approved.',
+      meta,
+    };
+  }
+  if (stage === 'cancelled') {
+    const cleanReason = String(
+      meta.cancellationReason || leave?.cancellation_reason || leave?.cancellationReason || ''
+    )
+      .trim()
+      .replace(/\.+$/, '');
+    return {
+      stage,
+      statusBucket: 'Cancelled',
+      badgeLabel: 'Withdrawn',
+      stageLabel: cleanReason
+        ? `Withdrawn: ${cleanReason}. No leave balance deducted.`
+        : 'Withdrawn. No leave balance deducted.',
       meta,
     };
   }
@@ -1309,7 +1420,8 @@ function buildRecipientFields(target: LeaveActorIdentity | UnifiedStaffMember) {
 async function persistLeaveFieldsToPocketBase(
   leaveId: string,
   fullPayload: Record<string, any>,
-  coreFallbackPayload: Record<string, any>
+  coreFallbackPayload: Record<string, any>,
+  secondaryFallbackPayload?: Record<string, any>
 ): Promise<void> {
   if (!leaveId) return;
   // Also patch any local storage leave arrays first
@@ -1354,10 +1466,17 @@ async function persistLeaveFieldsToPocketBase(
     if (code === 400) {
       const retryPayload = sanitizeForPb(coreFallbackPayload);
       const retryRes = await safePbUpdate('leave_requests', leaveId, retryPayload);
-      if (retryRes.error && retryPayload.approved_by) {
-        // If approved_by relation target doesn't exist in `users`, update status without approved_by
-        const { approved_by: _omitted, ...statusOnly } = retryPayload;
-        await safePbUpdate('leave_requests', leaveId, statusOnly);
+      if (retryRes.error) {
+        if (retryPayload.approved_by) {
+          // If approved_by relation target doesn't exist in `users`, update status without approved_by
+          const { approved_by: _omitted, ...statusOnly } = retryPayload;
+          const thirdRes = await safePbUpdate('leave_requests', leaveId, statusOnly);
+          if (thirdRes.error && secondaryFallbackPayload) {
+            await safePbUpdate('leave_requests', leaveId, sanitizeForPb(secondaryFallbackPayload));
+          }
+        } else if (secondaryFallbackPayload) {
+          await safePbUpdate('leave_requests', leaveId, sanitizeForPb(secondaryFallbackPayload));
+        }
       }
     } else if (code !== 404) {
       console.warn('[LeaveWorkflow] PocketBase update notice:', firstRes.error);
@@ -2015,6 +2134,108 @@ export async function decideLeaveFinal(params: {
   return meta;
 }
 
+/**
+ * Cancels / withdraws an active Pending Approval leave request (or an upcoming Approved
+ * leave period by an HR/Admin actor), releasing its dates and any pending/approved
+ * balance impact while preserving the historical record and reason.
+ */
+export async function cancelLeaveRequest(params: {
+  leave: Record<string, any>;
+  actor: LeaveActorIdentity & { isSuperAdmin?: boolean; isHrAdmin?: boolean };
+  reason?: string;
+}): Promise<LeaveWorkflowMetadata> {
+  const { leave, actor, reason } = params;
+  const leaveId = String(leave?.id || '').trim();
+  if (!leaveId) {
+    throw new Error('Leave request ID is required to withdraw or cancel this request.');
+  }
+
+  const display = getLeaveDisplayStatus(leave);
+  const existingMeta = display.meta;
+
+  if (display.statusBucket === 'Cancelled') {
+    throw new Error('This leave request has already been withdrawn.');
+  }
+  if (display.statusBucket === 'Rejected') {
+    throw new Error('A declined leave request cannot be withdrawn.');
+  }
+
+  const isRequester = isLeaveRequester(actor, leave);
+  const isAdminActor = Boolean(actor.isSuperAdmin || actor.isHrAdmin);
+  const todayIso = getCurrentEatIsoDate();
+  const endIso = String(leave?.end_date || leave?.endDate || '').trim().slice(0, 10);
+
+  if (display.statusBucket === 'Approved') {
+    if (!isAdminActor) {
+      throw new Error(
+        'Approved leave requests can only be canceled by HR or an administrator.'
+      );
+    }
+    if (endIso && endIso < todayIso) {
+      throw new Error('Completed leave periods cannot be canceled.');
+    }
+  } else if (!isRequester && !isAdminActor) {
+    throw new Error('You do not have permission to withdraw this leave request.');
+  }
+
+  const requester = extractRequesterIdentity(leave, existingMeta);
+  const requesterName = String(requester.name || 'Firm Staff').trim();
+  const leaveType = String(leave.leave_type || leave.leaveType || 'Leave').trim();
+  const startDate = String(leave.start_date || leave.startDate || '').slice(0, 10);
+  const endDate = String(leave.end_date || leave.endDate || startDate).slice(0, 10);
+  const actorName = String(actor.name || actor.email || 'Staff Member').trim();
+  const nowIso = new Date().toISOString();
+  const cleanReason =
+    String(reason || '').trim() ||
+    (isRequester ? 'Withdrawn by requester' : `Canceled by ${actorName}`);
+
+  const meta = saveLeaveWorkflowMeta(leaveId, {
+    ...existingMeta,
+    workflowStage: 'cancelled',
+    cancellationReason: cleanReason,
+    cancelledBy: actorName,
+    cancelledAt: nowIso,
+  });
+
+  await persistLeaveFieldsToPocketBase(
+    leaveId,
+    {
+      status: 'Cancelled',
+      workflow_stage: 'cancelled',
+      cancellation_reason: cleanReason,
+      cancelled_by: actorName,
+      cancelled_at: nowIso,
+    },
+    { status: 'Cancelled' },
+    { status: 'Rejected' }
+  );
+
+  const approverTarget = extractFinalIdentity(existingMeta) || extractLevel1Identity(existingMeta);
+  if (approverTarget) {
+    pushLeaveNotification({
+      type: 'leave_cancelled',
+      leaveRequestId: leaveId,
+      employeeId: requester.employeeId,
+      employeeName: requesterName,
+      leaveType,
+      startDate,
+      endDate,
+      title: `Leave Request Withdrawn: ${requesterName}`,
+      subtitle: `${leaveType} · ${startDate} to ${endDate}`,
+      body: `Withdrawn: ${cleanReason.replace(/\.+$/, '')}. No leave balance deducted.`,
+      badgeLabel: 'Withdrawn',
+      badgeTone: 'warning',
+      audience: 'targeted',
+      ...buildRecipientFields(approverTarget),
+      actorName,
+      dedupeKey: `leave_cancelled::${leaveId}`,
+    });
+  }
+
+  emitLeaveWorkflowUpdated({ source: 'leave_cancelled', leaveId });
+  return meta;
+}
+
 export function syncStartedLeaveNotifications(params?: {
   leaveRequests?: Record<string, any>[];
   staffDirectory?: UnifiedStaffMember[];
@@ -2176,6 +2397,9 @@ export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false):
       acting_on_behalf_of_partner: meta.actingOnBehalfOfPartner ?? row.acting_on_behalf_of_partner,
       rejection_reason: meta.rejectionReason ?? row.rejection_reason,
       rejected_by: meta.rejectedBy ?? row.rejected_by,
+      cancellation_reason: meta.cancellationReason ?? row.cancellation_reason,
+      cancelled_by: meta.cancelledBy ?? row.cancelled_by,
+      cancelled_at: meta.cancelledAt ?? row.cancelled_at,
       requester_user_id: meta.requesterUserId ?? row.requester_user_id,
       requester_employee_id: meta.requesterEmployeeId ?? row.requester_employee_id,
       requester_email: meta.requesterEmail ?? row.requester_email,
@@ -2183,6 +2407,8 @@ export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false):
       status:
         meta.workflowStage === 'approved'
           ? 'Approved'
+          : meta.workflowStage === 'cancelled'
+          ? 'Cancelled'
           : meta.workflowStage === 'rejected'
           ? 'Rejected'
           : row.status,

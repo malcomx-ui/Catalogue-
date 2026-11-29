@@ -138,7 +138,7 @@ interface LeaveRequestRecord {
   end_date: string;
   days: number;
   reason: string;
-  status: 'Pending' | 'Approved' | 'Rejected';
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
   created_at: string;
   persistedInSupabase?: boolean;
   supporting_document?: string | string[] | null;
@@ -1161,6 +1161,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         department: staff.branchName,
         attachmentFile: payload.attachmentFile,
         attachmentFiles: payload.attachmentFiles,
+        configuredHolidays,
       });
 
       if (!result.success && !result.data && result.error && !result.error.includes('not yet created')) {
@@ -2249,6 +2250,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                       projectedRemainingDays,
                       updatedRemainingDays,
                       declineReason: display.meta.rejectionReason || null,
+                      cancellationReason: display.meta.cancellationReason || null,
                     });
                     const isSelfRequest = isLeaveRequester(currentActorIdentity, lr);
                     const canReview =
@@ -2317,6 +2319,8 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                                   ? 'text-emerald-700 dark:text-emerald-400'
                                   : display.statusBucket === 'Rejected'
                                   ? 'text-rose-600 dark:text-rose-400'
+                                  : display.statusBucket === 'Cancelled'
+                                  ? 'text-slate-500 dark:text-slate-400'
                                   : 'text-amber-700 dark:text-amber-300'
                               }`}
                             >
@@ -2332,11 +2336,22 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                                 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                                 : display.statusBucket === 'Rejected'
                                 ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                : display.statusBucket === 'Cancelled'
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
                                 : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                             }`}
                           >
                             {display.badgeLabel}
                           </span>
+                          {isSelfRequest && display.statusBucket === 'Pending' && (
+                            <button
+                              type="button"
+                              onClick={() => setReviewingLeaveId(lr.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                            >
+                              View / Withdraw
+                            </button>
+                          )}
                           {canReview && (
                             <button
                               type="button"

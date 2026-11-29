@@ -159,9 +159,32 @@ function formatDateIso(d: Date): string {
 }
 
 /**
+ * Anonymous Gregorian algorithm (Meeus/Jones/Butcher) for Easter Sunday.
+ * Accurate for all Gregorian calendar years.
+ */
+function computeGregorianEasterSunday(year: number): Date {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31); // 3 = March, 4 = April
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(year, month - 1, day);
+}
+
+/**
  * Builds a Map of YYYY-MM-DD -> Holiday entry for `year` using the configured
- * Public Holidays list (supports both recurring MM-DD annual holidays and
- * exact YYYY-MM-DD movable/one-off dates).
+ * Public Holidays list (supports recurring MM-DD annual holidays, exact
+ * YYYY-MM-DD movable/one-off dates, and automatic Gregorian Easter projection
+ * for Good Friday and Easter Monday across years).
  */
 export function getUgandaHolidayMap(
   year: number,
@@ -172,9 +195,29 @@ export function getUgandaHolidayMap(
     : getConfiguredPublicHolidays();
   const map = new Map<string, string>();
 
+  let hasGoodFridayConfig = false;
+  let goodFridayLabel = 'Good Friday';
+  let hasGoodFridayForYear = false;
+
+  let hasEasterMondayConfig = false;
+  let easterMondayLabel = 'Easter Monday';
+  let hasEasterMondayForYear = false;
+
   for (const h of source) {
     const dt = parseLocalDate(h.date);
     if (!dt) continue;
+    const lowerName = h.name.trim().toLowerCase();
+    const isGoodFriday = lowerName === 'good friday';
+    const isEasterMonday = lowerName === 'easter monday';
+
+    if (isGoodFriday) {
+      hasGoodFridayConfig = true;
+      goodFridayLabel = h.name.trim();
+    }
+    if (isEasterMonday) {
+      hasEasterMondayConfig = true;
+      easterMondayLabel = h.name.trim();
+    }
 
     if (h.recurring) {
       const m = dt.getMonth() + 1;
@@ -183,9 +226,36 @@ export function getUgandaHolidayMap(
       const candidate = new Date(year, m - 1, d);
       if (candidate.getFullYear() === year && candidate.getMonth() === m - 1 && candidate.getDate() === d) {
         map.set(toIsoDate(year, m, d), h.name);
+        if (isGoodFriday) hasGoodFridayForYear = true;
+        if (isEasterMonday) hasEasterMondayForYear = true;
       }
     } else if (dt.getFullYear() === year) {
       map.set(formatDateIso(dt), h.name);
+      if (isGoodFriday) hasGoodFridayForYear = true;
+      if (isEasterMonday) hasEasterMondayForYear = true;
+    }
+  }
+
+  // Project movable Easter holidays (Good Friday & Easter Monday) into any year
+  // that does not already have an explicit year-specific date configured.
+  if (
+    (hasGoodFridayConfig && !hasGoodFridayForYear) ||
+    (hasEasterMondayConfig && !hasEasterMondayForYear)
+  ) {
+    const easterSunday = computeGregorianEasterSunday(year);
+    if (hasGoodFridayConfig && !hasGoodFridayForYear) {
+      const goodFriday = addDays(easterSunday, -2);
+      const iso = formatDateIso(goodFriday);
+      if (!map.has(iso)) {
+        map.set(iso, goodFridayLabel);
+      }
+    }
+    if (hasEasterMondayConfig && !hasEasterMondayForYear) {
+      const easterMonday = addDays(easterSunday, 1);
+      const iso = formatDateIso(easterMonday);
+      if (!map.has(iso)) {
+        map.set(iso, easterMondayLabel);
+      }
     }
   }
 

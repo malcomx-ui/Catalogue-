@@ -1796,36 +1796,72 @@ function classifyLeaveStatusBucket(lr: {
   status?: string | null;
   workflow_stage?: string | null;
 }): 'approved' | 'pending' | 'other' {
-  let stageNorm = String(lr.workflow_stage || '').trim().toLowerCase();
-  if (!stageNorm && lr.id && typeof window !== 'undefined' && window.localStorage) {
+  const rowStageNorm = String(lr.workflow_stage || '').trim().toLowerCase();
+  const statusNorm = String(lr.status || '').trim().toLowerCase();
+
+  let storedStageNorm = '';
+  if (lr.id && typeof window !== 'undefined' && window.localStorage) {
     try {
       const raw = window.localStorage.getItem('mk_leave_workflow_meta_v1');
       if (raw) {
         const parsed = JSON.parse(raw);
         const storedStage = parsed?.[String(lr.id).trim()]?.workflowStage;
-        if (storedStage) stageNorm = String(storedStage).trim().toLowerCase();
+        if (storedStage) storedStageNorm = String(storedStage).trim().toLowerCase();
       }
     } catch {
       // ignore storage errors
     }
   }
-  if (stageNorm === 'approved') return 'approved';
-  if (stageNorm === 'rejected') return 'other';
+
+  // 1. Canceled / Withdrawn / Declined / Rejected NEVER count toward approved or pending balances
   if (
-    stageNorm === 'pending_level1' ||
-    stageNorm === 'level1_approved' ||
-    stageNorm === 'awaiting_final_approval'
+    rowStageNorm === 'cancelled' ||
+    rowStageNorm === 'canceled' ||
+    rowStageNorm === 'withdrawn' ||
+    rowStageNorm === 'rejected' ||
+    rowStageNorm === 'declined' ||
+    statusNorm === 'cancelled' ||
+    statusNorm === 'canceled' ||
+    statusNorm === 'withdrawn' ||
+    statusNorm === 'rejected' ||
+    statusNorm === 'declined' ||
+    statusNorm === 'denied' ||
+    storedStageNorm === 'cancelled' ||
+    storedStageNorm === 'canceled' ||
+    storedStageNorm === 'withdrawn'
+  ) {
+    return 'other';
+  }
+
+  // 2. Explicit terminal Approved status from PocketBase takes precedence over stale local pending cache
+  if (
+    rowStageNorm === 'approved' ||
+    ((statusNorm === 'approved' || statusNorm === 'active' || statusNorm === 'on leave') &&
+      rowStageNorm !== 'level1_approved' &&
+      rowStageNorm !== 'awaiting_final_approval')
+  ) {
+    return 'approved';
+  }
+
+  // 3. Explicit multi-stage workflow states
+  const effectiveStage = rowStageNorm || storedStageNorm;
+  if (effectiveStage === 'approved') return 'approved';
+  if (effectiveStage === 'rejected' || effectiveStage === 'declined') return 'other';
+  if (
+    effectiveStage === 'pending_level1' ||
+    effectiveStage === 'level1_approved' ||
+    effectiveStage === 'awaiting_final_approval'
   ) {
     return 'pending';
   }
-  const statusNorm = String(lr.status || '').trim().toLowerCase();
-  if (statusNorm === 'approved' || statusNorm === 'active' || statusNorm === 'on leave') {
-    return 'approved';
-  }
+
   if (
     statusNorm === 'pending' ||
+    statusNorm === 'pending approval' ||
     statusNorm === 'level 1 approved' ||
-    statusNorm === 'awaiting final approval'
+    statusNorm === 'awaiting final approval' ||
+    statusNorm === 'level1_approved' ||
+    statusNorm === 'awaiting_final_approval'
   ) {
     return 'pending';
   }

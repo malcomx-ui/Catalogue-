@@ -2256,6 +2256,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         status: 'Pending',
         attachmentFile: payload.attachmentFile,
         attachmentFiles: payload.attachmentFiles,
+        configuredHolidays,
       });
 
       if (!res.success && !res.data) {
@@ -2305,6 +2306,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   };
 
   const handleLeaveDecision = async (leave: HrLeaveRequest, decision: 'Approved' | 'Rejected') => {
+    if (decision === 'Rejected') {
+      // Always route declines through LeaveReviewModal so a Decline Reason / Comment is required and validated
+      setReviewingLeaveId(leave.id);
+      return;
+    }
     setUpdatingLeaveId(leave.id);
     setErrorMsg(null);
     try {
@@ -2392,6 +2398,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         workflowStage: display.stage,
         stageLabel: display.stageLabel,
         rejectionReason: display.meta.rejectionReason || undefined,
+        cancellationReason: display.meta.cancellationReason || undefined,
         supporting_document: lr.supporting_document ?? null,
         attachment: lr.attachment ?? null,
         attachmentName: resolvedAtt?.name || undefined,

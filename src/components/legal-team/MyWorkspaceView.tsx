@@ -342,6 +342,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                   workflowStage: display.stage,
                   stageLabel: display.stageLabel,
                   rejectionReason: display.meta.rejectionReason || undefined,
+                  cancellationReason: display.meta.cancellationReason || undefined,
                   level1ApproverName: display.meta.level1ApproverName || undefined,
                   finalApproverName: display.meta.finalApproverName || undefined,
                   attachmentName: resolvedAtt?.name || undefined,
@@ -614,6 +615,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         status: 'Pending',
         attachmentFile: payload.attachmentFile,
         attachmentFiles: payload.attachmentFiles,
+        configuredHolidays,
       });
 
       if (!res.success && !res.attachmentMeta && res.error && !res.error.includes('not yet created')) {

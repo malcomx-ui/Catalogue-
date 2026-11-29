@@ -93,6 +93,7 @@ export interface HrLeaveSectionRequest {
   created_at?: string;
   workflow_stage?: string | null;
   rejection_reason?: string | null;
+  cancellation_reason?: string | null;
   collectionId?: string;
   collectionName?: string;
   supporting_document?: string | string[] | null;
@@ -230,7 +231,9 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   }, [initialView]);
 
   // Requests view filters
-  const [leaveStatusFilter, setLeaveStatusFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected'>('ALL');
+  const [leaveStatusFilter, setLeaveStatusFilter] = useState<
+    'ALL' | 'Pending' | 'Approved' | 'Rejected' | 'Cancelled'
+  >('ALL');
   const [requestsYearFilter, setRequestsYearFilter] = useState<number | 'ALL'>('ALL');
 
   // Balance report filters
@@ -741,7 +744,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
         <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl shadow-[0_1px_2px_rgba(29,45,62,0.04)] overflow-hidden">
           <div className="p-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
-              {(['ALL', 'Pending', 'Approved', 'Rejected'] as const).map((st) => (
+              {(['ALL', 'Pending', 'Approved', 'Rejected', 'Cancelled'] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
@@ -758,6 +761,8 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                     ? 'Pending Approval'
                     : st === 'Rejected'
                     ? 'Declined'
+                    : st === 'Cancelled'
+                    ? 'Withdrawn'
                     : 'Approved'}
                 </button>
               ))}
@@ -865,6 +870,8 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                       projectedRemainingDays,
                       updatedRemainingDays,
                       declineReason: display.meta.rejectionReason || leave.rejection_reason || null,
+                      cancellationReason:
+                        display.meta.cancellationReason || leave.cancellation_reason || null,
                     });
                     const isSelfRequest = isLeaveRequester(currentActor, {
                       ...leave,
@@ -963,6 +970,8 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                                 ? 'text-emerald-700 dark:text-emerald-400 font-medium'
                                 : display.statusBucket === 'Rejected'
                                 ? 'text-rose-600 dark:text-rose-400 font-medium'
+                                : display.statusBucket === 'Cancelled'
+                                ? 'text-slate-500 dark:text-slate-400 font-medium'
                                 : 'text-slate-600 dark:text-slate-300'
                             }`}
                           >
@@ -971,9 +980,19 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                         </td>
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
                           {isSelfRequest ? (
-                            <span className="text-[11px] text-slate-400 font-medium">
-                              Your Request
-                            </span>
+                            isPending && onReviewLeave ? (
+                              <button
+                                type="button"
+                                onClick={() => onReviewLeave(leave)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition cursor-pointer"
+                              >
+                                <span>View / Withdraw</span>
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 font-medium">
+                                Your Request
+                              </span>
+                            )
                           ) : isPending && onReviewLeave ? (
                             <button
                               type="button"
@@ -1005,7 +1024,9 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                               </button>
                             </div>
                           ) : (
-                            <span className="text-[11px] text-slate-400 font-medium">Reviewed</span>
+                            <span className="text-[11px] text-slate-400 font-medium">
+                              {display.statusBucket === 'Cancelled' ? 'Withdrawn' : 'Reviewed'}
+                            </span>
                           )}
                         </td>
                       </tr>

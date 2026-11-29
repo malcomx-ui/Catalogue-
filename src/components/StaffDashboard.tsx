@@ -1317,6 +1317,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         status: 'Pending',
         attachmentFile: payload.attachmentFile,
         attachmentFiles: payload.attachmentFiles,
+        configuredHolidays: systemSettings?.publicHolidays,
       });
 
       if (!res.success && !res.data && res.error && !res.error.includes('not yet created')) {
