@@ -19,11 +19,15 @@ import {
 } from '../../lib/staffEmployeeLink';
 import { resolveRoleDisplayTitle } from '../../types';
 import { showCleanMessage } from '../../utils/notification';
-import { calculateUgandaWorkingDays } from '../../utils/ugandaHolidays';
+import {
+  calculateUgandaLeaveBreakdown,
+  calculateUgandaWorkingDays,
+} from '../../utils/ugandaHolidays';
 import { extractDobFromRecord } from '../../utils/dob';
 import { computeEatBirthdayStatus } from '../../utils/monthlyBirthdayCache';
 import {
   calculateWorkingDaysInYear,
+  checkLeaveBalanceWarning,
   findMatchingInitialAllocation,
   getCurrentEatYear,
   getMatchingLeaveAdjustments,
@@ -53,9 +57,12 @@ import {
 } from '../../lib/staffDirectory';
 import {
   assertCanReviewLeave,
+  buildHrisLeaveStatusMessage,
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
+  formatLeaveExclusionsClause,
+  getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
   isLeaveRequester,
   LEAVE_WORKFLOW_UPDATED_EVENT,
@@ -2165,6 +2172,46 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredLeaves.map((lr) => {
                     const display = getLeaveDisplayStatus(lr);
+                    const breakdown = calculateUgandaLeaveBreakdown(
+                      lr.start_date,
+                      lr.end_date,
+                      configuredHolidays
+                    );
+                    const workingDays = breakdown.workingDays;
+                    const exclusionsClause = formatLeaveExclusionsClause(
+                      breakdown.weekendDays,
+                      breakdown.excludedHolidays
+                    );
+                    const otherLeaves = leaveRequests.filter((other) => other.id !== lr.id);
+                    const balCheck = checkLeaveBalanceWarning({
+                      employeeId: lr.employee_id,
+                      employeeEmail: lr.employeeEmail,
+                      leaveTypeName: lr.leave_type,
+                      startDate: lr.start_date,
+                      endDate: lr.end_date,
+                      leaveRequests: otherLeaves,
+                      leaveTypes,
+                      snapshots: leaveSnapshots,
+                      configuredHolidays,
+                    });
+                    const yearBal =
+                      balCheck.yearBreakdowns.find((b) => b.year === currentEatYear) ||
+                      balCheck.yearBreakdowns[0] ||
+                      null;
+                    const projectedRemainingDays = yearBal
+                      ? Math.max(0, yearBal.projectedRemaining)
+                      : null;
+                    const updatedRemainingDays = yearBal
+                      ? Math.max(0, yearBal.remainingBeforeRequest - yearBal.requestedDays)
+                      : null;
+                    const approverName = getLeaveAssignedApproverName(display.meta);
+                    const statusMessage = buildHrisLeaveStatusMessage({
+                      statusBucket: display.statusBucket,
+                      approverName,
+                      projectedRemainingDays,
+                      updatedRemainingDays,
+                      declineReason: display.meta.rejectionReason || null,
+                    });
                     const isSelfRequest = isLeaveRequester(currentActorIdentity, lr);
                     const canReview =
                       display.statusBucket === 'Pending' &&
@@ -2191,11 +2238,14 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                             <span className="font-semibold text-blue-700 dark:text-blue-400">{lr.leave_type}</span>
                             <span aria-hidden="true">·</span>
                             <span className="text-slate-500 tabular-nums">
-                              {lr.start_date} to {lr.end_date} ({calculateUgandaWorkingDays(lr.start_date, lr.end_date, configuredHolidays)} working day
-                              {calculateUgandaWorkingDays(lr.start_date, lr.end_date, configuredHolidays) === 1 ? '' : 's'})
+                              {lr.start_date} to {lr.end_date} · {workingDays} day
+                              {workingDays === 1 ? '' : 's'} requested
+                              {exclusionsClause ? ` ${exclusionsClause}` : ''}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-600 dark:text-slate-400">{lr.reason}</p>
+                          {lr.reason && (
+                            <p className="text-xs text-slate-600 dark:text-slate-400">{lr.reason}</p>
+                          )}
                           {(() => {
                             const att = resolveLeaveAttachment(lr);
                             if (!att) return null;
@@ -2220,21 +2270,26 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                               </div>
                             );
                           })()}
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                            <span>{lr.branchName}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{display.stageLabel}</span>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <span className="text-slate-400">{lr.branchName}</span>
+                            <span aria-hidden="true" className="text-slate-400">·</span>
+                            <span
+                              className={`font-medium ${
+                                display.statusBucket === 'Approved'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : display.statusBucket === 'Rejected'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {statusMessage}
+                            </span>
                           </div>
-                          {display.meta.rejectionReason && (
-                            <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                              Rejection reason: {display.meta.rejectionReason}
-                            </p>
-                          )}
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
                           <span
-                            className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                            className={`px-3 py-1 rounded-full text-xs font-semibold border whitespace-nowrap ${
                               display.statusBucket === 'Approved'
                                 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                                 : display.statusBucket === 'Rejected'

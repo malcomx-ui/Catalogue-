@@ -8,7 +8,10 @@ import {
   safePbCreate,
 } from '../../lib/pocketbase';
 import { showCleanMessage } from '../../utils/notification';
-import { calculateUgandaWorkingDays } from '../../utils/ugandaHolidays';
+import {
+  calculateUgandaLeaveBreakdown,
+  calculateUgandaWorkingDays,
+} from '../../utils/ugandaHolidays';
 import { extractBirthDateParts, formatBirthdayCardDate } from '../../utils/dob';
 import { computeEatBirthdayStatus } from '../../utils/monthlyBirthdayCache';
 import {
@@ -22,6 +25,7 @@ import {
   getMatchingLeaveAdjustments,
   loadLeaveTypes,
   loadLeaveYearSnapshots,
+  matchLeaveTypePolicy,
   readCachedLeaveBalanceAdjustments,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
@@ -54,9 +58,12 @@ import {
   type CashRequisitionItem,
 } from '../../lib/cashRequisitionStore';
 import {
+  buildHrisLeaveStatusMessage,
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
+  formatLeaveExclusionsClause,
+  getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
   isLeaveRequester,
   LEAVE_WORKFLOW_UPDATED_EVENT,
@@ -263,16 +270,16 @@ function formatApprovalStatusBadge(status: string) {
       Icon: CheckCircle2,
     };
   }
-  if (s === 'rejected') {
+  if (s === 'rejected' || s === 'declined') {
     return {
-      label: 'Rejected',
+      label: 'Declined',
       className:
         'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
       Icon: XCircle,
     };
   }
   return {
-    label: 'Pending',
+    label: 'Pending Approval',
     className:
       'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800',
     Icon: Clock,
@@ -622,22 +629,79 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     }> = [];
 
     staffLeaves.forEach((lr) => {
-      const workingDays = calculateUgandaWorkingDays(
+      const breakdown = calculateUgandaLeaveBreakdown(
         lr.start_date,
         lr.end_date,
         configuredHolidays
       );
+      const workingDays = breakdown.workingDays;
+      const exclusionsClause = formatLeaveExclusionsClause(
+        breakdown.weekendDays,
+        breakdown.excludedHolidays
+      );
       const display = getLeaveDisplayStatus(lr);
+      const approverName = getLeaveAssignedApproverName(
+        display.meta,
+        lr.finalApproverName || lr.level1ApproverName || null
+      );
+      const matchedPolicy = matchLeaveTypePolicy(lr.leave_type, leaveTypePolicies);
+      const primaryYear = Number(String(lr.start_date || '').slice(0, 4)) || currentEatYear;
+      const yearSummary = buildLeaveBalanceReport({
+        year: primaryYear,
+        employees: [
+          {
+            id: staff.id,
+            user_id: staff.userId || null,
+            full_name: staff.name,
+            email: staff.email,
+            department: staff.department || staff.branchName,
+            job_title: staff.roleTitle,
+          },
+        ],
+        leaveRequests: staffLeaves,
+        leaveTypes: leaveTypePolicies,
+        snapshots: staffSnapshots,
+        configuredHolidays,
+      });
+      const matchedBalanceRow =
+        yearSummary.rows.find((row) =>
+          matchedPolicy
+            ? row.leaveTypeCode === matchedPolicy.code
+            : row.leaveTypeName.toLowerCase() === lr.leave_type.toLowerCase()
+        ) || null;
+      const splitByYear = splitLeaveWorkingDaysByYear(
+        lr.start_date,
+        lr.end_date,
+        configuredHolidays
+      );
+      const daysInPrimaryYear = splitByYear[primaryYear] ?? workingDays;
+      const projectedRemainingDays = matchedBalanceRow
+        ? Math.max(0, matchedBalanceRow.remainingDays - daysInPrimaryYear)
+        : null;
+      const updatedRemainingDays = matchedBalanceRow
+        ? Math.max(0, matchedBalanceRow.remainingDays)
+        : null;
+      const statusMessage = buildHrisLeaveStatusMessage({
+        statusBucket: display.statusBucket,
+        approverName,
+        projectedRemainingDays,
+        updatedRemainingDays,
+        declineReason: lr.rejectionReason || display.meta.rejectionReason || null,
+      });
       items.push({
         id: `lv-${lr.id}`,
         kind: 'leave',
         code: lr.leave_type,
-        title: `${lr.start_date} to ${lr.end_date} (${workingDays} working day${workingDays === 1 ? '' : 's'})`,
+        title: `${formatCalendarDateReadable(lr.start_date)} – ${formatCalendarDateReadable(
+          lr.end_date
+        )} · ${workingDays} day${workingDays === 1 ? '' : 's'} requested${
+          exclusionsClause ? ` ${exclusionsClause}` : ''
+        }`,
         subtitle: lr.reason || 'Leave request submitted via staff portal',
         status: display.statusBucket,
         badgeLabel: display.badgeLabel,
-        stageLabel: lr.stageLabel || display.stageLabel,
-        rejectionReason: lr.rejectionReason || display.meta.rejectionReason,
+        stageLabel: statusMessage,
+        rejectionReason: null,
         rawLeave: lr,
       });
     });
@@ -655,7 +719,23 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     });
 
     return items;
-  }, [staffLeaves, staffWorkflowApprovals, configuredHolidays, leaveWorkflowTick]);
+  }, [
+    staffLeaves,
+    staffWorkflowApprovals,
+    configuredHolidays,
+    leaveWorkflowTick,
+    leaveTypePolicies,
+    staffSnapshots,
+    currentEatYear,
+    adjustmentsTick,
+    staff.id,
+    staff.userId,
+    staff.name,
+    staff.email,
+    staff.department,
+    staff.branchName,
+    staff.roleTitle,
+  ]);
 
   // 6. Assigned Tasks for this staff member
   const staffTasks = useMemo(() => {
@@ -1567,10 +1647,15 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   const display = getLeaveDisplayStatus(lr);
                   const badge = formatApprovalStatusBadge(display.statusBucket);
                   const StatusIcon = badge.Icon;
-                  const workingDays = calculateUgandaWorkingDays(
+                  const breakdown = calculateUgandaLeaveBreakdown(
                     lr.start_date,
                     lr.end_date,
                     configuredHolidays
+                  );
+                  const workingDays = breakdown.workingDays;
+                  const exclusionsClause = formatLeaveExclusionsClause(
+                    breakdown.weekendDays,
+                    breakdown.excludedHolidays
                   );
                   const splitByYear = splitLeaveWorkingDaysByYear(
                     lr.start_date,
@@ -1579,8 +1664,32 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   );
                   const splitEntries = Object.entries(splitByYear);
                   const isCrossYear = splitEntries.length > 1;
-                  const stageSubline = lr.stageLabel || display.stageLabel;
-                  const rejectionReason = lr.rejectionReason || display.meta.rejectionReason;
+                  const matchedPolicy = matchLeaveTypePolicy(lr.leave_type, leaveTypePolicies);
+                  const matchedBalanceRow =
+                    staffLeaveYearSummary.rows.find((row) =>
+                      matchedPolicy
+                        ? row.leaveTypeCode === matchedPolicy.code
+                        : row.leaveTypeName.toLowerCase() === lr.leave_type.toLowerCase()
+                    ) || null;
+                  const daysInSelectedYear = splitByYear[selectedLeaveYear] ?? workingDays;
+                  const projectedRemainingDays = matchedBalanceRow
+                    ? Math.max(0, matchedBalanceRow.remainingDays - daysInSelectedYear)
+                    : null;
+                  const updatedRemainingDays = matchedBalanceRow
+                    ? Math.max(0, matchedBalanceRow.remainingDays)
+                    : null;
+                  const approverName = getLeaveAssignedApproverName(
+                    display.meta,
+                    lr.finalApproverName || lr.level1ApproverName || null
+                  );
+                  const rejectionReason = lr.rejectionReason || display.meta.rejectionReason || null;
+                  const statusMessage = buildHrisLeaveStatusMessage({
+                    statusBucket: display.statusBucket,
+                    approverName,
+                    projectedRemainingDays,
+                    updatedRemainingDays,
+                    declineReason: rejectionReason,
+                  });
                   const attachment = resolveLeaveAttachment(lr, display.meta);
                   return (
                     <div
@@ -1596,8 +1705,13 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                             ·
                           </span>
                           <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
-                            {workingDays} working day{workingDays === 1 ? '' : 's'}
+                            {workingDays} day{workingDays === 1 ? '' : 's'} requested
                           </span>
+                          {exclusionsClause && (
+                            <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                              {exclusionsClause}
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                           {formatCalendarDateReadable(lr.start_date)} – {formatCalendarDateReadable(lr.end_date)}
@@ -1605,9 +1719,17 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                             ? ` (${splitEntries.map(([y, d]) => `${y}: ${d}d`).join(' · ')})`
                             : ''}
                         </p>
-                        {stageSubline && (
-                          <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
-                            {stageSubline}
+                        {statusMessage && (
+                          <p
+                            className={`text-[11px] font-medium ${
+                              display.statusBucket === 'Approved'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : display.statusBucket === 'Rejected'
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {statusMessage}
                           </p>
                         )}
                         {lr.reason && (
@@ -1644,11 +1766,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                               </span>
                             )}
                           </div>
-                        )}
-                        {rejectionReason && (
-                          <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                            Rejection reason: {rejectionReason}
-                          </p>
                         )}
                       </div>
 
@@ -2217,7 +2334,15 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           {item.code}
                         </span>
                         {item.stageLabel && (
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          <span
+                            className={`text-[11px] font-medium ${
+                              item.status === 'Approved'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : item.status === 'Rejected'
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
                             · {item.stageLabel}
                           </span>
                         )}
@@ -2230,7 +2355,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                       </p>
                       {item.rejectionReason && (
                         <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                          Rejection reason: {item.rejectionReason}
+                          Declined: {item.rejectionReason}
                         </p>
                       )}
                     </div>

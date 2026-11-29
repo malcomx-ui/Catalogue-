@@ -618,7 +618,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         reason: payload.reason,
         status: 'Pending',
         workflowStage: 'pending_level1',
-        stageLabel: `Awaiting Review (${payload.approver.label})`,
+        stageLabel: `Pending approval from ${payload.approver.label}.`,
         level1ApproverName: payload.approver.label,
         attachmentName: res.attachmentMeta?.name || undefined,
         attachmentSize: res.attachmentMeta?.size ?? undefined,

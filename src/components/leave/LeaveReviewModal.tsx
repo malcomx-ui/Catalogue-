@@ -15,6 +15,7 @@ import {
 import { useApp } from '../../context/AppContext';
 import {
   assertCanReviewLeave,
+  buildHrisLeaveStatusMessage,
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
@@ -23,8 +24,10 @@ import {
   extractLevel1Identity,
   extractRequesterIdentity,
   findLeaveRequestById,
+  formatLeaveExclusionsClause,
   getEligibleFinalApprovers,
   getEligibleKampalaPartnerAdmins,
+  getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
   isLeaveLevel1Approver,
   isLeaveRequester,
@@ -273,28 +276,8 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     const workingDays = dateBreakdown?.workingDays ?? (Number(leave?.days) || 0);
     const weekendDays = dateBreakdown?.weekendDays ?? 0;
     const excludedHolidays = dateBreakdown?.excludedHolidays ?? [];
-
-    const excludedItems: string[] = [];
-    if (weekendDays > 0) {
-      excludedItems.push(`${weekendDays} weekend day${weekendDays === 1 ? '' : 's'}`);
-    }
-    if (excludedHolidays.length > 0) {
-      const uniqueNames = Array.from(
-        new Set(excludedHolidays.map((h) => h.name).filter(Boolean))
-      );
-      excludedItems.push(...uniqueNames);
-    }
-
-    const excludedClause =
-      excludedItems.length === 0
-        ? ''
-        : excludedItems.length === 1
-        ? ` (excludes ${excludedItems[0]})`
-        : excludedItems.length === 2
-        ? ` (excludes ${excludedItems[0]} and ${excludedItems[1]})`
-        : ` (excludes ${excludedItems.slice(0, -1).join(', ')}, and ${
-            excludedItems[excludedItems.length - 1]
-          })`;
+    const exclusionsRaw = formatLeaveExclusionsClause(weekendDays, excludedHolidays);
+    const excludedClause = exclusionsRaw ? ` ${exclusionsRaw}` : '';
 
     const dateRangeText =
       startIso && endIso
@@ -306,16 +289,39 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     const remainingAfterApproval = activeYearBreakdown
       ? Math.max(0, activeYearBreakdown.projectedRemaining)
       : null;
+    const updatedRemainingWhenApproved = activeYearBreakdown
+      ? Math.max(0, activeYearBreakdown.remainingBeforeRequest - activeYearBreakdown.requestedDays)
+      : null;
+
+    const assignedApproverName = displayInfo
+      ? getLeaveAssignedApproverName(
+          displayInfo.meta,
+          leave?.finalApproverName || leave?.level1ApproverName || null
+        )
+      : null;
+
+    const statusMessage = displayInfo
+      ? buildHrisLeaveStatusMessage({
+          statusBucket: displayInfo.statusBucket,
+          approverName: assignedApproverName,
+          projectedRemainingDays: remainingAfterApproval,
+          updatedRemainingDays: updatedRemainingWhenApproved,
+          declineReason: displayInfo.meta.rejectionReason || leave?.rejectionReason || null,
+        })
+      : '';
 
     return {
       workingDays,
       excludedClause,
       dateRangeText,
       remainingAfterApproval,
+      updatedRemainingWhenApproved,
+      assignedApproverName,
+      statusMessage,
       leaveTypeLabel: String(leave?.leave_type || leave?.leaveType || 'Leave'),
       employeeName: requesterIdentity?.name || 'Firm Staff',
     };
-  }, [leave, dateBreakdown, activeYearBreakdown, requesterIdentity]);
+  }, [leave, dateBreakdown, activeYearBreakdown, requesterIdentity, displayInfo]);
 
   const selectedRouteOption = activeRouteOptions.find((o) => o.id === selectedFinalApproverId) || null;
 
@@ -530,22 +536,45 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                     </span>
                   )}
                   .
-                  {reviewSummaryParts.remainingAfterApproval !== null && (
-                    <>
-                      {' '}
-                      Remaining balance after approval:{' '}
-                      <strong className="font-bold text-[#1D2D3E] dark:text-white">
-                        {reviewSummaryParts.remainingAfterApproval} day
-                        {reviewSummaryParts.remainingAfterApproval === 1 ? '' : 's'}
-                      </strong>
-                      .
-                    </>
-                  )}
+                  {displayInfo.statusBucket === 'Pending' &&
+                    reviewSummaryParts.remainingAfterApproval !== null && (
+                      <>
+                        {' '}
+                        Remaining balance after approval:{' '}
+                        <strong className="font-bold text-[#1D2D3E] dark:text-white">
+                          {reviewSummaryParts.remainingAfterApproval} day
+                          {reviewSummaryParts.remainingAfterApproval === 1 ? '' : 's'}
+                        </strong>
+                        .
+                      </>
+                    )}
                 </p>
-                <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-bold bg-[#0070F2]/10 text-[#0057D2] dark:text-[#4DB1FF] border border-[#0070F2]/25 whitespace-nowrap shrink-0">
+                <span
+                  className={`px-2.5 py-0.5 rounded-[4px] text-[10px] font-bold border whitespace-nowrap shrink-0 ${
+                    displayInfo.statusBucket === 'Approved'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : displayInfo.statusBucket === 'Rejected'
+                      ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                      : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                  }`}
+                >
                   {displayInfo.badgeLabel}
                 </span>
               </div>
+
+              {reviewSummaryParts.statusMessage && (
+                <div
+                  className={`px-3 py-2 rounded-md border text-[11px] font-medium leading-relaxed ${
+                    displayInfo.statusBucket === 'Approved'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                      : displayInfo.statusBucket === 'Rejected'
+                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                      : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                  }`}
+                >
+                  {reviewSummaryParts.statusMessage}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-0.5 text-[11px]">
                 <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded px-2.5 py-1.5">
@@ -636,11 +665,6 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                 <p className="text-[11px] text-[#556B82] dark:text-slate-400">
                   <span className="font-semibold">Reviewer Comment:</span> {displayInfo.meta.level1Note}
                 </p>
-              )}
-              {displayInfo.meta.rejectionReason && (
-                <div className="p-2.5 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px]">
-                  <span className="font-bold">Decline Reason:</span> {displayInfo.meta.rejectionReason}
-                </div>
               )}
             </div>
 

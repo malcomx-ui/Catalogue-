@@ -21,6 +21,7 @@ import {
   History,
 } from 'lucide-react';
 import {
+  calculateUgandaLeaveBreakdown,
   calculateUgandaWorkingDays,
   type PublicHolidayConfig,
 } from '../../utils/ugandaHolidays';
@@ -37,6 +38,7 @@ import {
   loadInitialLeaveAllocations,
   loadLeaveBalanceAdjustments,
   loadLeaveYearSnapshots,
+  matchLeaveTypePolicy,
   readCachedInitialLeaveAllocations,
   readCachedLeaveBalanceAdjustments,
   readCachedLeaveYearSnapshots,
@@ -58,6 +60,9 @@ import {
 import { showCleanMessage } from '../../utils/notification';
 import { useApp } from '../../context/AppContext';
 import {
+  buildHrisLeaveStatusMessage,
+  formatLeaveExclusionsClause,
+  getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
   isLeaveRequester,
   LEAVE_WORKFLOW_UPDATED_EVENT,
@@ -124,8 +129,8 @@ function getStatusPillClasses(status: string): string {
   if (s === 'pending') {
     return 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/70';
   }
-  if (s === 'rejected') {
-    return 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-amber-800/70';
+  if (s === 'rejected' || s === 'declined') {
+    return 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/70';
   }
   return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
 }
@@ -338,6 +343,46 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
       configuredHolidays,
     ]
   );
+
+  const requestYearBalanceRows = useMemo(() => {
+    const yearsNeeded = new Set<number>();
+    filteredRequests.forEach((lr) => {
+      const yr = Number(String(lr.start_date || '').slice(0, 4));
+      if (Number.isFinite(yr) && yr >= 2000 && yr <= 2100) yearsNeeded.add(yr);
+    });
+    const byYear = new Map<number, EmployeeLeaveTypeBalanceRow[]>();
+    yearsNeeded.forEach((yr) => {
+      if (yr === reportYear) {
+        byYear.set(yr, reportSummary.rows);
+      } else {
+        byYear.set(
+          yr,
+          buildLeaveBalanceReport({
+            year: yr,
+            employees,
+            leaveRequests,
+            leaveTypes,
+            snapshots: leaveSnapshots,
+            initialAllocations,
+            adjustments: leaveAdjustments,
+            configuredHolidays,
+          }).rows
+        );
+      }
+    });
+    return byYear;
+  }, [
+    filteredRequests,
+    reportYear,
+    reportSummary.rows,
+    employees,
+    leaveRequests,
+    leaveTypes,
+    leaveSnapshots,
+    initialAllocations,
+    leaveAdjustments,
+    configuredHolidays,
+  ]);
 
   const filteredReportRows = useMemo(() => {
     const q = reportSearch.trim().toLowerCase();
@@ -707,7 +752,13 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                       : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40'
                   }`}
                 >
-                  {st === 'ALL' ? 'All Requests' : st}
+                  {st === 'ALL'
+                    ? 'All Requests'
+                    : st === 'Pending'
+                    ? 'Pending Approval'
+                    : st === 'Rejected'
+                    ? 'Declined'
+                    : 'Approved'}
                 </button>
               ))}
             </div>
@@ -767,10 +818,15 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredRequests.map((leave) => {
                     const emp = employeeMap.get(leave.employee_id);
-                    const days = calculateUgandaWorkingDays(
+                    const breakdown = calculateUgandaLeaveBreakdown(
                       leave.start_date,
                       leave.end_date,
                       configuredHolidays
+                    );
+                    const days = breakdown.workingDays;
+                    const exclusionsClause = formatLeaveExclusionsClause(
+                      breakdown.weekendDays,
+                      breakdown.excludedHolidays
                     );
                     const splitYears = splitLeaveWorkingDaysByYear(
                       leave.start_date,
@@ -781,6 +837,35 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                     const isCrossYear = splitEntries.length > 1;
                     const display = getLeaveDisplayStatus(leave);
                     const isPending = display.statusBucket === 'Pending';
+                    const primaryYear =
+                      Number(String(leave.start_date || '').slice(0, 4)) || currentEatYear;
+                    const matchedPolicy = matchLeaveTypePolicy(leave.leave_type, leaveTypes);
+                    const yearRows = requestYearBalanceRows.get(primaryYear) || [];
+                    const empBalanceRow =
+                      yearRows.find(
+                        (r) =>
+                          (r.employeeId === leave.employee_id ||
+                            (emp?.email &&
+                              r.employeeEmail.toLowerCase() === emp.email.toLowerCase())) &&
+                          (matchedPolicy
+                            ? r.leaveTypeCode === matchedPolicy.code
+                            : r.leaveTypeName.toLowerCase() === leave.leave_type.toLowerCase())
+                      ) || null;
+                    const daysInPrimaryYear = splitYears[primaryYear] ?? days;
+                    const projectedRemainingDays = empBalanceRow
+                      ? Math.max(0, empBalanceRow.remainingDays - daysInPrimaryYear)
+                      : null;
+                    const updatedRemainingDays = empBalanceRow
+                      ? Math.max(0, empBalanceRow.remainingDays)
+                      : null;
+                    const approverName = getLeaveAssignedApproverName(display.meta);
+                    const statusMessage = buildHrisLeaveStatusMessage({
+                      statusBucket: display.statusBucket,
+                      approverName,
+                      projectedRemainingDays,
+                      updatedRemainingDays,
+                      declineReason: display.meta.rejectionReason || leave.rejection_reason || null,
+                    });
                     const isSelfRequest = isLeaveRequester(currentActor, {
                       ...leave,
                       employeeEmail: emp?.email || undefined,
@@ -803,17 +888,18 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                         <td className="py-3.5 px-4 font-semibold text-slate-800 dark:text-slate-200">
                           {leave.leave_type}
                         </td>
-                        <td className="py-3.5 px-4 font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                          <div>
+                        <td className="py-3.5 px-4 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          <div className="whitespace-nowrap">
                             {formatDobDisplay(leave.start_date)} → {formatDobDisplay(leave.end_date)}
                           </div>
                           {days > 0 && (
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5 mt-0.5">
-                              <span>
-                                {days} {days === 1 ? 'working day' : 'working days'}
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5 mt-0.5 font-sans">
+                              <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                                {days} {days === 1 ? 'day' : 'days'} requested
                               </span>
+                              {exclusionsClause && <span>{exclusionsClause}</span>}
                               {isCrossYear && (
-                                <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-sans font-semibold">
+                                <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold">
                                   Split: {splitEntries.map(([yr, d]) => `${yr}: ${d}d`).join(' · ')}
                                 </span>
                               )}
@@ -862,22 +948,25 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                               </div>
                             );
                           })()}
-                          {display.meta.rejectionReason && (
-                            <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 font-medium">
-                              Rejection note: {display.meta.rejectionReason}
-                            </div>
-                          )}
                         </td>
-                        <td className="py-3.5 px-4">
+                        <td className="py-3.5 px-4 max-w-xs">
                           <span
-                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${getStatusPillClasses(
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${getStatusPillClasses(
                               display.statusBucket
                             )}`}
                           >
                             {display.badgeLabel}
                           </span>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
-                            {display.stageLabel}
+                          <div
+                            className={`text-[11px] mt-1 leading-snug ${
+                              display.statusBucket === 'Approved'
+                                ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                                : display.statusBucket === 'Rejected'
+                                ? 'text-rose-600 dark:text-rose-400 font-medium'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {statusMessage}
                           </div>
                         </td>
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
@@ -912,7 +1001,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition disabled:opacity-50 cursor-pointer"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
-                                <span>Reject</span>
+                                <span>Decline</span>
                               </button>
                             </div>
                           ) : (

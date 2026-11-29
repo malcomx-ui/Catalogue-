@@ -424,10 +424,109 @@ export function isPendingLeaveStatus(
   return true;
 }
 
+export function formatLeaveExclusionsClause(
+  weekendDays?: number,
+  excludedHolidays?: Array<{ name: string }>
+): string {
+  const excludedItems: string[] = [];
+  if (typeof weekendDays === 'number' && weekendDays > 0) {
+    excludedItems.push(`${weekendDays} weekend day${weekendDays === 1 ? '' : 's'}`);
+  }
+  if (Array.isArray(excludedHolidays) && excludedHolidays.length > 0) {
+    const uniqueNames = Array.from(
+      new Set(excludedHolidays.map((h) => String(h?.name || '').trim()).filter(Boolean))
+    );
+    excludedItems.push(...uniqueNames);
+  }
+  if (excludedItems.length === 0) return '';
+  if (excludedItems.length === 1) return `(excludes ${excludedItems[0]})`;
+  if (excludedItems.length === 2) return `(excludes ${excludedItems[0]} and ${excludedItems[1]})`;
+  return `(excludes ${excludedItems.slice(0, -1).join(', ')}, and ${
+    excludedItems[excludedItems.length - 1]
+  })`;
+}
+
+export function getLeaveAssignedApproverName(
+  meta: LeaveWorkflowMetadata,
+  fallbackApproverName?: string | null
+): string | null {
+  const stage = meta.workflowStage;
+  const candidate =
+    stage === 'approved' || stage === 'awaiting_final_approval'
+      ? meta.finalApproverName || meta.level1ApproverName || fallbackApproverName
+      : stage === 'rejected'
+      ? meta.rejectedBy || meta.finalApproverName || meta.level1ApproverName || fallbackApproverName
+      : meta.level1ApproverName || meta.finalApproverName || fallbackApproverName;
+  const cleaned = String(candidate || '').trim();
+  return cleaned || null;
+}
+
+export interface BuildHrisLeaveStatusMessageParams {
+  statusBucket: 'Approved' | 'Rejected' | 'Pending';
+  approverName?: string | null;
+  projectedRemainingDays?: number | null;
+  updatedRemainingDays?: number | null;
+  declineReason?: string | null;
+  weekendDays?: number;
+  excludedHolidays?: Array<{ name: string }>;
+  includeExclusions?: boolean;
+}
+
+export function buildHrisLeaveStatusMessage(params: BuildHrisLeaveStatusMessageParams): string {
+  const {
+    statusBucket,
+    approverName,
+    projectedRemainingDays,
+    updatedRemainingDays,
+    declineReason,
+    weekendDays,
+    excludedHolidays,
+    includeExclusions = false,
+  } = params;
+
+  const cleanApprover = String(approverName || '').trim();
+  const exclusionsClause = includeExclusions
+    ? formatLeaveExclusionsClause(weekendDays, excludedHolidays)
+    : '';
+  const exclusionsSuffix = exclusionsClause ? ` ${exclusionsClause}` : '';
+
+  if (statusBucket === 'Approved') {
+    const parts: string[] = [
+      cleanApprover ? `Approved by ${cleanApprover}${exclusionsSuffix}.` : `Approved${exclusionsSuffix}.`,
+    ];
+    if (typeof updatedRemainingDays === 'number' && Number.isFinite(updatedRemainingDays)) {
+      const safeDays = Math.max(0, updatedRemainingDays);
+      parts.push(`Remaining balance: ${safeDays} day${safeDays === 1 ? '' : 's'}.`);
+    }
+    return parts.join(' ');
+  }
+
+  if (statusBucket === 'Rejected') {
+    const cleanReason = String(declineReason || '')
+      .trim()
+      .replace(/\.+$/, '');
+    if (cleanReason) {
+      return `Declined: ${cleanReason}. No leave balance deducted.`;
+    }
+    return 'Declined. No leave balance deducted.';
+  }
+
+  const pendingParts: string[] = [
+    cleanApprover
+      ? `Pending approval from ${cleanApprover}${exclusionsSuffix}.`
+      : `Pending approval${exclusionsSuffix}.`,
+  ];
+  if (typeof projectedRemainingDays === 'number' && Number.isFinite(projectedRemainingDays)) {
+    const safeDays = Math.max(0, projectedRemainingDays);
+    pendingParts.push(`Projected remaining balance: ${safeDays} day${safeDays === 1 ? '' : 's'}.`);
+  }
+  return pendingParts.join(' ');
+}
+
 export function getLeaveDisplayStatus(leave: Record<string, any>): {
   stage: LeaveWorkflowStage;
   statusBucket: 'Approved' | 'Rejected' | 'Pending';
-  badgeLabel: string;
+  badgeLabel: 'Pending Approval' | 'Approved' | 'Declined';
   stageLabel: string;
   meta: LeaveWorkflowMetadata;
 } {
@@ -436,58 +535,57 @@ export function getLeaveDisplayStatus(leave: Record<string, any>): {
   const stage = meta.workflowStage;
 
   if (stage === 'approved') {
+    const approver = getLeaveAssignedApproverName(meta, leave?.finalApproverName || leave?.level1ApproverName);
     return {
       stage,
       statusBucket: 'Approved',
       badgeLabel: 'Approved',
-      stageLabel: meta.actingOnBehalfOfPartner
-        ? `Final Approved (${meta.finalApproverName || 'Kampala Admin'} · Partner Proxy)`
-        : meta.finalApproverName
-        ? `Final Approved (${meta.finalApproverName})`
-        : 'Final Approved',
+      stageLabel: approver ? `Approved by ${approver}.` : 'Approved.',
       meta,
     };
   }
   if (stage === 'rejected') {
+    const cleanReason = String(meta.rejectionReason || leave?.rejectionReason || '')
+      .trim()
+      .replace(/\.+$/, '');
     return {
       stage,
       statusBucket: 'Rejected',
-      badgeLabel: 'Rejected',
-      stageLabel: meta.rejectedStage === 'level1' ? 'Rejected at Level 1' : 'Rejected at Final Review',
+      badgeLabel: 'Declined',
+      stageLabel: cleanReason
+        ? `Declined: ${cleanReason}. No leave balance deducted.`
+        : 'Declined. No leave balance deducted.',
       meta,
     };
   }
   if (stage === 'awaiting_final_approval') {
+    const approver = getLeaveAssignedApproverName(meta, leave?.finalApproverName || leave?.level1ApproverName);
     return {
       stage,
       statusBucket: 'Pending',
-      badgeLabel: 'Pending Final',
-      stageLabel: meta.actingOnBehalfOfPartner
-        ? `Awaiting Partner Proxy (${meta.finalApproverName || 'Kampala Admin'})`
-        : meta.finalApproverName
-        ? `Awaiting ${meta.finalApproverName}`
-        : 'Awaiting Final Approval',
+      badgeLabel: 'Pending Approval',
+      stageLabel: approver ? `Pending approval from ${approver}.` : 'Pending approval.',
       meta,
     };
   }
   if (stage === 'level1_approved') {
+    const approver = meta.finalApproverName || meta.level1ApproverName || null;
     return {
       stage,
       statusBucket: 'Pending',
-      badgeLabel: 'Level 1 Approved',
-      stageLabel: meta.level1ApproverName
-        ? `Approved by ${meta.level1ApproverName} · Select Final Approver`
-        : 'Level 1 Approved · Ready to Route',
+      badgeLabel: 'Pending Approval',
+      stageLabel: approver
+        ? `Pending approval from ${approver}.`
+        : 'Pending final approval.',
       meta,
     };
   }
+  const approver = getLeaveAssignedApproverName(meta, leave?.level1ApproverName || leave?.finalApproverName);
   return {
     stage: 'pending_level1',
     statusBucket: 'Pending',
-    badgeLabel: 'Pending',
-    stageLabel: meta.level1ApproverName
-      ? `Awaiting Review (${meta.level1ApproverName})`
-      : 'Awaiting Initial Review',
+    badgeLabel: 'Pending Approval',
+    stageLabel: approver ? `Pending approval from ${approver}.` : 'Pending approval.',
     meta,
   };
 }
@@ -1182,7 +1280,7 @@ export async function submitLeaveWorkflowSubmission(params: {
     body: `${requesterName} submitted a ${leaveType} request (${workingDays} working day${
       workingDays === 1 ? '' : 's'
     }) awaiting your review.`,
-    badgeLabel: 'Review Needed',
+    badgeLabel: 'Pending Approval',
     badgeTone: 'gold',
     audience: 'targeted',
     ...buildRecipientFields(recipientTarget),
@@ -1265,8 +1363,8 @@ export async function decideLeaveLevel1(params: {
       endDate,
       title: `Leave Request Declined: ${leaveType}`,
       subtitle: `Declined by ${actorName} · ${startDate} to ${endDate}`,
-      body: `Reason: ${cleanNote}`,
-      badgeLabel: 'Rejected',
+      body: `Declined: ${cleanNote.replace(/\.+$/, '')}. No leave balance deducted.`,
+      badgeLabel: 'Declined',
       badgeTone: 'danger',
       audience: 'targeted',
       ...buildRecipientFields(requester),
@@ -1385,7 +1483,7 @@ export async function decideLeaveLevel1(params: {
           actingProxy ? ' (acting on behalf of the partner)' : ''
         } for final approval.`
       : `${actorName} approved your ${leaveType} request at initial review. Next: routing to final approval.`,
-    badgeLabel: 'Stage 1 Approved',
+    badgeLabel: 'Pending Approval',
     badgeTone: 'navy',
     audience: 'targeted',
     ...buildRecipientFields(requester),
@@ -1410,7 +1508,7 @@ export async function decideLeaveLevel1(params: {
       body: `${actorName} approved initial review and forwarded ${requesterName}'s ${leaveType} request to you${
         actingProxy ? ' as Kampala Admin acting on behalf of the partner' : ''
       } for final sign-off.`,
-      badgeLabel: 'Final Review',
+      badgeLabel: 'Pending Approval',
       badgeTone: 'gold',
       audience: 'targeted',
       ...buildRecipientFields(finalRecipient),
@@ -1511,7 +1609,7 @@ export async function routeLevel1ApprovedLeave(params: {
     body: `${actorName} forwarded ${requesterName}'s ${leaveType} request to you${
       actingProxy ? ' as Kampala Admin acting on behalf of the partner' : ''
     } for final decision.`,
-    badgeLabel: 'Final Review',
+    badgeLabel: 'Pending Approval',
     badgeTone: 'gold',
     audience: 'targeted',
     ...buildRecipientFields(finalRecipient),
@@ -1593,8 +1691,8 @@ export async function decideLeaveFinal(params: {
       endDate,
       title: `Leave Request Declined: ${leaveType}`,
       subtitle: `Declined by ${actorName} · ${startDate} to ${endDate}`,
-      body: `Reason: ${cleanNote}`,
-      badgeLabel: 'Rejected',
+      body: `Declined: ${cleanNote.replace(/\.+$/, '')}. No leave balance deducted.`,
+      badgeLabel: 'Declined',
       badgeTone: 'danger',
       audience: 'targeted',
       ...buildRecipientFields(requester),
