@@ -2967,9 +2967,9 @@ app.get('/robots.txt', (_req: Request, res: Response) => {
 // MK eRequisition API — Authoritative Server-Side Validation & Total Computation
 // =============================================================================
 const ALLOWED_FEE_NOTE_STATUSES = new Set([
-  'Issued',
-  'Pending',
-  'Not Issued',
+  'Fully Paid',
+  'Partially Paid',
+  'Unpaid',
   'Not Applicable',
 ]);
 

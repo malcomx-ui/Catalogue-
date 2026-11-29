@@ -69,10 +69,9 @@ import {
 import { selectUpcomingCases, UPCOMING_CASES_LIMIT } from '../utils/upcomingCases';
 import { resolveRoleDisplayTitle, type CaseItem, type PleadingDocument, type ProgressiveNote } from '../types';
 import {
-  buildNewCashRequisition,
+  createRequisitionInPocketBase,
   loadLocalRequisitions,
   saveLocalRequisitions,
-  submitCashRequisitionToServer,
   type CashRequisitionItem,
   type CreateCashRequisitionInput,
 } from '../lib/cashRequisitionStore';
@@ -1176,8 +1175,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const handleSubmitRequisition = async (input: CreateCashRequisitionInput): Promise<boolean> => {
     const enrichedInput: CreateCashRequisitionInput = {
       ...input,
+      branchId: input.branchId || effectiveUser?.branchId || (effectiveUser as any)?.branch_id || undefined,
+      branchName: input.branchName || input.branch || activeBranchLabel,
       branch: input.branch || activeBranchLabel,
-      requesterId: input.requesterId || effectiveUser?.employeeId || effectiveUser?.id || undefined,
+      requesterId: input.requesterId || effectiveUser?.id || effectiveUser?.employeeId || undefined,
       requesterEmail: input.requesterEmail || effectiveUser?.email || undefined,
       requesterName: input.requesterName || effectiveUser?.name || 'Firm Staff',
       requesterRole:
@@ -1197,27 +1198,18 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       return true;
     }
 
-    const serverRes = await submitCashRequisitionToServer(enrichedInput);
-    if (serverRes.ok && serverRes.requisition) {
-      const existing = loadLocalRequisitions();
-      saveLocalRequisitions([serverRes.requisition, ...existing]);
-      showCleanMessage(
-        `MK eRequisition ${serverRes.requisition.referenceCode} submitted.`,
-        'success'
-      );
-      setActiveModal(null);
-      return true;
-    }
-
-    if (serverRes.error && !serverRes.error.toLowerCase().includes('network')) {
-      showCleanMessage(serverRes.error, 'warning');
+    const existing = loadLocalRequisitions();
+    const pbRes = await createRequisitionInPocketBase(enrichedInput, existing);
+    if (!pbRes.ok || !pbRes.requisition) {
+      showCleanMessage(pbRes.error || 'Failed to submit requisition to PocketBase.', 'warning');
       return false;
     }
 
-    const existing = loadLocalRequisitions();
-    const created = buildNewCashRequisition(existing, enrichedInput);
-    saveLocalRequisitions([created, ...existing]);
-    showCleanMessage(`MK eRequisition ${created.referenceCode} submitted.`, 'success');
+    saveLocalRequisitions([pbRes.requisition, ...existing]);
+    showCleanMessage(
+      `MK eRequisition ${pbRes.requisition.referenceCode} submitted.`,
+      'success'
+    );
     setActiveModal(null);
     return true;
   };
@@ -2281,9 +2273,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       effectiveUser?.roleId,
                       'Firm Staff'
                     )}
-                    requesterId={effectiveUser?.employeeId || effectiveUser?.id || undefined}
+                    requesterId={effectiveUser?.id || effectiveUser?.employeeId || undefined}
                     requesterEmail={effectiveUser?.email || undefined}
+                    branchId={effectiveUser?.branchId || (effectiveUser as any)?.branch_id || undefined}
                     branch={activeBranchLabel}
+                    directoryUsers={availableUsers}
                     onSubmit={handleSubmitRequisition}
                     onCancel={() => setActiveModal(null)}
                   />

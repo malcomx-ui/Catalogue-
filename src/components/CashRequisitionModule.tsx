@@ -14,9 +14,12 @@ import {
   Ban,
   Calendar,
   FileText,
+  RefreshCw,
 } from 'lucide-react';
 import MkERequisitionForm from './requisition/MkERequisitionForm';
 import {
+  REQUISITION_STATUS_OPTIONS,
+  type ApproverDirectoryCandidate,
   type RequisitionStatus,
   type RequisitionStage,
   type ApprovalActionType,
@@ -30,11 +33,11 @@ import {
   saveLocalNotifications,
   formatRequisitionMoney,
   normalizeRequisitionStatus,
-  buildNewCashRequisition,
+  computeRequisitionCommitments,
   applyRequisitionDecision,
-  fetchCashRequisitionsFromServer,
-  submitCashRequisitionToServer,
-  decideCashRequisitionOnServer,
+  fetchRequisitionsFromPocketBase,
+  createRequisitionInPocketBase,
+  updateRequisitionStatusInPocketBase,
 } from '../lib/cashRequisitionStore';
 
 export type {
@@ -52,12 +55,15 @@ export interface CashRequisitionModuleProps {
   currentUserRole: string;
   currentUserId?: string;
   currentUserEmail?: string;
+  activeBranchId?: string;
   activeBranch?: string;
+  directoryUsers?: ApproverDirectoryCandidate[];
   isApprover?: boolean;
   searchQuery?: string;
   compactHeader?: boolean;
   requisitions?: CashRequisitionItem[];
   notifications?: RequisitionNotification[];
+  onRefreshRequisitions?: () => Promise<void> | void;
   onCreateRequisition?: (
     input: CreateCashRequisitionInput
   ) => Promise<CashRequisitionItem | null> | CashRequisitionItem | null;
@@ -75,10 +81,7 @@ export interface CashRequisitionModuleProps {
 
 const STATUS_FILTERS: Array<'All' | RequisitionStatus> = [
   'All',
-  'Pending Approval',
-  'Approved',
-  'Declined',
-  'Canceled',
+  ...REQUISITION_STATUS_OPTIONS,
 ];
 
 export default function CashRequisitionModule({
@@ -86,12 +89,15 @@ export default function CashRequisitionModule({
   currentUserRole,
   currentUserId,
   currentUserEmail,
+  activeBranchId,
   activeBranch = 'Kampala Central (Head Office)',
+  directoryUsers,
   isApprover = true,
   searchQuery = '',
   compactHeader = false,
   requisitions: externalRequisitions,
   notifications: externalNotifications,
+  onRefreshRequisitions,
   onCreateRequisition,
   onApplyDecision,
   onMarkAllNotificationsRead,
@@ -113,8 +119,9 @@ export default function CashRequisitionModule({
   const [localSearch, setLocalSearch] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Per-card decision reason & error state
+  // Per-card decision comment & error state
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
   const [decisionErrors, setDecisionErrors] = useState<Record<string, string>>({});
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
@@ -137,14 +144,9 @@ export default function CashRequisitionModule({
   useEffect(() => {
     if (isControlled) return;
     let active = true;
-    fetchCashRequisitionsFromServer().then((remote) => {
-      if (!active || !remote) return;
-      setLocalRequisitions((prev) => {
-        if (remote.length === 0) return prev;
-        const remoteIds = new Set(remote.map((r) => r.id));
-        const localOnly = prev.filter((p) => !remoteIds.has(p.id));
-        return [...remote, ...localOnly];
-      });
+    fetchRequisitionsFromPocketBase().then((remote) => {
+      if (!active || remote === null) return;
+      setLocalRequisitions(remote);
     });
     return () => {
       active = false;
@@ -169,8 +171,10 @@ export default function CashRequisitionModule({
         item.activityInfo,
         item.feeNoteStatus,
         item.requesterName,
-        item.branch,
+        item.branchId,
+        item.branchName || item.branch,
         item.dateRequired,
+        item.assignedApproverName,
         normalized,
         ...(item.budgetDetails || []).map((r) => `${r.content} ${r.standardItems}`),
       ]
@@ -180,25 +184,27 @@ export default function CashRequisitionModule({
     });
   }, [requisitions, filterStatus, combinedSearch]);
 
-  const stats = useMemo(() => {
-    const counts: Record<'All' | RequisitionStatus, number> = {
-      All: requisitions.length,
-      'Pending Approval': 0,
-      Approved: 0,
-      Declined: 0,
-      Canceled: 0,
-    };
-    let pendingUgx = 0;
-    let approvedUgx = 0;
-    requisitions.forEach((r) => {
-      const status = normalizeRequisitionStatus(r.status || r.stage);
-      counts[status] += 1;
-      const amt = Number(r.totalAmount ?? r.amount ?? 0);
-      if (status === 'Pending Approval') pendingUgx += amt;
-      if (status === 'Approved') approvedUgx += amt;
-    });
-    return { counts, pendingUgx, approvedUgx };
-  }, [requisitions]);
+  // Single shared commitment calculation: Declined and Canceled never count as active pending commitments
+  const commitments = useMemo(
+    () => computeRequisitionCommitments(requisitions),
+    [requisitions]
+  );
+
+  async function handleRefresh() {
+    setIsRefreshing(true);
+    try {
+      if (onRefreshRequisitions) {
+        await onRefreshRequisitions();
+      } else {
+        const remote = await fetchRequisitionsFromPocketBase();
+        if (remote !== null) {
+          setLocalRequisitions(remote);
+        }
+      }
+    } finally {
+      setIsRefreshing(false);
+    }
+  }
 
   async function handleFormSubmit(input: CreateCashRequisitionInput): Promise<boolean> {
     setStatusBanner(null);
@@ -216,32 +222,21 @@ export default function CashRequisitionModule({
       return true;
     }
 
-    const serverRes = await submitCashRequisitionToServer(input);
-    if (serverRes.ok && serverRes.requisition) {
-      setLocalRequisitions((prev) => [serverRes.requisition!, ...prev]);
-      setExpandedId(serverRes.requisition.id);
+    const pbRes = await createRequisitionInPocketBase(input, requisitions);
+    if (!pbRes.ok || !pbRes.requisition) {
       setStatusBanner({
-        type: 'success',
-        text: `${serverRes.requisition.referenceCode} submitted · Pending Approval (${formatRequisitionMoney(
-          serverRes.requisition.totalAmount,
-          'UGX'
-        )}).`,
+        type: 'error',
+        text: pbRes.error || 'Failed to submit requisition to PocketBase.',
       });
-      return true;
-    }
-
-    if (serverRes.error && !serverRes.error.toLowerCase().includes('network')) {
-      setStatusBanner({ type: 'error', text: serverRes.error });
       return false;
     }
 
-    const fallback = buildNewCashRequisition(requisitions, input);
-    setLocalRequisitions((prev) => [fallback, ...prev]);
-    setExpandedId(fallback.id);
+    setLocalRequisitions((prev) => [pbRes.requisition!, ...prev]);
+    setExpandedId(pbRes.requisition.id);
     setStatusBanner({
       type: 'success',
-      text: `${fallback.referenceCode} saved · Pending Approval (${formatRequisitionMoney(
-        fallback.totalAmount,
+      text: `${pbRes.requisition.referenceCode} submitted · Pending Approval (${formatRequisitionMoney(
+        pbRes.requisition.totalAmount,
         'UGX'
       )}).`,
     });
@@ -273,33 +268,34 @@ export default function CashRequisitionModule({
         const result = await onApplyDecision(req, action, note);
         if (!result) return;
       } else {
-        const serverRes = await decideCashRequisitionOnServer(
-          req.id,
+        const pbRes = await updateRequisitionStatusInPocketBase(
+          req,
           action,
           note,
           currentUserName,
           currentUserRole
         );
 
-        const localResult = applyRequisitionDecision(
+        if (!pbRes.ok || !pbRes.requisition) {
+          setDecisionErrors((prev) => ({
+            ...prev,
+            [req.id]: pbRes.error || `Failed to mark requisition as ${action}.`,
+          }));
+          return;
+        }
+
+        const localNotif = applyRequisitionDecision(
           req,
           action,
           currentUserName,
           currentUserRole,
           note
-        );
-        const finalUpdated =
-          serverRes.ok && serverRes.requisition ? serverRes.requisition : localResult.updated;
-
-        if (!serverRes.ok && serverRes.error && !serverRes.error.toLowerCase().includes('network')) {
-          setDecisionErrors((prev) => ({ ...prev, [req.id]: serverRes.error! }));
-          return;
-        }
+        ).notification;
 
         setLocalRequisitions((prev) =>
-          prev.map((item) => (item.id === req.id ? finalUpdated : item))
+          prev.map((item) => (item.id === req.id ? pbRes.requisition! : item))
         );
-        setLocalNotifications((prev) => [localResult.notification, ...prev]);
+        setLocalNotifications((prev) => [localNotif, ...prev]);
       }
 
       setDecisionNotes((prev) => ({ ...prev, [req.id]: '' }));
@@ -378,19 +374,31 @@ export default function CashRequisitionModule({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowNotifications((prev) => !prev)}
-          className="relative inline-flex items-center gap-2 px-3 py-2 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] hover:border-[#0070F2] text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] transition cursor-pointer self-start sm:self-auto"
-        >
-          <Bell className="w-4 h-4 text-[#0070F2]" />
-          <span>Updates</span>
-          {unreadCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded bg-[#0070F2] text-white text-[10px] font-bold tabular-nums">
-              {unreadCount}
-            </span>
-          )}
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={isRefreshing}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] hover:border-[#0070F2] text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] transition cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-[#0070F2] ${isRefreshing ? 'animate-spin' : ''}`} />
+            <span>Sync</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowNotifications((prev) => !prev)}
+            className="relative inline-flex items-center gap-2 px-3 py-2 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] hover:border-[#0070F2] text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] transition cursor-pointer"
+          >
+            <Bell className="w-4 h-4 text-[#0070F2]" />
+            <span>Updates</span>
+            {unreadCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-[#0070F2] text-white text-[10px] font-bold tabular-nums">
+                {unreadCount}
+              </span>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Status Banner */}
@@ -434,7 +442,7 @@ export default function CashRequisitionModule({
           </div>
           {notifications.length === 0 ? (
             <div className="p-4 text-xs text-[#556B82] dark:text-[#8A9DB2]">
-              No updates recorded yet.
+              No updates recorded.
             </div>
           ) : (
             <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-56 overflow-y-auto">
@@ -464,7 +472,7 @@ export default function CashRequisitionModule({
         </div>
       )}
 
-      {/* Summary Strip */}
+      {/* Active Commitments Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5">
           <div className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">
@@ -472,10 +480,10 @@ export default function CashRequisitionModule({
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-2">
             <span className="text-xl font-bold text-[#C35500] dark:text-amber-300 tabular-nums">
-              {stats.counts['Pending Approval']}
+              {commitments.pendingCommitmentCount}
             </span>
             <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-              {formatRequisitionMoney(stats.pendingUgx, 'UGX')}
+              {formatRequisitionMoney(commitments.pendingCommitmentUgx, 'UGX')}
             </span>
           </div>
         </div>
@@ -483,23 +491,23 @@ export default function CashRequisitionModule({
           <div className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">Approved</div>
           <div className="mt-1 flex items-baseline justify-between gap-2">
             <span className="text-xl font-bold text-[#188918] dark:text-emerald-300 tabular-nums">
-              {stats.counts.Approved}
+              {commitments.counts.Approved}
             </span>
             <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-              {formatRequisitionMoney(stats.approvedUgx, 'UGX')}
+              {formatRequisitionMoney(commitments.approvedUgx, 'UGX')}
             </span>
           </div>
         </div>
         <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5">
           <div className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">Declined</div>
           <div className="mt-1 text-xl font-bold text-[#AA0808] dark:text-rose-300 tabular-nums">
-            {stats.counts.Declined}
+            {commitments.counts.Declined}
           </div>
         </div>
         <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5">
           <div className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">Canceled</div>
           <div className="mt-1 text-xl font-bold text-[#556B82] dark:text-[#A9B7C6] tabular-nums">
-            {stats.counts.Canceled}
+            {commitments.counts.Canceled}
           </div>
         </div>
       </div>
@@ -512,7 +520,9 @@ export default function CashRequisitionModule({
             requesterRole={currentUserRole}
             requesterId={currentUserId}
             requesterEmail={currentUserEmail}
+            branchId={activeBranchId}
             branch={activeBranch}
+            directoryUsers={directoryUsers}
             onSubmit={handleFormSubmit}
           />
         </div>
@@ -533,7 +543,7 @@ export default function CashRequisitionModule({
                         : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
                     }`}
                   >
-                    {tab} ({stats.counts[tab]})
+                    {tab} ({commitments.counts[tab]})
                   </button>
                 ))}
               </div>
@@ -589,10 +599,12 @@ export default function CashRequisitionModule({
                               {renderStatusIcon(status)}
                               <span>{status}</span>
                             </span>
-                            <span className="inline-flex items-center gap-1 text-[#556B82] dark:text-[#8A9DB2]">
-                              <FileText className="w-3 h-3" />
-                              <span>Fee note: {req.feeNoteStatus}</span>
-                            </span>
+                            {req.feeNoteStatus && (
+                              <span className="inline-flex items-center gap-1 text-[#556B82] dark:text-[#8A9DB2]">
+                                <FileText className="w-3 h-3" />
+                                <span>Fee note: {req.feeNoteStatus}</span>
+                              </span>
+                            )}
                           </div>
 
                           <h3 className="text-sm font-bold text-[#1D2D3E] dark:text-white">
@@ -624,7 +636,17 @@ export default function CashRequisitionModule({
                               {req.requesterName}
                             </strong>
                           </span>
-                          <span>{req.branch}</span>
+                          <span>
+                            {req.branchName || req.branch} ({req.branchId})
+                          </span>
+                          {req.assignedApproverName && (
+                            <span>
+                              Approver:{' '}
+                              <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
+                                {req.assignedApproverName}
+                              </strong>
+                            </span>
+                          )}
                           {req.dateRequired && (
                             <span className="inline-flex items-center gap-1 tabular-nums">
                               <Calendar className="w-3.5 h-3.5" />
@@ -655,7 +677,6 @@ export default function CashRequisitionModule({
                     {/* Expanded Budget Details + Approval Process */}
                     {isExpanded && (
                       <div className="border-t border-[#E5E8EC] dark:border-[#2E3742] bg-[#F8FAFC] dark:bg-[#171C22] p-4 space-y-4">
-                        {/* Budget details table */}
                         <div className="space-y-1.5">
                           <h4 className="text-xs font-bold uppercase tracking-wider text-[#1D2D3E] dark:text-[#EAECEE]">
                             Budget details
@@ -759,7 +780,7 @@ export default function CashRequisitionModule({
                                         });
                                       }
                                     }}
-                                    placeholder="Required when declining; optional when approving"
+                                    placeholder="Decline reason (required to decline) or approval comment"
                                     className="w-full px-3 py-2 rounded-md border border-[#BCC6D2] dark:border-[#394553] bg-white dark:bg-[#171C22] text-xs text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
                                   />
                                 </div>

@@ -26,13 +26,12 @@ import {
   saveLocalRequisitions,
   loadLocalNotifications,
   saveLocalNotifications,
-  buildNewCashRequisition,
   applyRequisitionDecision,
   formatRequisitionMoney,
   normalizeRequisitionStatus,
-  fetchCashRequisitionsFromSupabase,
-  submitCashRequisitionToServer,
-  decideCashRequisitionOnServer,
+  fetchRequisitionsFromPocketBase,
+  createRequisitionInPocketBase,
+  updateRequisitionStatusInPocketBase,
 } from './lib/cashRequisitionStore';
 import { CaseList } from './components/catalogue/CaseList';
 import { CaseDetailModal } from './components/catalogue/CaseDetailModal';
@@ -112,16 +111,9 @@ const MainLayout: React.FC = () => {
   }, [cashNotifications]);
 
   const refreshCashRequisitions = useCallback(async () => {
-    const remote = await fetchCashRequisitionsFromSupabase();
-    if (remote && remote.length > 0) {
-      setCashRequisitions((prev) => {
-        const seenIds = new Set(remote.map((r) => r.id));
-        const seenRefs = new Set(remote.map((r) => r.referenceCode));
-        const localOnly = prev.filter(
-          (p) => !seenIds.has(p.id) && !seenRefs.has(p.referenceCode)
-        );
-        return [...remote, ...localOnly];
-      });
+    const remote = await fetchRequisitionsFromPocketBase();
+    if (remote !== null) {
+      setCashRequisitions(remote);
     }
   }, []);
 
@@ -318,30 +310,22 @@ const MainLayout: React.FC = () => {
     async (input: CreateCashRequisitionInput): Promise<CashRequisitionItem | null> => {
       const enrichedInput: CreateCashRequisitionInput = {
         ...input,
-        requesterId: input.requesterId || effectiveUser?.employeeId || effectiveUser?.id || undefined,
+        branchId: input.branchId || effectiveUser?.branchId || (effectiveUser as any)?.branch_id || undefined,
+        branchName: input.branchName || input.branch || effectiveBranchName,
+        requesterId: input.requesterId || effectiveUser?.id || effectiveUser?.employeeId || undefined,
         requesterEmail: input.requesterEmail || effectiveUser?.email || undefined,
       };
 
-      const serverRes = await submitCashRequisitionToServer(enrichedInput);
-      if (serverRes.ok && serverRes.requisition) {
-        const created = serverRes.requisition;
-        setCashRequisitions((prev) => [created, ...prev]);
+      const pbRes = await createRequisitionInPocketBase(enrichedInput, cashRequisitions);
+      if (!pbRes.ok || !pbRes.requisition) {
         showCleanMessage(
-          `MK eRequisition ${created.referenceCode} submitted (${formatRequisitionMoney(
-            created.totalAmount,
-            'UGX'
-          )}).`,
-          'success'
+          pbRes.error || 'Failed to submit requisition to PocketBase.',
+          'warning'
         );
-        return created;
-      }
-
-      if (serverRes.error && !serverRes.error.toLowerCase().includes('network')) {
-        showCleanMessage(serverRes.error, 'warning');
         return null;
       }
 
-      const created = buildNewCashRequisition(cashRequisitions, enrichedInput);
+      const created = pbRes.requisition;
       setCashRequisitions((prev) => [created, ...prev]);
       showCleanMessage(
         `MK eRequisition ${created.referenceCode} submitted (${formatRequisitionMoney(
@@ -352,7 +336,14 @@ const MainLayout: React.FC = () => {
       );
       return created;
     },
-    [cashRequisitions, effectiveUser?.employeeId, effectiveUser?.id, effectiveUser?.email]
+    [
+      cashRequisitions,
+      effectiveBranchName,
+      effectiveUser?.branchId,
+      effectiveUser?.employeeId,
+      effectiveUser?.id,
+      effectiveUser?.email,
+    ]
   );
 
   const handleDecideCashRequisition = useCallback(
@@ -370,37 +361,40 @@ const MainLayout: React.FC = () => {
         return null;
       }
 
-      const serverRes = await decideCashRequisitionOnServer(
-        req.id,
+      const pbRes = await updateRequisitionStatusInPocketBase(
+        req,
         normalizedAction,
         cleanReason,
         effectiveUserName,
         effectiveUserRole
       );
 
-      if (!serverRes.ok && serverRes.error && !serverRes.error.toLowerCase().includes('network')) {
-        showCleanMessage(serverRes.error, 'warning');
+      if (!pbRes.ok || !pbRes.requisition) {
+        showCleanMessage(
+          pbRes.error || `Failed to update ${req.referenceCode} in PocketBase.`,
+          'warning'
+        );
         return null;
       }
 
-      const localResult = applyRequisitionDecision(
+      const notification = applyRequisitionDecision(
         req,
         normalizedAction,
         effectiveUserName,
         effectiveUserRole,
         cleanReason
-      );
-      const updated = serverRes.ok && serverRes.requisition ? serverRes.requisition : localResult.updated;
+      ).notification;
 
+      const updated = pbRes.requisition;
       setCashRequisitions((prev) =>
         prev.map((item) => (item.id === req.id ? updated : item))
       );
-      setCashNotifications((prev) => [localResult.notification, ...prev]);
+      setCashNotifications((prev) => [notification, ...prev]);
       showCleanMessage(
         `${req.referenceCode} marked as ${normalizedAction}.`,
         normalizedAction === 'Approved' ? 'success' : 'warning'
       );
-      return { updated, notification: localResult.notification };
+      return { updated, notification };
     },
     [effectiveUserName, effectiveUserRole]
   );
@@ -507,13 +501,18 @@ const MainLayout: React.FC = () => {
               onDecide={handleApprovalDecision}
               cashRequisitions={cashRequisitions}
               cashNotifications={cashNotifications}
+              onRefreshRequisitions={refreshCashRequisitions}
               onCreateCashRequisition={handleCreateCashRequisition}
               onDecideCashRequisition={handleDecideCashRequisition}
               onMarkAllCashNotificationsRead={handleMarkAllCashNotificationsRead}
               onMarkCashNotificationRead={handleMarkCashNotificationRead}
               currentUserName={effectiveUserName}
               currentUserRole={effectiveUserRole}
+              currentUserId={effectiveUser?.id || effectiveUser?.employeeId || undefined}
+              currentUserEmail={effectiveUser?.email}
+              activeBranchId={effectiveUser?.branchId || undefined}
               activeBranch={effectiveBranchName}
+              directoryUsers={availableUsers}
               isApprover={isCashApprover}
               searchQuery={globalSearchQuery}
             />
@@ -525,13 +524,16 @@ const MainLayout: React.FC = () => {
             <CashRequisitionModule
               currentUserName={effectiveUserName}
               currentUserRole={effectiveUserRole}
-              currentUserId={effectiveUser?.employeeId || effectiveUser?.id}
+              currentUserId={effectiveUser?.id || effectiveUser?.employeeId || undefined}
               currentUserEmail={effectiveUser?.email}
+              activeBranchId={effectiveUser?.branchId || undefined}
               activeBranch={effectiveBranchName}
+              directoryUsers={availableUsers}
               isApprover={isCashApprover}
               searchQuery={globalSearchQuery}
               requisitions={cashRequisitions}
               notifications={cashNotifications}
+              onRefreshRequisitions={refreshCashRequisitions}
               onCreateRequisition={handleCreateCashRequisition}
               onApplyDecision={handleDecideCashRequisition}
               onMarkAllNotificationsRead={handleMarkAllCashNotificationsRead}

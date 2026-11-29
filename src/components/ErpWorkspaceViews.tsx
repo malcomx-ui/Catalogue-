@@ -9,11 +9,13 @@ import {
   type UserLoginSession,
 } from '../services/sessionService';
 import CashRequisitionModule from './CashRequisitionModule';
-import type {
-  ApprovalActionType,
-  CashRequisitionItem,
-  CreateCashRequisitionInput,
-  RequisitionNotification,
+import {
+  isActivePendingCommitment,
+  type ApproverDirectoryCandidate,
+  type ApprovalActionType,
+  type CashRequisitionItem,
+  type CreateCashRequisitionInput,
+  type RequisitionNotification,
 } from '../lib/cashRequisitionStore';
 import {
   ClipboardCheck,
@@ -88,9 +90,14 @@ export const ApprovalsQueueView: React.FC<{
     | null;
   onMarkAllCashNotificationsRead?: () => void;
   onMarkCashNotificationRead?: (id: string) => void;
+  onRefreshRequisitions?: () => Promise<void> | void;
   currentUserName?: string;
   currentUserRole?: string;
+  currentUserId?: string;
+  currentUserEmail?: string;
+  activeBranchId?: string;
   activeBranch?: string;
+  directoryUsers?: ApproverDirectoryCandidate[];
   isApprover?: boolean;
   searchQuery?: string;
 }> = ({
@@ -102,9 +109,14 @@ export const ApprovalsQueueView: React.FC<{
   onDecideCashRequisition,
   onMarkAllCashNotificationsRead,
   onMarkCashNotificationRead,
+  onRefreshRequisitions,
   currentUserName = 'Managing Partner',
   currentUserRole = 'Senior Approver',
+  currentUserId,
+  currentUserEmail,
+  activeBranchId,
   activeBranch = 'Kampala Central (Head Office)',
+  directoryUsers,
   isApprover = true,
   searchQuery = '',
 }) => {
@@ -117,9 +129,7 @@ export const ApprovalsQueueView: React.FC<{
   );
 
   const generalPendingCount = approvals.filter((a) => a.status === 'Pending').length;
-  const activeCashCount = cashRequisitions.filter(
-    (r) => r.stage === 'Pending Review' || r.stage === 'Level 1 Approved'
-  ).length;
+  const activeCashCount = cashRequisitions.filter((r) => isActivePendingCommitment(r)).length;
   const unreadNoticeCount = cashNotifications.filter((n) => n.unread).length;
 
   return (
@@ -211,11 +221,16 @@ export const ApprovalsQueueView: React.FC<{
           compactHeader={true}
           currentUserName={currentUserName}
           currentUserRole={currentUserRole}
+          currentUserId={currentUserId}
+          currentUserEmail={currentUserEmail}
+          activeBranchId={activeBranchId}
           activeBranch={activeBranch}
+          directoryUsers={directoryUsers}
           isApprover={isApprover}
           searchQuery={searchQuery}
           requisitions={cashRequisitions}
           notifications={cashNotifications}
+          onRefreshRequisitions={onRefreshRequisitions}
           onCreateRequisition={onCreateCashRequisition}
           onApplyDecision={onDecideCashRequisition}
           onMarkAllNotificationsRead={onMarkAllCashNotificationsRead}
