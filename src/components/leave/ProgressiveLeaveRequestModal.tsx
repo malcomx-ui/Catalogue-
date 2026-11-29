@@ -430,13 +430,16 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
         exceedsCurrentYearRemaining ||
         dateBreakdown.workingDays > remainingDays)
   );
-  const projectedAfterRequest = Math.max(0, remainingDays - currentYearRequestedDays);
+  const projectedAfterRequest = Math.max(
+    0,
+    availableRemainingAfterPending - currentYearRequestedDays
+  );
   const remainingAfterApproval =
     currentYearRequestedDays > 0
       ? projectedAfterRequest
       : balanceCheck.yearBreakdowns.length > 0
       ? Math.max(0, balanceCheck.yearBreakdowns[0].projectedRemaining)
-      : Math.max(0, remainingDays - dateBreakdown.workingDays);
+      : Math.max(0, availableRemainingAfterPending - dateBreakdown.workingDays);
   const excludedSummaryParts: string[] = [];
   if (dateBreakdown.weekendDays > 0) {
     excludedSummaryParts.push(
@@ -501,14 +504,18 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
   const excessDaysCount = Math.max(
     0,
-    (currentYearRequestedDays || dateBreakdown.workingDays) - remainingDays
+    (currentYearRequestedDays || dateBreakdown.workingDays) - availableRemainingAfterPending
   );
   const balanceExceededMessage =
     balanceCheck.message ||
     `Requested ${dateBreakdown.workingDays} working day${
       dateBreakdown.workingDays === 1 ? '' : 's'
-    }, which exceeds your remaining ${selectedPolicy?.name || leaveType} balance of ${remainingDays} day${
-      remainingDays === 1 ? '' : 's'
+    }, which exceeds your remaining ${selectedPolicy?.name || leaveType} balance of ${availableRemainingAfterPending} day${
+      availableRemainingAfterPending === 1 ? '' : 's'
+    }${
+      pendingDays > 0
+        ? ` (${remainingDays} available minus ${pendingDays} pending)`
+        : ''
     }${
       excessDaysCount > 0 ? ` by ${excessDaysCount} day${excessDaysCount === 1 ? '' : 's'}` : ''
     }. Please use your available leave balance by selecting a shorter date range.`;
@@ -671,42 +678,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
           </button>
         </div>
 
-        {/* Progressive Stepper Strip (3 Steps) */}
-        <div className="px-5 py-2.5 bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#E5E8EC] dark:border-[#2E3742] grid grid-cols-3 gap-2 text-[11px] shrink-0">
-          {[
-            { num: 1, label: 'Category & Balance', done: step1Complete, unlocked: true },
-            { num: 2, label: 'Dates & Report', done: step2Complete, unlocked: step1Complete },
-            {
-              num: 3,
-              label: 'Notes & Approver',
-              done: step3Complete,
-              unlocked: step1Complete && step2Complete,
-            },
-          ].map((step) => (
-            <div
-              key={step.num}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border transition-colors ${
-                step.done
-                  ? 'bg-[#EBF8EE] dark:bg-emerald-950/35 border-[#B7E4C0] dark:border-emerald-800/60 text-[#188918] dark:text-emerald-300'
-                  : step.unlocked
-                  ? 'bg-white dark:bg-[#1D232A] border-[#0070F2]/40 text-[#0057D2] dark:text-[#4DB1FF]'
-                  : 'bg-transparent border-transparent text-[#556B82]/70 dark:text-slate-500'
-              }`}
-            >
-              {step.done ? (
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              ) : step.unlocked ? (
-                <span className="w-4 h-4 rounded-full bg-[#0070F2] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                  {step.num}
-                </span>
-              ) : (
-                <Lock className="w-3 h-3 shrink-0 opacity-70" />
-              )}
-              <span className="font-semibold truncate">{step.label}</span>
-            </div>
-          ))}
-        </div>
-
         {/* Form Body */}
         <form onSubmit={handleFormSubmit} className="flex flex-col flex-1 min-h-0">
           <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
@@ -717,25 +688,11 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               </div>
             )}
 
-            {/* STEP 1 (ALWAYS VISIBLE): CATEGORY & BALANCE VERIFICATION */}
+            {/* CATEGORY & BALANCE VERIFICATION */}
             <section
               data-leave-step="1"
               className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
-                      step1Complete ? 'bg-[#188918] text-white' : 'bg-[#0070F2] text-white'
-                    }`}
-                  >
-                    1
-                  </span>
-                  <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                    Step 1
-                  </h3>
-                </div>
-              </div>
 
               {isStaffSelectable && (
                 <div>
@@ -799,57 +756,50 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               {/* Conditional Active EAT Calendar Year Balance Preview */}
               {step1Complete && (
                 <div
-                  className={`p-3 rounded-lg border space-y-2 transition-colors ${
-                    balanceIsBlocked || remainingDays === 0
+                  className={`p-3.5 rounded-lg border space-y-2 transition-colors ${
+                    balanceIsBlocked || availableRemainingAfterPending === 0
                       ? 'bg-[#FFF2F2] dark:bg-rose-950/30 border-[#F7C4C4] dark:border-rose-800/60'
                       : balanceIsWarning
                       ? 'bg-[#FFF4E5] dark:bg-amber-950/35 border-[#FAD6A5] dark:border-amber-800/70'
                       : 'bg-[#F5F9FF] dark:bg-[#17212E] border-[#CFE3FC] dark:border-[#263B54]'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[11px] font-bold uppercase tracking-wide text-[#556B82] dark:text-[#8A9DB2]">
-                          {currentEatYear} Balance
-                        </span>
-                      </div>
-                      <p className="text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] truncate mt-0.5">
-                        {selectedPolicy?.name || leaveType}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0 tabular-nums">
-                      <p
-                        className={`text-base font-bold leading-tight ${
-                          balanceIsBlocked || remainingDays === 0
-                            ? 'text-[#AA0808] dark:text-rose-400'
-                            : balanceIsWarning
-                            ? 'text-[#C35500] dark:text-amber-300'
-                            : 'text-[#0070F2] dark:text-[#4DB1FF]'
-                        }`}
-                      >
-                        {remainingDays}d{' '}
-                        <span className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
-                          remaining
-                        </span>
-                      </p>
-                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
-                        of {totalEntitlement}d permitted
-                        {carryOverDays > 0 ? ` (+${carryOverDays}d c/o)` : ''}
-                      </p>
-                    </div>
-                  </div>
+                  <p className="text-xs leading-relaxed text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                    <strong className="font-bold">
+                      {selectedPolicy?.name || leaveType}:
+                    </strong>{' '}
+                    <strong className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                      {remainingDays} day{remainingDays === 1 ? '' : 's'} available
+                    </strong>
+                    {' · '}
+                    <strong className="font-semibold text-[#C35500] dark:text-amber-300">
+                      {pendingDays} day{pendingDays === 1 ? '' : 's'} pending
+                    </strong>
+                    {' · '}
+                    <strong
+                      className={`font-semibold ${
+                        balanceIsBlocked || availableRemainingAfterPending === 0
+                          ? 'text-[#AA0808] dark:text-rose-400'
+                          : 'text-[#1D2D3E] dark:text-white'
+                      }`}
+                    >
+                      {availableRemainingAfterPending} day
+                      {availableRemainingAfterPending === 1 ? '' : 's'} remaining after pending
+                    </strong>
+                    .
+                  </p>
 
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1.5 border-t border-[#D9E6F7] dark:border-[#2A3B4F] text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                     <span>
-                      Taken:{' '}
+                      Entitlement:{' '}
+                      <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
+                        {totalEntitlement}d
+                      </strong>
+                      {carryOverDays > 0 ? ` (+${carryOverDays}d c/o)` : ''}
+                      {' · '}
+                      Approved:{' '}
                       <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
                         {approvedDays}d
-                      </strong>
-                      {' · '}
-                      Pending:{' '}
-                      <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
-                        {pendingDays}d
                       </strong>
                       {' · '}
                       {ruleHint}
@@ -865,7 +815,10 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                         }`}
                       >
                         {exceedsCurrentYearRemaining
-                          ? `Exceeds by ${currentYearRequestedDays - remainingDays}d`
+                          ? `Exceeds available by ${Math.max(
+                              1,
+                              currentYearRequestedDays - availableRemainingAfterPending
+                            )}d`
                           : `Remaining after approval: ${projectedAfterRequest}d`}
                       </span>
                     )}
@@ -888,28 +841,12 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               )}
             </section>
 
-            {/* STEP 2: DATES, UGANDA WORKING DAYS, BALANCE CHECK & ATTACH STAFF LEAVE REPORT (CONDITIONALLY VISIBLE ONLY WHEN STEP 1 IS VALID) */}
+            {/* DATES, WORKING DAYS, BALANCE CHECK & ATTACH STAFF LEAVE REPORT */}
             {step1Complete && (
               <section
                 data-leave-step="2"
                 className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
-                        step2Complete
-                          ? 'bg-[#188918] text-white'
-                          : 'bg-[#0070F2] text-white'
-                      }`}
-                    >
-                      2
-                    </span>
-                    <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Step 2
-                    </h3>
-                  </div>
-                </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -1047,8 +984,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                         </p>
                         <p className="text-[11px] font-semibold tabular-nums">
                           Requested: {dateBreakdown.workingDays} working day
-                          {dateBreakdown.workingDays === 1 ? '' : 's'} · Remaining Balance:{' '}
-                          {remainingDays} day{remainingDays === 1 ? '' : 's'}
+                          {dateBreakdown.workingDays === 1 ? '' : 's'} · Available: {remainingDays}d · Pending: {pendingDays}d · Remaining after pending:{' '}
+                          {availableRemainingAfterPending}d
                         </p>
                       </div>
                     </div>
@@ -1166,28 +1103,12 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               </section>
             )}
 
-            {/* STEP 3: HANDOVER NOTES & DESIGNATED APPROVER (CONDITIONALLY VISIBLE ONLY WHEN STEP 1 & STEP 2 ARE VALID) */}
+            {/* HANDOVER NOTES & DESIGNATED APPROVER */}
             {step1Complete && step2Complete && (
               <section
                 data-leave-step="3"
                 className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-4 space-y-3.5"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
-                        step3Complete
-                          ? 'bg-[#188918] text-white'
-                          : 'bg-[#0070F2] text-white'
-                      }`}
-                    >
-                      3
-                    </span>
-                    <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Step 3
-                    </h3>
-                  </div>
-                </div>
 
                 <div>
                   <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">

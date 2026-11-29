@@ -2107,25 +2107,36 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                             />
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                              <span>
-                                Used: <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{s.usedLeaveDays}d</strong>
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span>
-                                Pending:{' '}
-                                <strong className="text-[#C35500] dark:text-[#FFAC4B]">{s.pendingLeaveDays}d</strong>
-                              </span>
-                              {s.otherLeaveDays > 0 && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span>
-                                    Other:{' '}
-                                    <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{s.otherLeaveDays}d</strong>
-                                  </span>
-                                </>
-                              )}
+                          <div className="flex items-end justify-between gap-2 text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                            <div className="space-y-0.5 min-w-0">
+                              <p className="text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
+                                <strong className="font-semibold">Annual Leave:</strong>{' '}
+                                <span className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                                  {s.leaveRemaining}d available
+                                </span>
+                                {' · '}
+                                <span className="font-semibold text-[#C35500] dark:text-[#FFAC4B]">
+                                  {s.pendingLeaveDays}d pending
+                                </span>
+                                {' · '}
+                                <span className="font-semibold text-[#1D2D3E] dark:text-white">
+                                  {Math.max(0, s.leaveRemaining - s.pendingLeaveDays)}d remaining after pending
+                                </span>
+                              </p>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px]">
+                                <span>
+                                  Approved: <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{s.usedLeaveDays}d</strong>
+                                </span>
+                                {s.otherLeaveDays > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>
+                                      Other:{' '}
+                                      <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{s.otherLeaveDays}d</strong>
+                                    </span>
+                                  </>
+                                )}
+                              </div>
                             </div>
                             <button
                               type="button"

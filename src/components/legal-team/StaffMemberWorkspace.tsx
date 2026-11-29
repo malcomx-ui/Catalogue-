@@ -891,6 +891,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         ? Math.max(0, displayedEntitlement - displayedUsed)
         : staff.leaveRemaining
       : selectedYearAnnualRow?.remainingDays ?? displayedEntitlement;
+  const displayedRemainingAfterPending = Math.max(0, displayedRemaining - displayedPending);
 
   const handleSaveAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1523,27 +1524,47 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Clear Top Summary: Remaining Days, Days Taken (Approved), Pending Days */}
+          {/* Concise HRIS Employee Leave Balance Summary Statement */}
+          <div className="px-4 py-3 rounded-lg bg-[#F5F9FF] dark:bg-[#17212E] border border-[#CFE3FC] dark:border-[#263B54]">
+            <p className="text-xs sm:text-[13px] leading-relaxed text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+              <strong className="font-bold">Annual Leave:</strong>{' '}
+              <strong className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                {displayedRemaining} day{displayedRemaining === 1 ? '' : 's'} available
+              </strong>
+              {' · '}
+              <strong className="font-semibold text-[#C35500] dark:text-amber-300">
+                {displayedPending} day{displayedPending === 1 ? '' : 's'} pending
+              </strong>
+              {' · '}
+              <strong className="font-semibold text-[#1D2D3E] dark:text-white">
+                {displayedRemainingAfterPending} day
+                {displayedRemainingAfterPending === 1 ? '' : 's'} remaining after pending
+              </strong>
+              .
+            </p>
+          </div>
+
+          {/* Clear Top Summary: Available Balance, Pending Days, Remaining After Pending */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div className="p-4 rounded-lg bg-[#EBF5FF]/70 dark:bg-[#0070F2]/10 border border-[#B3D7FF] dark:border-[#0070F2]/30">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF]">
-                  Remaining Days
+                  Available Balance
                 </span>
                 <span className="text-[11px] font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2]">
-                  {leavePct}% left
+                  {leavePct}% available
                 </span>
               </div>
               <p className={`text-2xl font-bold mt-1.5 tabular-nums ${leaveAccentColor}`}>
                 {displayedRemaining}{' '}
                 <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                  / {displayedEntitlement}d permitted
+                  / {displayedEntitlement}d entitlement
                 </span>
               </p>
-              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-                Annual leave balance
+              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1 tabular-nums">
+                {displayedUsed}d approved in {selectedLeaveYear}
                 {selectedYearAnnualRow && selectedYearAnnualRow.hasInitialAllocation
-                  ? ` (initial setup: ${selectedYearAnnualRow.permittedDays}d)`
+                  ? ` · Initial: ${selectedYearAnnualRow.permittedDays}d`
                   : ''}
                 {selectedYearAnnualRow && selectedYearAnnualRow.adjustedDays !== 0
                   ? ` · Adjusted ${
@@ -1551,27 +1572,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                         ? `+${selectedYearAnnualRow.adjustedDays}d`
                         : `${selectedYearAnnualRow.adjustedDays}d`
                     }`
-                  : ''}
-              </p>
-            </div>
-
-            <div className="p-4 rounded-lg bg-[#EBF8EE]/60 dark:bg-emerald-950/20 border border-[#B7E4C0] dark:border-emerald-900/50">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#188918] dark:text-emerald-300">
-                  Days Taken (Approved)
-                </span>
-                <CheckCircle2 className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
-              </div>
-              <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 tabular-nums">
-                {displayedUsed}{' '}
-                <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                  working day{displayedUsed === 1 ? '' : 's'}
-                </span>
-              </p>
-              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-                Approved annual leave in {selectedLeaveYear}
-                {selectedLeaveYear === currentEatYear && staff.otherLeaveDays > 0
-                  ? ` · ${staff.otherLeaveDays}d other types`
                   : ''}
               </p>
             </div>
@@ -1586,11 +1586,32 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 tabular-nums">
                 {displayedPending}{' '}
                 <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                  working day{displayedPending === 1 ? '' : 's'}
+                  day{displayedPending === 1 ? '' : 's'}
                 </span>
               </p>
               <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-                {displayedPending > 0 ? 'Awaiting approval review' : 'No pending requests'}
+                {displayedPending > 0 ? 'Pending approval' : 'No pending requests'}
+              </p>
+            </div>
+
+            <div className="p-4 rounded-lg bg-[#EBF8EE]/60 dark:bg-emerald-950/20 border border-[#B7E4C0] dark:border-emerald-900/50">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#188918] dark:text-emerald-300">
+                  Remaining After Pending
+                </span>
+                <CheckCircle2 className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
+              </div>
+              <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 tabular-nums">
+                {displayedRemainingAfterPending}{' '}
+                <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
+                  day{displayedRemainingAfterPending === 1 ? '' : 's'}
+                </span>
+              </p>
+              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
+                Projected remaining balance
+                {selectedLeaveYear === currentEatYear && staff.otherLeaveDays > 0
+                  ? ` · ${staff.otherLeaveDays}d other types`
+                  : ''}
               </p>
             </div>
           </div>
@@ -1599,7 +1620,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
           <div className="space-y-1.5">
             <div
               role="progressbar"
-              aria-label="Remaining annual leave days"
+              aria-label="Available annual leave balance"
               aria-valuenow={displayedRemaining}
               aria-valuemin={0}
               aria-valuemax={displayedEntitlement}
@@ -1611,6 +1632,42 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               />
             </div>
           </div>
+
+          {/* Per-Leave-Type Balance Breakdown */}
+          {staffLeaveYearSummary.rows.length > 0 && (
+            <div className="pt-2 border-t border-[#E5E8EC] dark:border-[#2E3742] space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+                Leave Balances by Category ({selectedLeaveYear})
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {staffLeaveYearSummary.rows.map((row) => {
+                  const remainingAfterPending = Math.max(0, row.remainingDays - row.pendingDays);
+                  return (
+                    <div
+                      key={`${row.leaveTypeCode}-${row.year}`}
+                      className="px-3.5 py-2.5 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-xs tabular-nums"
+                    >
+                      <p className="text-[#1D2D3E] dark:text-[#EAECEE] leading-relaxed">
+                        <strong className="font-semibold">{row.leaveTypeName}:</strong>{' '}
+                        <span className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                          {row.remainingDays} day{row.remainingDays === 1 ? '' : 's'} available
+                        </span>
+                        {' · '}
+                        <span className="font-semibold text-[#C35500] dark:text-amber-300">
+                          {row.pendingDays} day{row.pendingDays === 1 ? '' : 's'} pending
+                        </span>
+                        {' · '}
+                        <span className="font-semibold text-[#1D2D3E] dark:text-white">
+                          {remainingAfterPending} day{remainingAfterPending === 1 ? '' : 's'} remaining after pending
+                        </span>
+                        .
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* SECONDARY SECTIONS: PERSONAL LEAVE HISTORY + UPCOMING COURT DATES + COMPLETED HEARINGS & MILESTONES */}
@@ -2753,10 +2810,26 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               </select>
             </div>
 
-            <div className="flex items-baseline justify-between gap-3">
-              <div>
+            <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-2">
+              <div className="space-y-0.5">
+                <p className="text-xs text-slate-800 dark:text-slate-100 tabular-nums leading-relaxed">
+                  <strong className="font-semibold">Annual Leave:</strong>{' '}
+                  <strong className="text-[#0070F2] dark:text-[#4DB1FF]">
+                    {displayedRemaining} day{displayedRemaining === 1 ? '' : 's'} available
+                  </strong>
+                  {' · '}
+                  <strong className="text-amber-700 dark:text-amber-300">
+                    {displayedPending} day{displayedPending === 1 ? '' : 's'} pending
+                  </strong>
+                  {' · '}
+                  <strong className="text-slate-900 dark:text-white">
+                    {displayedRemainingAfterPending} day
+                    {displayedRemainingAfterPending === 1 ? '' : 's'} remaining after pending
+                  </strong>
+                  .
+                </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  Used: {displayedUsed}d · Pending: {displayedPending}d
+                  Approved: {displayedUsed}d
                   {selectedLeaveYear === currentEatYear && staff.otherLeaveDays > 0
                     ? ` · Other: ${staff.otherLeaveDays}d`
                     : ''}
@@ -2775,13 +2848,13 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               <div className="text-right tabular-nums shrink-0">
                 <span className={`text-base font-bold ${leaveAccentColor}`}>{displayedRemaining}</span>
                 <span className="text-xs font-semibold text-slate-400"> / {displayedEntitlement}d</span>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400">{leavePct}% remaining</p>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">{leavePct}% available</p>
               </div>
             </div>
 
             <div
               role="progressbar"
-              aria-label={`${staff.name} remaining annual leave days`}
+              aria-label={`${staff.name} available annual leave days`}
               aria-valuenow={displayedRemaining}
               aria-valuemin={0}
               aria-valuemax={displayedEntitlement}
@@ -2795,29 +2868,39 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
 
             {/* Per-Leave-Type Entitlements Breakdown */}
             {staffLeaveYearSummary.rows.length > 0 && (
-              <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {staffLeaveYearSummary.rows.map((row) => (
-                  <div
-                    key={`${row.leaveTypeCode}-${row.year}`}
-                    className="px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-700/70"
-                  >
-                    <p className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 truncate">
-                      {row.leaveTypeName}
-                    </p>
-                    <p className="text-xs font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
-                      {row.remainingDays}d{' '}
-                      <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
-                        left / {row.totalEntitlement}d
-                      </span>
-                    </p>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      Taken: {row.approvedDays}d{row.pendingDays > 0 ? ` · Pend: ${row.pendingDays}d` : ''}
-                      {row.adjustedDays !== 0
-                        ? ` · Adj: ${row.adjustedDays > 0 ? `+${row.adjustedDays}d` : `${row.adjustedDays}d`}`
-                        : ''}
-                    </p>
-                  </div>
-                ))}
+              <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {staffLeaveYearSummary.rows.map((row) => {
+                  const remainingAfterPending = Math.max(0, row.remainingDays - row.pendingDays);
+                  return (
+                    <div
+                      key={`${row.leaveTypeCode}-${row.year}`}
+                      className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-700/70"
+                    >
+                      <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {row.leaveTypeName}
+                      </p>
+                      <p className="text-[11px] text-slate-700 dark:text-slate-200 tabular-nums mt-0.5 leading-snug">
+                        <strong className="text-[#0070F2] dark:text-[#4DB1FF]">
+                          {row.remainingDays}d available
+                        </strong>
+                        {' · '}
+                        <strong className="text-amber-700 dark:text-amber-300">
+                          {row.pendingDays}d pending
+                        </strong>
+                        {' · '}
+                        <strong className="text-slate-900 dark:text-white">
+                          {remainingAfterPending}d remaining after pending
+                        </strong>
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                        Entitlement: {row.totalEntitlement}d · Approved: {row.approvedDays}d
+                        {row.adjustedDays !== 0
+                          ? ` · Adj: ${row.adjustedDays > 0 ? `+${row.adjustedDays}d` : `${row.adjustedDays}d`}`
+                          : ''}
+                      </p>
+                    </div>
+                  );
+                })}
               </div>
             )}
 

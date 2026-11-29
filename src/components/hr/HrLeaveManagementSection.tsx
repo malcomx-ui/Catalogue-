@@ -1200,7 +1200,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                       <th className="py-3 px-4 font-semibold text-right">Entitlement</th>
                       <th className="py-3 px-4 font-semibold text-right">Approved Taken</th>
                       <th className="py-3 px-4 font-semibold text-right">Pending</th>
-                      <th className="py-3 px-4 font-semibold text-right">Remaining</th>
+                      <th className="py-3 px-4 font-semibold text-right">Available / Projected</th>
                       <th className="py-3 px-4 font-semibold">Utilization</th>
                       {isSuperAdmin && (
                         <th className="py-3 px-4 font-semibold text-right">Super Admin</th>
@@ -1278,23 +1278,28 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                             {row.pendingDays}d
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums font-bold">
-                            <span
-                              className={
-                                row.exceedsLimit
-                                  ? 'text-rose-600 dark:text-rose-400'
-                                  : row.remainingDays === 0
-                                  ? 'text-amber-600 dark:text-amber-400'
-                                  : 'text-[#0070F2] dark:text-[#4DB1FF]'
-                              }
-                            >
-                              {row.remainingDays}d
-                            </span>
-                            {row.exceedsLimit && (
-                              <div className="inline-flex items-center gap-0.5 text-[10px] text-rose-600 dark:text-rose-400 font-sans font-semibold ml-1">
-                                <AlertTriangle className="w-3 h-3" />
-                                Over
-                              </div>
-                            )}
+                            <div>
+                              <span
+                                className={
+                                  row.exceedsLimit
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : row.remainingDays === 0
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-[#0070F2] dark:text-[#4DB1FF]'
+                                }
+                              >
+                                {row.remainingDays}d available
+                              </span>
+                              {row.exceedsLimit && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] text-rose-600 dark:text-rose-400 font-sans font-semibold ml-1">
+                                  <AlertTriangle className="w-3 h-3" />
+                                  Over
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                              {Math.max(0, row.remainingDays - row.pendingDays)}d remaining after pending
+                            </div>
                           </td>
                           <td className="py-3 px-4 min-w-[130px]">
                             <div className="flex items-center gap-2">
