@@ -126,6 +126,32 @@ const LEAVE_APPLICATION_NOTES = [
   },
 ] as const;
 
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+function formatReviewDate(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(isoDate || '').trim());
+  if (!match) return isoDate;
+  const year = match[1];
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const monthLabel = SHORT_MONTHS[monthIdx];
+  if (!monthLabel || Number.isNaN(day)) return isoDate;
+  return `${monthLabel} ${day}, ${year}`;
+}
+
 export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModalProps> = ({
   isOpen,
   title = 'Request Leave',
@@ -405,6 +431,34 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
         dateBreakdown.workingDays > remainingDays)
   );
   const projectedAfterRequest = Math.max(0, remainingDays - currentYearRequestedDays);
+  const remainingAfterApproval =
+    currentYearRequestedDays > 0
+      ? projectedAfterRequest
+      : balanceCheck.yearBreakdowns.length > 0
+      ? Math.max(0, balanceCheck.yearBreakdowns[0].projectedRemaining)
+      : Math.max(0, remainingDays - dateBreakdown.workingDays);
+  const excludedSummaryParts: string[] = [];
+  if (dateBreakdown.weekendDays > 0) {
+    excludedSummaryParts.push(
+      `${dateBreakdown.weekendDays} weekend day${dateBreakdown.weekendDays === 1 ? '' : 's'}`
+    );
+  }
+  if (dateBreakdown.excludedHolidays.length > 0) {
+    const uniqueHolidayNames = Array.from(
+      new Set(dateBreakdown.excludedHolidays.map((h) => h.name).filter(Boolean))
+    );
+    excludedSummaryParts.push(...uniqueHolidayNames);
+  }
+  const excludedSummaryClause =
+    excludedSummaryParts.length === 0
+      ? ''
+      : excludedSummaryParts.length === 1
+      ? ` (excludes ${excludedSummaryParts[0]})`
+      : excludedSummaryParts.length === 2
+      ? ` (excludes ${excludedSummaryParts[0]} and ${excludedSummaryParts[1]})`
+      : ` (excludes ${excludedSummaryParts.slice(0, -1).join(', ')}, and ${
+          excludedSummaryParts[excludedSummaryParts.length - 1]
+        })`;
   const balanceIsBlocked = exceedsRemainingBalance || balanceCheck.isHardBlocked;
   const balanceIsWarning =
     !balanceIsBlocked && (balanceCheck.hasWarning || exceedsCurrentYearRemaining);
@@ -812,7 +866,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       >
                         {exceedsCurrentYearRemaining
                           ? `Exceeds by ${currentYearRequestedDays - remainingDays}d`
-                          : `After request: ${projectedAfterRequest}d left`}
+                          : `Remaining after approval: ${projectedAfterRequest}d`}
                       </span>
                     )}
                   </div>
@@ -919,45 +973,34 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                         : 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE]'
                     }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold">Selected Dates Summary</span>
-                      <span
-                        className={`font-mono font-bold text-sm tabular-nums ${
+                    <p className="text-xs leading-relaxed text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                      <strong
+                        className={
                           hasZeroWorkingDays
                             ? 'text-[#C35500] dark:text-amber-300'
                             : 'text-[#0070F2] dark:text-[#4DB1FF]'
-                        }`}
+                        }
                       >
-                        {dateBreakdown.workingDays} leave day
-                        {dateBreakdown.workingDays === 1 ? '' : 's'}
-                      </span>
-                    </div>
-
-                    <p className="text-[11px] leading-relaxed text-[#475467] dark:text-slate-300 tabular-nums">
-                      You selected{' '}
-                      <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
-                        {dateBreakdown.totalCalendarDays} total day
-                        {dateBreakdown.totalCalendarDays === 1 ? '' : 's'}
+                        {dateBreakdown.workingDays} day
+                        {dateBreakdown.workingDays === 1 ? '' : 's'} requested
                       </strong>
-                      , including{' '}
-                      <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
-                        {dateBreakdown.weekendDays} weekend day
-                        {dateBreakdown.weekendDays === 1 ? '' : 's'}
-                      </strong>
-                      {dateBreakdown.excludedHolidays.length > 0 ? (
-                        <>
-                          {' '}
-                          and{' '}
-                          <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
-                            {dateBreakdown.excludedHolidays.length} skipped public holiday
-                            {dateBreakdown.excludedHolidays.length === 1 ? '' : 's'} (
-                            {dateBreakdown.excludedHolidays.map((h) => h.name).join(', ')})
-                          </strong>
-                        </>
-                      ) : (
-                        ' and no public holidays skipped'
+                      {excludedSummaryClause && (
+                        <span className="text-[#475467] dark:text-slate-300">
+                          {excludedSummaryClause}
+                        </span>
                       )}
                       .
+                      {!hasZeroWorkingDays && !exceedsRemainingBalance && (
+                        <>
+                          {' '}
+                          Remaining balance after approval:{' '}
+                          <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
+                            {remainingAfterApproval} day
+                            {remainingAfterApproval === 1 ? '' : 's'}
+                          </strong>
+                          .
+                        </>
+                      )}
                     </p>
 
                     {balanceCheck.spansMultipleYears && (
@@ -971,7 +1014,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
                     {hasZeroWorkingDays && (
                       <p className="text-[11px] font-semibold text-[#C35500] dark:text-amber-300 pt-0.5">
-                        Selected dates fall exclusively on weekends or public holidays. Adjust your dates to continue.
+                        These dates fall exclusively on weekends or public holidays. Adjust your dates to continue.
                       </p>
                     )}
                   </div>
@@ -1196,6 +1239,66 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     </p>
                   )}
                 </div>
+
+                {chosenApprover && (
+                  <div className="rounded-lg border border-[#CFE3FC] dark:border-[#263B54] bg-[#F5F9FF] dark:bg-[#17212E] p-3.5 space-y-2.5">
+                    <p className="text-xs leading-relaxed text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                      <strong className="text-[#0057D2] dark:text-[#4DB1FF]">
+                        Review Leave Request:
+                      </strong>{' '}
+                      <strong>
+                        {dateBreakdown.workingDays} day
+                        {dateBreakdown.workingDays === 1 ? '' : 's'} requested
+                      </strong>{' '}
+                      {startDate === endDate
+                        ? `on ${formatReviewDate(startDate)}`
+                        : `from ${formatReviewDate(startDate)} to ${formatReviewDate(endDate)}`}
+                      {excludedSummaryClause && (
+                        <span className="text-[#475467] dark:text-slate-300">
+                          {excludedSummaryClause}
+                        </span>
+                      )}
+                      . Projected balance after approval:{' '}
+                      <strong>
+                        {remainingAfterApproval} day
+                        {remainingAfterApproval === 1 ? '' : 's'}
+                      </strong>
+                      . Routing to{' '}
+                      <strong>{chosenApprover.label}</strong> for approval.
+                    </p>
+
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 pt-2 border-t border-[#D9E6F7] dark:border-[#2A3B4F] text-[11px]">
+                      <div>
+                        <dt className="text-[#556B82] dark:text-[#8A9DB2] font-medium">
+                          Leave Type
+                        </dt>
+                        <dd className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                          {selectedPolicy?.name || leaveType}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[#556B82] dark:text-[#8A9DB2] font-medium">
+                          Assigned Approver
+                        </dt>
+                        <dd className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                          {chosenApprover.label}
+                        </dd>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <dt className="text-[#556B82] dark:text-[#8A9DB2] font-medium">
+                          Handover Notes / Reason
+                        </dt>
+                        <dd className="text-[#1D2D3E] dark:text-[#EAECEE] whitespace-pre-wrap break-words">
+                          {reason.trim()
+                            ? reason.trim()
+                            : requireReason
+                            ? 'Required before submission'
+                            : 'None provided'}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+                )}
               </section>
             )}
           </div>
