@@ -678,7 +678,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     1
                   </span>
                   <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                    Leave Category &amp; Balance
+                    Step 1
                   </h3>
                 </div>
               </div>
@@ -852,7 +852,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       2
                     </span>
                     <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Leave Dates &amp; Staff Leave Report
+                      Step 2
                     </h3>
                   </div>
                 </div>
@@ -911,9 +911,69 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   </div>
                 )}
 
-                {hasBothDates && !hasDateRestrictionViolation && hasZeroWorkingDays && (
-                  <div className="p-3 rounded-lg border bg-[#FFF4E5] dark:bg-amber-950/35 border-[#FAD6A5] dark:border-amber-800/70 text-[#C35500] dark:text-amber-300 text-[11px] font-semibold">
-                    Selected dates fall exclusively on weekends or public holidays. Adjust your dates to continue.
+                {hasBothDates && !hasDateRestrictionViolation && (
+                  <div
+                    className={`p-3 rounded-lg border space-y-1.5 transition-colors ${
+                      hasZeroWorkingDays
+                        ? 'bg-[#FFF4E5] dark:bg-amber-950/35 border-[#FAD6A5] dark:border-amber-800/70 text-[#8A3D00] dark:text-amber-200'
+                        : 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">Selected Dates Summary</span>
+                      <span
+                        className={`font-mono font-bold text-sm tabular-nums ${
+                          hasZeroWorkingDays
+                            ? 'text-[#C35500] dark:text-amber-300'
+                            : 'text-[#0070F2] dark:text-[#4DB1FF]'
+                        }`}
+                      >
+                        {dateBreakdown.workingDays} leave day
+                        {dateBreakdown.workingDays === 1 ? '' : 's'}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] leading-relaxed text-[#475467] dark:text-slate-300 tabular-nums">
+                      You selected{' '}
+                      <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
+                        {dateBreakdown.totalCalendarDays} total day
+                        {dateBreakdown.totalCalendarDays === 1 ? '' : 's'}
+                      </strong>
+                      , including{' '}
+                      <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
+                        {dateBreakdown.weekendDays} weekend day
+                        {dateBreakdown.weekendDays === 1 ? '' : 's'}
+                      </strong>
+                      {dateBreakdown.excludedHolidays.length > 0 ? (
+                        <>
+                          {' '}
+                          and{' '}
+                          <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
+                            {dateBreakdown.excludedHolidays.length} skipped public holiday
+                            {dateBreakdown.excludedHolidays.length === 1 ? '' : 's'} (
+                            {dateBreakdown.excludedHolidays.map((h) => h.name).join(', ')})
+                          </strong>
+                        </>
+                      ) : (
+                        ' and no public holidays skipped'
+                      )}
+                      .
+                    </p>
+
+                    {balanceCheck.spansMultipleYears && (
+                      <p className="text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
+                        Cross-year split:{' '}
+                        {balanceCheck.yearBreakdowns
+                          .map((b) => `${b.year}: ${b.requestedDays}d`)
+                          .join(' · ')}
+                      </p>
+                    )}
+
+                    {hasZeroWorkingDays && (
+                      <p className="text-[11px] font-semibold text-[#C35500] dark:text-amber-300 pt-0.5">
+                        Selected dates fall exclusively on weekends or public holidays. Adjust your dates to continue.
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -1081,7 +1141,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       3
                     </span>
                     <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Handover Notes &amp; Approver
+                      Step 3
                     </h3>
                   </div>
                 </div>
