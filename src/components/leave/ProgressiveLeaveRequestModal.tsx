@@ -502,23 +502,42 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       !fileError
   );
 
-  const excessDaysCount = Math.max(
-    0,
-    (currentYearRequestedDays || dateBreakdown.workingDays) - availableRemainingAfterPending
-  );
+  const primaryExceededBreakdown =
+    balanceCheck.yearBreakdowns.find((b) => b.exceedsBy > 0) || null;
+  const warningAvailableDays = primaryExceededBreakdown
+    ? primaryExceededBreakdown.remainingBeforeRequest
+    : remainingDays;
+  const warningPendingDays = primaryExceededBreakdown
+    ? primaryExceededBreakdown.alreadyPending
+    : pendingDays;
+  const warningRequestedDays = primaryExceededBreakdown
+    ? primaryExceededBreakdown.requestedDays
+    : currentYearRequestedDays || dateBreakdown.workingDays;
+  const shortfallDays = primaryExceededBreakdown
+    ? primaryExceededBreakdown.exceedsBy
+    : Math.max(
+        0,
+        warningRequestedDays - Math.max(0, warningAvailableDays - warningPendingDays)
+      );
   const balanceExceededMessage =
     balanceCheck.message ||
-    `Requested ${dateBreakdown.workingDays} working day${
-      dateBreakdown.workingDays === 1 ? '' : 's'
-    }, which exceeds your remaining ${selectedPolicy?.name || leaveType} balance of ${availableRemainingAfterPending} day${
-      availableRemainingAfterPending === 1 ? '' : 's'
-    }${
-      pendingDays > 0
-        ? ` (${remainingDays} available minus ${pendingDays} pending)`
-        : ''
-    }${
-      excessDaysCount > 0 ? ` by ${excessDaysCount} day${excessDaysCount === 1 ? '' : 's'}` : ''
-    }. Please use your available leave balance by selecting a shorter date range.`;
+    (warningPendingDays > 0
+      ? `Insufficient Balance: ${warningRequestedDays} day${
+          warningRequestedDays === 1 ? '' : 's'
+        } requested${excludedSummaryClause} plus ${warningPendingDays} pending day${
+          warningPendingDays === 1 ? '' : 's'
+        } exceeds your ${warningAvailableDays} day${
+          warningAvailableDays === 1 ? '' : 's'
+        } available balance by ${shortfallDays} day${
+          shortfallDays === 1 ? '' : 's'
+        }. Adjust your dates or leave type before submitting.`
+      : `Insufficient Balance: ${warningRequestedDays} day${
+          warningRequestedDays === 1 ? '' : 's'
+        } requested${excludedSummaryClause} exceeds your ${warningAvailableDays} day${
+          warningAvailableDays === 1 ? '' : 's'
+        } available balance by ${shortfallDays} day${
+          shortfallDays === 1 ? '' : 's'
+        }. Adjust your dates or leave type before submitting.`);
 
   const normalizedLeaveType = leaveType.trim().toLowerCase();
   const isSickLeave =
@@ -972,20 +991,21 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   exceedsRemainingBalance && (
                     <div
                       role="alert"
-                      className="p-3 rounded-lg border bg-[#FFF2F2] dark:bg-rose-950/40 border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-200 flex items-start gap-2.5"
+                      className="p-3.5 rounded-lg border bg-[#FFF2F2] dark:bg-rose-950/40 border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-200 flex items-start gap-2.5"
                     >
                       <AlertTriangle className="w-4 h-4 text-[#AA0808] dark:text-rose-400 shrink-0 mt-0.5" />
-                      <div className="space-y-1">
-                        <p className="font-semibold">
-                          Remaining Leave Balance Exceeded — Please Use Your Available Leave Balance
-                        </p>
-                        <p className="text-[11px] leading-relaxed">
+                      <div className="space-y-1.5 min-w-0">
+                        <p className="text-xs leading-relaxed font-medium">
                           {balanceExceededMessage}
                         </p>
                         <p className="text-[11px] font-semibold tabular-nums">
-                          Requested: {dateBreakdown.workingDays} working day
-                          {dateBreakdown.workingDays === 1 ? '' : 's'} · Available: {remainingDays}d · Pending: {pendingDays}d · Remaining after pending:{' '}
-                          {availableRemainingAfterPending}d
+                          Available: {warningAvailableDays} day{warningAvailableDays === 1 ? '' : 's'}
+                          {warningPendingDays > 0
+                            ? ` · Pending: ${warningPendingDays} day${warningPendingDays === 1 ? '' : 's'}`
+                            : ''}
+                          {' · '}Requested: {warningRequestedDays} day
+                          {warningRequestedDays === 1 ? '' : 's'}
+                          {' · '}Shortfall: {shortfallDays} day{shortfallDays === 1 ? '' : 's'}
                         </p>
                       </div>
                     </div>

@@ -7,6 +7,7 @@ import {
   formatPocketBaseError,
 } from '../lib/pocketbase';
 import {
+  calculateUgandaLeaveBreakdown,
   calculateUgandaWorkingDays,
   type PublicHolidayConfig,
 } from './ugandaHolidays';
@@ -2297,20 +2298,69 @@ export function checkLeaveBalanceWarning(params: {
 
   let message: string | null = null;
   if (hasWarning) {
-    const details = exceededYears
-      .map((b) => {
-        const remainingAvailable = Math.max(
-          0,
-          b.permittedDays - b.alreadyApproved - b.alreadyPending
-        );
-        return `${b.year}: requesting ${b.requestedDays} working day${
-          b.requestedDays === 1 ? '' : 's'
-        } vs. ${remainingAvailable} remaining day${
-          remainingAvailable === 1 ? '' : 's'
-        } available (exceeds by ${b.exceedsBy} day${b.exceedsBy === 1 ? '' : 's'})`;
-      })
-      .join('; ');
-    message = `Requested days exceed your remaining ${policy.name} balance (${details}). Please adjust your dates to stay within your remaining leave balance.`;
+    const breakdown = calculateUgandaLeaveBreakdown(
+      params.startDate,
+      params.endDate,
+      params.configuredHolidays
+    );
+    const excludedItems: string[] = [];
+    if (breakdown.weekendDays > 0) {
+      excludedItems.push(
+        `${breakdown.weekendDays} weekend day${breakdown.weekendDays === 1 ? '' : 's'}`
+      );
+    }
+    if (breakdown.excludedHolidays.length > 0) {
+      const uniqueHolidayNames = Array.from(
+        new Set(breakdown.excludedHolidays.map((h) => String(h?.name || '').trim()).filter(Boolean))
+      );
+      excludedItems.push(...uniqueHolidayNames);
+    }
+    const excludedClause =
+      excludedItems.length === 0
+        ? ''
+        : excludedItems.length === 1
+        ? ` (excludes ${excludedItems[0]})`
+        : excludedItems.length === 2
+        ? ` (excludes ${excludedItems[0]} and ${excludedItems[1]})`
+        : ` (excludes ${excludedItems.slice(0, -1).join(', ')}, and ${
+            excludedItems[excludedItems.length - 1]
+          })`;
+
+    if (exceededYears.length === 1) {
+      const b = exceededYears[0];
+      const available = b.remainingBeforeRequest;
+      const pending = b.alreadyPending;
+      const requested = b.requestedDays;
+      const shortfall = b.exceedsBy;
+      const reqLabel = `${requested} day${requested === 1 ? '' : 's'} requested${excludedClause}`;
+      const availLabel = `${available} day${available === 1 ? '' : 's'} available balance`;
+      const shortfallLabel = `${shortfall} day${shortfall === 1 ? '' : 's'}`;
+      message =
+        pending > 0
+          ? `Insufficient Balance: ${reqLabel} plus ${pending} pending day${
+              pending === 1 ? '' : 's'
+            } exceeds your ${availLabel} by ${shortfallLabel}. Adjust your dates or leave type before submitting.`
+          : `Insufficient Balance: ${reqLabel} exceeds your ${availLabel} by ${shortfallLabel}. Adjust your dates or leave type before submitting.`;
+    } else {
+      const details = exceededYears
+        .map((b) => {
+          const available = b.remainingBeforeRequest;
+          const pending = b.alreadyPending;
+          const requested = b.requestedDays;
+          const shortfall = b.exceedsBy;
+          return pending > 0
+            ? `${b.year}: ${requested} day${requested === 1 ? '' : 's'} requested plus ${pending} pending vs. ${available} available (shortfall: ${shortfall} day${
+                shortfall === 1 ? '' : 's'
+              })`
+            : `${b.year}: ${requested} day${requested === 1 ? '' : 's'} requested vs. ${available} available (shortfall: ${shortfall} day${
+                shortfall === 1 ? '' : 's'
+              })`;
+        })
+        .join('; ');
+      message = `Insufficient Balance: ${requestedDaysTotal} day${
+        requestedDaysTotal === 1 ? '' : 's'
+      } requested${excludedClause} exceeds your available ${policy.name} balance (${details}). Adjust your dates or leave type before submitting.`;
+    }
   }
 
   return {

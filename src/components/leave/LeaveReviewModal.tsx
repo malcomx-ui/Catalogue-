@@ -669,9 +669,30 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
             </div>
 
             {balanceCheck?.hasWarning && (
-              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px] flex items-start gap-2">
+              <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px] flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{balanceCheck.message}</span>
+                <div className="space-y-1 min-w-0">
+                  <p className="leading-relaxed font-medium">{balanceCheck.message}</p>
+                  {(() => {
+                    const exceeded = balanceCheck.yearBreakdowns.find((b) => b.exceedsBy > 0);
+                    if (!exceeded) return null;
+                    return (
+                      <p className="font-semibold tabular-nums">
+                        Available: {exceeded.remainingBeforeRequest} day
+                        {exceeded.remainingBeforeRequest === 1 ? '' : 's'}
+                        {exceeded.alreadyPending > 0
+                          ? ` · Pending: ${exceeded.alreadyPending} day${
+                              exceeded.alreadyPending === 1 ? '' : 's'
+                            }`
+                          : ''}
+                        {' · '}Requested: {exceeded.requestedDays} day
+                        {exceeded.requestedDays === 1 ? '' : 's'}
+                        {' · '}Shortfall: {exceeded.exceedsBy} day
+                        {exceeded.exceedsBy === 1 ? '' : 's'}
+                      </p>
+                    );
+                  })()}
+                </div>
               </div>
             )}
 
