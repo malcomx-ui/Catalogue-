@@ -129,7 +129,7 @@ const LEAVE_APPLICATION_NOTES = [
 export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModalProps> = ({
   isOpen,
   title = 'Request Leave',
-  subtitle = 'Complete each step to verify your leave balance and submit',
+  subtitle = 'Verify your leave balance and submit your request',
   submitLabel = 'Submit Leave Request',
   onClose,
   onSubmit,
@@ -620,11 +620,11 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
         {/* Progressive Stepper Strip (3 Steps) */}
         <div className="px-5 py-2.5 bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#E5E8EC] dark:border-[#2E3742] grid grid-cols-3 gap-2 text-[11px] shrink-0">
           {[
-            { num: 1, label: 'Step 1: Category & Balance', done: step1Complete, unlocked: true },
-            { num: 2, label: 'Step 2: Dates & Report', done: step2Complete, unlocked: step1Complete },
+            { num: 1, label: 'Category & Balance', done: step1Complete, unlocked: true },
+            { num: 2, label: 'Dates & Report', done: step2Complete, unlocked: step1Complete },
             {
               num: 3,
-              label: 'Step 3: Notes & Approver',
+              label: 'Notes & Approver',
               done: step3Complete,
               unlocked: step1Complete && step2Complete,
             },
@@ -678,7 +678,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     1
                   </span>
                   <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                    Step 1
+                    Leave Category &amp; Balance
                   </h3>
                 </div>
               </div>
@@ -852,7 +852,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       2
                     </span>
                     <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Step 2
+                      Leave Dates &amp; Staff Leave Report
                     </h3>
                   </div>
                 </div>
@@ -1081,7 +1081,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       3
                     </span>
                     <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Step 3
+                      Handover Notes &amp; Approver
                     </h3>
                   </div>
                 </div>

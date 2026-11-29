@@ -3333,7 +3333,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       <ProgressiveLeaveRequestModal
         isOpen={isLeaveModalOpen}
         title="Log Staff Leave Request"
-        subtitle="Complete each step to verify leave balance and attach supporting documents"
+        subtitle="Verify leave balance and submit a staff leave request"
         submitLabel="Submit Leave Request"
         onClose={() => setIsLeaveModalOpen(false)}
         onSubmit={handleSaveLeave}

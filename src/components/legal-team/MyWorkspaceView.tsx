@@ -683,7 +683,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       <ProgressiveLeaveRequestModal
         isOpen={isLeaveModalOpen}
         title="Request Personal Leave"
-        subtitle="Complete each step to verify your leave balance and attach supporting documents"
+        subtitle="Verify your leave balance and submit your leave request"
         submitLabel="Submit Request"
         onClose={() => setIsLeaveModalOpen(false)}
         onSubmit={handleSubmitPersonalLeave}

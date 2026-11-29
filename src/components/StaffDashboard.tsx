@@ -2497,7 +2497,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       <ProgressiveLeaveRequestModal
         isOpen={activeModal === 'leave'}
         title="Request Leave"
-        subtitle="Complete each step to verify your leave balance and attach supporting documents"
+        subtitle="Verify your leave balance and submit your leave request"
         submitLabel="Submit Leave Request"
         onClose={() => setActiveModal(null)}
         onSubmit={handleSubmitLeaveRequest}
