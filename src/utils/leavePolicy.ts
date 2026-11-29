@@ -20,7 +20,12 @@ export const LEAVE_TYPES_UPDATED_EVENT = 'mk_leave_types_updated';
 export const LEAVE_SNAPSHOTS_UPDATED_EVENT = 'mk_leave_snapshots_updated';
 export const LEAVE_ADJUSTMENTS_UPDATED_EVENT = 'mk_leave_adjustments_updated';
 
-const LOCAL_LEAVE_TYPES_STORAGE_KEY = 'mk_hr_leave_types_v2';
+const LEGACY_LEAVE_TYPES_STORAGE_KEYS = [
+  'mk_hr_leave_types_v2',
+  'mk_hr_leave_types_v1',
+  'mk_leave_types_cache',
+  'leave_types_cache',
+];
 const LOCAL_LEAVE_SNAPSHOTS_STORAGE_KEY = 'mk_hr_leave_year_snapshots_v2';
 const LOCAL_INITIAL_ALLOCATIONS_STORAGE_KEY = 'mk_hr_initial_leave_allocations_v1';
 const LOCAL_LEAVE_ADJUSTMENTS_STORAGE_KEY = 'mk_hr_leave_balance_adjustments_v1';
@@ -197,29 +202,69 @@ export const DEFAULT_LEAVE_TYPES: LeaveTypePolicy[] = [
     description: 'Leave for LDC Bar Course, professional examinations, or approved training.',
     source: 'default',
   },
-  {
-    id: 'lt-unpaid',
-    code: 'unpaid',
-    name: 'Unpaid Leave',
-    aliases: ['Leave Without Pay', 'LWOP'],
-    permittedDays: 30,
-    isPaid: false,
-    allowCarryOver: false,
-    maxCarryOverDays: 0,
-    resetOnDec31: true,
-    enforceLimit: true,
-    isActive: true,
-    sortOrder: 7,
-    notes: 'Approved leave without pay subject to Managing Partner authorization.',
-    description: 'Approved leave without pay subject to Managing Partner authorization.',
-    source: 'default',
-  },
 ];
 
 let memoryLeaveTypesCache: LeaveTypePolicy[] | null = null;
+let inflightLeaveTypesPromise: Promise<{
+  policies: LeaveTypePolicy[];
+  source: 'pocketbase' | 'local' | 'default';
+}> | null = null;
 let memorySnapshotsCache: LeaveYearSnapshotRecord[] | null = null;
 let memoryInitialAllocationsCache: StaffInitialLeaveAllocationRecord[] | null = null;
 let memoryLeaveAdjustmentsCache: LeaveBalanceAdjustmentRecord[] | null = null;
+
+/**
+ * Identifies legacy/removed Unpaid Leave records so they are stripped from all
+ * desktop and mobile lists and never resurface from stale caches or PocketBase rows.
+ */
+export function isRemovedUnpaidLeaveType(row: {
+  id?: string | null;
+  code?: string | null;
+  name?: string | null;
+  isPaid?: boolean;
+  is_paid?: boolean;
+}): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const idLower = String(row.id || '').trim().toLowerCase();
+  const codeLower = String(row.code || '').trim().toLowerCase();
+  const nameLower = String(row.name || '').trim().toLowerCase();
+  return (
+    idLower === 'lt-unpaid' ||
+    codeLower === 'unpaid' ||
+    codeLower === 'unpaid_leave' ||
+    codeLower === 'lwop' ||
+    nameLower === 'unpaid leave' ||
+    nameLower === 'leave without pay' ||
+    nameLower === 'lwop' ||
+    nameLower.includes('unpaid leave')
+  );
+}
+
+/**
+ * Clears any stale browser-local leave-type caches (localStorage/sessionStorage)
+ * and PocketBase list caches so desktop and mobile browsers always stay identical.
+ */
+export function clearStaleLeaveTypeCaches(): void {
+  if (typeof window !== 'undefined') {
+    for (const key of LEGACY_LEAVE_TYPES_STORAGE_KEYS) {
+      try {
+        window.localStorage?.removeItem(key);
+      } catch {
+        // ignore storage access errors
+      }
+      try {
+        window.sessionStorage?.removeItem(key);
+      } catch {
+        // ignore storage access errors
+      }
+    }
+  }
+  invalidatePbCache('pb:list:leave_types');
+  invalidatePbCache('pb:page:leave_types');
+}
+
+// Immediately purge any stale browser-local leave-type lists on module load
+clearStaleLeaveTypeCaches();
 
 function isMissingCollectionErr(err: any): boolean {
   const status = err?.status ?? err?.response?.code;
@@ -440,9 +485,10 @@ function ensureSeparateMaternityAndPaternityPolicies(
     expanded.push({ ...defaultPaternity });
   }
 
-  // Deduplicate by code
+  // Deduplicate by code and strip any removed Unpaid Leave entries
   const byCode = new Map<string, LeaveTypePolicy>();
   for (const policy of expanded) {
+    if (isRemovedUnpaidLeaveType(policy)) continue;
     const key = policy.code.trim().toLowerCase();
     if (!byCode.has(key)) {
       byCode.set(key, policy);
@@ -452,37 +498,52 @@ function ensureSeparateMaternityAndPaternityPolicies(
   return sortLeaveTypePolicies(Array.from(byCode.values()));
 }
 
-function readLocalLeaveTypes(): LeaveTypePolicy[] | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
-  try {
-    const raw =
-      window.localStorage.getItem(LOCAL_LEAVE_TYPES_STORAGE_KEY) ||
-      window.localStorage.getItem('mk_hr_leave_types_v1');
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
-    const normalized = parsed.map((item, idx) =>
-      normalizeLeaveTypeRecord(
-        item,
-        item?.source === 'pocketbase' ? 'pocketbase' : 'local',
-        idx + 1
-      )
-    );
-    return ensureSeparateMaternityAndPaternityPolicies(normalized);
-  } catch {
-    return null;
-  }
+/**
+ * Normalizes and sanitizes any leave-type list through the single shared ruleset
+ * (removing legacy Unpaid Leave and keeping Maternity/Paternity separated).
+ */
+export function sanitizeSharedLeaveTypes(list: LeaveTypePolicy[]): LeaveTypePolicy[] {
+  if (!Array.isArray(list) || list.length === 0) return DEFAULT_LEAVE_TYPES;
+  const cleaned = ensureSeparateMaternityAndPaternityPolicies(
+    list.filter((item) => item && !isRemovedUnpaidLeaveType(item))
+  );
+  return cleaned.length > 0 ? cleaned : DEFAULT_LEAVE_TYPES;
 }
 
-function writeLocalLeaveTypes(policies: LeaveTypePolicy[]): void {
-  const sorted = sortLeaveTypePolicies(policies);
-  memoryLeaveTypesCache = sorted;
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  try {
-    window.localStorage.setItem(LOCAL_LEAVE_TYPES_STORAGE_KEY, JSON.stringify(sorted));
-  } catch {
-    // ignore storage quota errors
+function fingerprintLeaveTypes(list: LeaveTypePolicy[] | null): string {
+  if (!Array.isArray(list)) return '';
+  return list
+    .map(
+      (p) =>
+        `${p.id}|${p.code}|${p.name}|${p.permittedDays}|${p.isPaid ? 1 : 0}|${
+          p.isActive ? 1 : 0
+        }|${p.sortOrder}`
+    )
+    .join(';;');
+}
+
+function setSharedMemoryLeaveTypes(
+  policies: LeaveTypePolicy[],
+  options?: { emitIfChanged?: boolean }
+): LeaveTypePolicy[] {
+  const sanitized = sanitizeSharedLeaveTypes(policies);
+  const prevFingerprint = fingerprintLeaveTypes(memoryLeaveTypesCache);
+  const nextFingerprint = fingerprintLeaveTypes(sanitized);
+  memoryLeaveTypesCache = sanitized;
+  // Always ensure no stale browser-local cache persists across desktop/mobile
+  if (typeof window !== 'undefined') {
+    for (const key of LEGACY_LEAVE_TYPES_STORAGE_KEYS) {
+      try {
+        window.localStorage?.removeItem(key);
+      } catch {
+        // ignore storage errors
+      }
+    }
   }
+  if (options?.emitIfChanged && prevFingerprint && prevFingerprint !== nextFingerprint) {
+    emitLeaveTypesUpdated();
+  }
+  return sanitized;
 }
 
 export function emitLeaveTypesUpdated(): void {
@@ -503,24 +564,19 @@ export function emitLeaveAdjustmentsUpdated(): void {
 }
 
 /**
- * Synchronously returns cached or default leave-type policies for instant dropdown rendering.
+ * Synchronously returns the single shared leave-type list (from live PocketBase
+ * memory state or built-in defaults—never stale browser-local localStorage copies).
  */
 export function readCachedLeaveTypes(): LeaveTypePolicy[] {
   if (memoryLeaveTypesCache !== null) {
-    return memoryLeaveTypesCache;
-  }
-  const local = readLocalLeaveTypes();
-  if (local !== null) {
-    memoryLeaveTypesCache = local;
-    return local;
+    return sanitizeSharedLeaveTypes(memoryLeaveTypesCache);
   }
   return DEFAULT_LEAVE_TYPES;
 }
 
 /**
- * Loads leave types from PocketBase (`leave_types`: name, code, permitted_days, is_paid,
- * resets_on_dec_31, allow_carry_over, max_carry_over_days, is_active, sort_order, notes)
- * with graceful fallback to localStorage and built-in defaults if the collection is not yet present.
+ * Loads leave types directly from the single shared PocketBase (`leave_types`) source
+ * so desktop and mobile browsers stay identical with zero stale localStorage divergence.
  */
 export async function loadLeaveTypes(options?: {
   forceRefresh?: boolean;
@@ -529,109 +585,129 @@ export async function loadLeaveTypes(options?: {
 
   if (!forceRefresh && memoryLeaveTypesCache !== null) {
     return {
-      policies: memoryLeaveTypesCache,
-      source: memoryLeaveTypesCache[0]?.source || 'local',
+      policies: sanitizeSharedLeaveTypes(memoryLeaveTypesCache),
+      source: memoryLeaveTypesCache[0]?.source || 'pocketbase',
     };
   }
 
-  try {
-    const res = await safePbGetFullList<any>('leave_types', {
-      pageSize: 100,
-      cacheTtlMs: 60000,
-      skipCache: forceRefresh,
-    });
+  if (!forceRefresh && inflightLeaveTypesPromise) {
+    return inflightLeaveTypesPromise;
+  }
 
-    if (!res.error && Array.isArray(res.data) && res.data.length > 0) {
-      const localByCode = new Map(
-        (readLocalLeaveTypes() || []).map((p) => [p.code.toLowerCase(), p])
-      );
-      const rawNormalized = res.data.map((row, idx) => {
-        const item = normalizeLeaveTypeRecord(row, 'pocketbase', idx + 1);
-        // Preserve local enforceLimit flag if PocketBase schema doesn't define enforce_limit
-        if (row?.enforce_limit === undefined && row?.enforceLimit === undefined) {
-          const localMatch = localByCode.get(item.code.toLowerCase());
-          if (localMatch) {
-            item.enforceLimit = localMatch.enforceLimit;
-          }
-        }
-        return item;
+  const runFetch = async (): Promise<{
+    policies: LeaveTypePolicy[];
+    source: 'pocketbase' | 'local' | 'default';
+  }> => {
+    clearStaleLeaveTypeCaches();
+
+    try {
+      const res = await safePbGetFullList<any>('leave_types', {
+        pageSize: 100,
+        cacheTtlMs: 0,
+        skipCache: true,
       });
 
-      const hadLegacyCombinedInPb = res.data.some((row) => isLegacyCombinedParentalLeave(row));
-      const hadPaternityInPb = rawNormalized.some(
-        (p) => p.code === 'paternity' || p.name.toLowerCase().includes('paternity')
-      );
-      const separated = ensureSeparateMaternityAndPaternityPolicies(rawNormalized);
+      if (!res.error && Array.isArray(res.data) && res.data.length > 0) {
+        // Purge any legacy Unpaid Leave rows from PocketBase in the background so all devices stay clean
+        const removedUnpaidRows = res.data.filter((row) => isRemovedUnpaidLeaveType(row));
+        if (removedUnpaidRows.length > 0) {
+          removedUnpaidRows.forEach((row) => {
+            if (row?.id && isValidPocketBaseId(String(row.id))) {
+              void pb
+                .collection('leave_types')
+                .delete(String(row.id), { requestKey: null })
+                .catch(() => null);
+            }
+          });
+          invalidatePbCache('pb:list:leave_types');
+          invalidatePbCache('pb:page:leave_types');
+        }
 
-      // Sync separated Maternity Leave and Paternity Leave (6 days) to PocketBase in the background if PB still had legacy combined record
-      if (hadLegacyCombinedInPb) {
-        const matPolicy = separated.find((p) => p.code === 'maternity');
-        const patPolicy = separated.find((p) => p.code === 'paternity');
-        if (matPolicy && isValidPocketBaseId(matPolicy.id)) {
-          void pb
-            .collection('leave_types')
-            .update(
-              matPolicy.id,
-              {
-                name: matPolicy.name,
-                code: 'maternity',
-                permitted_days: matPolicy.permittedDays,
-                is_paid: matPolicy.isPaid,
-                resets_on_dec_31: true,
-                allow_carry_over: false,
-                max_carry_over_days: 0,
-                is_active: matPolicy.isActive,
-                sort_order: matPolicy.sortOrder,
-                notes: matPolicy.notes || '',
-              },
-              { requestKey: null }
-            )
-            .catch(() => null);
+        const activeRawRows = res.data.filter((row) => !isRemovedUnpaidLeaveType(row));
+        const rawNormalized = activeRawRows.map((row, idx) =>
+          normalizeLeaveTypeRecord(row, 'pocketbase', idx + 1)
+        );
+
+        const hadLegacyCombinedInPb = activeRawRows.some((row) =>
+          isLegacyCombinedParentalLeave(row)
+        );
+        const hadPaternityInPb = rawNormalized.some(
+          (p) => p.code === 'paternity' || p.name.toLowerCase().includes('paternity')
+        );
+        const separated = sanitizeSharedLeaveTypes(rawNormalized);
+
+        // Sync separated Maternity Leave and Paternity Leave (6 days) to PocketBase in the background if PB still had legacy combined record
+        if (hadLegacyCombinedInPb) {
+          const matPolicy = separated.find((p) => p.code === 'maternity');
+          const patPolicy = separated.find((p) => p.code === 'paternity');
+          if (matPolicy && isValidPocketBaseId(matPolicy.id)) {
+            void pb
+              .collection('leave_types')
+              .update(
+                matPolicy.id,
+                {
+                  name: matPolicy.name,
+                  code: 'maternity',
+                  permitted_days: matPolicy.permittedDays,
+                  is_paid: matPolicy.isPaid,
+                  resets_on_dec_31: true,
+                  allow_carry_over: false,
+                  max_carry_over_days: 0,
+                  is_active: matPolicy.isActive,
+                  sort_order: matPolicy.sortOrder,
+                  notes: matPolicy.notes || '',
+                },
+                { requestKey: null }
+              )
+              .catch(() => null);
+          }
+          if (!hadPaternityInPb && patPolicy) {
+            void pb
+              .collection('leave_types')
+              .create(
+                {
+                  name: patPolicy.name,
+                  code: 'paternity',
+                  permitted_days: patPolicy.permittedDays,
+                  is_paid: patPolicy.isPaid,
+                  resets_on_dec_31: true,
+                  allow_carry_over: false,
+                  max_carry_over_days: 0,
+                  is_active: patPolicy.isActive,
+                  sort_order: patPolicy.sortOrder,
+                  notes: patPolicy.notes || '',
+                },
+                { requestKey: null }
+              )
+              .then((created) => {
+                if (created?.id) {
+                  patPolicy.id = String(created.id);
+                  patPolicy.source = 'pocketbase';
+                  setSharedMemoryLeaveTypes(separated, { emitIfChanged: true });
+                }
+              })
+              .catch(() => null);
+          }
         }
-        if (!hadPaternityInPb && patPolicy) {
-          void pb
-            .collection('leave_types')
-            .create(
-              {
-                name: patPolicy.name,
-                code: 'paternity',
-                permitted_days: patPolicy.permittedDays,
-                is_paid: patPolicy.isPaid,
-                resets_on_dec_31: true,
-                allow_carry_over: false,
-                max_carry_over_days: 0,
-                is_active: patPolicy.isActive,
-                sort_order: patPolicy.sortOrder,
-                notes: patPolicy.notes || '',
-              },
-              { requestKey: null }
-            )
-            .then((created) => {
-              if (created?.id) {
-                patPolicy.id = String(created.id);
-                patPolicy.source = 'pocketbase';
-                writeLocalLeaveTypes(separated);
-              }
-            })
-            .catch(() => null);
-        }
+
+        const synced = setSharedMemoryLeaveTypes(separated, { emitIfChanged: true });
+        return { policies: synced, source: 'pocketbase' };
       }
-
-      writeLocalLeaveTypes(separated);
-      return { policies: separated, source: 'pocketbase' };
+    } catch {
+      // Graceful fallback when `leave_types` collection is not yet provisioned
     }
-  } catch {
-    // Graceful fallback when `leave_types` collection is not yet provisioned
-  }
 
-  const local = readLocalLeaveTypes();
-  if (local !== null) {
-    memoryLeaveTypesCache = local;
-    return { policies: local, source: 'local' };
-  }
+    const fallback = setSharedMemoryLeaveTypes(DEFAULT_LEAVE_TYPES, { emitIfChanged: true });
+    return { policies: fallback, source: 'default' };
+  };
 
-  memoryLeaveTypesCache = DEFAULT_LEAVE_TYPES;
-  return { policies: DEFAULT_LEAVE_TYPES, source: 'default' };
+  const promise = runFetch().finally(() => {
+    if (inflightLeaveTypesPromise === promise) {
+      inflightLeaveTypesPromise = null;
+    }
+  });
+  inflightLeaveTypesPromise = promise;
+  return promise;
 }
 
 export interface SaveLeaveTypeInput {
@@ -776,7 +852,7 @@ export async function saveLeaveTypePolicy(input: SaveLeaveTypeInput): Promise<{
     currentList.push(finalPolicy);
   }
 
-  writeLocalLeaveTypes(currentList);
+  setSharedMemoryLeaveTypes(currentList);
   emitLeaveTypesUpdated();
 
   return {
@@ -829,7 +905,7 @@ export async function deleteLeaveTypePolicy(
   const remaining = readCachedLeaveTypes().filter(
     (p) => p.id !== policyId && (!normalizedCode || p.code.toLowerCase() !== normalizedCode)
   );
-  writeLocalLeaveTypes(remaining);
+  setSharedMemoryLeaveTypes(remaining);
   emitLeaveTypesUpdated();
 
   return { success: true, persistedToPocketBase };
@@ -892,9 +968,6 @@ export function matchLeaveTypePolicy(
         (p) => p.code === 'study' || p.name.toLowerCase().includes('study')
       ) || null
     );
-  }
-  if (token.includes('unpaid') || token.includes('lwop')) {
-    return policies.find((p) => p.code === 'unpaid' || !p.isPaid) || null;
   }
 
   return null;

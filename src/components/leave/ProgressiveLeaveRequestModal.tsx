@@ -14,11 +14,15 @@ import {
 import type { PublicHolidayConfig } from '../../utils/ugandaHolidays';
 import { calculateUgandaLeaveBreakdown } from '../../utils/ugandaHolidays';
 import {
+  LEAVE_TYPES_UPDATED_EVENT,
   buildLeaveBalanceReport,
   checkLeaveBalanceWarning,
   getCurrentEatIsoDate,
   getCurrentEatYear,
+  loadLeaveTypes,
   matchLeaveTypePolicy,
+  readCachedLeaveTypes,
+  sanitizeSharedLeaveTypes,
   validateLeaveDatesCurrentForward,
   type LeaveBalanceCheckResult,
   type LeaveReportRequestInput,
@@ -175,9 +179,32 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     () => (Array.isArray(staffOptions) ? staffOptions : []),
     [staffOptions]
   );
+  const [sharedLeaveTypes, setSharedLeaveTypes] = useState<LeaveTypePolicy[]>(() =>
+    sanitizeSharedLeaveTypes(
+      Array.isArray(leaveTypes) && leaveTypes.length > 0
+        ? leaveTypes
+        : readCachedLeaveTypes()
+    )
+  );
+
+  useEffect(() => {
+    if (Array.isArray(leaveTypes) && leaveTypes.length > 0) {
+      setSharedLeaveTypes(sanitizeSharedLeaveTypes(leaveTypes));
+    } else {
+      setSharedLeaveTypes(readCachedLeaveTypes());
+    }
+  }, [leaveTypes]);
+
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    const syncSharedTypes = () => setSharedLeaveTypes(readCachedLeaveTypes());
+    window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, syncSharedTypes);
+    return () => window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, syncSharedTypes);
+  }, [isOpen]);
+
   const safeLeaveTypes = useMemo(
-    () => (Array.isArray(leaveTypes) ? leaveTypes : []),
-    [leaveTypes]
+    () => sanitizeSharedLeaveTypes(sharedLeaveTypes),
+    [sharedLeaveTypes]
   );
   const safeLeaveRequests = useMemo(
     () => (Array.isArray(leaveRequests) ? leaveRequests : []),
@@ -210,7 +237,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
   const wasOpenRef = useRef<boolean>(false);
 
-  // Reset form cleanly only when modal transitions from closed -> open
+  // Reset form cleanly only when modal transitions from closed -> open and sync shared leave types from PocketBase
   useEffect(() => {
     if (!isOpen) {
       wasOpenRef.current = false;
@@ -219,11 +246,27 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     if (wasOpenRef.current) return;
     wasOpenRef.current = true;
 
+    let cancelled = false;
+    void loadLeaveTypes({ forceRefresh: true }).then((res) => {
+      if (!cancelled && res?.policies?.length) {
+        setSharedLeaveTypes(sanitizeSharedLeaveTypes(res.policies));
+      }
+    });
+
     const defaultStaff = isStaffSelectable
       ? initialStaffId || (safeStaffOptions.length === 1 ? safeStaffOptions[0].id : '')
       : fixedRequester?.id || '';
     setSelectedStaffId(defaultStaff);
-    setLeaveType(initialLeaveType || '');
+    const cleanedInitialLeaveType =
+      initialLeaveType &&
+      safeLeaveTypes.some(
+        (lt) =>
+          lt.isActive &&
+          lt.name.toLowerCase() === initialLeaveType.trim().toLowerCase()
+      )
+        ? initialLeaveType
+        : '';
+    setLeaveType(cleanedInitialLeaveType);
     setStartDate('');
     setEndDate('');
     setApproverId('');
@@ -235,6 +278,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, isStaffSelectable, initialStaffId, initialLeaveType, fixedRequester?.id, safeStaffOptions]);
 
   // Escape key close
@@ -253,6 +299,18 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     () => safeLeaveTypes.filter((lt) => lt && lt.isActive),
     [safeLeaveTypes]
   );
+
+  // Clear selection if leave type was removed from the shared list
+  useEffect(() => {
+    if (
+      leaveType &&
+      !activeLeaveTypes.some(
+        (lt) => lt.name.toLowerCase() === leaveType.trim().toLowerCase()
+      )
+    ) {
+      setLeaveType('');
+    }
+  }, [activeLeaveTypes, leaveType]);
 
   const activeRequester = useMemo(() => {
     if (isStaffSelectable) {
@@ -825,8 +883,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                         : `${lt.permittedDays}d/yr`;
                     return (
                       <option key={lt.id} value={lt.name}>
-                        {lt.name} ({remLabel}
-                        {lt.isPaid ? '' : ' · Unpaid'})
+                        {lt.name} ({remLabel})
                       </option>
                     );
                   })}

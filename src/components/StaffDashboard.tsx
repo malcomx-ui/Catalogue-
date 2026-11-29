@@ -1149,7 +1149,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     void loadUnifiedDirectory({ fallbackUsers: availableUsers }).then((list) => {
       if (Array.isArray(list) && list.length > 0) setUnifiedStaffDirectory(list);
     });
-    void loadLeaveTypes().then((res) => {
+    void loadLeaveTypes({ forceRefresh: true }).then((res) => {
       if (res?.policies?.length) setLeaveTypePolicies(res.policies);
     });
     void loadLeaveYearSnapshots().then((res) => {

@@ -396,7 +396,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     try {
       const [res, typesRes, snapshotsRes] = await Promise.all([
         getStaffLeaveBalances({ year: currentEatYear }),
-        loadLeaveTypes(),
+        loadLeaveTypes({ forceRefresh: true }),
         loadLeaveYearSnapshots(),
       ]);
       if (typesRes?.policies) {
