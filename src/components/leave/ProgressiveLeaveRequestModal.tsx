@@ -156,7 +156,6 @@ function formatReviewDate(isoDate: string): string {
 export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModalProps> = ({
   isOpen,
   title = 'Request Leave',
-  subtitle = 'Verify your leave balance and submit your request',
   submitLabel = 'Submit Leave Request',
   onClose,
   onSubmit,
@@ -426,13 +425,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   const pendingDays = selectedBalanceRow?.pendingDays ?? 0;
   const remainingDays = selectedBalanceRow?.remainingDays ?? totalEntitlement;
   const availableRemainingAfterPending = Math.max(0, remainingDays - pendingDays);
-  const ruleHint = selectedPolicy?.allowCarryOver
-    ? selectedPolicy.maxCarryOverDays > 0
-      ? `Carry-over up to ${selectedPolicy.maxCarryOverDays}d`
-      : 'Carry-over allowed'
-    : selectedPolicy?.resetOnDec31 ?? true
-    ? `Resets 31 Dec ${currentEatYear}`
-    : 'Annual policy';
 
   const currentYearRequestedDays = hasBothDates && dateBreakdown.isValidRange
     ? balanceCheck.yearBreakdowns.find((b) => b.year === currentEatYear)?.requestedDays ?? 0
@@ -720,7 +712,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               >
                 {title}
               </h2>
-              <p className="text-[11px] text-[#A9B9CA] truncate">{subtitle}</p>
             </div>
           </div>
           <button
@@ -749,27 +740,18 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               data-leave-step="1"
               className={`rounded-lg border overflow-hidden bg-white dark:bg-[#1D232A] transition-colors duration-200 ${
                 activeStep === 1
-                  ? 'border-indigo-300 dark:border-indigo-700/70'
+                  ? 'border-[#4338CA]/45 dark:border-[#4338CA]/70'
                   : 'border-[#D9DFE6] dark:border-[#2E3742]'
               }`}
             >
               <div
                 className={`px-4 py-2.5 transition-colors duration-200 ${
                   activeStep === 1
-                    ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white'
-                    : 'bg-indigo-50/90 dark:bg-indigo-950/35 border-b border-indigo-200/80 dark:border-indigo-800/50 text-indigo-950 dark:text-indigo-100'
+                    ? 'bg-gradient-to-r from-[#4338CA] to-[#3730A3] text-[#FFFFFF]'
+                    : 'bg-[#4338CA]/10 dark:bg-[#3730A3]/25 border-b border-[#4338CA]/20 dark:border-[#4338CA]/40 text-[#3730A3] dark:text-[#C7D2FE]'
                 }`}
               >
-                <h3 className="text-xs font-bold leading-snug">Leave Type &amp; Dates</h3>
-                <p
-                  className={`text-[11px] leading-snug mt-0.5 ${
-                    activeStep === 1
-                      ? 'text-indigo-100'
-                      : 'text-indigo-700/85 dark:text-indigo-300/85'
-                  }`}
-                >
-                  Choose leave type, dates, and working days
-                </p>
+                <h3 className="text-xs font-bold leading-snug">Leave type and balance</h3>
               </div>
               <div className="p-4 space-y-3.5">
 
@@ -873,18 +855,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     <strong className="font-semibold text-[#C35500] dark:text-amber-300">
                       {pendingDays} day{pendingDays === 1 ? '' : 's'} pending
                     </strong>
-                    {' · '}
-                    <strong
-                      className={`font-semibold ${
-                        balanceIsBlocked || availableRemainingAfterPending === 0
-                          ? 'text-[#AA0808] dark:text-rose-400'
-                          : 'text-[#1D2D3E] dark:text-white'
-                      }`}
-                    >
-                      {availableRemainingAfterPending} day
-                      {availableRemainingAfterPending === 1 ? '' : 's'} remaining after pending
-                    </strong>
-                    .
                   </p>
 
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1.5 border-t border-[#D9E6F7] dark:border-[#2A3B4F] text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
@@ -899,8 +869,6 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
                         {approvedDays}d
                       </strong>
-                      {' · '}
-                      {ruleHint}
                     </span>
                     {currentYearRequestedDays > 0 && (
                       <span
@@ -945,42 +913,25 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               <section
                 data-leave-step="2"
                 className={`rounded-lg border overflow-hidden bg-white dark:bg-[#1D232A] transition-colors duration-200 ${
-                  step2IsBlocked
-                    ? 'border-rose-300 dark:border-rose-800/70'
-                    : step2IsWarning
-                    ? 'border-amber-300 dark:border-amber-700/70'
+                  step2IsBlocked || step2IsWarning
+                    ? 'border-[#B45309]/50 dark:border-[#B45309]/70'
                     : activeStep === 2
-                    ? 'border-teal-300 dark:border-teal-700/70'
+                    ? 'border-[#0F766E]/45 dark:border-[#0F766E]/70'
                     : 'border-[#D9DFE6] dark:border-[#2E3742]'
                 }`}
               >
                 <div
                   className={`px-4 py-2.5 transition-colors duration-200 ${
-                    step2IsBlocked
-                      ? 'bg-gradient-to-r from-red-600 to-rose-600 text-white'
-                      : step2IsWarning
-                      ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-white'
+                    step2IsBlocked || step2IsWarning
+                      ? 'bg-gradient-to-r from-[#B45309] to-[#92400E] text-[#FFFFFF]'
                       : activeStep === 2
-                      ? 'bg-gradient-to-r from-teal-600 to-emerald-600 text-white'
-                      : 'bg-emerald-50/90 dark:bg-emerald-950/35 border-b border-emerald-200/80 dark:border-emerald-800/50 text-emerald-950 dark:text-emerald-100'
+                      ? 'bg-gradient-to-r from-[#0F766E] to-[#115E59] text-[#FFFFFF]'
+                      : 'bg-[#0F766E]/10 dark:bg-[#115E59]/25 border-b border-[#0F766E]/20 dark:border-[#0F766E]/40 text-[#115E59] dark:text-[#99F6E4]'
                   }`}
                 >
                   <h3 className="text-xs font-bold leading-snug">
-                    Balance &amp; Handover Details
+                    Dates, Duration and upload
                   </h3>
-                  <p
-                    className={`text-[11px] leading-snug mt-0.5 ${
-                      step2IsBlocked
-                        ? 'text-rose-100'
-                        : step2IsWarning
-                        ? 'text-amber-50'
-                        : activeStep === 2
-                        ? 'text-teal-50'
-                        : 'text-emerald-700/85 dark:text-emerald-300/85'
-                    }`}
-                  >
-                    Check available, pending, and remaining balance and add handover notes
-                  </p>
                 </div>
                 <div className="p-4 space-y-3.5">
 
@@ -1247,27 +1198,18 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                 data-leave-step="3"
                 className={`rounded-lg border overflow-hidden bg-white dark:bg-[#1D232A] transition-colors duration-200 ${
                   activeStep === 3
-                    ? 'border-violet-300 dark:border-violet-700/70'
+                    ? 'border-[#6D28D9]/45 dark:border-[#6D28D9]/70'
                     : 'border-[#D9DFE6] dark:border-[#2E3742]'
                 }`}
               >
                 <div
                   className={`px-4 py-2.5 transition-colors duration-200 ${
                     activeStep === 3
-                      ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white'
-                      : 'bg-violet-50/90 dark:bg-violet-950/35 border-b border-violet-200/80 dark:border-violet-800/50 text-violet-950 dark:text-violet-100'
+                      ? 'bg-gradient-to-r from-[#6D28D9] to-[#5B21B6] text-[#FFFFFF]'
+                      : 'bg-[#6D28D9]/10 dark:bg-[#5B21B6]/25 border-b border-[#6D28D9]/20 dark:border-[#6D28D9]/40 text-[#5B21B6] dark:text-[#DDD6FE]'
                   }`}
                 >
                   <h3 className="text-xs font-bold leading-snug">Review &amp; Submit</h3>
-                  <p
-                    className={`text-[11px] leading-snug mt-0.5 ${
-                      activeStep === 3
-                        ? 'text-violet-100'
-                        : 'text-violet-700/85 dark:text-violet-300/85'
-                    }`}
-                  >
-                    Review request summary and submit for approval
-                  </p>
                 </div>
                 <div className="p-4 space-y-3.5">
 
