@@ -12,10 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PublicHolidayConfig } from '../../utils/ugandaHolidays';
-import {
-  calculateUgandaLeaveBreakdown,
-  formatHolidayShortDate,
-} from '../../utils/ugandaHolidays';
+import { calculateUgandaLeaveBreakdown } from '../../utils/ugandaHolidays';
 import {
   buildLeaveBalanceReport,
   checkLeaveBalanceWarning,
@@ -681,14 +678,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     1
                   </span>
                   <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                    Step 1: Leave Category &amp; Balance
+                    Step 1
                   </h3>
                 </div>
-                {step1Complete && (
-                  <span className="text-[10px] font-semibold text-[#188918] dark:text-emerald-300">
-                    Step 1 Complete
-                  </span>
-                )}
               </div>
 
               {isStaffSelectable && (
@@ -860,15 +852,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       2
                     </span>
                     <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Step 2: Leave Dates, Working Days &amp; Staff Leave Report
+                      Step 2
                     </h3>
                   </div>
-                  {step2Complete && (
-                    <span className="text-[10px] font-semibold text-[#188918] dark:text-emerald-300 tabular-nums">
-                      Step 2 Complete · {dateBreakdown.workingDays} working day
-                      {dateBreakdown.workingDays === 1 ? '' : 's'}
-                    </span>
-                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -925,70 +911,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   </div>
                 )}
 
-                {hasBothDates && !hasDateRestrictionViolation && (
-                  <div
-                    className={`p-3 rounded-lg border space-y-1.5 transition-colors ${
-                      hasZeroWorkingDays
-                        ? 'bg-[#FFF4E5] dark:bg-amber-950/35 border-[#FAD6A5] dark:border-amber-800/70 text-[#8A3D00] dark:text-amber-200'
-                        : 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE]'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold">
-                        Deductible Working Days (Uganda Calendar)
-                      </span>
-                      <span
-                        className={`font-mono font-bold text-sm tabular-nums ${
-                          hasZeroWorkingDays
-                            ? 'text-[#C35500] dark:text-amber-300'
-                            : 'text-[#0070F2] dark:text-[#4DB1FF]'
-                        }`}
-                      >
-                        {dateBreakdown.workingDays} day
-                        {dateBreakdown.workingDays === 1 ? '' : 's'}
-                      </span>
-                    </div>
-
-                    <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-                      <span>{dateBreakdown.totalCalendarDays} calendar day(s)</span>
-                      {dateBreakdown.weekendDays > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            {dateBreakdown.weekendDays} weekend day
-                            {dateBreakdown.weekendDays === 1 ? '' : 's'} excluded
-                          </span>
-                        </>
-                      )}
-                      {dateBreakdown.excludedHolidays.length > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            Uganda holiday{dateBreakdown.excludedHolidays.length === 1 ? '' : 's'} skipped:{' '}
-                            <strong>
-                              {dateBreakdown.excludedHolidays
-                                .map((h) => `${h.name} (${formatHolidayShortDate(h.date)})`)
-                                .join(', ')}
-                            </strong>
-                          </span>
-                        </>
-                      )}
-                    </div>
-
-                    {balanceCheck.spansMultipleYears && (
-                      <p className="text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
-                        Cross-year Dec 31 split:{' '}
-                        {balanceCheck.yearBreakdowns
-                          .map((b) => `${b.year}: ${b.requestedDays}d`)
-                          .join(' · ')}
-                      </p>
-                    )}
-
-                    {hasZeroWorkingDays && (
-                      <p className="text-[11px] font-semibold text-[#C35500] dark:text-amber-300 pt-0.5">
-                        Selected dates fall exclusively on weekends or Uganda public holidays. Adjust your dates to continue.
-                      </p>
-                    )}
+                {hasBothDates && !hasDateRestrictionViolation && hasZeroWorkingDays && (
+                  <div className="p-3 rounded-lg border bg-[#FFF4E5] dark:bg-amber-950/35 border-[#FAD6A5] dark:border-amber-800/70 text-[#C35500] dark:text-amber-300 text-[11px] font-semibold">
+                    Selected dates fall exclusively on weekends or public holidays. Adjust your dates to continue.
                   </div>
                 )}
 
@@ -1156,14 +1081,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       3
                     </span>
                     <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                      Step 3: Handover Notes &amp; Approver
+                      Step 3
                     </h3>
                   </div>
-                  {step3Complete && (
-                    <span className="text-[10px] font-semibold text-[#188918] dark:text-emerald-300">
-                      Ready to Submit
-                    </span>
-                  )}
                 </div>
 
                 <div>

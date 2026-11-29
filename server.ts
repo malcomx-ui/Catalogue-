@@ -2968,6 +2968,7 @@ app.use('/api', (_req: Request, res: Response) => {
 
 // Dev vs Prod Vite Integration
 async function start() {
+  app.use(express.static(path.resolve(__dirname, 'public')));
   if (process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(__dirname, 'dist'))) {
     app.use(express.static(path.resolve(__dirname, 'dist')));
     app.get('*', (req: Request, res: Response) => {
