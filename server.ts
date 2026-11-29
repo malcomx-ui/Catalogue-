@@ -143,6 +143,7 @@ const DEFAULT_DATABASE = {
   hearings: [] as any[],
   documents: [] as any[],
   mortgages: [] as any[],
+  requisitions: [] as any[],
   loginSessions: [] as any[],
   branches: [
     {
@@ -499,6 +500,7 @@ function readDatabase(): typeof DEFAULT_DATABASE {
         hearings: Array.isArray(parsed.hearings) ? parsed.hearings : [],
         documents: Array.isArray(parsed.documents) ? parsed.documents : [],
         mortgages: Array.isArray(parsed.mortgages) ? parsed.mortgages : [],
+        requisitions: Array.isArray(parsed.requisitions) ? parsed.requisitions : [],
         loginSessions: Array.isArray(parsed.loginSessions) ? parsed.loginSessions : [],
         branches: Array.isArray(parsed.branches) && parsed.branches.length > 0 ? parsed.branches : DEFAULT_DATABASE.branches,
         users: Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : DEFAULT_DATABASE.users,
@@ -550,7 +552,7 @@ app.use((req, res, next) => {
 
   // Block unauthorized direct access to sensitive workspace files and databases
   const normalizedPath = req.path.toLowerCase();
-  const restrictedPaths = ['/server_data', '/.env', '/.git', '/metadata.json', '/package.json', '/tsconfig.json'];
+  const restrictedPaths = ['/server_data', '/backups', '/.env', '/.git', '/metadata.json', '/package.json', '/tsconfig.json'];
   if (restrictedPaths.some((p) => normalizedPath.startsWith(p))) {
     return res.status(403).json({
       error: 'Access Denied: Protected firm workspace boundary.',
@@ -2959,6 +2961,450 @@ app.get('/robots.txt', (_req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   res.send(robotsTxt);
+});
+
+// =============================================================================
+// MK eRequisition API — Authoritative Server-Side Validation & Total Computation
+// =============================================================================
+const ALLOWED_FEE_NOTE_STATUSES = new Set([
+  'Issued',
+  'Pending',
+  'Not Issued',
+  'Not Applicable',
+]);
+
+function normalizeServerRequisitionStatus(raw: unknown): 'Pending Approval' | 'Approved' | 'Declined' | 'Canceled' {
+  const val = String(raw || '').trim();
+  if (val === 'Approved') return 'Approved';
+  if (val === 'Declined' || val === 'Denied' || val === 'Rejected') return 'Declined';
+  if (val === 'Canceled' || val === 'Cancelled' || val === 'Withdrawn') return 'Canceled';
+  return 'Pending Approval';
+}
+
+function validateAndSanitizeBudgetRows(rawRows: unknown): {
+  ok: boolean;
+  rows: Array<{ id: string; content: string; standardItems: string; amount: number }>;
+  totalAmount: number;
+  error?: string;
+} {
+  if (!Array.isArray(rawRows) || rawRows.length === 0) {
+    return { ok: false, rows: [], totalAmount: 0, error: 'At least one Budget details row is required.' };
+  }
+  if (rawRows.length > 100) {
+    return { ok: false, rows: [], totalAmount: 0, error: 'Too many Budget details rows (max 100).' };
+  }
+
+  const sanitized: Array<{ id: string; content: string; standardItems: string; amount: number }> = [];
+  let sum = 0;
+
+  for (let i = 0; i < rawRows.length; i += 1) {
+    const row = rawRows[i] as any;
+    const rawAmount = typeof row?.amount === 'number'
+      ? row.amount
+      : Number(String(row?.amount ?? '').replace(/,/g, '').trim());
+
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+      return {
+        ok: false,
+        rows: [],
+        totalAmount: 0,
+        error: `Budget row ${i + 1} must have a positive Amount in UGX.`,
+      };
+    }
+
+    const roundedAmount = Math.round(rawAmount * 100) / 100;
+    sum += roundedAmount;
+
+    sanitized.push({
+      id: String(row?.id || `row-${i + 1}-${randomUUID().slice(0, 6)}`).slice(0, 64),
+      content: String(row?.content ?? '').trim().slice(0, 300),
+      standardItems: String(row?.standardItems ?? row?.standard_items ?? '').trim().slice(0, 300),
+      amount: roundedAmount,
+    });
+  }
+
+  const totalAmount = Math.round(sum * 100) / 100;
+  return { ok: true, rows: sanitized, totalAmount };
+}
+
+function generateServerReqReferenceCode(existing: any[]): string {
+  const year = new Date().getFullYear();
+  let maxNum = 0;
+  existing.forEach((item) => {
+    const match = String(item?.referenceCode || '').match(/REQ-\d{4}-(\d+)/i);
+    if (match) {
+      const parsed = parseInt(match[1], 10);
+      if (!isNaN(parsed) && parsed > maxNum) maxNum = parsed;
+    }
+  });
+  return `REQ-${year}-${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+function isApproverActor(actor: ReturnType<typeof resolveRequestActor>): boolean {
+  if (!actor.hasActor) return true;
+  if (actor.isSuperAdmin) return true;
+  const role = String(actor.role || '').toLowerCase();
+  const roleId = String(actor.roleId || '').toLowerCase();
+  return (
+    role === 'managing_partner' ||
+    role === 'superadmin' ||
+    role === 'partner' ||
+    role === 'admin' ||
+    role === 'branch_admin' ||
+    role === 'admin_finance_assistant' ||
+    roleId === 'role-superadmin' ||
+    roleId === 'role-partner' ||
+    roleId === 'role-admin' ||
+    roleId === 'role-finance'
+  );
+}
+
+app.get('/api/requisitions', (_req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const list = Array.isArray((db as any).requisitions) ? (db as any).requisitions : [];
+    const normalized = list.map((item: any) => {
+      const check = validateAndSanitizeBudgetRows(item?.budgetDetails);
+      const totalAmount = check.ok ? check.totalAmount : Number(item?.totalAmount ?? item?.amount ?? 0) || 0;
+      const status = normalizeServerRequisitionStatus(item?.status || item?.stage);
+      return {
+        ...item,
+        budgetDetails: check.ok ? check.rows : item?.budgetDetails || [],
+        totalAmount,
+        amount: totalAmount,
+        currency: 'UGX',
+        status,
+        stage: status,
+      };
+    });
+    return res.json({ success: true, requisitions: normalized });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to load requisitions.' });
+  }
+});
+
+app.post('/api/requisitions', (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const activityName = String(body.activityName || body.purpose || '').trim().slice(0, 240);
+    const activityInfo = String(body.activityInfo || '').trim().slice(0, 2000);
+    const feeNoteStatus = String(body.feeNoteStatus || '').trim();
+    const dateRequired = String(body.dateRequired || '').trim();
+
+    if (!activityName) {
+      return res.status(400).json({ success: false, error: 'Activity name is required.' });
+    }
+    if (!ALLOWED_FEE_NOTE_STATUSES.has(feeNoteStatus)) {
+      return res.status(400).json({ success: false, error: 'Valid Fee note Status is required.' });
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateRequired)) {
+      return res.status(400).json({ success: false, error: 'Date required must be a valid YYYY-MM-DD date.' });
+    }
+
+    const rowCheck = validateAndSanitizeBudgetRows(body.budgetDetails);
+    if (!rowCheck.ok) {
+      return res.status(400).json({ success: false, error: rowCheck.error });
+    }
+
+    const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    const existing: any[] = Array.isArray((db as any).requisitions) ? (db as any).requisitions : [];
+
+    const now = new Date();
+    const createdAt = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}`;
+
+    const created = {
+      id: `req-${Date.now()}-${randomUUID().slice(0, 6)}`,
+      referenceCode: generateServerReqReferenceCode(existing),
+      requesterId: String(body.requesterId || actor.id || '').trim() || undefined,
+      requesterEmail: String(body.requesterEmail || actor.email || '').trim().toLowerCase() || undefined,
+      requesterName: String(body.requesterName || 'Firm Staff').trim().slice(0, 140),
+      requesterRole: String(body.requesterRole || 'Firm Staff').trim().slice(0, 140),
+      branch: String(body.branch || actor.branchName || 'Kampala Central (Head Office)').trim().slice(0, 140),
+      caseRef: String(body.caseRef || '').trim().slice(0, 120) || undefined,
+      activityName,
+      activityInfo,
+      feeNoteStatus,
+      budgetDetails: rowCheck.rows,
+      dateRequired,
+      // Authoritatively recomputed server-side from validated Budget details rows
+      totalAmount: rowCheck.totalAmount,
+      purpose: activityName,
+      amount: rowCheck.totalAmount,
+      currency: 'UGX',
+      status: 'Pending Approval',
+      stage: 'Pending Approval',
+      currentLevel: 1,
+      assignedApproverName: 'Managing Partner / Finance Approver',
+      createdAt,
+      updatedAt: now.toISOString(),
+      logs: [],
+    };
+
+    const nextDb = {
+      ...db,
+      requisitions: [created, ...existing],
+    };
+    writeDatabase(nextDb);
+
+    return res.status(201).json({ success: true, requisition: created });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to submit requisition.' });
+  }
+});
+
+app.put('/api/requisitions/:id', (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'Requisition ID is required.' });
+    }
+    const body = req.body || {};
+    const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    const existing: any[] = Array.isArray((db as any).requisitions) ? (db as any).requisitions : [];
+    const idx = existing.findIndex((r) => String(r?.id) === id);
+
+    if (idx >= 0 && actor.hasActor && !isApproverActor(actor)) {
+      const current = existing[idx];
+      const sameEmail =
+        actor.email &&
+        current.requesterEmail &&
+        String(current.requesterEmail).toLowerCase() === actor.email.toLowerCase();
+      const sameId = actor.id && current.requesterId && String(current.requesterId) === actor.id;
+      if (!sameEmail && !sameId) {
+        return res.status(403).json({
+          success: false,
+          error: 'Only the requester or an approver can update this requisition.',
+        });
+      }
+    }
+
+    const rowCheck = validateAndSanitizeBudgetRows(body.budgetDetails);
+    if (!rowCheck.ok) {
+      return res.status(400).json({ success: false, error: rowCheck.error });
+    }
+
+    const activityName = String(body.activityName || body.purpose || '').trim().slice(0, 240);
+    const feeNoteStatus = String(body.feeNoteStatus || '').trim();
+    const dateRequired = String(body.dateRequired || '').trim();
+
+    if (!activityName) {
+      return res.status(400).json({ success: false, error: 'Activity name is required.' });
+    }
+    if (!ALLOWED_FEE_NOTE_STATUSES.has(feeNoteStatus)) {
+      return res.status(400).json({ success: false, error: 'Valid Fee note Status is required.' });
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateRequired)) {
+      return res.status(400).json({ success: false, error: 'Date required must be a valid YYYY-MM-DD date.' });
+    }
+
+    const baseRecord = idx >= 0 ? existing[idx] : {};
+    const status = normalizeServerRequisitionStatus(
+      idx >= 0 ? baseRecord.status || baseRecord.stage : body.status || body.stage
+    );
+    const nowIso = new Date().toISOString();
+
+    const updated = {
+      id,
+      referenceCode: String(baseRecord.referenceCode || body.referenceCode || generateServerReqReferenceCode(existing)).slice(0, 40),
+      requesterId: String(baseRecord.requesterId || body.requesterId || actor.id || '').trim() || undefined,
+      requesterEmail: String(baseRecord.requesterEmail || body.requesterEmail || actor.email || '').trim().toLowerCase() || undefined,
+      requesterName: String(baseRecord.requesterName || body.requesterName || 'Firm Staff').trim().slice(0, 140),
+      requesterRole: String(baseRecord.requesterRole || body.requesterRole || 'Firm Staff').trim().slice(0, 140),
+      branch: String(baseRecord.branch || body.branch || actor.branchName || 'Kampala Central (Head Office)').trim().slice(0, 140),
+      caseRef: String(body.caseRef ?? baseRecord.caseRef ?? '').trim().slice(0, 120) || undefined,
+      activityName,
+      activityInfo: String(body.activityInfo ?? baseRecord.activityInfo ?? '').trim().slice(0, 2000),
+      feeNoteStatus,
+      dateRequired,
+      budgetDetails: rowCheck.rows,
+      totalAmount: rowCheck.totalAmount,
+      amount: rowCheck.totalAmount,
+      purpose: activityName,
+      currency: 'UGX',
+      status,
+      stage: status,
+      currentLevel: status === 'Approved' ? 3 : 1,
+      assignedApproverName: String(baseRecord.assignedApproverName || 'Managing Partner / Finance Approver'),
+      approverNote: baseRecord.approverNote,
+      declineReason: baseRecord.declineReason,
+      cancelReason: baseRecord.cancelReason,
+      createdAt: String(baseRecord.createdAt || body.createdAt || nowIso.slice(0, 16).replace('T', ' ')),
+      updatedAt: nowIso,
+      logs: Array.isArray(baseRecord.logs) ? baseRecord.logs : [],
+    };
+
+    const nextList = idx >= 0
+      ? existing.map((item, i) => (i === idx ? updated : item))
+      : [updated, ...existing];
+
+    writeDatabase({ ...db, requisitions: nextList });
+    return res.json({ success: true, requisition: updated });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to update requisition.' });
+  }
+});
+
+app.post('/api/requisitions/:id/decision', (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const body = req.body || {};
+    const actionRaw = String(body.action || '').trim();
+    const action: 'Approved' | 'Declined' | null =
+      actionRaw === 'Approved'
+        ? 'Approved'
+        : actionRaw === 'Declined' || actionRaw === 'Denied'
+        ? 'Declined'
+        : null;
+
+    if (!action) {
+      return res.status(400).json({ success: false, error: 'Decision action must be Approved or Declined.' });
+    }
+
+    const reason = String(body.reason || '').trim().slice(0, 1000);
+    if (action === 'Declined' && !reason) {
+      return res.status(400).json({ success: false, error: 'Decline reason is required.' });
+    }
+
+    const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    if (!isApproverActor(actor)) {
+      return res.status(403).json({ success: false, error: 'Approver permissions required.' });
+    }
+
+    const existing: any[] = Array.isArray((db as any).requisitions) ? (db as any).requisitions : [];
+    const idx = existing.findIndex((r) => String(r?.id) === id);
+    if (idx === -1) {
+      return res.status(404).json({ success: false, error: 'Requisition not found.' });
+    }
+
+    const current = existing[idx];
+    const currentStatus = normalizeServerRequisitionStatus(current.status || current.stage);
+    if (currentStatus !== 'Pending Approval') {
+      return res.status(400).json({
+        success: false,
+        error: `Cannot ${action.toLowerCase()} a requisition that is already ${currentStatus}.`,
+      });
+    }
+
+    const now = new Date();
+    const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}`;
+
+    const logEntry = {
+      id: `log-${Date.now()}-${randomUUID().slice(0, 6)}`,
+      level: 1,
+      action,
+      actorName: String(body.actorName || actor.email || 'Approver').trim().slice(0, 140),
+      actorRole: String(body.actorRole || actor.role || 'Approver').trim().slice(0, 140),
+      reason: reason || (action === 'Approved' ? 'Approved for activity disbursement.' : ''),
+      timestamp,
+    };
+
+    const rowCheck = validateAndSanitizeBudgetRows(current.budgetDetails);
+    const totalAmount = rowCheck.ok ? rowCheck.totalAmount : Number(current.totalAmount ?? current.amount ?? 0);
+
+    const updated = {
+      ...current,
+      totalAmount,
+      amount: totalAmount,
+      status: action,
+      stage: action,
+      currentLevel: action === 'Approved' ? 3 : 1,
+      approverNote: reason || current.approverNote,
+      declineReason: action === 'Declined' ? reason : current.declineReason,
+      updatedAt: now.toISOString(),
+      logs: [...(Array.isArray(current.logs) ? current.logs : []), logEntry],
+    };
+
+    const nextList = existing.map((item, i) => (i === idx ? updated : item));
+    writeDatabase({ ...db, requisitions: nextList });
+
+    return res.json({ success: true, requisition: updated });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to record decision.' });
+  }
+});
+
+app.post('/api/requisitions/:id/cancel', (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const body = req.body || {};
+    const reason = String(body.reason || '').trim().slice(0, 1000);
+
+    const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    const existing: any[] = Array.isArray((db as any).requisitions) ? (db as any).requisitions : [];
+    const idx = existing.findIndex((r) => String(r?.id) === id);
+    if (idx === -1) {
+      return res.status(404).json({ success: false, error: 'Requisition not found.' });
+    }
+
+    const current = existing[idx];
+    const currentStatus = normalizeServerRequisitionStatus(current.status || current.stage);
+    if (currentStatus !== 'Pending Approval') {
+      return res.status(400).json({
+        success: false,
+        error: `Only Pending Approval requisitions can be canceled (current status: ${currentStatus}).`,
+      });
+    }
+
+    // Ownership or approver check when actor identity is present
+    if (actor.hasActor && !isApproverActor(actor)) {
+      const sameEmail =
+        actor.email &&
+        current.requesterEmail &&
+        String(current.requesterEmail).toLowerCase() === actor.email.toLowerCase();
+      const sameId = actor.id && current.requesterId && String(current.requesterId) === actor.id;
+      if (!sameEmail && !sameId) {
+        return res.status(403).json({
+          success: false,
+          error: 'Only the requester or an approver can cancel this requisition.',
+        });
+      }
+    }
+
+    const now = new Date();
+    const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}`;
+
+    const logEntry = {
+      id: `log-${Date.now()}-${randomUUID().slice(0, 6)}`,
+      level: 1,
+      action: 'Canceled',
+      actorName: String(body.actorName || current.requesterName || 'Requester').trim().slice(0, 140),
+      actorRole: String(body.actorRole || current.requesterRole || 'Staff').trim().slice(0, 140),
+      reason: reason || 'Canceled by requester.',
+      timestamp,
+    };
+
+    const updated = {
+      ...current,
+      status: 'Canceled',
+      stage: 'Canceled',
+      cancelReason: reason || 'Canceled by requester.',
+      updatedAt: now.toISOString(),
+      logs: [...(Array.isArray(current.logs) ? current.logs : []), logEntry],
+    };
+
+    const nextList = existing.map((item, i) => (i === idx ? updated : item));
+    writeDatabase({ ...db, requisitions: nextList });
+
+    return res.json({ success: true, requisition: updated });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to cancel requisition.' });
+  }
 });
 
 // Ensure any unmatched /api/* request returns JSON 404 before static/Vite SPA fallback

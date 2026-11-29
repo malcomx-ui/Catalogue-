@@ -1,86 +1,103 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
   CheckCircle2,
   XCircle,
   Clock,
-  FileText,
-  Building2,
+  Search,
   Bell,
   History,
-  Send,
-  ShieldCheck,
+  MessageSquare,
+  ChevronDown,
+  ChevronUp,
   AlertCircle,
-  MessageSquareQuote,
+  Ban,
+  Calendar,
+  FileText,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
-import { showCleanMessage } from '../utils/notification';
+import MkERequisitionForm from './requisition/MkERequisitionForm';
 import {
+  type RequisitionStatus,
   type RequisitionStage,
   type ApprovalActionType,
-  type RequisitionDecisionLog,
+  type ApprovalLogEntry,
   type CashRequisitionItem,
   type RequisitionNotification,
   type CreateCashRequisitionInput,
-  INITIAL_REQUISITIONS,
-  INITIAL_NOTIFICATIONS,
-  formatRequisitionMoney,
   loadLocalRequisitions,
   saveLocalRequisitions,
   loadLocalNotifications,
   saveLocalNotifications,
+  formatRequisitionMoney,
+  normalizeRequisitionStatus,
   buildNewCashRequisition,
   applyRequisitionDecision,
-  syncCashRequisitionToSupabase,
+  fetchCashRequisitionsFromServer,
+  submitCashRequisitionToServer,
+  decideCashRequisitionOnServer,
 } from '../lib/cashRequisitionStore';
 
 export type {
+  RequisitionStatus,
   RequisitionStage,
   ApprovalActionType,
-  RequisitionDecisionLog,
+  ApprovalLogEntry,
   CashRequisitionItem,
   RequisitionNotification,
   CreateCashRequisitionInput,
 };
-export { INITIAL_REQUISITIONS, INITIAL_NOTIFICATIONS };
 
 export interface CashRequisitionModuleProps {
-  currentUserName?: string;
-  currentUserRole?: string;
+  currentUserName: string;
+  currentUserRole: string;
+  currentUserId?: string;
+  currentUserEmail?: string;
   activeBranch?: string;
   isApprover?: boolean;
   searchQuery?: string;
   compactHeader?: boolean;
-  /** Controlled shared state (optional — falls back to local state if omitted) */
   requisitions?: CashRequisitionItem[];
   notifications?: RequisitionNotification[];
-  onCreateRequisition?: (input: CreateCashRequisitionInput) => CashRequisitionItem;
+  onCreateRequisition?: (
+    input: CreateCashRequisitionInput
+  ) => Promise<CashRequisitionItem | null> | CashRequisitionItem | null;
   onApplyDecision?: (
     req: CashRequisitionItem,
     action: ApprovalActionType,
     reason: string
-  ) => { updated: CashRequisitionItem; notification: RequisitionNotification } | null;
+  ) =>
+    | Promise<{ updated: CashRequisitionItem; notification: RequisitionNotification } | null>
+    | { updated: CashRequisitionItem; notification: RequisitionNotification }
+    | null;
   onMarkAllNotificationsRead?: () => void;
-  onMarkNotificationRead?: (notificationId: string) => void;
-  onPendingCountChange?: (count: number) => void;
+  onMarkNotificationRead?: (id: string) => void;
 }
 
+const STATUS_FILTERS: Array<'All' | RequisitionStatus> = [
+  'All',
+  'Pending Approval',
+  'Approved',
+  'Declined',
+  'Canceled',
+];
+
 export default function CashRequisitionModule({
-  currentUserName = 'Managing Partner',
-  currentUserRole = 'Senior Approver',
+  currentUserName,
+  currentUserRole,
+  currentUserId,
+  currentUserEmail,
   activeBranch = 'Kampala Central (Head Office)',
   isApprover = true,
   searchQuery = '',
   compactHeader = false,
-  requisitions: controlledRequisitions,
-  notifications: controlledNotifications,
+  requisitions: externalRequisitions,
+  notifications: externalNotifications,
   onCreateRequisition,
   onApplyDecision,
   onMarkAllNotificationsRead,
   onMarkNotificationRead,
-  onPendingCountChange,
 }: CashRequisitionModuleProps) {
-  const { branches, cases } = useApp();
+  const isControlled = Array.isArray(externalRequisitions);
 
   const [localRequisitions, setLocalRequisitions] = useState<CashRequisitionItem[]>(() =>
     loadLocalRequisitions()
@@ -89,200 +106,214 @@ export default function CashRequisitionModule({
     loadLocalNotifications()
   );
 
-  const isControlledReqs = Array.isArray(controlledRequisitions);
-  const isControlledNotifs = Array.isArray(controlledNotifications);
+  const requisitions = isControlled ? externalRequisitions! : localRequisitions;
+  const notifications = externalNotifications ?? localNotifications;
 
-  const requisitions = isControlledReqs ? controlledRequisitions : localRequisitions;
-  const notifications = isControlledNotifs ? controlledNotifications : localNotifications;
+  const [filterStatus, setFilterStatus] = useState<'All' | RequisitionStatus>('All');
+  const [localSearch, setLocalSearch] = useState('');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [showNotifications, setShowNotifications] = useState(false);
 
-  const [filterStage, setFilterStage] = useState<'All' | RequisitionStage>('All');
-
-  // New request form state
-  const [purpose, setPurpose] = useState('');
-  const [branch, setBranch] = useState(
-    activeBranch && activeBranch !== 'All Firm Branches'
-      ? activeBranch
-      : 'Kampala Central (Head Office)'
-  );
-  const [caseRef, setCaseRef] = useState('');
-  const [amount, setAmount] = useState('');
-  const [currency, setCurrency] = useState<'UGX' | 'USD'>('UGX');
-
-  // Active review/approval inline panel state
-  const [activeDecisionId, setActiveDecisionId] = useState<string | null>(null);
-  const [decisionReason, setDecisionReason] = useState('');
-  const [expandedLogsId, setExpandedLogsId] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  // Per-card decision reason & error state
+  const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
+  const [decisionErrors, setDecisionErrors] = useState<Record<string, string>>({});
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
-    if (activeBranch && activeBranch !== 'All Firm Branches') {
-      setBranch(activeBranch);
-    }
-  }, [activeBranch]);
+    if (isControlled) return;
+    saveLocalRequisitions(localRequisitions);
+  }, [isControlled, localRequisitions]);
 
   useEffect(() => {
-    if (!isControlledReqs) {
-      saveLocalRequisitions(localRequisitions);
-    }
-    if (onPendingCountChange) {
-      const pending = requisitions.filter(
-        (r) => r.stage === 'Pending Review' || r.stage === 'Level 1 Approved'
-      ).length;
-      onPendingCountChange(pending);
-    }
-  }, [isControlledReqs, localRequisitions, requisitions, onPendingCountChange]);
+    if (externalNotifications) return;
+    saveLocalNotifications(localNotifications);
+  }, [externalNotifications, localNotifications]);
 
   useEffect(() => {
-    if (!isControlledNotifs) {
-      saveLocalNotifications(localNotifications);
-    }
-  }, [isControlledNotifs, localNotifications]);
-
-  const branchChoices = useMemo(() => {
-    const base =
-      Array.isArray(branches) && branches.length > 0
-        ? branches.map((b) => b.name)
-        : [
-            'Kampala Central (Head Office)',
-            'Fort Portal Branch',
-            'Mbarara Branch',
-            'Masaka Branch',
-            'Jinja Branch',
-            'Masindi Branch',
-            'Gulu Branch',
-          ];
-    if (branch && !base.includes(branch)) {
-      return [branch, ...base];
-    }
-    return base;
-  }, [branches, branch]);
-
-  const caseSuggestions = useMemo(() => {
-    if (!Array.isArray(cases)) return [];
-    const seen = new Set<string>();
-    const results: Array<{ fileNumber: string; label: string }> = [];
-    for (const c of cases) {
-      const ref = String(c.suitNumber || c.firmRefNumber || c.case_number || '').trim();
-      if (!ref || seen.has(ref)) continue;
-      seen.add(ref);
-      results.push({
-        fileNumber: ref,
-        label: c.title ? `${ref} — ${c.title}` : ref,
+    if (isControlled) return;
+    let active = true;
+    fetchCashRequisitionsFromServer().then((remote) => {
+      if (!active || !remote) return;
+      setLocalRequisitions((prev) => {
+        if (remote.length === 0) return prev;
+        const remoteIds = new Set(remote.map((r) => r.id));
+        const localOnly = prev.filter((p) => !remoteIds.has(p.id));
+        return [...remote, ...localOnly];
       });
-      if (results.length >= 60) break;
-    }
-    return results;
-  }, [cases]);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isControlled]);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => n.unread).length,
     [notifications]
   );
 
-  const stageCounts = useMemo(() => {
-    const counts: Record<'All' | RequisitionStage, number> = {
-      All: requisitions.length,
-      'Pending Review': 0,
-      'Level 1 Approved': 0,
-      Approved: 0,
-      Denied: 0,
-    };
-    requisitions.forEach((r) => {
-      counts[r.stage] = (counts[r.stage] || 0) + 1;
+  const combinedSearch = (localSearch || searchQuery || '').trim().toLowerCase();
+
+  const filteredRequisitions = useMemo(() => {
+    return requisitions.filter((item) => {
+      const normalized = normalizeRequisitionStatus(item.status || item.stage);
+      if (filterStatus !== 'All' && normalized !== filterStatus) return false;
+      if (!combinedSearch) return true;
+      const haystack = [
+        item.referenceCode,
+        item.activityName,
+        item.activityInfo,
+        item.feeNoteStatus,
+        item.requesterName,
+        item.branch,
+        item.dateRequired,
+        normalized,
+        ...(item.budgetDetails || []).map((r) => `${r.content} ${r.standardItems}`),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(combinedSearch);
     });
-    return counts;
+  }, [requisitions, filterStatus, combinedSearch]);
+
+  const stats = useMemo(() => {
+    const counts: Record<'All' | RequisitionStatus, number> = {
+      All: requisitions.length,
+      'Pending Approval': 0,
+      Approved: 0,
+      Declined: 0,
+      Canceled: 0,
+    };
+    let pendingUgx = 0;
+    let approvedUgx = 0;
+    requisitions.forEach((r) => {
+      const status = normalizeRequisitionStatus(r.status || r.stage);
+      counts[status] += 1;
+      const amt = Number(r.totalAmount ?? r.amount ?? 0);
+      if (status === 'Pending Approval') pendingUgx += amt;
+      if (status === 'Approved') approvedUgx += amt;
+    });
+    return { counts, pendingUgx, approvedUgx };
   }, [requisitions]);
 
-  const visibleRequisitions = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return requisitions.filter((r) => {
-      if (filterStage !== 'All' && r.stage !== filterStage) return false;
-      if (!q) return true;
-      return (
-        r.referenceCode.toLowerCase().includes(q) ||
-        r.requesterName.toLowerCase().includes(q) ||
-        r.purpose.toLowerCase().includes(q) ||
-        r.branch.toLowerCase().includes(q) ||
-        (r.caseRef || '').toLowerCase().includes(q) ||
-        r.stage.toLowerCase().includes(q)
-      );
-    });
-  }, [requisitions, filterStage, searchQuery]);
-
-  function handleCreateRequest(e: React.FormEvent) {
-    e.preventDefault();
-    const numericAmount = Number(amount);
-    if (!purpose.trim() || !numericAmount || numericAmount <= 0) {
-      setFormError('Please enter a valid purpose and amount greater than zero.');
-      return;
-    }
-
-    const input: CreateCashRequisitionInput = {
-      purpose: purpose.trim(),
-      amount: numericAmount,
-      currency,
-      branch: branch.trim() || 'Kampala Central (Head Office)',
-      caseRef: caseRef.trim() || undefined,
-      requesterName: currentUserName,
-      requesterRole: currentUserRole,
-    };
-
+  async function handleFormSubmit(input: CreateCashRequisitionInput): Promise<boolean> {
+    setStatusBanner(null);
     if (onCreateRequisition) {
-      onCreateRequisition(input);
-    } else {
-      const newReq = buildNewCashRequisition(requisitions, input);
-      setLocalRequisitions((prev) => [newReq, ...prev]);
-      void syncCashRequisitionToSupabase(newReq);
-      showCleanMessage(
-        `Cash requisition ${newReq.referenceCode} submitted for Level 1 review.`,
-        'success'
-      );
+      const created = await onCreateRequisition(input);
+      if (!created) return false;
+      setExpandedId(created.id);
+      setStatusBanner({
+        type: 'success',
+        text: `${created.referenceCode} submitted · Pending Approval (${formatRequisitionMoney(
+          created.totalAmount,
+          'UGX'
+        )}).`,
+      });
+      return true;
     }
 
-    setPurpose('');
-    setCaseRef('');
-    setAmount('');
-    setFormError(null);
+    const serverRes = await submitCashRequisitionToServer(input);
+    if (serverRes.ok && serverRes.requisition) {
+      setLocalRequisitions((prev) => [serverRes.requisition!, ...prev]);
+      setExpandedId(serverRes.requisition.id);
+      setStatusBanner({
+        type: 'success',
+        text: `${serverRes.requisition.referenceCode} submitted · Pending Approval (${formatRequisitionMoney(
+          serverRes.requisition.totalAmount,
+          'UGX'
+        )}).`,
+      });
+      return true;
+    }
+
+    if (serverRes.error && !serverRes.error.toLowerCase().includes('network')) {
+      setStatusBanner({ type: 'error', text: serverRes.error });
+      return false;
+    }
+
+    const fallback = buildNewCashRequisition(requisitions, input);
+    setLocalRequisitions((prev) => [fallback, ...prev]);
+    setExpandedId(fallback.id);
+    setStatusBanner({
+      type: 'success',
+      text: `${fallback.referenceCode} saved · Pending Approval (${formatRequisitionMoney(
+        fallback.totalAmount,
+        'UGX'
+      )}).`,
+    });
+    return true;
   }
 
-  function handleApplyDecision(req: CashRequisitionItem, action: ApprovalActionType) {
-    const cleanReason = decisionReason.trim();
-    if (!cleanReason) {
-      setFormError(`Please enter a reason before marking ${req.referenceCode} as ${action}.`);
+  async function handleDecision(
+    req: CashRequisitionItem,
+    action: 'Approved' | 'Declined' | 'Canceled'
+  ) {
+    const note = (decisionNotes[req.id] || '').trim();
+    if (action === 'Declined' && !note) {
+      setDecisionErrors((prev) => ({
+        ...prev,
+        [req.id]: 'Decline reason is required.',
+      }));
       return;
     }
 
-    if (onApplyDecision) {
-      const result = onApplyDecision(req, action, cleanReason);
-      if (!result) return;
-    } else {
-      const { updated, notification } = applyRequisitionDecision(
-        req,
-        action,
-        currentUserName,
-        currentUserRole,
-        cleanReason
-      );
+    setDecisionErrors((prev) => {
+      const next = { ...prev };
+      delete next[req.id];
+      return next;
+    });
+    setBusyId(req.id);
 
-      setLocalRequisitions((prev) =>
-        prev.map((item) => (item.id === req.id ? updated : item))
-      );
-      setLocalNotifications((prev) => [notification, ...prev]);
-      void syncCashRequisitionToSupabase(updated);
+    try {
+      if (onApplyDecision) {
+        const result = await onApplyDecision(req, action, note);
+        if (!result) return;
+      } else {
+        const serverRes = await decideCashRequisitionOnServer(
+          req.id,
+          action,
+          note,
+          currentUserName,
+          currentUserRole
+        );
 
-      showCleanMessage(
-        `${req.referenceCode} marked as ${action} by ${currentUserName}: "${cleanReason}"`,
-        action === 'Denied' ? 'warning' : 'success'
-      );
+        const localResult = applyRequisitionDecision(
+          req,
+          action,
+          currentUserName,
+          currentUserRole,
+          note
+        );
+        const finalUpdated =
+          serverRes.ok && serverRes.requisition ? serverRes.requisition : localResult.updated;
+
+        if (!serverRes.ok && serverRes.error && !serverRes.error.toLowerCase().includes('network')) {
+          setDecisionErrors((prev) => ({ ...prev, [req.id]: serverRes.error! }));
+          return;
+        }
+
+        setLocalRequisitions((prev) =>
+          prev.map((item) => (item.id === req.id ? finalUpdated : item))
+        );
+        setLocalNotifications((prev) => [localResult.notification, ...prev]);
+      }
+
+      setDecisionNotes((prev) => ({ ...prev, [req.id]: '' }));
+      setConfirmCancelId(null);
+      setStatusBanner({
+        type: action === 'Approved' ? 'success' : 'warning',
+        text: `${req.referenceCode} updated to ${action}.`,
+      });
+    } finally {
+      setBusyId(null);
     }
-
-    setActiveDecisionId(null);
-    setDecisionReason('');
-    setExpandedLogsId(req.id);
-    setFormError(null);
   }
 
-  function markAllNotificationsRead() {
+  function handleMarkAllRead() {
     if (onMarkAllNotificationsRead) {
       onMarkAllNotificationsRead();
     } else {
@@ -290,7 +321,7 @@ export default function CashRequisitionModule({
     }
   }
 
-  function markSingleNotificationRead(id: string) {
+  function handleMarkSingleRead(id: string) {
     if (onMarkNotificationRead) {
       onMarkNotificationRead(id);
     } else {
@@ -300,550 +331,538 @@ export default function CashRequisitionModule({
     }
   }
 
-  function getStageBadgeClass(stage: RequisitionStage) {
-    switch (stage) {
+  function getStatusBadgeClass(status: RequisitionStatus) {
+    switch (status) {
+      case 'Pending Approval':
+        return 'bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800/60';
       case 'Approved':
-        return 'bg-[#EBF8EE] dark:bg-[#188918]/20 text-[#188918] dark:text-[#4CD964] border-[#B7E4C0] dark:border-[#188918]/40';
-      case 'Level 1 Approved':
-        return 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40';
-      case 'Denied':
-        return 'bg-[#FFEFEF] dark:bg-[#AA0808]/20 text-[#AA0808] dark:text-[#FF7A7A] border-[#F7B9B9] dark:border-[#AA0808]/40';
-      default:
-        return 'bg-[#FFF4E5] dark:bg-[#C35500]/20 text-[#C35500] dark:text-[#FFAC4B] border-[#FFD6A5] dark:border-[#C35500]/40';
+        return 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60';
+      case 'Declined':
+        return 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800/60';
+      case 'Canceled':
+        return 'bg-[#F1F3F5] dark:bg-[#242C35] text-[#556B82] dark:text-[#A9B7C6] border-[#D9DFE6] dark:border-[#394553]';
+    }
+  }
+
+  function renderStatusIcon(status: RequisitionStatus) {
+    switch (status) {
+      case 'Pending Approval':
+        return <Clock className="w-3.5 h-3.5 shrink-0" />;
+      case 'Approved':
+        return <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />;
+      case 'Declined':
+        return <XCircle className="w-3.5 h-3.5 shrink-0" />;
+      case 'Canceled':
+        return <Ban className="w-3.5 h-3.5 shrink-0" />;
     }
   }
 
   return (
-    <div className="space-y-5 max-w-7xl mx-auto">
-      {/* Top Header & Decision Notifications Feed */}
-      <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#B3D7FF] dark:border-[#0070F2]/35 text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-center shrink-0">
-              <Banknote className="w-5 h-5" />
-            </div>
-            <div>
-              {compactHeader ? (
-                <h2 className="text-base sm:text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight">
-                  Cash Requisitions — Multi-Level Review &amp; Approval
-                </h2>
-              ) : (
-                <h1 className="text-lg sm:text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight">
-                  Cash Requisition &amp; Multi-Level Approval Workflow
-                </h1>
-              )}
-              <p className="text-xs sm:text-[13px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                Submit requisitions, complete Level 1 &amp; Level 2 reviews, and log mandatory reasons on every decision.
-              </p>
-            </div>
-          </div>
+    <div className="space-y-5 animate-fade-in">
+      {/* Header Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          {compactHeader ? (
+            <h2 className="text-base font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
+              <Banknote className="w-4 h-4 text-[#0070F2]" />
+              <span>MK eRequisition</span>
+            </h2>
+          ) : (
+            <h1 className="text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight flex items-center gap-2">
+              <Banknote className="w-5 h-5 text-[#0070F2]" />
+              <span>MK eRequisition</span>
+            </h1>
+          )}
+          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+            Used for requesting activity funds
+          </p>
+        </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-[4px] bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border border-[#B3D7FF] dark:border-[#0070F2]/35 tabular-nums">
-              <Bell className="w-3.5 h-3.5" />
-              {unreadCount} Unread Notice{unreadCount === 1 ? '' : 's'}
+        <button
+          type="button"
+          onClick={() => setShowNotifications((prev) => !prev)}
+          className="relative inline-flex items-center gap-2 px-3 py-2 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] hover:border-[#0070F2] text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] transition cursor-pointer self-start sm:self-auto"
+        >
+          <Bell className="w-4 h-4 text-[#0070F2]" />
+          <span>Updates</span>
+          {unreadCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded bg-[#0070F2] text-white text-[10px] font-bold tabular-nums">
+              {unreadCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Status Banner */}
+      {statusBanner && (
+        <div
+          className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-md border text-xs font-medium ${
+            statusBanner.type === 'success'
+              ? 'bg-[#EBF8EE] dark:bg-emerald-950/40 border-[#B7E4C0] dark:border-emerald-800/60 text-[#188918] dark:text-emerald-300'
+              : statusBanner.type === 'warning'
+              ? 'bg-[#FFF4E5] dark:bg-amber-950/40 border-[#FAD6A5] dark:border-amber-800/60 text-[#C35500] dark:text-amber-300'
+              : 'bg-[#FFEFEF] dark:bg-rose-950/40 border-[#F7B9B9] dark:border-rose-800/60 text-[#AA0808] dark:text-rose-300'
+          }`}
+        >
+          <span>{statusBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Notifications Drawer */}
+      {showNotifications && (
+        <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-xs">
+          <div className="px-4 py-2.5 bg-[#F5F7FA] dark:bg-[#171C22] border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between">
+            <span className="text-xs font-bold text-[#1D2D3E] dark:text-white">
+              Requisition Updates ({notifications.length})
             </span>
             {unreadCount > 0 && (
               <button
                 type="button"
-                onClick={markAllNotificationsRead}
-                className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap"
+                onClick={handleMarkAllRead}
+                className="text-xs font-semibold text-[#0070F2] hover:underline cursor-pointer"
               >
                 Mark all read
               </button>
             )}
           </div>
-        </div>
-
-        {/* Decision Notifications Banner List */}
-        {notifications.length > 0 && (
-          <div className="space-y-2 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742]">
-            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
-              <span>Decision Notifications (Reviewed, Approved &amp; Denied)</span>
-              <span className="tabular-nums normal-case font-medium">
-                Showing latest {Math.min(4, notifications.length)} of {notifications.length}
-              </span>
+          {notifications.length === 0 ? (
+            <div className="p-4 text-xs text-[#556B82] dark:text-[#8A9DB2]">
+              No updates recorded yet.
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {notifications.slice(0, 4).map((n) => (
+          ) : (
+            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-56 overflow-y-auto">
+              {notifications.slice(0, 12).map((n) => (
                 <div
                   key={n.id}
-                  onClick={() => n.unread && markSingleNotificationRead(n.id)}
-                  className={`p-3 rounded-md border text-xs space-y-1 transition ${
-                    n.unread ? 'cursor-pointer ring-1 ring-[#0070F2]/40' : 'opacity-85'
-                  } ${
-                    n.status === 'Denied'
-                      ? 'bg-[#FFEFEF] dark:bg-[#AA0808]/20 border-[#F7B9B9] dark:border-[#AA0808]/40 text-[#AA0808] dark:text-[#FF7A7A]'
-                      : n.status === 'Approved'
-                      ? 'bg-[#EBF8EE] dark:bg-[#188918]/20 border-[#B7E4C0] dark:border-[#188918]/40 text-[#188918] dark:text-[#4CD964]'
-                      : 'bg-[#FFF4E5] dark:bg-[#C35500]/20 border-[#FFD6A5] dark:border-[#C35500]/40 text-[#C35500] dark:text-[#FFAC4B]'
+                  onClick={() => handleMarkSingleRead(n.id)}
+                  className={`px-4 py-2.5 text-xs cursor-pointer transition ${
+                    n.unread ? 'bg-[#EBF5FF]/60 dark:bg-[#0070F2]/10' : ''
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 font-bold">
-                    <span className="inline-flex items-center gap-1.5 font-mono">
-                      {n.unread && (
-                        <span
-                          className="w-2 h-2 rounded-full bg-[#0070F2] dark:bg-[#4DB1FF] shrink-0"
-                          title="Unread decision notice"
-                        />
-                      )}
-                      {n.referenceCode} · {n.status}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#1D2D3E] dark:text-white">
+                      {n.referenceCode} · {normalizeRequisitionStatus(n.status)}
                     </span>
-                    <span className="text-[11px] font-normal text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                      {n.createdAt}
+                    <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                      {n.timestamp}
                     </span>
                   </div>
-                  <div className="text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3]">
-                    For <strong>{n.recipientName}</strong> by <strong>{n.actorName}</strong>
-                  </div>
-                  <div className="text-xs font-medium pt-0.5">Reason: &ldquo;{n.reason}&rdquo;</div>
+                  <p className="text-[#556B82] dark:text-[#A9B7C6] mt-0.5">
+                    {n.actorName}: {n.reason}
+                  </p>
                 </div>
               ))}
             </div>
-          </div>
-        )}
-      </section>
-
-      {formError && (
-        <div
-          role="alert"
-          className="px-4 py-3 text-xs font-semibold text-[#AA0808] dark:text-[#FF7A7A] bg-[#FFEFEF] dark:bg-[#AA0808]/20 border border-[#F7B9B9] dark:border-[#AA0808]/40 rounded-lg flex items-center gap-2"
-        >
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{formError}</span>
+          )}
         </div>
       )}
 
-      {/* Main Grid: New Requisition Form + Queue & Multi-Level Approvals */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
-        {/* New Cash Requisition Form */}
-        <form
-          onSubmit={handleCreateRequest}
-          className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] space-y-4 h-fit"
-        >
-          <div className="pb-3 border-b border-[#E5E8EC] dark:border-[#2E3742]">
-            <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-              New Cash Requisition Request
-            </h2>
-            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-              Requests start at Level 1 Review and progress to Level 2 Final Approval.
-            </p>
+      {/* Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5">
+          <div className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">
+            Pending Approval
           </div>
-
-          <div>
-            <label
-              htmlFor="req-purpose"
-              className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#D5DCE3] mb-1.5"
-            >
-              Purpose / Expense Details *
-            </label>
-            <textarea
-              id="req-purpose"
-              rows={3}
-              required
-              value={purpose}
-              onChange={(e) => setPurpose(e.target.value)}
-              placeholder="e.g., Court filing fees, witness travel, registry stamps..."
-              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
-            />
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-xl font-bold text-[#C35500] dark:text-amber-300 tabular-nums">
+              {stats.counts['Pending Approval']}
+            </span>
+            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+              {formatRequisitionMoney(stats.pendingUgx, 'UGX')}
+            </span>
           </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label
-                htmlFor="req-amount"
-                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#D5DCE3] mb-1.5"
-              >
-                Amount *
-              </label>
-              <input
-                id="req-amount"
-                type="number"
-                min="1"
-                step="any"
-                required
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="250000"
-                className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="req-currency"
-                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#D5DCE3] mb-1.5"
-              >
-                Currency
-              </label>
-              <select
-                id="req-currency"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as 'UGX' | 'USD')}
-                className="w-full px-3 py-2 text-xs bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
-              >
-                <option value="UGX">UGX</option>
-                <option value="USD">USD</option>
-              </select>
-            </div>
+        </div>
+        <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5">
+          <div className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">Approved</div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-xl font-bold text-[#188918] dark:text-emerald-300 tabular-nums">
+              {stats.counts.Approved}
+            </span>
+            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+              {formatRequisitionMoney(stats.approvedUgx, 'UGX')}
+            </span>
           </div>
-
-          <div>
-            <label
-              htmlFor="req-branch"
-              className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#D5DCE3] mb-1.5"
-            >
-              Branch
-            </label>
-            <select
-              id="req-branch"
-              value={branch}
-              onChange={(e) => setBranch(e.target.value)}
-              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
-            >
-              {branchChoices.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
+        </div>
+        <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5">
+          <div className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">Declined</div>
+          <div className="mt-1 text-xl font-bold text-[#AA0808] dark:text-rose-300 tabular-nums">
+            {stats.counts.Declined}
           </div>
+        </div>
+        <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5">
+          <div className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">Canceled</div>
+          <div className="mt-1 text-xl font-bold text-[#556B82] dark:text-[#A9B7C6] tabular-nums">
+            {stats.counts.Canceled}
+          </div>
+        </div>
+      </div>
 
-          <div>
-            <label
-              htmlFor="req-case-ref"
-              className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#D5DCE3] mb-1.5"
-            >
-              Case File Reference (Optional)
-            </label>
-            <input
-              id="req-case-ref"
-              type="text"
-              list="mk-cash-req-case-suggestions"
-              value={caseRef}
-              onChange={(e) => setCaseRef(e.target.value)}
-              placeholder="e.g., HC-2026-CV-019"
-              className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
-            />
-            {caseSuggestions.length > 0 && (
-              <datalist id="mk-cash-req-case-suggestions">
-                {caseSuggestions.map((c) => (
-                  <option key={c.fileNumber} value={c.fileNumber}>
-                    {c.label}
-                  </option>
+      {/* Main Split: MK eRequisition Form + Requisition Queue */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div className="xl:col-span-5">
+          <MkERequisitionForm
+            requesterName={currentUserName}
+            requesterRole={currentUserRole}
+            requesterId={currentUserId}
+            requesterEmail={currentUserEmail}
+            branch={activeBranch}
+            onSubmit={handleFormSubmit}
+          />
+        </div>
+
+        <div className="xl:col-span-7 space-y-3.5">
+          {/* Filters & Search */}
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {STATUS_FILTERS.map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setFilterStatus(tab)}
+                    className={`px-2.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer ${
+                      filterStatus === tab
+                        ? 'bg-[#0070F2] text-white'
+                        : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
+                    }`}
+                  >
+                    {tab} ({stats.counts[tab]})
+                  </button>
                 ))}
-              </datalist>
-            )}
+              </div>
+
+              <div className="relative w-full sm:w-56">
+                <Search className="w-3.5 h-3.5 text-[#556B82] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={localSearch}
+                  onChange={(e) => setLocalSearch(e.target.value)}
+                  placeholder="Search requisitions"
+                  className="w-full pl-8 pr-3 py-1.5 rounded-md border border-[#BCC6D2] dark:border-[#394553] bg-white dark:bg-[#171C22] text-xs text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+                />
+              </div>
+            </div>
           </div>
 
-          <button
-            type="submit"
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white text-xs font-semibold transition cursor-pointer shadow-xs"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>Submit Cash Requisition</span>
-          </button>
-        </form>
-
-        {/* Requisition Queue & Multi-Level Approval Workspace */}
-        <section className="lg:col-span-2 space-y-4">
-          {/* SAP Horizon Segmented Filter Bar */}
-          <div className="inline-flex items-center gap-1 p-0.5 bg-[#EBEEF2] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md overflow-x-auto max-w-full">
-            {(['All', 'Pending Review', 'Level 1 Approved', 'Approved', 'Denied'] as const).map(
-              (stage) => (
-                <button
-                  key={stage}
-                  type="button"
-                  onClick={() => setFilterStage(stage)}
-                  className={`px-3 py-1.5 rounded-[4px] text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
-                    filterStage === stage
-                      ? 'bg-[#0070F2] text-white shadow-xs'
-                      : 'text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
-                  }`}
-                >
-                  {stage} ({stageCounts[stage]})
-                </button>
-              )
-            )}
-          </div>
-
-          {visibleRequisitions.length === 0 ? (
-            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-10 text-center space-y-2">
-              <Banknote className="w-8 h-8 text-[#8A9DB2] mx-auto" />
-              <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                No cash requisitions match this stage or search filter.
-              </p>
-              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                Switch the filter above or submit a new cash requisition request on the left.
+          {/* Requisition Cards */}
+          {filteredRequisitions.length === 0 ? (
+            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-8 text-center">
+              <Banknote className="w-8 h-8 text-[#98A6B5] mx-auto mb-2" />
+              <p className="text-sm font-semibold text-[#1D2D3E] dark:text-white">
+                No requisitions found
               </p>
             </div>
           ) : (
             <div className="space-y-3">
-              {visibleRequisitions.map((req) => {
-                const isFinalized = req.stage === 'Approved' || req.stage === 'Denied';
-                const isDeciding = activeDecisionId === req.id;
-                const isLogsOpen = expandedLogsId === req.id;
-                const latestLog = req.logs.length > 0 ? req.logs[req.logs.length - 1] : null;
+              {filteredRequisitions.map((req) => {
+                const status = normalizeRequisitionStatus(req.status || req.stage);
+                const isExpanded = expandedId === req.id;
+                const isPending = status === 'Pending Approval';
+                const cardError = decisionErrors[req.id];
+                const isBusy = busyId === req.id;
 
                 return (
                   <article
                     key={req.id}
-                    className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] space-y-4"
+                    className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]"
                   >
-                    {/* Header Row */}
-                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono font-bold text-[#0070F2] dark:text-[#4DB1FF]">
-                            {req.referenceCode}
+                    {/* Card Header */}
+                    <div className="p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono font-bold text-[#0070F2] dark:text-[#4DB1FF]">
+                              {req.referenceCode}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold ${getStatusBadgeClass(
+                                status
+                              )}`}
+                            >
+                              {renderStatusIcon(status)}
+                              <span>{status}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[#556B82] dark:text-[#8A9DB2]">
+                              <FileText className="w-3 h-3" />
+                              <span>Fee note: {req.feeNoteStatus}</span>
+                            </span>
+                          </div>
+
+                          <h3 className="text-sm font-bold text-[#1D2D3E] dark:text-white">
+                            {req.activityName || req.purpose}
+                          </h3>
+
+                          {req.activityInfo && (
+                            <p className="text-xs text-[#556B82] dark:text-[#A9B7C6]">
+                              {req.activityInfo}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                            Total Amount in UGX
+                          </div>
+                          <div className="text-base font-bold text-[#1D2D3E] dark:text-white tabular-nums">
+                            {formatRequisitionMoney(req.totalAmount ?? req.amount, 'UGX')}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5E8EC] dark:border-[#2E3742] text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span>
+                            Requester:{' '}
+                            <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
+                              {req.requesterName}
+                            </strong>
                           </span>
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-[4px] text-[11px] font-semibold border ${getStageBadgeClass(
-                              req.stage
-                            )}`}
-                          >
-                            {req.stage}
-                          </span>
-                          {!isFinalized && (
-                            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                              Level {req.currentLevel} of 2
+                          <span>{req.branch}</span>
+                          {req.dateRequired && (
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Calendar className="w-3.5 h-3.5" />
+                              <span>Date required: {req.dateRequired}</span>
                             </span>
                           )}
                         </div>
 
-                        <h3 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
-                          {req.purpose}
-                        </h3>
-
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                          <span className="font-semibold text-[#1D2D3E] dark:text-[#D5DCE3]">
-                            {req.requesterName}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{req.requesterRole}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1">
-                            <Building2 className="w-3.5 h-3.5 text-[#556B82]" />
-                            {req.branch}
-                          </span>
-                          {req.caseRef && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 font-mono text-[#1D2D3E] dark:text-[#D5DCE3]">
-                                <FileText className="w-3.5 h-3.5 text-[#556B82]" />
-                                {req.caseRef}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="sm:text-right shrink-0 space-y-1">
-                        <p className="text-base sm:text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] font-mono tabular-nums">
-                          {formatRequisitionMoney(req.amount, req.currency)}
-                        </p>
-                        <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">{req.createdAt}</p>
-                      </div>
-                    </div>
-
-                    {/* Latest Decision Note Preview */}
-                    {latestLog && (
-                      <div className="px-3 py-2 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] flex items-start gap-2 text-xs">
-                        <MessageSquareQuote className="w-3.5 h-3.5 text-[#556B82] shrink-0 mt-0.5" />
-                        <div className="min-w-0">
-                          <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                            {latestLog.levelLabel} ({latestLog.action})
-                          </span>
-                          <span className="text-[#556B82] dark:text-[#8A9DB2]">
-                            {' '}
-                            by {latestLog.actorName}:{' '}
-                          </span>
-                          <span className="text-[#1D2D3E] dark:text-[#D5DCE3]">
-                            &ldquo;{latestLog.reason}&rdquo;
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Multi-Level Progress Bar / Stepper */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742] text-xs">
-                      <div className="flex flex-wrap items-center gap-3 text-[11px]">
-                        <span
-                          className={`inline-flex items-center gap-1 font-semibold ${
-                            req.stage === 'Level 1 Approved' || req.stage === 'Approved'
-                              ? 'text-[#188918] dark:text-[#4CD964]'
-                              : req.stage === 'Denied'
-                              ? 'text-[#AA0808] dark:text-[#FF7A7A]'
-                              : 'text-[#C35500] dark:text-[#FFAC4B]'
-                          }`}
-                        >
-                          <Clock className="w-3.5 h-3.5" />
-                          Level 1: {req.stage === 'Pending Review' ? 'Awaiting Review' : 'Cleared'}
-                        </span>
-                        <span aria-hidden="true" className="text-[#8A9DB2]">
-                          →
-                        </span>
-                        <span
-                          className={`inline-flex items-center gap-1 font-semibold ${
-                            req.stage === 'Approved'
-                              ? 'text-[#188918] dark:text-[#4CD964]'
-                              : req.stage === 'Denied'
-                              ? 'text-[#AA0808] dark:text-[#FF7A7A]'
-                              : req.stage === 'Level 1 Approved'
-                              ? 'text-[#0070F2] dark:text-[#4DB1FF]'
-                              : 'text-[#556B82] dark:text-[#8A9DB2]'
-                          }`}
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          Level 2:{' '}
-                          {req.stage === 'Approved'
-                            ? 'Final Approved'
-                            : req.stage === 'Denied'
-                            ? 'Denied'
-                            : req.stage === 'Level 1 Approved'
-                            ? 'Ready for Final Sign-Off'
-                            : 'Waiting on Level 1'}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => setExpandedLogsId(isLogsOpen ? null : req.id)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold text-[#556B82] dark:text-[#A9B7C6] hover:bg-[#F5F6F7] dark:hover:bg-[#232A33] hover:text-[#1D2D3E] dark:hover:text-white transition cursor-pointer"
+                          onClick={() => setExpandedId(isExpanded ? null : req.id)}
+                          className="inline-flex items-center gap-1 font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer"
                         >
-                          <History className="w-3.5 h-3.5" />
-                          <span>Audit Trail ({req.logs.length})</span>
+                          <span>
+                            {isExpanded
+                              ? 'Hide details'
+                              : `Budget details (${req.budgetDetails?.length || 1})`}
+                          </span>
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
                         </button>
-
-                        {isApprover && !isFinalized && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isDeciding) {
-                                setActiveDecisionId(null);
-                                setDecisionReason('');
-                              } else {
-                                setActiveDecisionId(req.id);
-                                setDecisionReason('');
-                                setFormError(null);
-                              }
-                            }}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                              isDeciding
-                                ? 'bg-[#EBEEF2] dark:bg-[#2E3742] text-[#1D2D3E] dark:text-white'
-                                : 'bg-[#0070F2] hover:bg-[#0057D2] text-white'
-                            }`}
-                          >
-                            {isDeciding
-                              ? 'Cancel'
-                              : req.currentLevel === 1
-                              ? 'Level 1 Review'
-                              : 'Level 2 Sign-Off'}
-                          </button>
-                        )}
                       </div>
                     </div>
 
-                    {/* Inline Review / Approval Panel with Mandatory Reason */}
-                    {isDeciding && isApprover && !isFinalized && (
-                      <div className="p-4 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label
-                            htmlFor={`decision-reason-${req.id}`}
-                            className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]"
-                          >
-                            {req.currentLevel === 1
-                              ? 'Level 1 Review / Approval Decision'
-                              : 'Level 2 Final Finance Approval Decision'}{' '}
-                            — Mandatory Reason *
-                          </label>
-                          <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
-                            Acting as {currentUserName}
-                          </span>
-                        </div>
-
-                        <textarea
-                          id={`decision-reason-${req.id}`}
-                          rows={2}
-                          value={decisionReason}
-                          onChange={(e) => setDecisionReason(e.target.value)}
-                          placeholder="Enter verification notes, budget check, or denial justification (sent in decision notification)..."
-                          className="w-full px-3 py-2 text-xs bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] rounded-md text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
-                        />
-
-                        <div className="flex flex-wrap items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleApplyDecision(req, 'Reviewed')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#FFF4E5] dark:bg-[#C35500]/20 hover:bg-[#FFE8C8] text-[#C35500] dark:text-[#FFAC4B] border border-[#FFD6A5] dark:border-[#C35500]/40 text-xs font-semibold cursor-pointer"
-                          >
-                            <Clock className="w-3.5 h-3.5" />
-                            <span>Log Reviewed</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleApplyDecision(req, 'Denied')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white dark:bg-[#1D232A] hover:bg-[#FFEFEF] dark:hover:bg-[#AA0808]/20 text-[#AA0808] dark:text-[#FF7A7A] border border-[#F7B9B9] dark:border-[#AA0808]/40 text-xs font-semibold cursor-pointer"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>Deny</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleApplyDecision(req, 'Approved')}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#188918] hover:bg-[#136E13] text-white text-xs font-semibold cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>
-                              {req.currentLevel === 1
-                                ? 'Approve Level 1'
-                                : 'Final Approve (Level 2)'}
-                            </span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Decision Audit Log */}
-                    {isLogsOpen && (
-                      <div className="pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742] space-y-2">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
-                          Decision Audit Trail
-                        </p>
-                        <div className="space-y-2">
-                          {req.logs.map((log) => (
-                            <div
-                              key={log.id}
-                              className="p-3 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] text-xs space-y-1"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                                  {log.levelLabel} ·{' '}
-                                  <span
-                                    className={
-                                      log.action === 'Denied'
-                                        ? 'text-[#AA0808] dark:text-[#FF7A7A]'
-                                        : log.action === 'Approved'
-                                        ? 'text-[#188918] dark:text-[#4CD964]'
-                                        : 'text-[#C35500] dark:text-[#FFAC4B]'
-                                    }
+                    {/* Expanded Budget Details + Approval Process */}
+                    {isExpanded && (
+                      <div className="border-t border-[#E5E8EC] dark:border-[#2E3742] bg-[#F8FAFC] dark:bg-[#171C22] p-4 space-y-4">
+                        {/* Budget details table */}
+                        <div className="space-y-1.5">
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-[#1D2D3E] dark:text-[#EAECEE]">
+                            Budget details
+                          </h4>
+                          <div className="overflow-x-auto rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A]">
+                            <table className="w-full text-xs text-left">
+                              <thead className="bg-[#F5F7FA] dark:bg-[#222933] text-[#556B82] dark:text-[#A9B7C6] border-b border-[#E5E8EC] dark:border-[#2E3742]">
+                                <tr>
+                                  <th className="px-3 py-2 font-semibold">#</th>
+                                  <th className="px-3 py-2 font-semibold">Content</th>
+                                  <th className="px-3 py-2 font-semibold">Standard items</th>
+                                  <th className="px-3 py-2 font-semibold text-right">
+                                    Amount in UGX
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                                {(req.budgetDetails || []).map((row, idx) => (
+                                  <tr key={row.id || idx}>
+                                    <td className="px-3 py-2 text-[#556B82] tabular-nums">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="px-3 py-2 text-[#1D2D3E] dark:text-[#EAECEE]">
+                                      {row.content || '—'}
+                                    </td>
+                                    <td className="px-3 py-2 text-[#556B82] dark:text-[#A9B7C6]">
+                                      {row.standardItems || '—'}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-semibold text-[#1D2D3E] dark:text-white tabular-nums">
+                                      {formatRequisitionMoney(row.amount, 'UGX')}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                              <tfoot className="bg-[#EBF5FF]/60 dark:bg-[#0070F2]/10 border-t border-[#D9DFE6] dark:border-[#2E3742]">
+                                <tr>
+                                  <td
+                                    colSpan={3}
+                                    className="px-3 py-2 font-bold text-[#1D2D3E] dark:text-white"
                                   >
-                                    {log.action}
-                                  </span>
-                                </span>
-                                <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                                  {log.timestamp}
-                                </span>
-                              </div>
-                              <p className="text-[#1D2D3E] dark:text-[#D5DCE3]">{log.reason}</p>
-                              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
-                                {log.actorName} ({log.actorRole})
-                              </p>
+                                    Total Amount in UGX
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-bold text-[#0057D2] dark:text-[#4DB1FF] tabular-nums">
+                                    {formatRequisitionMoney(req.totalAmount ?? req.amount, 'UGX')}
+                                  </td>
+                                </tr>
+                              </tfoot>
+                            </table>
+                          </div>
+                        </div>
+
+                        {/* Approval Process Controls */}
+                        <div className="space-y-2.5">
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-[#1D2D3E] dark:text-[#EAECEE]">
+                            Approval Process
+                          </h4>
+
+                          {status === 'Declined' && (req.declineReason || req.approverNote) && (
+                            <div className="p-3 rounded-md bg-[#FFEFEF] dark:bg-rose-950/40 border border-[#F7B9B9] dark:border-rose-800/60 text-xs text-[#AA0808] dark:text-rose-300">
+                              <strong>Decline reason:</strong>{' '}
+                              {req.declineReason || req.approverNote}
                             </div>
-                          ))}
+                          )}
+
+                          {status === 'Canceled' && req.cancelReason && (
+                            <div className="p-3 rounded-md bg-[#F1F3F5] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#394553] text-xs text-[#556B82] dark:text-[#A9B7C6]">
+                              <strong>Cancel note:</strong> {req.cancelReason}
+                            </div>
+                          )}
+
+                          {status === 'Approved' && req.approverNote && (
+                            <div className="p-3 rounded-md bg-[#EBF8EE] dark:bg-emerald-950/40 border border-[#B7E4C0] dark:border-emerald-800/60 text-xs text-[#188918] dark:text-emerald-300">
+                              <strong>Approval note:</strong> {req.approverNote}
+                            </div>
+                          )}
+
+                          {isPending && (
+                            <div className="rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-3 space-y-2.5">
+                              {isApprover && (
+                                <div>
+                                  <label
+                                    htmlFor={`decision-note-${req.id}`}
+                                    className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                                  >
+                                    Decision comment / Decline reason
+                                  </label>
+                                  <textarea
+                                    id={`decision-note-${req.id}`}
+                                    rows={2}
+                                    value={decisionNotes[req.id] || ''}
+                                    onChange={(e) => {
+                                      setDecisionNotes((prev) => ({
+                                        ...prev,
+                                        [req.id]: e.target.value,
+                                      }));
+                                      if (cardError) {
+                                        setDecisionErrors((prev) => {
+                                          const next = { ...prev };
+                                          delete next[req.id];
+                                          return next;
+                                        });
+                                      }
+                                    }}
+                                    placeholder="Required when declining; optional when approving"
+                                    className="w-full px-3 py-2 rounded-md border border-[#BCC6D2] dark:border-[#394553] bg-white dark:bg-[#171C22] text-xs text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+                                  />
+                                </div>
+                              )}
+
+                              {cardError && (
+                                <div className="flex items-center gap-1.5 text-xs font-medium text-[#AA0808] dark:text-rose-400">
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{cardError}</span>
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {isApprover && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => handleDecision(req, 'Approved')}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#188918] hover:bg-[#136E13] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                                      >
+                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                        <span>Approve</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => handleDecision(req, 'Declined')}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#AA0808] hover:bg-[#8B0606] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                                      >
+                                        <XCircle className="w-3.5 h-3.5" />
+                                        <span>Decline</span>
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+
+                                {confirmCancelId === req.id ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleDecision(req, 'Canceled')}
+                                      className="px-2.5 py-1.5 rounded-md bg-[#556B82] hover:bg-[#3F5368] text-white text-xs font-semibold cursor-pointer"
+                                    >
+                                      Confirm Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmCancelId(null)}
+                                      className="px-2.5 py-1.5 rounded-md border border-[#BCC6D2] text-xs font-semibold text-[#556B82] cursor-pointer"
+                                    >
+                                      Keep
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmCancelId(req.id)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#BCC6D2] dark:border-[#394553] text-xs font-semibold text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white cursor-pointer"
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                    <span>Cancel Request</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Audit Trail */}
+                          {Array.isArray(req.logs) && req.logs.length > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2]">
+                                <History className="w-3.5 h-3.5" />
+                                <span>History</span>
+                              </div>
+                              <div className="space-y-1.5">
+                                {req.logs.map((log) => (
+                                  <div
+                                    key={log.id}
+                                    className="px-3 py-2 rounded bg-white dark:bg-[#1D232A] border border-[#E5E8EC] dark:border-[#2E3742] text-xs"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-semibold text-[#1D2D3E] dark:text-white">
+                                        {log.action} · {log.actorName} ({log.actorRole})
+                                      </span>
+                                      <span className="text-[11px] text-[#556B82] tabular-nums">
+                                        {log.timestamp}
+                                      </span>
+                                    </div>
+                                    {log.reason && (
+                                      <p className="text-[#556B82] dark:text-[#A9B7C6] mt-0.5 flex items-start gap-1">
+                                        <MessageSquare className="w-3 h-3 mt-0.5 shrink-0" />
+                                        <span>{log.reason}</span>
+                                      </p>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -852,7 +871,7 @@ export default function CashRequisitionModule({
               })}
             </div>
           )}
-        </section>
+        </div>
       </div>
     </div>
   );

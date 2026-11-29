@@ -72,10 +72,11 @@ import {
   buildNewCashRequisition,
   loadLocalRequisitions,
   saveLocalRequisitions,
-  syncCashRequisitionToSupabase,
+  submitCashRequisitionToServer,
   type CashRequisitionItem,
   type CreateCashRequisitionInput,
 } from '../lib/cashRequisitionStore';
+import MkERequisitionForm from './requisition/MkERequisitionForm';
 import {
   fetchAnnouncementsFromSupabase,
   formatAnnouncementTimestamp,
@@ -159,7 +160,9 @@ export interface StaffDashboardProps {
   onOpenLitigationForm?: () => void;
   onOpenApprovals?: () => void;
   onOpenCashRequisitions?: () => void;
-  onCreateCashRequisition?: (input: CreateCashRequisitionInput) => CashRequisitionItem;
+  onCreateCashRequisition?: (
+    input: CreateCashRequisitionInput
+  ) => Promise<CashRequisitionItem | null> | CashRequisitionItem | null;
   onOpenDocuments?: () => void;
   onOpenCases?: () => void;
   onOpenWorkload?: () => void;
@@ -1070,10 +1073,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
   // Quick Action Modal States
   const defaultCaseId = branchScopedCases[0]?.id || cases[0]?.id || '';
-  const [reqPurpose, setReqPurpose] = useState('');
-  const [reqAmount, setReqAmount] = useState('');
-  const [reqCurrency, setReqCurrency] = useState<'UGX' | 'USD'>('UGX');
-  const [reqCaseRef, setReqCaseRef] = useState('');
+  // Requisition form state is managed inside shared MkERequisitionForm
 
   const [docCaseId, setDocCaseId] = useState('');
   const [docTitle, setDocTitle] = useState('');
@@ -1173,49 +1173,53 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     setActiveModal(modal);
   };
 
-  const handleSubmitRequisition = (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsedAmount = parseFloat(reqAmount);
-    if (!reqPurpose.trim() || Number.isNaN(parsedAmount) || parsedAmount <= 0) {
-      showCleanMessage('Enter a valid disbursement purpose and amount.', 'warning');
-      return;
-    }
-
-    const input: CreateCashRequisitionInput = {
-      purpose: reqPurpose.trim(),
-      amount: parsedAmount,
-      currency: reqCurrency,
-      branch: activeBranchLabel,
-      caseRef: reqCaseRef.trim() || undefined,
-      requesterId: effectiveUser?.employeeId || effectiveUser?.id || undefined,
-      requesterEmail: effectiveUser?.email || undefined,
-      requesterName: effectiveUser?.name || 'Firm Staff',
-      requesterRole: resolveRoleDisplayTitle(
-        effectiveUser?.role,
-        effectiveUser?.roleTitle,
-        effectiveUser?.roleId,
-        'Firm Staff'
-      ),
+  const handleSubmitRequisition = async (input: CreateCashRequisitionInput): Promise<boolean> => {
+    const enrichedInput: CreateCashRequisitionInput = {
+      ...input,
+      branch: input.branch || activeBranchLabel,
+      requesterId: input.requesterId || effectiveUser?.employeeId || effectiveUser?.id || undefined,
+      requesterEmail: input.requesterEmail || effectiveUser?.email || undefined,
+      requesterName: input.requesterName || effectiveUser?.name || 'Firm Staff',
+      requesterRole:
+        input.requesterRole ||
+        resolveRoleDisplayTitle(
+          effectiveUser?.role,
+          effectiveUser?.roleTitle,
+          effectiveUser?.roleId,
+          'Firm Staff'
+        ),
     };
 
     if (onCreateCashRequisition) {
-      onCreateCashRequisition(input);
-    } else {
-      const existing = loadLocalRequisitions();
-      const created = buildNewCashRequisition(existing, input);
-      saveLocalRequisitions([created, ...existing]);
-      void syncCashRequisitionToSupabase(created);
-      showCleanMessage(
-        `eRequisition ${created.referenceCode} submitted for Level 1 review.`,
-        'success'
-      );
+      const created = await onCreateCashRequisition(enrichedInput);
+      if (!created) return false;
+      setActiveModal(null);
+      return true;
     }
 
-    setReqPurpose('');
-    setReqAmount('');
-    setReqCurrency('UGX');
-    setReqCaseRef('');
+    const serverRes = await submitCashRequisitionToServer(enrichedInput);
+    if (serverRes.ok && serverRes.requisition) {
+      const existing = loadLocalRequisitions();
+      saveLocalRequisitions([serverRes.requisition, ...existing]);
+      showCleanMessage(
+        `MK eRequisition ${serverRes.requisition.referenceCode} submitted.`,
+        'success'
+      );
+      setActiveModal(null);
+      return true;
+    }
+
+    if (serverRes.error && !serverRes.error.toLowerCase().includes('network')) {
+      showCleanMessage(serverRes.error, 'warning');
+      return false;
+    }
+
+    const existing = loadLocalRequisitions();
+    const created = buildNewCashRequisition(existing, enrichedInput);
+    saveLocalRequisitions([created, ...existing]);
+    showCleanMessage(`MK eRequisition ${created.referenceCode} submitted.`, 'success');
     setActiveModal(null);
+    return true;
   };
 
   const handleSubmitDocument = (e: React.FormEvent) => {
@@ -2230,104 +2234,20 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             role="dialog"
             aria-modal="true"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-2xl overflow-hidden"
+            className={`w-full ${
+              activeModal === 'requisition' ? 'max-w-2xl' : 'max-w-lg'
+            } max-h-[90vh] overflow-y-auto rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-2xl`}
           >
             {activeModal === 'requisition' && (
-              <form onSubmit={handleSubmitRequisition}>
-                <div className="px-5 py-4 border-b border-[#D9DFE6] dark:border-[#2E3742] flex items-center justify-between">
+              <div>
+                <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] flex items-center justify-between sticky top-0 z-10 bg-white dark:bg-[#1D232A]">
                   <div className="flex items-center gap-2">
                     <Banknote className="w-4 h-4 text-[#0070F2]" />
                     <h3 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white">
-                      New eRequisition
+                      MK eRequisition
                     </h3>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveModal(null)}
-                    className="p-1.5 rounded-lg text-[#556B82] hover:text-[#0070F2] cursor-pointer"
-                    aria-label="Close modal"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                <div className="p-5 space-y-4 text-xs">
-                  <div className="px-3 py-2 rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-[#556B82] dark:text-slate-400">
-                      Requester: <strong className="text-[#1D2D3E] dark:text-white">{effectiveUser?.name || 'Firm Staff'}</strong>
-                    </span>
-                    <span className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
-                      {activeBranchLabel}
-                    </span>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
-                      Disbursement Purpose / Particulars
-                    </label>
-                    <textarea
-                      rows={3}
-                      required
-                      value={reqPurpose}
-                      onChange={(e) => setReqPurpose(e.target.value)}
-                      placeholder="e.g. Court filing fees, process service, registry search stamps, or witness facilitation..."
-                      className="w-full p-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100 focus:outline-none focus:border-[#0070F2]"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-3.5">
-                    <div>
-                      <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
-                        Currency
-                      </label>
-                      <select
-                        value={reqCurrency}
-                        onChange={(e) => setReqCurrency(e.target.value as 'UGX' | 'USD')}
-                        className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100"
-                      >
-                        <option value="UGX">UGX</option>
-                        <option value="USD">USD</option>
-                      </select>
-                    </div>
-                    <div className="col-span-2">
-                      <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
-                        Amount
-                      </label>
-                      <input
-                        type="number"
-                        step="any"
-                        min="1"
-                        required
-                        value={reqAmount}
-                        onChange={(e) => setReqAmount(e.target.value)}
-                        placeholder="e.g. 250000"
-                        className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100 tabular-nums"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-[#1D2D3E] dark:text-slate-300 mb-1.5">
-                      Linked Matter / Case Reference (Optional)
-                    </label>
-                    <select
-                      value={reqCaseRef}
-                      onChange={(e) => setReqCaseRef(e.target.value)}
-                      className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100"
-                    >
-                      <option value="">General Office / Non-Matter Expense</option>
-                      {cases.slice(0, 60).map((c) => {
-                        const code = c.suitNumber || c.firmRefNumber || c.case_number || c.id;
-                        return (
-                          <option key={c.id} value={code}>
-                            {code} — {c.title}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-                </div>
-                <div className="px-5 py-3.5 bg-[#F5F6F7] dark:bg-[#242C35] border-t border-[#D9DFE6] dark:border-[#2E3742] flex items-center justify-between gap-2">
-                  <div>
+                  <div className="flex items-center gap-2">
                     {canAccessRestrictedWorkflow && (
                       <button
                         type="button"
@@ -2338,27 +2258,37 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         }}
                         className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer"
                       >
-                        Open All eRequisitions →
+                        All eRequisitions →
                       </button>
                     )}
-                  </div>
-                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setActiveModal(null)}
-                      className="h-9 px-3.5 rounded-lg border border-[#BCC6D2] bg-white dark:bg-[#1D232A] text-xs font-semibold cursor-pointer"
+                      className="p-1.5 rounded-lg text-[#556B82] hover:text-[#0070F2] cursor-pointer"
+                      aria-label="Close modal"
                     >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="h-9 px-4 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer"
-                    >
-                      Submit eRequisition
+                      <X className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
-              </form>
+                <div className="p-4 sm:p-5">
+                  <MkERequisitionForm
+                    compact={true}
+                    requesterName={effectiveUser?.name || 'Firm Staff'}
+                    requesterRole={resolveRoleDisplayTitle(
+                      effectiveUser?.role,
+                      effectiveUser?.roleTitle,
+                      effectiveUser?.roleId,
+                      'Firm Staff'
+                    )}
+                    requesterId={effectiveUser?.employeeId || effectiveUser?.id || undefined}
+                    requesterEmail={effectiveUser?.email || undefined}
+                    branch={activeBranchLabel}
+                    onSubmit={handleSubmitRequisition}
+                    onCancel={() => setActiveModal(null)}
+                  />
+                </div>
+              </div>
             )}
 
             {activeModal === 'document' && (

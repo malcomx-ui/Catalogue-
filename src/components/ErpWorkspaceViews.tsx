@@ -75,12 +75,17 @@ export const ApprovalsQueueView: React.FC<{
   onDecide: (id: string, decision: 'Approved' | 'Rejected') => void;
   cashRequisitions?: CashRequisitionItem[];
   cashNotifications?: RequisitionNotification[];
-  onCreateCashRequisition?: (input: CreateCashRequisitionInput) => CashRequisitionItem;
+  onCreateCashRequisition?: (
+    input: CreateCashRequisitionInput
+  ) => Promise<CashRequisitionItem | null> | CashRequisitionItem | null;
   onDecideCashRequisition?: (
     req: CashRequisitionItem,
     action: ApprovalActionType,
     reason: string
-  ) => { updated: CashRequisitionItem; notification: RequisitionNotification } | null;
+  ) =>
+    | Promise<{ updated: CashRequisitionItem; notification: RequisitionNotification } | null>
+    | { updated: CashRequisitionItem; notification: RequisitionNotification }
+    | null;
   onMarkAllCashNotificationsRead?: () => void;
   onMarkCashNotificationRead?: (id: string) => void;
   currentUserName?: string;

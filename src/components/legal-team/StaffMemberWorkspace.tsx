@@ -54,8 +54,10 @@ import { getTodayEatDateKey } from '../../utils/upcomingCases';
 import {
   formatRequisitionMoney,
   getRequisitionApprovalSummary,
+  normalizeRequisitionStatus,
   requisitionBelongsToStaff,
   type CashRequisitionItem,
+  type RequisitionStatus,
 } from '../../lib/cashRequisitionStore';
 import {
   buildHrisLeaveStatusMessage,
@@ -766,18 +768,20 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     [staffTasks]
   );
 
-  // Personal Cash Requisitions belonging to this staff member (in-progress first)
+  // Personal Cash Requisitions belonging to this staff member (Pending Approval first)
   const staffRequisitions = useMemo(() => {
-    const stageOrder: Record<CashRequisitionItem['stage'], number> = {
-      'Pending Review': 0,
-      'Level 1 Approved': 1,
-      Approved: 2,
-      Denied: 3,
+    const statusOrder: Record<RequisitionStatus, number> = {
+      'Pending Approval': 0,
+      Approved: 1,
+      Declined: 2,
+      Canceled: 3,
     };
     return requisitions
       .filter((req) => requisitionBelongsToStaff(req, staffCaseIdentity))
       .sort((a, b) => {
-        const orderDiff = (stageOrder[a.stage] ?? 9) - (stageOrder[b.stage] ?? 9);
+        const orderDiff =
+          (statusOrder[normalizeRequisitionStatus(a.status || a.stage)] ?? 9) -
+          (statusOrder[normalizeRequisitionStatus(b.status || b.stage)] ?? 9);
         if (orderDiff !== 0) return orderDiff;
         return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
       });
@@ -788,9 +792,10 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     let approved = 0;
     let denied = 0;
     staffRequisitions.forEach((req) => {
-      if (req.stage === 'Approved') approved += 1;
-      else if (req.stage === 'Denied') denied += 1;
-      else inProgress += 1;
+      const normalized = normalizeRequisitionStatus(req.status || req.stage);
+      if (normalized === 'Approved') approved += 1;
+      else if (normalized === 'Declined') denied += 1;
+      else if (normalized === 'Pending Approval') inProgress += 1;
     });
     return {
       total: staffRequisitions.length,
@@ -1222,29 +1227,28 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[440px] overflow-y-auto">
                 {staffRequisitions.map((req) => {
                   const summary = getRequisitionApprovalSummary(req);
+                  const normalizedStatus = normalizeRequisitionStatus(req.status || req.stage);
 
                   const statusBadgeStyle =
-                    req.stage === 'Approved'
+                    normalizedStatus === 'Approved'
                       ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
-                      : req.stage === 'Denied'
+                      : normalizedStatus === 'Declined'
                       ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800/60'
-                      : req.stage === 'Level 1 Approved'
-                      ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40'
+                      : normalizedStatus === 'Canceled'
+                      ? 'bg-[#F1F3F5] dark:bg-[#242C35] text-[#556B82] dark:text-[#A9B7C6] border-[#D9DFE6] dark:border-[#394553]'
                       : 'bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800/60';
 
                   const StatusIcon =
-                    req.stage === 'Approved'
+                    normalizedStatus === 'Approved'
                       ? CheckCircle2
-                      : req.stage === 'Denied'
+                      : normalizedStatus === 'Declined' || normalizedStatus === 'Canceled'
                       ? XCircle
-                      : req.stage === 'Level 1 Approved'
-                      ? ShieldCheck
                       : Clock;
 
-                  const l1Done = req.stage === 'Level 1 Approved' || req.stage === 'Approved';
-                  const l2Done = req.stage === 'Approved';
-                  const l1Denied = req.stage === 'Denied' && summary.stepNumber === 1;
-                  const l2Denied = req.stage === 'Denied' && summary.stepNumber === 2;
+                  const l1Done = normalizedStatus === 'Approved';
+                  const l2Done = normalizedStatus === 'Approved';
+                  const l1Denied = normalizedStatus === 'Declined' && summary.stepNumber === 1;
+                  const l2Denied = normalizedStatus === 'Declined' && summary.stepNumber === 2;
 
                   return (
                     <div key={req.id} className="px-5 py-3.5 space-y-2.5">

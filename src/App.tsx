@@ -29,8 +29,10 @@ import {
   buildNewCashRequisition,
   applyRequisitionDecision,
   formatRequisitionMoney,
+  normalizeRequisitionStatus,
   fetchCashRequisitionsFromSupabase,
-  syncCashRequisitionToSupabase,
+  submitCashRequisitionToServer,
+  decideCashRequisitionOnServer,
 } from './lib/cashRequisitionStore';
 import { CaseList } from './components/catalogue/CaseList';
 import { CaseDetailModal } from './components/catalogue/CaseDetailModal';
@@ -132,7 +134,7 @@ const MainLayout: React.FC = () => {
   const pendingCashRequisitionsCount = useMemo(
     () =>
       cashRequisitions.filter(
-        (r) => r.stage === 'Pending Review' || r.stage === 'Level 1 Approved'
+        (r) => normalizeRequisitionStatus(r.status || r.stage) === 'Pending Approval'
       ).length,
     [cashRequisitions]
   );
@@ -148,23 +150,24 @@ const MainLayout: React.FC = () => {
   const unifiedApprovalsForStaff = useMemo<ApprovalWorkflowItem[]>(() => {
     const mappedCash: ApprovalWorkflowItem[] = cashRequisitions.map((req) => {
       const latestLog = req.logs[req.logs.length - 1];
+      const normalizedStatus = normalizeRequisitionStatus(req.status || req.stage);
       const mappedStatus: ApprovalWorkflowItem['status'] =
-        req.stage === 'Approved'
+        normalizedStatus === 'Approved'
           ? 'Approved'
-          : req.stage === 'Denied'
+          : normalizedStatus === 'Declined' || normalizedStatus === 'Canceled'
           ? 'Rejected'
           : 'Pending';
       return {
         id: `cash-${req.id}`,
         code: req.referenceCode,
-        title: `${req.purpose} (${req.stage})`,
+        title: `${req.activityName || req.purpose} (${normalizedStatus})`,
         category: 'Cash Requisition',
         requester: req.requesterName,
         branch: req.branch,
         submittedAt: req.createdAt,
-        amountOrDetail: `${formatRequisitionMoney(req.amount, req.currency)}${
-          req.caseRef ? ` · ${req.caseRef}` : ''
-        }${latestLog ? ` · Note: ${latestLog.reason}` : ''}`,
+        amountOrDetail: `${formatRequisitionMoney(req.totalAmount ?? req.amount, 'UGX')}${
+          req.dateRequired ? ` · Required ${req.dateRequired}` : ''
+        }${latestLog?.reason ? ` · Note: ${latestLog.reason}` : ''}`,
         status: mappedStatus,
       };
     });
@@ -312,17 +315,39 @@ const MainLayout: React.FC = () => {
   );
 
   const handleCreateCashRequisition = useCallback(
-    (input: CreateCashRequisitionInput): CashRequisitionItem => {
+    async (input: CreateCashRequisitionInput): Promise<CashRequisitionItem | null> => {
       const enrichedInput: CreateCashRequisitionInput = {
         ...input,
         requesterId: input.requesterId || effectiveUser?.employeeId || effectiveUser?.id || undefined,
         requesterEmail: input.requesterEmail || effectiveUser?.email || undefined,
       };
+
+      const serverRes = await submitCashRequisitionToServer(enrichedInput);
+      if (serverRes.ok && serverRes.requisition) {
+        const created = serverRes.requisition;
+        setCashRequisitions((prev) => [created, ...prev]);
+        showCleanMessage(
+          `MK eRequisition ${created.referenceCode} submitted (${formatRequisitionMoney(
+            created.totalAmount,
+            'UGX'
+          )}).`,
+          'success'
+        );
+        return created;
+      }
+
+      if (serverRes.error && !serverRes.error.toLowerCase().includes('network')) {
+        showCleanMessage(serverRes.error, 'warning');
+        return null;
+      }
+
       const created = buildNewCashRequisition(cashRequisitions, enrichedInput);
       setCashRequisitions((prev) => [created, ...prev]);
-      void syncCashRequisitionToSupabase(created);
       showCleanMessage(
-        `Cash requisition ${created.referenceCode} submitted for Level 1 review.`,
+        `MK eRequisition ${created.referenceCode} submitted (${formatRequisitionMoney(
+          created.totalAmount,
+          'UGX'
+        )}).`,
         'success'
       );
       return created;
@@ -331,26 +356,51 @@ const MainLayout: React.FC = () => {
   );
 
   const handleDecideCashRequisition = useCallback(
-    (req: CashRequisitionItem, action: ApprovalActionType, reason: string) => {
+    async (req: CashRequisitionItem, action: ApprovalActionType, reason: string) => {
       const cleanReason = reason.trim();
-      if (!cleanReason) return null;
-      const result = applyRequisitionDecision(
+      const normalizedAction: 'Approved' | 'Declined' | 'Canceled' =
+        action === 'Approved'
+          ? 'Approved'
+          : action === 'Canceled'
+          ? 'Canceled'
+          : 'Declined';
+
+      if (normalizedAction === 'Declined' && !cleanReason) {
+        showCleanMessage('Decline reason is required.', 'warning');
+        return null;
+      }
+
+      const serverRes = await decideCashRequisitionOnServer(
+        req.id,
+        normalizedAction,
+        cleanReason,
+        effectiveUserName,
+        effectiveUserRole
+      );
+
+      if (!serverRes.ok && serverRes.error && !serverRes.error.toLowerCase().includes('network')) {
+        showCleanMessage(serverRes.error, 'warning');
+        return null;
+      }
+
+      const localResult = applyRequisitionDecision(
         req,
-        action,
+        normalizedAction,
         effectiveUserName,
         effectiveUserRole,
         cleanReason
       );
+      const updated = serverRes.ok && serverRes.requisition ? serverRes.requisition : localResult.updated;
+
       setCashRequisitions((prev) =>
-        prev.map((item) => (item.id === req.id ? result.updated : item))
+        prev.map((item) => (item.id === req.id ? updated : item))
       );
-      setCashNotifications((prev) => [result.notification, ...prev]);
-      void syncCashRequisitionToSupabase(result.updated);
+      setCashNotifications((prev) => [localResult.notification, ...prev]);
       showCleanMessage(
-        `${req.referenceCode} marked as ${action} by ${effectiveUserName}: "${cleanReason}"`,
-        action === 'Denied' ? 'warning' : 'success'
+        `${req.referenceCode} marked as ${normalizedAction}.`,
+        normalizedAction === 'Approved' ? 'success' : 'warning'
       );
-      return result;
+      return { updated, notification: localResult.notification };
     },
     [effectiveUserName, effectiveUserRole]
   );
@@ -475,6 +525,8 @@ const MainLayout: React.FC = () => {
             <CashRequisitionModule
               currentUserName={effectiveUserName}
               currentUserRole={effectiveUserRole}
+              currentUserId={effectiveUser?.employeeId || effectiveUser?.id}
+              currentUserEmail={effectiveUser?.email}
               activeBranch={effectiveBranchName}
               isApprover={isCashApprover}
               searchQuery={globalSearchQuery}
