@@ -52,6 +52,32 @@ export interface LeaveReviewModalProps {
   onDecisionComplete?: () => void;
 }
 
+const REVIEW_SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+function formatHrisDate(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(isoDate || '').trim());
+  if (!match) return String(isoDate || '').slice(0, 10);
+  const year = match[1];
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const monthLabel = REVIEW_SHORT_MONTHS[monthIdx];
+  if (!monthLabel || Number.isNaN(day)) return String(isoDate || '').slice(0, 10);
+  return `${monthLabel} ${day}, ${year}`;
+}
+
 export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
   leaveId,
   initialLeave = null,
@@ -241,6 +267,56 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     balanceCheck?.yearBreakdowns[0] ||
     null;
 
+  const reviewSummaryParts = useMemo(() => {
+    const startIso = String(leave?.start_date || leave?.startDate || '').slice(0, 10);
+    const endIso = String(leave?.end_date || leave?.endDate || '').slice(0, 10);
+    const workingDays = dateBreakdown?.workingDays ?? (Number(leave?.days) || 0);
+    const weekendDays = dateBreakdown?.weekendDays ?? 0;
+    const excludedHolidays = dateBreakdown?.excludedHolidays ?? [];
+
+    const excludedItems: string[] = [];
+    if (weekendDays > 0) {
+      excludedItems.push(`${weekendDays} weekend day${weekendDays === 1 ? '' : 's'}`);
+    }
+    if (excludedHolidays.length > 0) {
+      const uniqueNames = Array.from(
+        new Set(excludedHolidays.map((h) => h.name).filter(Boolean))
+      );
+      excludedItems.push(...uniqueNames);
+    }
+
+    const excludedClause =
+      excludedItems.length === 0
+        ? ''
+        : excludedItems.length === 1
+        ? ` (excludes ${excludedItems[0]})`
+        : excludedItems.length === 2
+        ? ` (excludes ${excludedItems[0]} and ${excludedItems[1]})`
+        : ` (excludes ${excludedItems.slice(0, -1).join(', ')}, and ${
+            excludedItems[excludedItems.length - 1]
+          })`;
+
+    const dateRangeText =
+      startIso && endIso
+        ? startIso === endIso
+          ? `on ${formatHrisDate(startIso)}`
+          : `from ${formatHrisDate(startIso)} to ${formatHrisDate(endIso)}`
+        : '';
+
+    const remainingAfterApproval = activeYearBreakdown
+      ? Math.max(0, activeYearBreakdown.projectedRemaining)
+      : null;
+
+    return {
+      workingDays,
+      excludedClause,
+      dateRangeText,
+      remainingAfterApproval,
+      leaveTypeLabel: String(leave?.leave_type || leave?.leaveType || 'Leave'),
+      employeeName: requesterIdentity?.name || 'Firm Staff',
+    };
+  }, [leave, dateBreakdown, activeYearBreakdown, requesterIdentity]);
+
   const selectedRouteOption = activeRouteOptions.find((o) => o.id === selectedFinalApproverId) || null;
 
   const handleLevel1Approve = async () => {
@@ -325,7 +401,8 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
   const handleReject = async (stage: 'level1' | 'final') => {
     if (!leave) return;
     if (!reviewNote.trim()) {
-      setErrorMsg('A clear rejection reason is required before declining a leave request.');
+      setRejectMode(true);
+      setErrorMsg('A comment or reason is required before declining a leave request.');
       return;
     }
     setErrorMsg(null);
@@ -430,37 +507,60 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
               </div>
             )}
 
-            {/* Summary Card */}
-            <div className="bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5 space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="text-sm font-bold text-[#1D2D3E] dark:text-white">
-                    {requesterIdentity?.name || 'Firm Staff'}
-                  </p>
-                  <p className="text-[11px] text-[#556B82] dark:text-slate-400">
-                    {leave.leave_type || leave.leaveType} ·{' '}
-                    <span className="font-mono tabular-nums">
-                      {String(leave.start_date || leave.startDate || '').slice(0, 10)} →{' '}
-                      {String(leave.end_date || leave.endDate || '').slice(0, 10)}
+            {/* Standard HRIS Leave Request Summary Card */}
+            <div className="bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-xs sm:text-[13px] leading-relaxed text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                  <strong className="font-bold text-[#1D2D3E] dark:text-white">
+                    {reviewSummaryParts.employeeName}
+                  </strong>{' '}
+                  requested{' '}
+                  <strong className="font-bold text-[#0070F2] dark:text-[#4DB1FF]">
+                    {reviewSummaryParts.workingDays} day
+                    {reviewSummaryParts.workingDays === 1 ? '' : 's'}
+                  </strong>{' '}
+                  of{' '}
+                  <strong className="font-semibold text-[#1D2D3E] dark:text-white">
+                    {reviewSummaryParts.leaveTypeLabel}
+                  </strong>
+                  {reviewSummaryParts.dateRangeText ? ` ${reviewSummaryParts.dateRangeText}` : ''}
+                  {reviewSummaryParts.excludedClause && (
+                    <span className="text-[#475467] dark:text-slate-300">
+                      {reviewSummaryParts.excludedClause}
                     </span>
-                  </p>
-                </div>
-                <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-bold bg-[#0070F2]/10 text-[#0057D2] dark:text-[#4DB1FF] border border-[#0070F2]/25">
+                  )}
+                  .
+                  {reviewSummaryParts.remainingAfterApproval !== null && (
+                    <>
+                      {' '}
+                      Remaining balance after approval:{' '}
+                      <strong className="font-bold text-[#1D2D3E] dark:text-white">
+                        {reviewSummaryParts.remainingAfterApproval} day
+                        {reviewSummaryParts.remainingAfterApproval === 1 ? '' : 's'}
+                      </strong>
+                      .
+                    </>
+                  )}
+                </p>
+                <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-bold bg-[#0070F2]/10 text-[#0057D2] dark:text-[#4DB1FF] border border-[#0070F2]/25 whitespace-nowrap shrink-0">
                   {displayInfo.badgeLabel}
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 text-[11px]">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-0.5 text-[11px]">
                 <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded px-2.5 py-1.5">
-                  <span className="text-[#556B82] dark:text-slate-400 block text-[10px]">Requested Days</span>
+                  <span className="text-[#556B82] dark:text-slate-400 block text-[10px]">
+                    Days Requested
+                  </span>
                   <span className="font-bold text-[#1D2D3E] dark:text-white tabular-nums">
-                    {dateBreakdown?.workingDays ?? 0} working day{dateBreakdown?.workingDays === 1 ? '' : 's'}
+                    {reviewSummaryParts.workingDays} working day
+                    {reviewSummaryParts.workingDays === 1 ? '' : 's'}
                   </span>
                 </div>
                 {activeYearBreakdown && (
                   <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded px-2.5 py-1.5">
                     <span className="text-[#556B82] dark:text-slate-400 block text-[10px]">
-                      {activeYearBreakdown.year} Remaining
+                      Current {activeYearBreakdown.year} Balance
                     </span>
                     <span className="font-bold text-[#1D2D3E] dark:text-white tabular-nums">
                       {activeYearBreakdown.remainingBeforeRequest}d of {activeYearBreakdown.permittedDays}d
@@ -469,7 +569,9 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                 )}
                 {displayInfo.meta.level1ApproverName && (
                   <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded px-2.5 py-1.5">
-                    <span className="text-[#556B82] dark:text-slate-400 block text-[10px]">First Reviewer</span>
+                    <span className="text-[#556B82] dark:text-slate-400 block text-[10px]">
+                      Assigned Approver
+                    </span>
                     <span className="font-semibold text-[#1D2D3E] dark:text-white truncate block">
                       {displayInfo.meta.level1ApproverName}
                     </span>
@@ -477,18 +579,20 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                 )}
               </div>
 
-              {leave.reason && (
-                <p className="text-[11px] text-[#1D2D3E]/90 dark:text-slate-300 pt-1">
-                  <span className="font-semibold">Handover / Reason:</span> {leave.reason}
-                </p>
-              )}
+              <div className="pt-1 text-[11px] text-[#1D2D3E]/90 dark:text-slate-300">
+                <span className="font-semibold">Handover Notes / Reason:</span>{' '}
+                <span className="whitespace-pre-wrap break-words">
+                  {leave.reason ? leave.reason : 'None provided'}
+                </span>
+              </div>
+
               {(() => {
                 const attachments = resolveLeaveAttachments(leave, displayInfo.meta);
                 if (attachments.length === 0) return null;
                 return (
                   <div className="pt-1 flex flex-wrap items-center gap-2 text-[11px]">
                     <span className="font-semibold text-[#1D2D3E]/90 dark:text-slate-300 shrink-0">
-                      Staff Leave Report{attachments.length > 1 ? ` (${attachments.length})` : ''}:
+                      Attachments{attachments.length > 1 ? ` (${attachments.length})` : ''}:
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       {attachments.map((attachment, idx) =>
@@ -530,12 +634,12 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
               })()}
               {displayInfo.meta.level1Note && (
                 <p className="text-[11px] text-[#556B82] dark:text-slate-400">
-                  <span className="font-semibold">Reviewer Note:</span> {displayInfo.meta.level1Note}
+                  <span className="font-semibold">Reviewer Comment:</span> {displayInfo.meta.level1Note}
                 </p>
               )}
               {displayInfo.meta.rejectionReason && (
                 <div className="p-2.5 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px]">
-                  <span className="font-bold">Rejection Reason:</span> {displayInfo.meta.rejectionReason}
+                  <span className="font-bold">Decline Reason:</span> {displayInfo.meta.rejectionReason}
                 </div>
               )}
             </div>
@@ -632,18 +736,27 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                 {canReviewL1 && (
                   <div>
                     <label className="block text-[11px] font-semibold text-[#556B82] dark:text-slate-300 mb-1">
-                      {rejectMode ? 'Rejection Reason (Required) *' : 'Review Note (Optional)'}
+                      {rejectMode
+                        ? 'Comment / Reason for Declining (Required) *'
+                        : 'Comment / Reason for Declining (Required if declining)'}
                     </label>
                     <textarea
                       rows={2}
                       value={reviewNote}
-                      onChange={(e) => setReviewNote(e.target.value)}
+                      onChange={(e) => {
+                        setReviewNote(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
                       placeholder={
                         rejectMode
-                          ? 'Provide a clear reason for declining this request...'
-                          : 'Optional note or handover instruction...'
+                          ? 'Enter the reason for declining this leave request...'
+                          : 'Add an optional approval comment, or enter a reason if declining...'
                       }
-                      className="w-full bg-white dark:bg-slate-800 border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg px-3 py-2 text-xs text-[#1D2D3E] dark:text-white"
+                      className={`w-full bg-white dark:bg-slate-800 border rounded-lg px-3 py-2 text-xs text-[#1D2D3E] dark:text-white ${
+                        rejectMode && !reviewNote.trim()
+                          ? 'border-rose-400 dark:border-rose-700 focus:outline-none focus:ring-2 focus:ring-rose-500/25'
+                          : 'border-[#D9DFE6] dark:border-[#2E3742]'
+                      }`}
                     />
                   </div>
                 )}
@@ -651,26 +764,19 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                   {canReviewL1 && (
                     <>
-                      {!rejectMode ? (
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() => setRejectMode(true)}
-                          className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold cursor-pointer"
-                        >
-                          Decline...
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() => void handleReject('level1')}
-                          className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>Confirm Rejection</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleReject('level1')}
+                        className={`px-3.5 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                          rejectMode
+                            ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                            : 'border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                        }`}
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>{rejectMode ? 'Confirm Decline' : 'Decline'}</span>
+                      </button>
                       <button
                         type="button"
                         disabled={submitting}
@@ -711,42 +817,44 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-[#556B82] dark:text-slate-300 mb-1">
-                    {rejectMode ? 'Rejection Reason (Required) *' : 'Approval Note (Optional)'}
+                    {rejectMode
+                      ? 'Comment / Reason for Declining (Required) *'
+                      : 'Comment / Reason for Declining (Required if declining)'}
                   </label>
                   <textarea
                     rows={2}
                     value={reviewNote}
-                    onChange={(e) => setReviewNote(e.target.value)}
+                    onChange={(e) => {
+                      setReviewNote(e.target.value);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
                     placeholder={
                       rejectMode
-                        ? 'Provide a clear reason for declining this request...'
-                        : 'Optional final remarks...'
+                        ? 'Enter the reason for declining this leave request...'
+                        : 'Add an optional approval comment, or enter a reason if declining...'
                     }
-                    className="w-full bg-white dark:bg-slate-800 border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg px-3 py-2 text-xs text-[#1D2D3E] dark:text-white"
+                    className={`w-full bg-white dark:bg-slate-800 border rounded-lg px-3 py-2 text-xs text-[#1D2D3E] dark:text-white ${
+                      rejectMode && !reviewNote.trim()
+                        ? 'border-rose-400 dark:border-rose-700 focus:outline-none focus:ring-2 focus:ring-rose-500/25'
+                        : 'border-[#D9DFE6] dark:border-[#2E3742]'
+                    }`}
                   />
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                  {!rejectMode ? (
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => setRejectMode(true)}
-                      className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold cursor-pointer"
-                    >
-                      Decline...
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => void handleReject('final')}
-                      className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>Confirm Rejection</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleReject('final')}
+                    className={`px-3.5 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                      rejectMode
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                        : 'border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                    }`}
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>{rejectMode ? 'Confirm Decline' : 'Decline'}</span>
+                  </button>
                   <button
                     type="button"
                     disabled={submitting}
@@ -754,7 +862,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                     className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Grant Final Approval</span>
+                    <span>Approve</span>
                   </button>
                 </div>
               </div>
