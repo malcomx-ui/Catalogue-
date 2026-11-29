@@ -46,6 +46,7 @@ import {
   type WorkspaceTaskItem,
 } from './StaffMemberWorkspace';
 import {
+  checkActiveLeaveRequestRestriction,
   getLeaveDisplayStatus,
   LEAVE_WORKFLOW_UPDATED_EVENT,
   resolveLeaveAttachment,
@@ -582,6 +583,22 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   );
 
   const handleSubmitPersonalLeave = async (payload: ProgressiveLeaveSubmitPayload) => {
+    const activeRestriction = checkActiveLeaveRequestRestriction({
+      requester: {
+        id: resolvedEmployeeId || resolvedUserId || resolvedEmail || 'me',
+        userId: resolvedUserId || null,
+        employeeId: resolvedEmployeeId || null,
+        email: resolvedEmail,
+        name: resolvedName,
+      },
+      leaveRequests: personalLeaves,
+      isSelf: true,
+    });
+    if (activeRestriction.blocked) {
+      showCleanMessage(activeRestriction.message, 'warning');
+      return;
+    }
+
     setSubmittingLeave(true);
     try {
       const res = await submitLeaveRequest({

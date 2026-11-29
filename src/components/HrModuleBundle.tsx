@@ -68,6 +68,7 @@ import {
 } from '../utils/leavePolicy';
 import {
   assertCanReviewLeave,
+  checkActiveLeaveRequestRestriction,
   getLeaveDisplayStatus,
   isPendingLeaveStatus,
   LEAVE_WORKFLOW_UPDATED_EVENT,
@@ -2199,6 +2200,31 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const targetEmp = employeeMap.get(payload.staffId);
     if (!payload.staffId) {
       showCleanMessage('Please select an employee first.', 'warning');
+      return;
+    }
+
+    const empNameForCheck = targetEmp
+      ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim() || targetEmp.full_name || payload.name
+      : payload.name || 'Firm Staff';
+    const isSelfTarget = Boolean(
+      currentUser?.email &&
+        (targetEmp?.email || payload.email) &&
+        currentUser.email.toLowerCase() === String(targetEmp?.email || payload.email).toLowerCase()
+    );
+    const activeRestriction = checkActiveLeaveRequestRestriction({
+      requester: {
+        id: targetEmp?.user_id || payload.staffId,
+        userId: targetEmp?.user_id || payload.userId || null,
+        employeeId: payload.staffId,
+        email: targetEmp?.email || payload.email || null,
+        name: empNameForCheck,
+      },
+      leaveRequests,
+      isSelf: isSelfTarget,
+      subjectName: empNameForCheck,
+    });
+    if (activeRestriction.blocked) {
+      showCleanMessage(activeRestriction.message, 'warning');
       return;
     }
 

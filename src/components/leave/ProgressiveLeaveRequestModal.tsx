@@ -33,6 +33,7 @@ import {
   validateLeaveAttachmentFiles,
 } from '../../lib/hrSupabase';
 import {
+  checkActiveLeaveRequestRestriction,
   getEligibleLevel1Approvers,
   type CleanApproverOption,
   type LeaveActorIdentity,
@@ -377,6 +378,25 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     configuredHolidays,
   ]);
 
+  const activeLeaveRestriction = useMemo(() => {
+    if (!activeRequester) {
+      return checkActiveLeaveRequestRestriction({ requester: null, leaveRequests: [] });
+    }
+    return checkActiveLeaveRequestRestriction({
+      requester: {
+        id: activeRequester.userId || activeRequester.employeeId || activeRequester.staffId,
+        userId: activeRequester.userId || null,
+        employeeId: activeRequester.employeeId || activeRequester.staffId || null,
+        email: activeRequester.email || null,
+        name: activeRequester.name || null,
+      },
+      leaveRequests: safeLeaveRequests as Array<Record<string, any>>,
+      todayIso,
+      isSelf: !isStaffSelectable,
+      subjectName: activeRequester.name,
+    });
+  }, [activeRequester, safeLeaveRequests, todayIso, isStaffSelectable]);
+
   const eligibleApprovers = useMemo(() => {
     const requesterIdentity: LeaveActorIdentity | null = activeRequester
       ? {
@@ -467,7 +487,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     !balanceIsBlocked && (balanceCheck.hasWarning || exceedsCurrentYearRemaining);
 
   // Step gating conditions
-  const step1Complete = Boolean(activeRequester && leaveType);
+  const step1Complete = Boolean(
+    activeRequester && leaveType && !activeLeaveRestriction.blocked
+  );
   const hasDateRestrictionViolation = Boolean(
     (startDate || endDate) &&
       (dateRestriction.hasPastMonth ||
@@ -598,6 +620,13 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
     if (!activeRequester || !leaveType) {
       setSubmitError('Select a staff member and leave category first.');
+      return;
+    }
+    if (activeLeaveRestriction.blocked) {
+      setSubmitError(
+        activeLeaveRestriction.message ||
+          'You cannot submit a new leave request while you already have an active pending or approved leave period.'
+      );
       return;
     }
     if (!dateRestriction.valid) {
@@ -739,19 +768,38 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                 </div>
               )}
 
+              {activeLeaveRestriction.blocked && (
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-lg border bg-[#FFF2F2] dark:bg-rose-950/40 border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-200 flex items-start gap-2.5"
+                >
+                  <AlertTriangle className="w-4 h-4 text-[#AA0808] dark:text-rose-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <p className="text-xs font-bold">
+                      {activeLeaveRestriction.reasonType === 'pending_approval'
+                        ? 'Pending Approval Request Already Active'
+                        : 'Approved Leave Period Already Active'}
+                    </p>
+                    <p className="text-xs leading-relaxed">
+                      {activeLeaveRestriction.message}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">
                   Leave Type <span className="text-rose-500">*</span>
                 </label>
                 <select
                   required
-                  disabled={isStaffSelectable && !activeRequester}
+                  disabled={(isStaffSelectable && !activeRequester) || activeLeaveRestriction.blocked}
                   value={leaveType}
                   onChange={(e) => {
                     setLeaveType(e.target.value);
                     setSubmitError(null);
                   }}
-                  className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] disabled:opacity-55"
+                  className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] disabled:opacity-55 disabled:cursor-not-allowed"
                 >
                   <option value="">Select leave type...</option>
                   {activeLeaveTypes.map((lt) => {
@@ -846,7 +894,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
               )}
 
               {/* Policy & Application Notes shown only while on Step 1 before advancing */}
-              {!step1Complete && (
+              {!step1Complete && !activeLeaveRestriction.blocked && (
                 <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] px-3.5 py-3 space-y-1.5">
                   <p className="text-[11px] font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
                     Please note:
@@ -1256,7 +1304,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
             </button>
             <button
               type="submit"
-              disabled={submitting || !step3Complete}
+              disabled={submitting || !step3Complete || activeLeaveRestriction.blocked}
               className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer transition"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

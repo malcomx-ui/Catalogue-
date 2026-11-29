@@ -33,6 +33,7 @@ import {
   validateLeaveDatesCurrentForward,
   type LeaveYearSnapshotRecord,
 } from '../utils/leavePolicy';
+import { checkActiveLeaveRequestRestriction } from './leaveWorkflow';
 
 /**
  * Shared authenticated PocketBase client for the HR Module.
@@ -1025,7 +1026,7 @@ export async function submitLeaveRequest(
       data: null,
       persistedInSupabase: false,
       error:
-        'Selected dates only fall on weekends or Uganda public holidays (0 working days). Please select at least one working day.',
+        'Selected dates fall exclusively on weekends or public holidays (0 working days). Please select at least one working day.',
     };
   }
   if (normalizedFiles.length > 0) {
@@ -1089,6 +1090,36 @@ export async function submitLeaveRequest(
           invalidatePbCache('pb:page:employees');
         }
       }
+    }
+
+    // Enforce active Pending Approval or Approved / Running leave period restriction
+    const existingEmployeeLeaves = await pb
+      .collection('leave_requests')
+      .getFullList({
+        filter: `employee_id="${escapePbFilterValue(resolvedEmployeeId)}"`,
+        requestKey: null,
+      })
+      .catch(() => [] as any[]);
+
+    const activeRestriction = checkActiveLeaveRequestRestriction({
+      requester: {
+        id: resolvedEmployeeId,
+        employeeId: resolvedEmployeeId,
+        email: input.employee_email || null,
+        name: input.employee_name || null,
+      },
+      leaveRequests: existingEmployeeLeaves,
+      isSelf: true,
+    });
+    if (activeRestriction.blocked) {
+      return {
+        success: false,
+        data: null,
+        persistedInSupabase: false,
+        error:
+          activeRestriction.message ||
+          'A new leave request cannot be submitted while you have an active pending or approved leave period.',
+      };
     }
 
     const baseJsonPayload = {

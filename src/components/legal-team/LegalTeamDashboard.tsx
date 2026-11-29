@@ -61,6 +61,7 @@ import {
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
+  checkActiveLeaveRequestRestriction,
   formatLeaveExclusionsClause,
   getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
@@ -1121,6 +1122,27 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       return;
     }
 
+    const isSelfRequester = Boolean(
+      (staff as any).isCurrentUser ||
+        (currentUser?.email && staff.email && currentUser.email.toLowerCase() === staff.email.toLowerCase())
+    );
+    const activeRestriction = checkActiveLeaveRequestRestriction({
+      requester: {
+        id: staff.id,
+        userId: (staff as any).userId || staff.id,
+        employeeId: (staff as any).employeeId || null,
+        email: staff.email,
+        name: staff.name,
+      },
+      leaveRequests,
+      isSelf: isSelfRequester,
+      subjectName: staff.name,
+    });
+    if (activeRestriction.blocked) {
+      showCleanMessage(activeRestriction.message, 'warning');
+      return;
+    }
+
     setSubmittingLeave(true);
     const cleanReason = payload.reason.trim() || 'Requested via Staff Management portal';
     const days = payload.workingDays;
@@ -1140,6 +1162,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         attachmentFile: payload.attachmentFile,
         attachmentFiles: payload.attachmentFiles,
       });
+
+      if (!result.success && !result.data && result.error && !result.error.includes('not yet created')) {
+        showCleanMessage(result.error, 'warning');
+        return;
+      }
 
       const inserted = result.data;
       const newRecord: LeaveRequestRecord = {

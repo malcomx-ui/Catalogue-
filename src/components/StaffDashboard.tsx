@@ -43,7 +43,11 @@ import {
   readCachedUnifiedDirectory,
   type UnifiedStaffMember,
 } from '../lib/staffDirectory';
-import { submitLeaveWorkflowSubmission } from '../lib/leaveWorkflow';
+import {
+  checkActiveLeaveRequestRestriction,
+  LEAVE_WORKFLOW_UPDATED_EVENT,
+  submitLeaveWorkflowSubmission,
+} from '../lib/leaveWorkflow';
 import {
   ProgressiveLeaveRequestModal,
   type ProgressiveLeaveSubmitPayload,
@@ -1101,6 +1105,45 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     return () => window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
   }, []);
 
+  const loadMyLeaveHistory = useCallback(() => {
+    void safePbGetFullList<any>('leave_requests', {
+      sort: '-created',
+      pageSize: 150,
+      cacheTtlMs: 45000,
+    }).then((res) => {
+      const remote = !res.error && Array.isArray(res.data) ? res.data : [];
+      let localList: any[] = [];
+      if (typeof window !== 'undefined') {
+        try {
+          const parsed = JSON.parse(window.localStorage.getItem(LOCAL_LEAVE_REQUESTS_KEY) || '[]');
+          if (Array.isArray(parsed)) localList = parsed;
+        } catch {
+          localList = [];
+        }
+      }
+      const merged = new Map<string, any>();
+      remote.forEach((item: any) => {
+        if (item?.id) merged.set(String(item.id), item);
+      });
+      localList.forEach((item: any) => {
+        if (item?.id && !merged.has(String(item.id))) merged.set(String(item.id), item);
+      });
+      setMyLeaveHistory(Array.from(merged.values()));
+    });
+  }, []);
+
+  useEffect(() => {
+    loadMyLeaveHistory();
+    if (typeof window === 'undefined') return;
+    const handleRefresh = () => loadMyLeaveHistory();
+    window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleRefresh);
+    window.addEventListener('mk_leave_status_changed', handleRefresh);
+    return () => {
+      window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleRefresh);
+      window.removeEventListener('mk_leave_status_changed', handleRefresh);
+    };
+  }, [loadMyLeaveHistory, leaveRefreshKey]);
+
   useEffect(() => {
     if (activeModal !== 'leave') return;
     void loadUnifiedDirectory({ fallbackUsers: availableUsers }).then((list) => {
@@ -1112,16 +1155,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     void loadLeaveYearSnapshots().then((res) => {
       if (res?.snapshots) setMyLeaveSnapshots(res.snapshots);
     });
-    void safePbGetFullList<any>('leave_requests', {
-      sort: '-created',
-      pageSize: 150,
-      cacheTtlMs: 45000,
-    }).then((res) => {
-      if (!res.error && Array.isArray(res.data)) {
-        setMyLeaveHistory(res.data);
-      }
-    });
-  }, [activeModal]);
+    loadMyLeaveHistory();
+  }, [activeModal, availableUsers, loadMyLeaveHistory]);
 
   useEffect(() => {
     if (!activeModal || activeModal === 'leave') return;
@@ -1249,10 +1284,26 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   };
 
   const handleSubmitLeaveRequest = async (payload: ProgressiveLeaveSubmitPayload) => {
+    const requesterEmpId =
+      effectiveUser?.employeeId || effectiveUser?.employee_id || effectiveUser?.id || '';
+    const activeRestriction = checkActiveLeaveRequestRestriction({
+      requester: {
+        id: requesterEmpId || 'me',
+        userId: effectiveUser?.id || null,
+        employeeId: effectiveUser?.employeeId || effectiveUser?.employee_id || null,
+        email: effectiveUser?.email || '',
+        name: effectiveUser?.name || 'Firm Staff',
+      },
+      leaveRequests: myLeaveHistory,
+      isSelf: true,
+    });
+    if (activeRestriction.blocked) {
+      showCleanMessage(activeRestriction.message, 'warning');
+      return;
+    }
+
     setSubmittingLeave(true);
     try {
-      const requesterEmpId =
-        effectiveUser?.employeeId || effectiveUser?.employee_id || effectiveUser?.id || '';
       const res = await submitLeaveRequest({
         employee_id: payload.employeeId || requesterEmpId,
         employee_name: effectiveUser?.name || payload.name || 'Firm Staff',
@@ -1267,6 +1318,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         attachmentFile: payload.attachmentFile,
         attachmentFiles: payload.attachmentFiles,
       });
+
+      if (!res.success && !res.data && res.error && !res.error.includes('not yet created')) {
+        showCleanMessage(res.error, 'warning');
+        return;
+      }
 
       const createdRecordId = res.data?.id || `lv-${Date.now()}`;
       const localRecord = {

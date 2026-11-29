@@ -523,6 +523,240 @@ export function buildHrisLeaveStatusMessage(params: BuildHrisLeaveStatusMessageP
   return pendingParts.join(' ');
 }
 
+const SHORT_HRIS_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+function formatHrisRestrictionDate(isoDate?: string | null): string {
+  const raw = String(isoDate || '').trim().slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!match) return raw || 'N/A';
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const monthLabel = SHORT_HRIS_MONTHS[monthIdx];
+  if (!monthLabel || Number.isNaN(day)) return raw;
+  return `${monthLabel} ${day}, ${match[1]}`;
+}
+
+function formatHrisRestrictionRange(startIso: string, endIso: string): string {
+  if (!startIso && !endIso) return '';
+  if (!endIso || startIso === endIso) {
+    return `on ${formatHrisRestrictionDate(startIso || endIso)}`;
+  }
+  return `from ${formatHrisRestrictionDate(startIso)} to ${formatHrisRestrictionDate(endIso)}`;
+}
+
+export type ActiveLeaveRestrictionResult =
+  | {
+      blocked: false;
+      reasonType: null;
+      blockingLeave: null;
+      startDate: null;
+      endDate: null;
+      leaveType: null;
+      message: null;
+    }
+  | {
+      blocked: true;
+      reasonType: 'pending_approval' | 'running_approved' | 'upcoming_approved';
+      blockingLeave: Record<string, any>;
+      startDate: string;
+      endDate: string;
+      leaveType: string;
+      message: string;
+    };
+
+/**
+ * Checks whether an employee is blocked from applying for or submitting a new leave request
+ * because they already have an active Pending Approval request or an Approved / Running leave period.
+ */
+export function checkActiveLeaveRequestRestriction(params: {
+  requester?: LeaveActorIdentity | null;
+  leaveRequests?: Array<Record<string, any>> | null;
+  todayIso?: string;
+  isSelf?: boolean;
+  subjectName?: string | null;
+}): ActiveLeaveRestrictionResult {
+  const empty: ActiveLeaveRestrictionResult = {
+    blocked: false,
+    reasonType: null,
+    blockingLeave: null,
+    startDate: null,
+    endDate: null,
+    leaveType: null,
+    message: null,
+  };
+
+  const requester = params.requester;
+  const requests = Array.isArray(params.leaveRequests) ? params.leaveRequests : [];
+  if (!requester || requests.length === 0) return empty;
+
+  const todayIso = String(params.todayIso || getCurrentEatIsoDate()).slice(0, 10);
+  const isSelf = params.isSelf !== false;
+  const subjectName = String(params.subjectName || requester.name || 'This employee').trim();
+
+  const requesterIds = new Set<string>();
+  [requester.id, requester.userId, requester.employeeId].forEach((v) => {
+    const t = cleanToken(v);
+    if (t) requesterIds.add(t);
+  });
+  const requesterEmail = cleanToken(requester.email);
+  const requesterName = String(requester.name || '').trim();
+
+  const belongsToRequester = (lr: Record<string, any>): boolean => {
+    if (!lr || typeof lr !== 'object') return false;
+    const idCandidates = [
+      lr.employee_id,
+      lr.employeeId,
+      lr.user_id,
+      lr.userId,
+      lr.requester_employee_id,
+      lr.requester_user_id,
+    ];
+    for (const candidate of idCandidates) {
+      const tok = cleanToken(candidate);
+      if (tok && requesterIds.has(tok)) return true;
+    }
+    const emailCandidates = [
+      lr.employeeEmail,
+      lr.employee_email,
+      lr.requester_email,
+      lr.email,
+    ];
+    if (requesterEmail) {
+      for (const candidate of emailCandidates) {
+        const tok = cleanToken(candidate);
+        if (tok && tok === requesterEmail) return true;
+      }
+    }
+    const meta = getLeaveWorkflowMeta(String(lr.id || ''), lr);
+    const metaIds = [meta.requesterEmployeeId, meta.requesterUserId].map(cleanToken).filter(Boolean);
+    if (metaIds.some((id) => requesterIds.has(id))) return true;
+    const metaEmail = cleanToken(meta.requesterEmail);
+    if (requesterEmail && metaEmail && metaEmail === requesterEmail) return true;
+
+    const hasAnyIdOrEmailOnRecord =
+      idCandidates.some((v) => Boolean(cleanToken(v))) ||
+      emailCandidates.some((v) => Boolean(cleanToken(v))) ||
+      metaIds.length > 0 ||
+      Boolean(metaEmail);
+    if (!hasAnyIdOrEmailOnRecord && requesterName) {
+      const recName = String(
+        lr.employeeName || lr.employee_name || meta.requesterName || ''
+      ).trim();
+      if (recName && personNameMatchesStrict(recName, requesterName)) return true;
+    }
+    return false;
+  };
+
+  let pendingMatch: {
+    lr: Record<string, any>;
+    startIso: string;
+    endIso: string;
+    leaveType: string;
+  } | null = null;
+  let runningApprovedMatch: {
+    lr: Record<string, any>;
+    startIso: string;
+    endIso: string;
+    leaveType: string;
+  } | null = null;
+  let upcomingApprovedMatch: {
+    lr: Record<string, any>;
+    startIso: string;
+    endIso: string;
+    leaveType: string;
+  } | null = null;
+
+  for (const lr of requests) {
+    if (!belongsToRequester(lr)) continue;
+    const display = getLeaveDisplayStatus(lr);
+    const startIso = String(lr.start_date || lr.startDate || '').trim().slice(0, 10);
+    const endIso = String(lr.end_date || lr.endDate || startIso).trim().slice(0, 10);
+    const leaveType = String(lr.leave_type || lr.leaveType || 'Leave').trim();
+
+    if (display.statusBucket === 'Approved') {
+      if (startIso && endIso && startIso <= todayIso && todayIso <= endIso) {
+        if (!runningApprovedMatch) {
+          runningApprovedMatch = { lr, startIso, endIso, leaveType };
+        }
+      } else if (startIso && endIso && endIso >= todayIso && startIso > todayIso) {
+        if (!upcomingApprovedMatch) {
+          upcomingApprovedMatch = { lr, startIso, endIso, leaveType };
+        }
+      }
+    } else if (display.statusBucket === 'Pending') {
+      if (!pendingMatch) {
+        pendingMatch = { lr, startIso, endIso, leaveType };
+      }
+    }
+  }
+
+  if (runningApprovedMatch) {
+    const range = formatHrisRestrictionRange(
+      runningApprovedMatch.startIso,
+      runningApprovedMatch.endIso
+    );
+    return {
+      blocked: true,
+      reasonType: 'running_approved',
+      blockingLeave: runningApprovedMatch.lr,
+      startDate: runningApprovedMatch.startIso,
+      endDate: runningApprovedMatch.endIso,
+      leaveType: runningApprovedMatch.leaveType,
+      message: isSelf
+        ? `You are currently on approved leave ${range}. You cannot submit a new leave request while a leave period is running.`
+        : `${subjectName} is currently on approved leave ${range}. A new leave request cannot be submitted while a leave period is running.`,
+    };
+  }
+
+  if (pendingMatch) {
+    const range = formatHrisRestrictionRange(pendingMatch.startIso, pendingMatch.endIso);
+    return {
+      blocked: true,
+      reasonType: 'pending_approval',
+      blockingLeave: pendingMatch.lr,
+      startDate: pendingMatch.startIso,
+      endDate: pendingMatch.endIso,
+      leaveType: pendingMatch.leaveType,
+      message: isSelf
+        ? `You already have a Pending Approval leave request ${range}. You cannot submit another leave request until that request is approved, declined, or withdrawn.`
+        : `${subjectName} already has a Pending Approval leave request ${range}. Another leave request cannot be submitted until that request is approved, declined, or withdrawn.`,
+    };
+  }
+
+  if (upcomingApprovedMatch) {
+    const range = formatHrisRestrictionRange(
+      upcomingApprovedMatch.startIso,
+      upcomingApprovedMatch.endIso
+    );
+    return {
+      blocked: true,
+      reasonType: 'upcoming_approved',
+      blockingLeave: upcomingApprovedMatch.lr,
+      startDate: upcomingApprovedMatch.startIso,
+      endDate: upcomingApprovedMatch.endIso,
+      leaveType: upcomingApprovedMatch.leaveType,
+      message: isSelf
+        ? `You already have an approved leave period ${range}. You cannot submit a new leave request until that approved leave period has ended.`
+        : `${subjectName} already has an approved leave period ${range}. A new leave request cannot be submitted until that approved leave period has ended.`,
+    };
+  }
+
+  return empty;
+}
+
 export function getLeaveDisplayStatus(leave: Record<string, any>): {
   stage: LeaveWorkflowStage;
   statusBucket: 'Approved' | 'Rejected' | 'Pending';

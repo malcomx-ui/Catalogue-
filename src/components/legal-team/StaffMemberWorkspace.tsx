@@ -62,6 +62,7 @@ import {
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
+  checkActiveLeaveRequestRestriction,
   formatLeaveExclusionsClause,
   getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
@@ -893,6 +894,32 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       : selectedYearAnnualRow?.remainingDays ?? displayedEntitlement;
   const displayedRemainingAfterPending = Math.max(0, displayedRemaining - displayedPending);
 
+  const activeLeaveRestriction = useMemo(() => {
+    void leaveWorkflowTick;
+    return checkActiveLeaveRequestRestriction({
+      requester: {
+        id: staff.id,
+        userId: staff.userId || null,
+        employeeId: staff.employeeId || staff.id,
+        email: staff.email,
+        name: staff.name,
+      },
+      leaveRequests: staffLeaves,
+      isSelf: isPersonalMode || Boolean(staff.isCurrentUser),
+      subjectName: staff.name,
+    });
+  }, [
+    leaveWorkflowTick,
+    staff.id,
+    staff.userId,
+    staff.employeeId,
+    staff.email,
+    staff.name,
+    staff.isCurrentUser,
+    staffLeaves,
+    isPersonalMode,
+  ]);
+
   const handleSaveAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
@@ -1108,8 +1135,13 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               {onApplyLeave && (
                 <button
                   type="button"
-                  onClick={() => onApplyLeave(staff.id)}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+                  disabled={activeLeaveRestriction.blocked}
+                  title={activeLeaveRestriction.message || undefined}
+                  onClick={() => {
+                    if (activeLeaveRestriction.blocked) return;
+                    onApplyLeave(staff.id);
+                  }}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <CalendarDays className="w-4 h-4 shrink-0" />
                   <span>Request Leave</span>
@@ -1514,8 +1546,13 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               {onApplyLeave && (
                 <button
                   type="button"
-                  onClick={() => onApplyLeave(staff.id)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                  disabled={activeLeaveRestriction.blocked}
+                  title={activeLeaveRestriction.message || undefined}
+                  onClick={() => {
+                    if (activeLeaveRestriction.blocked) return;
+                    onApplyLeave(staff.id);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Request Leave</span>
@@ -1523,6 +1560,16 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               )}
             </div>
           </div>
+
+          {activeLeaveRestriction.blocked && (
+            <div
+              role="alert"
+              className="px-4 py-3 rounded-lg bg-[#FFF2F2] dark:bg-rose-950/35 border border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-200 flex items-start gap-2.5 text-xs"
+            >
+              <AlertTriangle className="w-4 h-4 text-[#AA0808] dark:text-rose-400 shrink-0 mt-0.5" />
+              <p className="leading-relaxed font-medium">{activeLeaveRestriction.message}</p>
+            </div>
+          )}
 
           {/* Concise HRIS Employee Leave Balance Summary Statement */}
           <div className="px-4 py-3 rounded-lg bg-[#F5F9FF] dark:bg-[#17212E] border border-[#CFE3FC] dark:border-[#263B54]">
@@ -2099,8 +2146,13 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
           {onApplyLeave && (
             <button
               type="button"
-              onClick={() => onApplyLeave(staff.id)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+              disabled={activeLeaveRestriction.blocked}
+              title={activeLeaveRestriction.message || undefined}
+              onClick={() => {
+                if (activeLeaveRestriction.blocked) return;
+                onApplyLeave(staff.id);
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 disabled:opacity-50 disabled:cursor-not-allowed text-[#1D2D3E] dark:text-[#EAECEE] text-xs font-semibold transition cursor-pointer whitespace-nowrap"
             >
               <CalendarDays className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
               <span>Apply for Leave</span>
@@ -2343,8 +2395,13 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               {onApplyLeave && (
                 <button
                   type="button"
-                  onClick={() => onApplyLeave(staff.id)}
-                  className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer"
+                  disabled={activeLeaveRestriction.blocked}
+                  title={activeLeaveRestriction.message || undefined}
+                  onClick={() => {
+                    if (activeLeaveRestriction.blocked) return;
+                    onApplyLeave(staff.id);
+                  }}
+                  className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Submit Leave Request
@@ -2766,14 +2823,29 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               {onApplyLeave && (
                 <button
                   type="button"
-                  onClick={() => onApplyLeave(staff.id)}
-                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                  disabled={activeLeaveRestriction.blocked}
+                  title={activeLeaveRestriction.message || undefined}
+                  onClick={() => {
+                    if (activeLeaveRestriction.blocked) return;
+                    onApplyLeave(staff.id);
+                  }}
+                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline cursor-pointer whitespace-nowrap shrink-0"
                 >
                   + Apply for Leave
                 </button>
               )}
             </div>
           </div>
+
+          {activeLeaveRestriction.blocked && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-[#FFF2F2] dark:bg-rose-950/35 border border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-200 flex items-start gap-2 text-xs"
+            >
+              <AlertTriangle className="w-4 h-4 text-[#AA0808] dark:text-rose-400 shrink-0 mt-0.5" />
+              <p className="leading-relaxed font-medium">{activeLeaveRestriction.message}</p>
+            </div>
+          )}
 
           {/* Annual Leave Progress Bar & Year Selector (Current Cycle + Past-Year Snapshots) */}
           <div className="p-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 space-y-3">
