@@ -1093,7 +1093,7 @@ export async function createRequisitionInPocketBase(
       });
     } catch (expandErr: any) {
       const status = Number(expandErr?.status ?? expandErr?.response?.code ?? 0);
-      if (status === 400 && String(expandErr?.message || '').toLowerCase().includes('expand')) {
+      if (status === 400) {
         record = await pb.collection('requisitions').create(pbPayload, { requestKey: null });
       } else {
         throw expandErr;
@@ -1135,6 +1135,14 @@ export async function updateRequisitionStatusInPocketBase(
     };
   }
 
+  const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+  if (currentStatus !== 'Pending Approval') {
+    return {
+      ok: false,
+      error: `Only Pending Approval requisitions can be updated (current status: ${currentStatus}).`,
+    };
+  }
+
   const now = new Date();
   const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
     now.getDate()
@@ -1172,6 +1180,7 @@ export async function updateRequisitionStatusInPocketBase(
     if (action === 'Approved' || action === 'Declined') {
       payload.approver = authRecord.id;
       payload.approver_name = actorName;
+      payload.approver_role = actorRole;
     }
   }
 
@@ -1184,7 +1193,7 @@ export async function updateRequisitionStatusInPocketBase(
       });
     } catch (expandErr: any) {
       const status = Number(expandErr?.status ?? expandErr?.response?.code ?? 0);
-      if (status === 400 && String(expandErr?.message || '').toLowerCase().includes('expand')) {
+      if (status === 400) {
         record = await pb.collection('requisitions').update(req.id, payload, { requestKey: null });
       } else {
         throw expandErr;

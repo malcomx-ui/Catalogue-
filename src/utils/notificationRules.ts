@@ -45,6 +45,7 @@ export interface UnifiedNotificationItem {
 export interface EvaluateNotificationRulesParams {
   rules?: Partial<NotificationRulesConfig> | null;
   canAccessRestrictedWorkflow: boolean;
+  canAccessCashRequisitions?: boolean;
   isSuperAdmin: boolean;
   selectedBranchFilter: string;
   userBranchId?: string | null;
@@ -237,8 +238,10 @@ export function evaluateNotificationRules(
     });
   }
 
-  // 1. Restricted Cash Requisition Decision Notifications (RBAC-enforced)
-  if (params.canAccessRestrictedWorkflow && rules.enableCashRequisitionAlerts) {
+  // 1. Cash Requisition Decision Notifications (RBAC-enforced)
+  const canSeeCashRequisitionAlerts =
+    params.canAccessCashRequisitions ?? params.canAccessRestrictedWorkflow;
+  if (canSeeCashRequisitionAlerts && rules.enableCashRequisitionAlerts) {
     params.decisionNotifications.forEach((n) => {
       const badgeTone: UnifiedNotificationItem['badgeTone'] =
         n.status === 'Denied' ? 'danger' : n.status === 'Approved' ? 'success' : 'warning';

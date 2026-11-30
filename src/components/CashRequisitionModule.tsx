@@ -666,6 +666,8 @@ export default function CashRequisitionModule({
                           <span>
                             {isExpanded
                               ? 'Hide details'
+                              : isPending && isApprover
+                              ? `Review & Budget details (${req.budgetDetails?.length || 1})`
                               : `Budget details (${req.budgetDetails?.length || 1})`}
                           </span>
                           {isExpanded ? (

@@ -3235,14 +3235,18 @@ function isApproverActor(actor: ReturnType<typeof resolveRequestActor>): boolean
   const roleId = String(actor.roleId || '').toLowerCase();
   return (
     role === 'managing_partner' ||
+    role === 'super_admin' ||
     role === 'superadmin' ||
     role === 'partner' ||
     role === 'admin' ||
     role === 'branch_admin' ||
     role === 'admin_finance_assistant' ||
+    role === 'finance_assistant' ||
+    roleId === 'role-super-admin' ||
     roleId === 'role-superadmin' ||
     roleId === 'role-partner' ||
     roleId === 'role-admin' ||
+    roleId === 'role-admin-finance-assistant' ||
     roleId === 'role-finance'
   );
 }

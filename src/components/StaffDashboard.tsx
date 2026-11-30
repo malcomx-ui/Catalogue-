@@ -5,6 +5,7 @@ import {
   isSuperAdminUser,
   canAccessHrManagement,
   canAccessRestrictedWorkflowNav,
+  canAccessCashRequisitionsNav,
   submitLeaveRequest,
 } from '../lib/hrSupabase';
 import {
@@ -389,6 +390,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
   const canAccessHr = canAccessHrManagement(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
+  const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
 
   // Local fallback when StaffDashboard is mounted standalone outside DashboardLayout
   const [internalSearch, setInternalSearch] = useState('');
@@ -2240,7 +2242,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </h3>
                   </div>
                   <div className="flex items-center gap-2">
-                    {canAccessRestrictedWorkflow && (
+                    {canAccessCashRequisitions && (
                       <button
                         type="button"
                         onClick={() => {

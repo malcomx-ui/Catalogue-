@@ -63,6 +63,8 @@ import {
   canAccessHrManagement,
   isPilotTesterUser,
   canAccessRestrictedWorkflowNav,
+  canAccessCashRequisitionsNav,
+  canApproveCashRequisitions,
 } from './lib/hrSupabase';
 import { LockedHrModule } from './components/LockedHrComponents';
 import { showCleanMessage } from './utils/notification';
@@ -123,6 +125,11 @@ const MainLayout: React.FC = () => {
     if (!isAuthenticated) return;
     void refreshCashRequisitions();
   }, [isAuthenticated, refreshCashRequisitions]);
+
+  useEffect(() => {
+    if (!isAuthenticated || activeTab !== 'cash_requisitions') return;
+    void refreshCashRequisitions();
+  }, [isAuthenticated, activeTab, refreshCashRequisitions]);
 
   const pendingCashRequisitionsCount = useMemo(
     () =>
@@ -254,6 +261,7 @@ const MainLayout: React.FC = () => {
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
   const canOpenHr = canAccessHrManagement(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
+  const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
 
   // Record active authenticated session metadata (deduplicated per browser session)
   useEffect(() => {
@@ -302,9 +310,7 @@ const MainLayout: React.FC = () => {
     isSuperAdmin ||
       isPilotTesterUser(effectiveUser) ||
       isPartnerOrSuperadmin ||
-      effectiveUser?.role === 'team_lead' ||
-      effectiveUser?.role === 'branch_admin' ||
-      effectiveUser?.role === 'admin_finance_assistant'
+      canApproveCashRequisitions(effectiveUser)
   );
 
   const handleCreateCashRequisition = useCallback(
@@ -437,7 +443,7 @@ const MainLayout: React.FC = () => {
         if (canAccessRestrictedWorkflow) setActiveTab('approvals');
       }}
       onOpenCashRequisitions={() => {
-        if (canAccessRestrictedWorkflow) setActiveTab('cash_requisitions');
+        if (canAccessCashRequisitions) setActiveTab('cash_requisitions');
       }}
       onCreateCashRequisition={handleCreateCashRequisition}
       onOpenDocuments={() => {
@@ -521,7 +527,7 @@ const MainLayout: React.FC = () => {
             renderStaffDashboard()
           ))}
         {activeTab === 'cash_requisitions' &&
-          (canAccessRestrictedWorkflow ? (
+          (canAccessCashRequisitions ? (
             <CashRequisitionModule
               currentUserName={effectiveUserName}
               currentUserRole={effectiveUserRole}

@@ -2,7 +2,12 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp, NavigationTab } from '../context/AppContext';
 import { getEffectiveUser, isUserAdmin } from '../lib/supabase';
 import { resolveRoleDisplayTitle } from '../types';
-import { isSuperAdminUser, canAccessHrManagement, canAccessRestrictedWorkflowNav } from '../lib/hrSupabase';
+import {
+  isSuperAdminUser,
+  canAccessHrManagement,
+  canAccessRestrictedWorkflowNav,
+  canAccessCashRequisitionsNav,
+} from '../lib/hrSupabase';
 import type { RequisitionNotification } from '../lib/cashRequisitionStore';
 import {
   evaluateNotificationRules,
@@ -151,6 +156,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const canAccessHr = canAccessHrManagement(effectiveUser);
   const isAdmin = isUserAdmin(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
+  const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [logoErrorStep, setLogoErrorStep] = useState(0);
@@ -301,6 +307,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       evaluateNotificationRules({
         rules: systemSettings?.notificationRules,
         canAccessRestrictedWorkflow,
+        canAccessCashRequisitions,
         isSuperAdmin,
         selectedBranchFilter,
         userBranchId: effectiveUser?.branchId,
@@ -317,6 +324,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     [
       systemSettings?.notificationRules,
       canAccessRestrictedWorkflow,
+      canAccessCashRequisitions,
       isSuperAdmin,
       selectedBranchFilter,
       effectiveUser?.branchId,
@@ -355,7 +363,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   };
 
   const markAllUnifiedNotificationsRead = () => {
-    if (canAccessRestrictedWorkflow && onMarkAllDecisionNotificationsRead) {
+    if ((canAccessRestrictedWorkflow || canAccessCashRequisitions) && onMarkAllDecisionNotificationsRead) {
       onMarkAllDecisionNotificationsRead();
     }
     const leaveNotifIds = unifiedNotifications
@@ -500,23 +508,24 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       { id: 'mortgages', label: 'Mortgages', icon: Landmark, tab: 'mortgages' },
     ];
 
+    if (canAccessCashRequisitions) {
+      financeItems.push({
+        id: 'cash_requisitions',
+        label: 'Cash Requisitions',
+        icon: Banknote,
+        tab: 'cash_requisitions',
+        badge: cashRequisitionsBadgeCount > 0 ? cashRequisitionsBadgeCount : undefined,
+      });
+    }
+
     if (canAccessRestrictedWorkflow) {
-      financeItems.push(
-        {
-          id: 'cash_requisitions',
-          label: 'Cash Requisitions',
-          icon: Banknote,
-          tab: 'cash_requisitions',
-          badge: cashRequisitionsBadgeCount > 0 ? cashRequisitionsBadgeCount : undefined,
-        },
-        {
-          id: 'approvals',
-          label: 'Approvals',
-          icon: ClipboardCheck,
-          tab: 'approvals',
-          badge: approvalsBadgeCount > 0 ? approvalsBadgeCount : undefined,
-        }
-      );
+      financeItems.push({
+        id: 'approvals',
+        label: 'Approvals',
+        icon: ClipboardCheck,
+        tab: 'approvals',
+        badge: approvalsBadgeCount > 0 ? approvalsBadgeCount : undefined,
+      });
     }
 
     const operationsItems: SidebarNavItem[] = [
@@ -586,8 +595,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     ];
   }, [
     canAccessRestrictedWorkflow,
+    canAccessCashRequisitions,
     canAccessHr,
     isAdmin,
+    isSuperAdmin,
     approvalsBadgeCount,
     cashRequisitionsBadgeCount,
     messengerBadgeCount,
@@ -903,7 +914,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                   <div className="px-4 py-3 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#242C35] flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white">
-                        {canAccessRestrictedWorkflow ? 'Firm & Workflow Notifications' : 'Court & Matter Notifications'}
+                        {canAccessRestrictedWorkflow || canAccessCashRequisitions
+                          ? 'Firm & Workflow Notifications'
+                          : 'Court & Matter Notifications'}
                       </p>
                       <p className="text-[11px] text-[#556B82] dark:text-slate-400 tabular-nums">
                         {bellUnreadCount} unread · {activeNotificationRules.hearingLeadDays}d lead window
@@ -1000,7 +1013,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                       >
                         Announcements
                       </button>
-                      {canAccessRestrictedWorkflow && (
+                      {canAccessCashRequisitions && (
                         <button
                           type="button"
                           onClick={() => {

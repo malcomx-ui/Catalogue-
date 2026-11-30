@@ -1952,3 +1952,45 @@ export function canAccessRestrictedWorkflowNav(
   return isSuperAdminUser(user) || isPilotTesterUser(user);
 }
 
+/**
+ * Controls visibility and route access for the MK eRequisition (`cash_requisitions`) workspace.
+ * Extends access to Admin & Finance Assistants while leaving other restricted workflow tabs unchanged.
+ */
+export function canAccessCashRequisitionsNav(
+  user?: (ActiveUser & { username?: string | null; roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
+): boolean {
+  return (
+    canAccessRestrictedWorkflowNav(user) ||
+    isAdminFinanceAssistantUser(user)
+  );
+}
+
+/**
+ * Returns true if the user can approve or decline MK eRequisitions.
+ */
+export function canApproveCashRequisitions(
+  user?: (ActiveUser & { username?: string | null; roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
+): boolean {
+  if (!user) return false;
+  if (
+    isSuperAdminUser(user) ||
+    isPilotTesterUser(user) ||
+    isAdminFinanceAssistantUser(user)
+  ) {
+    return true;
+  }
+  const normalizedRole = String(user.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const normalizedRoleId = String(user.roleId || user.role_id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  return Boolean(
+    normalizedRole === 'partner' ||
+      normalizedRole === 'managing_partner' ||
+      normalizedRole === 'team_lead' ||
+      normalizedRole === 'branch_admin' ||
+      normalizedRoleId === 'role_partner' ||
+      normalizedRoleId === 'role_team_lead' ||
+      normalizedRoleId === 'branch_admin'
+  );
+}

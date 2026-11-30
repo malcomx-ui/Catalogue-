@@ -480,6 +480,9 @@ export async function safePbGetFullList<T = any>(
               }
             }
             if (Number(retryErr?.status ?? retryErr?.response?.code ?? 0) === 400 && (options?.filter || options?.sort)) {
+              if (sanitizedOptions?.sort) {
+                knownBadSortKeys.add(`${collection}::${sanitizedOptions.sort}`);
+              }
               try {
                 const bareRecords = await fetchAllPagesWithList<T>(collection, {
                   fields: options?.fields,
