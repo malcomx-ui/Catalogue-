@@ -62,6 +62,7 @@ import {
   handleSaveStaff,
   isUserAdmin,
   isStrictSuperAdmin,
+  isOnlySuperAdmin,
   isUserBranchAdmin,
   isAdminFinanceAssistant,
   isUserLawyer,
@@ -2386,7 +2387,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Real asynchronous staff delete query in Supabase
   const deleteUser = async (userId: string): Promise<boolean> => {
-    if (!userPermissions.canManageUsers) return false;
+    if (!isOnlySuperAdmin(getEffectiveUser(currentUser)) || !userPermissions.canManageUsers) return false;
     if (userId === currentUser.id) return false;
 
     const target = availableUsers.find((u) => u.id === userId);

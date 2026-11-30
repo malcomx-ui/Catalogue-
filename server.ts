@@ -2303,6 +2303,45 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
     const targetId = String(req.params.id || '').trim();
     const rawEmail = String(req.query.email || req.body?.email || '').trim().toLowerCase();
     const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    const bearerToken = extractBearerToken(req);
+    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+
+    if (bearerToken && !verifiedPbActor && !actor.hasMatchedDbUser) {
+      return res.status(401).json({ success: false, error: 'Invalid or expired authentication token.' });
+    }
+
+    const pbActorRole = verifiedPbActor
+      ? resolveCanonicalRole(
+          verifiedPbActor.role_id || verifiedPbActor.role,
+          verifiedPbActor.role_title,
+          verifiedPbActor.is_super_admin,
+          verifiedPbActor.email
+        )
+      : null;
+    const isStrictPbSuperAdmin = Boolean(
+      verifiedPbActor &&
+        pbActorRole?.isSuperAdmin &&
+        (String(verifiedPbActor.email || '').trim().toLowerCase() === 'infosightug@gmail.com' ||
+          verifiedPbActor.is_super_admin === true ||
+          pbActorRole.role === 'super_admin' ||
+          pbActorRole.roleId === 'role-super-admin')
+    );
+    const isStrictFallbackSuperAdmin = Boolean(
+      !verifiedPbActor &&
+        actor.hasActor &&
+        actor.isSuperAdmin &&
+        (actor.email === 'infosightug@gmail.com' ||
+          actor.role === 'super_admin' ||
+          actor.roleId === 'role-super-admin')
+    );
+    if (!isStrictPbSuperAdmin && !isStrictFallbackSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'Restricted: Only Super Administrators can delete staff or employee records.',
+      });
+    }
+
     const matched = (db.users || []).find(
       (u) => (targetId && u.id === targetId) || (rawEmail && u.email?.toLowerCase() === rawEmail)
     );
@@ -2312,7 +2351,6 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
       return res.status(403).json({ success: false, error: 'Primary Firm Owner account cannot be deleted.' });
     }
 
-    const bearerToken = extractBearerToken(req);
     if (bearerToken && targetId) {
       await pbRequest(`/api/collections/users/records/${encodeURIComponent(targetId)}`, {
         method: 'DELETE',

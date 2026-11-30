@@ -34,6 +34,39 @@ export function getPbCurrentRecord(): Record<string, any> | null {
   }
 }
 
+export function isCurrentPbRecordStrictSuperAdmin(): boolean {
+  const rec = getPbCurrentRecord();
+  if (!rec) return false;
+  const email = String(rec.email || '').trim().toLowerCase();
+  if (email === 'infosightug@gmail.com') return true;
+  const role = String(rec.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const roleId = String(rec.role_id || rec.roleId || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (
+    role === 'super_admin' ||
+    role === 'superadmin' ||
+    roleId === 'role_super_admin' ||
+    roleId === 'super_admin'
+  ) {
+    return true;
+  }
+  if (rec.is_super_admin === true || rec.isSuperAdmin === true) {
+    const nonSuperRoles = new Set([
+      'partner',
+      'branch_admin',
+      'office_admin',
+      'admin_finance_assistant',
+      'finance_assistant',
+      'team_lead',
+      'lawyer',
+      'advocate',
+      'clerk',
+      'hr_manager',
+    ]);
+    return !nonSuperRoles.has(role) && !nonSuperRoles.has(roleId);
+  }
+  return false;
+}
+
 const SYNTHETIC_ID_PREFIXES = [
   'local-',
   'local_',
@@ -520,6 +553,19 @@ export async function safePbDelete(
 ): Promise<{ success: boolean; error: any | null; missingCollection?: boolean }> {
   if (knownMissingCollections.has(collection)) {
     return { success: false, error: null, missingCollection: true };
+  }
+  if (
+    (collection === 'employees' || collection === 'users') &&
+    getPbCurrentRecord() &&
+    !isCurrentPbRecordStrictSuperAdmin()
+  ) {
+    return {
+      success: false,
+      error: {
+        status: 403,
+        message: 'Restricted: Only Super Administrators can delete staff or employee records.',
+      },
+    };
   }
   try {
     await pb.collection(collection).delete(id);

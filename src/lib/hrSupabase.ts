@@ -1796,6 +1796,52 @@ export function isSuperAdminUser(user?: ActiveUser | null): boolean {
 }
 
 /**
+ * Returns true ONLY for strict `super_admin` accounts (used for destructive staff/employee delete actions).
+ * Excludes partner, hr_manager, admin_finance_assistant, branch_admin, lawyer, and clerk roles.
+ */
+export function canDeleteStaffOrEmployee(user?: ActiveUser | null): boolean {
+  if (!user) return false;
+
+  const email = String(user.email || '').trim().toLowerCase();
+  if (email === 'infosightug@gmail.com') {
+    return true;
+  }
+
+  const normalizedRole = String(user.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const normalizedRoleId = String(user.roleId || user.role_id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+
+  if (
+    normalizedRole === 'super_admin' ||
+    normalizedRole === 'superadmin' ||
+    normalizedRoleId === 'role_super_admin' ||
+    normalizedRoleId === 'super_admin'
+  ) {
+    return true;
+  }
+
+  if (user.isSuperAdmin === true || user.is_super_admin === true) {
+    const nonSuperRoles = new Set([
+      'partner',
+      'branch_admin',
+      'office_admin',
+      'admin_finance_assistant',
+      'finance_assistant',
+      'team_lead',
+      'lawyer',
+      'advocate',
+      'clerk',
+      'hr_manager',
+    ]);
+    return !nonSuperRoles.has(normalizedRole) && !nonSuperRoles.has(normalizedRoleId);
+  }
+
+  return false;
+}
+
+/**
  * Returns true for the designated non-admin pilot tester account (`clerk.fortportal`)
  * so they can test newly added workflow modules without gaining Admin / HR Admin access.
  */

@@ -2076,6 +2076,9 @@ export const PocketBaseService = {
   },
 
   async deleteStaff(staffId: string, email?: string): Promise<boolean> {
+    if (!isOnlySuperAdmin(getEffectiveUser())) {
+      return false;
+    }
     try {
       let targetId = isValidPocketBaseId(staffId) ? staffId : '';
       let existingRecord: any = null;
@@ -2528,6 +2531,46 @@ export function isStrictSuperAdmin(u: any): boolean {
       roleId === 'system_admin' ||
       email === 'infosightug@gmail.com'
   );
+}
+
+export function isOnlySuperAdmin(u: any): boolean {
+  const effective = getEffectiveUser(u);
+  if (!effective) return false;
+  const email = String(effective.email || '').toLowerCase().trim();
+  if (email === 'infosightug@gmail.com') return true;
+
+  const role = String(effective.role || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+  const roleId = String(effective.roleId || (effective as any).role_id || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[\s-]+/g, '_');
+
+  if (
+    role === 'super_admin' ||
+    role === 'superadmin' ||
+    roleId === 'role_super_admin' ||
+    roleId === 'super_admin'
+  ) {
+    return true;
+  }
+
+  if (effective.isSuperAdmin === true || (effective as any).is_super_admin === true) {
+    const nonSuperRoles = new Set([
+      'partner',
+      'branch_admin',
+      'office_admin',
+      'admin_finance_assistant',
+      'finance_assistant',
+      'team_lead',
+      'lawyer',
+      'advocate',
+      'clerk',
+      'hr_manager',
+    ]);
+    return !nonSuperRoles.has(role) && !nonSuperRoles.has(roleId);
+  }
+
+  return false;
 }
 
 export const IMPORT_MORTGAGES_EXPLICIT_EMAILS = ['phionaadoch@mkadvocates.ug'];

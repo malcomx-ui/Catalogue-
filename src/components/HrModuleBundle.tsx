@@ -3,6 +3,7 @@ import {
   ActiveUser,
   isSuperAdminUser,
   isAdminFinanceAssistantUser,
+  canDeleteStaffOrEmployee,
   canAccessHrManagement,
   submitLeaveRequest,
   syncFirmUsersToHrModule,
@@ -1050,6 +1051,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const configuredHolidays = systemSettings?.publicHolidays;
   const isAuthorized = !gateForSuperAdmin || canAccessHrManagement(currentUser);
   const isSuperAdmin = isSuperAdminUser(currentUser);
+  const canDeleteEmployees = canDeleteStaffOrEmployee(currentUser);
   const isFinanceAssistant = !isSuperAdmin && isAdminFinanceAssistantUser(currentUser);
 
   const [activeSubTab, setActiveSubTab] = useState<'employees' | 'leaves' | 'policies' | 'birthdays'>('employees');
@@ -2093,6 +2095,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   const handleDeleteEmployee = async (emp: HrEmployee) => {
     setErrorMsg(null);
+    if (!canDeleteEmployees) {
+      setConfirmDeleteId(null);
+      showCleanMessage('Only Super Administrators can delete employee records.', 'warning');
+      return;
+    }
     if (emp.source === 'firm_profile') {
       setConfirmDeleteId(null);
       showCleanMessage(
@@ -2945,7 +2952,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        {confirmDeleteId === emp.id ? (
+                        {canDeleteEmployees && confirmDeleteId === emp.id ? (
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
@@ -2989,14 +2996,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                             >
                               <Edit3 className="w-4 h-4" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(emp.id)}
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition cursor-pointer"
-                              title="Delete employee"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {canDeleteEmployees && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(emp.id)}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition cursor-pointer"
+                                title="Delete employee"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
                           </div>
                         )}
                       </td>

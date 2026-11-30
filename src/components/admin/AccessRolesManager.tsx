@@ -1,6 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { isUserAdmin, resolveUserRoleMeta, resolveBranchId, resolveBranchMeta } from '../../lib/supabase';
+import {
+  isUserAdmin,
+  isOnlySuperAdmin,
+  getEffectiveUser,
+  resolveUserRoleMeta,
+  resolveBranchId,
+  resolveBranchMeta,
+} from '../../lib/supabase';
 import { pb, pocketbaseUrl } from '../../lib/pocketbase';
 import {
   Shield,
@@ -206,6 +213,7 @@ export const AccessRolesManager: React.FC = () => {
   const [editTargetUser, setEditTargetUser] = useState<User | null>(null);
 
   const isSuperAdmin = isUserAdmin(currentUser) || userPermissions.canManageRoles;
+  const canDeleteStaff = isOnlySuperAdmin(getEffectiveUser(currentUser));
 
   if (!isSuperAdmin) {
     return (
@@ -486,7 +494,10 @@ export const AccessRolesManager: React.FC = () => {
   };
 
   const handleConfirmDeleteUser = async () => {
-    if (!deleteTargetUser) return;
+    if (!deleteTargetUser || !canDeleteStaff) {
+      setDeleteTargetUser(null);
+      return;
+    }
     const target = deleteTargetUser;
     setDeleteTargetUser(null);
     try {
@@ -982,13 +993,17 @@ NOTIFY pgrst, 'reload schema';`;
                                         }
                                       },
                                     },
-                                    {
-                                      id: 'delete',
-                                      label: 'Delete Account',
-                                      icon: <Trash2 className="w-3.5 h-3.5" />,
-                                      danger: true,
-                                      onClick: () => setDeleteTargetUser(user),
-                                    },
+                                    ...(canDeleteStaff
+                                      ? [
+                                          {
+                                            id: 'delete',
+                                            label: 'Delete Account',
+                                            icon: <Trash2 className="w-3.5 h-3.5" />,
+                                            danger: true,
+                                            onClick: () => setDeleteTargetUser(user),
+                                          },
+                                        ]
+                                      : []),
                                   ]
                                 : []),
                             ]}
@@ -1798,7 +1813,7 @@ NOTIFY pgrst, 'reload schema';`;
       )}
 
       {/* MODAL: DELETE CONFIRMATION */}
-      {deleteTargetUser && (
+      {canDeleteStaff && deleteTargetUser && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-2xs flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-md p-5 space-y-4 text-xs">
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">Delete Staff Account?</h3>
