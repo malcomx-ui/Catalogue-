@@ -2221,34 +2221,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               />
             </div>
           </div>
-
-          {/* Per-Leave-Type Balance Breakdown */}
-          {staffLeaveYearSummary.rows.length > 0 && (
-            <div className="pt-2 border-t border-[#E5E8EC] dark:border-[#2E3742] space-y-2">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
-                Leave Balances by Category ({selectedLeaveYear})
-              </p>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                {staffLeaveYearSummary.rows.map((row) => (
-                    <div
-                      key={`${row.leaveTypeCode}-${row.year}`}
-                      className="px-3.5 py-2.5 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-xs tabular-nums"
-                    >
-                      <p className="text-[#1D2D3E] dark:text-[#EAECEE] leading-relaxed">
-                        <strong className="font-semibold">{row.leaveTypeName}:</strong>{' '}
-                        <span className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
-                          {row.remainingDays} day{row.remainingDays === 1 ? '' : 's'} available
-                        </span>
-                        {' · '}
-                        <span className="font-semibold text-[#C35500] dark:text-amber-300">
-                          {row.pendingDays} day{row.pendingDays === 1 ? '' : 's'} pending
-                        </span>
-                      </p>
-                    </div>
-                  ))}
-              </div>
-            </div>
-          )}
         </section>
 
         {/* SECONDARY SECTIONS: PERSONAL LEAVE HISTORY + UPCOMING COURT DATES + COMPLETED HEARINGS & MILESTONES */}
