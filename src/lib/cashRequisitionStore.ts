@@ -198,6 +198,7 @@ export interface ResolvedApprovalPath {
 export interface CashRequisitionItem {
   id: string;
   referenceCode: string;
+  requisitionNo?: string;
   requesterId?: string;
   requesterEmail?: string;
   requesterName: string;
@@ -257,6 +258,8 @@ export interface CreateCashRequisitionInput {
   }>;
   purpose?: string;
   amount?: number;
+  requisitionNo?: string;
+  referenceCode?: string;
   currency?: 'UGX' | 'USD';
   branchId?: string;
   branchName?: string;
@@ -353,10 +356,13 @@ export function computeBudgetRowsTotal(
 export function normalizeRequisitionStatus(
   stageOrStatus: string | undefined | null
 ): RequisitionStatus {
-  const raw = String(stageOrStatus || '').trim();
-  if (raw === 'Approved') return 'Approved';
-  if (raw === 'Declined' || raw === 'Denied' || raw === 'Rejected') return 'Declined';
-  if (raw === 'Canceled' || raw === 'Cancelled' || raw === 'Withdrawn') return 'Canceled';
+  const raw = String(stageOrStatus || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, ' ');
+  if (raw === 'approved') return 'Approved';
+  if (raw === 'declined' || raw === 'denied' || raw === 'rejected') return 'Declined';
+  if (raw === 'canceled' || raw === 'cancelled' || raw === 'withdrawn') return 'Canceled';
   return 'Pending Approval';
 }
 
@@ -900,6 +906,7 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     raw?.activity_name ?? raw?.activityName ?? raw?.purpose ?? 'Activity Requisition'
   ).trim();
   const activityInfo = String(raw?.activity_info ?? raw?.activityInfo ?? '').trim();
+  const purpose = String(raw?.purpose ?? activityName).trim() || activityName;
 
   const rawRows = parseBudgetDetailsField(
     raw?.budget_details ?? raw?.budgetDetails,
@@ -970,7 +977,9 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     : new Date().toISOString().replace('T', ' ').slice(0, 16);
 
   const refCode = String(
-    raw?.reference_code ??
+    raw?.requisition_no ??
+      raw?.requisitionNo ??
+      raw?.reference_code ??
       raw?.referenceCode ??
       (raw?.id ? `REQ-${String(raw.id).slice(-6).toUpperCase()}` : 'REQ-001')
   ).trim();
@@ -997,6 +1006,7 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
   return {
     id: String(raw?.id || `req-${Date.now()}`),
     referenceCode: refCode,
+    requisitionNo: refCode,
     requesterId: requesterId || undefined,
     requesterEmail: requesterEmail || undefined,
     requesterName,
@@ -1011,7 +1021,7 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     budgetDetails: rawRows,
     dateRequired: cleanDateRequired,
     totalAmount,
-    purpose: activityName,
+    purpose,
     amount: totalAmount,
     currency: 'UGX',
     stage: status,
@@ -1038,13 +1048,25 @@ export function generateNextReferenceCode(existing: CashRequisitionItem[]): stri
   const year = new Date().getFullYear();
   let maxNum = 0;
   existing.forEach((item) => {
-    const match = item.referenceCode?.match(/REQ-\d{4}-(\d+)/i);
-    if (match) {
-      const parsed = parseInt(match[1], 10);
-      if (!isNaN(parsed) && parsed > maxNum) maxNum = parsed;
+    const candidates = [item.requisitionNo, item.referenceCode];
+    for (const code of candidates) {
+      const match = String(code || '').match(/REQ-\d{4}-(\d+)/i);
+      if (match) {
+        const parsed = parseInt(match[1], 10);
+        if (!isNaN(parsed) && parsed > maxNum) maxNum = parsed;
+      }
     }
   });
   return `REQ-${year}-${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+export function generateUniqueRequisitionNo(
+  existing: CashRequisitionItem[],
+  provided?: string | null
+): string {
+  const clean = String(provided || '').trim();
+  if (clean) return clean;
+  return generateNextReferenceCode(existing);
 }
 
 export function loadLocalRequisitions(): CashRequisitionItem[] {
@@ -1116,10 +1138,14 @@ export function buildNewCashRequisition(
 
   const totalAmount = computeBudgetRowsTotal(rows);
   const branchMeta = resolveCanonicalBranchMeta(input.branchId, input.branchName || input.branch);
+  const reqNo = generateUniqueRequisitionNo(existing, input.requisitionNo || input.referenceCode);
+  const cleanActivityName = String(input.activityName || '').trim();
+  const cleanPurpose = String(input.purpose || cleanActivityName).trim();
 
   return {
     id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    referenceCode: generateNextReferenceCode(existing),
+    referenceCode: reqNo,
+    requisitionNo: reqNo,
     requesterId: input.requesterId?.trim() || undefined,
     requesterEmail: input.requesterEmail?.trim().toLowerCase() || undefined,
     requesterName: input.requesterName,
@@ -1128,13 +1154,13 @@ export function buildNewCashRequisition(
     branchName: branchMeta.name,
     branch: branchMeta.name,
     caseRef: input.caseRef?.trim() || undefined,
-    activityName: input.activityName.trim(),
+    activityName: cleanActivityName,
     activityInfo: String(input.activityInfo || '').trim(),
     feeNoteStatus: input.feeNoteStatus,
     budgetDetails: rows,
     dateRequired: input.dateRequired.trim(),
     totalAmount,
-    purpose: input.activityName.trim(),
+    purpose: cleanPurpose,
     amount: totalAmount,
     currency: 'UGX',
     stage: 'Pending Approval',
@@ -1221,6 +1247,59 @@ export function applyRequisitionDecision(
 // PocketBase `requisitions` Collection Integration (https://pb.mkadvocates.ug)
 // =============================================================================
 
+const PB_PENDING_STATUS_CANDIDATES = [
+  'Pending',
+  'pending',
+  'Pending Review',
+  'pending_approval',
+  'Submitted',
+  'Open',
+  'Draft',
+  'New',
+  'Pending Level 1',
+  'In Review',
+  'Pending Approval',
+] as const;
+
+const PB_DECISION_STATUS_CANDIDATES: Record<
+  'Approved' | 'Declined' | 'Canceled',
+  readonly string[]
+> = {
+  Approved: ['Approved', 'approved'],
+  Declined: ['Declined', 'declined', 'Denied', 'denied', 'Rejected', 'rejected'],
+  Canceled: ['Canceled', 'Cancelled', 'canceled', 'cancelled', 'Withdrawn', 'withdrawn'],
+};
+
+let resolvedPbPendingStatus: string | null = null;
+const resolvedPbDecisionStatus: Partial<Record<'Approved' | 'Declined' | 'Canceled', string>> = {};
+
+function rememberPbStatusFromRecord(raw: any): void {
+  const rawStatus = String(raw?.status || '').trim();
+  if (!rawStatus) return;
+  const normalized = normalizeRequisitionStatus(rawStatus);
+  if (normalized === 'Pending Approval' && !resolvedPbPendingStatus) {
+    resolvedPbPendingStatus = rawStatus;
+  } else if (
+    (normalized === 'Approved' || normalized === 'Declined' || normalized === 'Canceled') &&
+    !resolvedPbDecisionStatus[normalized]
+  ) {
+    resolvedPbDecisionStatus[normalized] = rawStatus;
+  }
+}
+
+function extractPbErrorFields(err: any): Record<string, any> {
+  const candidates = [err?.response?.data, err?.data?.data, err?.data];
+  for (const cand of candidates) {
+    if (cand && typeof cand === 'object' && !Array.isArray(cand)) {
+      if ('code' in cand && 'message' in cand && 'data' in cand && typeof cand.data === 'object') {
+        return (cand.data as Record<string, any>) || {};
+      }
+      return cand as Record<string, any>;
+    }
+  }
+  return {};
+}
+
 export async function fetchRequisitionsFromPocketBase(): Promise<CashRequisitionItem[] | null> {
   if (!isPocketBaseConfigured) return null;
   try {
@@ -1233,7 +1312,9 @@ export async function fetchRequisitionsFromPocketBase(): Promise<CashRequisition
     if (res.missingCollection || res.error) {
       return null;
     }
-    return (res.data || []).map(normalizeRequisitionItem);
+    const items = res.data || [];
+    items.forEach(rememberPbStatusFromRecord);
+    return items.map(normalizeRequisitionItem);
   } catch {
     return null;
   }
@@ -1243,7 +1324,7 @@ export async function createRequisitionInPocketBase(
   input: CreateCashRequisitionInput,
   existing: CashRequisitionItem[] = []
 ): Promise<{ ok: boolean; requisition?: CashRequisitionItem; error?: string }> {
-  const rows = input.budgetDetails.map((row, idx) => ({
+  const rows = (input.budgetDetails || []).map((row, idx) => ({
     id: row.id || `row-${idx + 1}`,
     content: String(row.content || '').trim(),
     standard_items: String(row.standardItems || '').trim(),
@@ -1252,6 +1333,25 @@ export async function createRequisitionInPocketBase(
   }));
 
   const clientTotal = computeBudgetRowsTotal(rows);
+  const resolvedAmount = clientTotal > 0 ? clientTotal : parseUgxAmount(input.amount);
+  const cleanActivityName = String(input.activityName || '').trim();
+  const cleanActivityInfo = String(input.activityInfo || '').trim();
+  const cleanPurpose = String(input.purpose || cleanActivityName || cleanActivityInfo).trim();
+  const cleanDateRequired = String(input.dateRequired || '').trim();
+
+  if (!cleanPurpose) {
+    return {
+      ok: false,
+      error: 'Activity name / purpose is required.',
+    };
+  }
+  if (!Number.isFinite(resolvedAmount) || resolvedAmount <= 0) {
+    return {
+      ok: false,
+      error: 'Total Amount in UGX must be greater than zero.',
+    };
+  }
+
   const authRecord = pb.authStore.record as Record<string, any> | null;
   const effUser = getEffectiveUser();
 
@@ -1268,21 +1368,40 @@ export async function createRequisitionInPocketBase(
     input.branchName || input.branch || authRecord?.branch_name || effUser?.branchName
   );
 
-  const referenceCode = generateNextReferenceCode(existing);
+  const initialRequisitionNo = generateUniqueRequisitionNo(
+    existing,
+    input.requisitionNo || input.referenceCode
+  );
 
-  const pbPayload: Record<string, any> = {
-    reference_code: referenceCode,
-    activity_name: input.activityName.trim(),
-    activity_info: String(input.activityInfo || '').trim(),
+  const orderedStatusCandidates = resolvedPbPendingStatus
+    ? [
+        resolvedPbPendingStatus,
+        ...PB_PENDING_STATUS_CANDIDATES.filter((c) => c !== resolvedPbPendingStatus),
+      ]
+    : [...PB_PENDING_STATUS_CANDIDATES];
+
+  let statusIndex = 0;
+  let reqNoCollisionCount = 0;
+  let useExpand = true;
+
+  const workingPayload: Record<string, any> = {
+    requisition_no: initialRequisitionNo,
+    reference_code: initialRequisitionNo,
+    purpose: cleanPurpose,
+    activity_name: cleanActivityName || cleanPurpose,
+    activity_info: cleanActivityInfo,
     fee_note_status: input.feeNoteStatus,
-    date_required: input.dateRequired.trim(),
+    date_required: cleanDateRequired,
     budget_details: rows,
-    total_amount: clientTotal,
+    amount: resolvedAmount,
+    total_amount: resolvedAmount,
     currency: 'UGX',
-    status: 'Pending Approval',
+    status: orderedStatusCandidates[0],
     branch_id: branchMeta.id,
     branch_name: branchMeta.name,
-    requester_name: input.requesterName || authRecord?.name || effUser?.name || 'Firm Staff',
+    requester_name:
+      String(input.requesterName || authRecord?.name || effUser?.name || 'Firm Staff').trim() ||
+      'Firm Staff',
     requester_email: (
       input.requesterEmail ||
       authRecord?.email ||
@@ -1291,20 +1410,22 @@ export async function createRequisitionInPocketBase(
     )
       .trim()
       .toLowerCase(),
-    requester_role: input.requesterRole || authRecord?.role_title || effUser?.roleTitle || 'Staff',
+    requester_role:
+      String(input.requesterRole || authRecord?.role_title || effUser?.roleTitle || 'Staff').trim() ||
+      'Staff',
   };
 
   if (requesterPbId) {
-    pbPayload.requester = requesterPbId;
+    workingPayload.requester = requesterPbId;
   }
   if (input.assignedApproverId && isValidPocketBaseId(input.assignedApproverId)) {
-    pbPayload.approver = input.assignedApproverId;
+    workingPayload.approver = input.assignedApproverId;
   }
   if (input.assignedApproverName) {
-    pbPayload.approver_name = input.assignedApproverName;
+    workingPayload.approver_name = input.assignedApproverName;
   }
   if (input.assignedApproverRole) {
-    pbPayload.approver_role = input.assignedApproverRole;
+    workingPayload.approver_role = input.assignedApproverRole;
   }
 
   if (!isPocketBaseConfigured || !pb.authStore.token) {
@@ -1315,36 +1436,77 @@ export async function createRequisitionInPocketBase(
   }
 
   try {
-    let record: any;
-    try {
-      record = await pb.collection('requisitions').create(pbPayload, {
-        expand: 'requester,approver',
-        requestKey: null,
-      });
-    } catch (expandErr: any) {
-      const status = Number(expandErr?.status ?? expandErr?.response?.code ?? 0);
-      if (status === 400) {
-        try {
-          record = await pb.collection('requisitions').create(pbPayload, { requestKey: null });
-        } catch (retryErr: any) {
-          const retryStatus = Number(retryErr?.status ?? retryErr?.response?.code ?? 0);
-          const errFields = retryErr?.response?.data || retryErr?.data || {};
-          if (
-            retryStatus === 400 &&
-            (errFields?.approver !== undefined || errFields?.requester !== undefined)
-          ) {
-            const safePayload = { ...pbPayload };
-            if (errFields?.approver !== undefined) delete safePayload.approver;
-            if (errFields?.requester !== undefined) delete safePayload.requester;
-            record = await pb.collection('requisitions').create(safePayload, { requestKey: null });
-          } else {
-            throw retryErr;
-          }
+    let record: any = null;
+    let lastErr: any = null;
+    const maxAttempts = orderedStatusCandidates.length + 8;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        record = await pb.collection('requisitions').create(workingPayload, {
+          ...(useExpand ? { expand: 'requester,approver' } : {}),
+          requestKey: null,
+        });
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        const httpStatus = Number(err?.status ?? err?.response?.code ?? 0);
+        if (httpStatus !== 400) {
+          throw err;
         }
-      } else {
-        throw expandErr;
+
+        const errFields = extractPbErrorFields(err);
+        let canRetry = false;
+
+        if (useExpand) {
+          useExpand = false;
+          canRetry = true;
+        }
+
+        if (errFields?.approver !== undefined && 'approver' in workingPayload) {
+          delete workingPayload.approver;
+          canRetry = true;
+        }
+        if (errFields?.requester !== undefined && 'requester' in workingPayload) {
+          delete workingPayload.requester;
+          canRetry = true;
+        }
+
+        if (
+          (errFields?.requisition_no !== undefined || errFields?.reference_code !== undefined) &&
+          reqNoCollisionCount < 3
+        ) {
+          reqNoCollisionCount += 1;
+          const uniqueSuffix = `${Date.now().toString(36).slice(-4)}${Math.random()
+            .toString(36)
+            .slice(2, 4)}`.toUpperCase();
+          const bumpedReqNo = `${initialRequisitionNo}-${uniqueSuffix}`;
+          workingPayload.requisition_no = bumpedReqNo;
+          workingPayload.reference_code = bumpedReqNo;
+          canRetry = true;
+        }
+
+        if (errFields?.status !== undefined && statusIndex + 1 < orderedStatusCandidates.length) {
+          statusIndex += 1;
+          workingPayload.status = orderedStatusCandidates[statusIndex];
+          canRetry = true;
+        }
+
+        if (!canRetry) {
+          throw err;
+        }
       }
     }
+
+    if (!record) {
+      throw lastErr || new Error('Failed to save requisition in PocketBase.');
+    }
+
+    if (record?.status) {
+      resolvedPbPendingStatus = String(record.status).trim() || resolvedPbPendingStatus;
+    } else if (workingPayload.status) {
+      resolvedPbPendingStatus = String(workingPayload.status);
+    }
+
     invalidatePbCache('pb:');
     return { ok: true, requisition: normalizeRequisitionItem(record) };
   } catch (err: any) {
@@ -1407,8 +1569,17 @@ export async function updateRequisitionStatusInPocketBase(
     timestamp,
   };
 
-  const payload: Record<string, any> = {
-    status: action,
+  const baseCandidates = PB_DECISION_STATUS_CANDIDATES[action];
+  const cachedActionStatus = resolvedPbDecisionStatus[action];
+  const orderedDecisionCandidates = cachedActionStatus
+    ? [cachedActionStatus, ...baseCandidates.filter((c) => c !== cachedActionStatus)]
+    : [...baseCandidates];
+
+  let statusIndex = 0;
+  let useExpand = true;
+
+  const workingPayload: Record<string, any> = {
+    status: orderedDecisionCandidates[0],
     approver_comment: cleanReason,
     decision_comment: cleanReason,
     decided_at: now.toISOString(),
@@ -1416,51 +1587,78 @@ export async function updateRequisitionStatusInPocketBase(
   };
 
   if (action === 'Declined') {
-    payload.decline_reason = cleanReason;
+    workingPayload.decline_reason = cleanReason;
   }
   if (action === 'Canceled') {
-    payload.cancel_reason = cleanReason || 'Canceled';
+    workingPayload.cancel_reason = cleanReason || 'Canceled';
   }
   if (authRecord?.id && isValidPocketBaseId(authRecord.id)) {
-    payload.decided_by = authRecord.id;
+    workingPayload.decided_by = authRecord.id;
     if (action === 'Approved' || action === 'Declined') {
-      payload.approver = authRecord.id;
-      payload.approver_name = actorName;
-      payload.approver_role = actorRole;
+      workingPayload.approver = authRecord.id;
+      workingPayload.approver_name = actorName;
+      workingPayload.approver_role = actorRole;
     }
   }
 
   try {
-    let record: any;
-    try {
-      record = await pb.collection('requisitions').update(req.id, payload, {
-        expand: 'requester,approver',
-        requestKey: null,
-      });
-    } catch (expandErr: any) {
-      const status = Number(expandErr?.status ?? expandErr?.response?.code ?? 0);
-      if (status === 400) {
-        try {
-          record = await pb.collection('requisitions').update(req.id, payload, { requestKey: null });
-        } catch (retryErr: any) {
-          const retryStatus = Number(retryErr?.status ?? retryErr?.response?.code ?? 0);
-          const errFields = retryErr?.response?.data || retryErr?.data || {};
-          if (
-            retryStatus === 400 &&
-            (errFields?.approver !== undefined || errFields?.decided_by !== undefined)
-          ) {
-            const safePayload = { ...payload };
-            if (errFields?.approver !== undefined) delete safePayload.approver;
-            if (errFields?.decided_by !== undefined) delete safePayload.decided_by;
-            record = await pb.collection('requisitions').update(req.id, safePayload, { requestKey: null });
-          } else {
-            throw retryErr;
-          }
+    let record: any = null;
+    let lastErr: any = null;
+    const maxAttempts = orderedDecisionCandidates.length + 6;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        record = await pb.collection('requisitions').update(req.id, workingPayload, {
+          ...(useExpand ? { expand: 'requester,approver' } : {}),
+          requestKey: null,
+        });
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        const httpStatus = Number(err?.status ?? err?.response?.code ?? 0);
+        if (httpStatus !== 400) {
+          throw err;
         }
-      } else {
-        throw expandErr;
+
+        const errFields = extractPbErrorFields(err);
+        let canRetry = false;
+
+        if (useExpand) {
+          useExpand = false;
+          canRetry = true;
+        }
+
+        if (errFields?.approver !== undefined && 'approver' in workingPayload) {
+          delete workingPayload.approver;
+          canRetry = true;
+        }
+        if (errFields?.decided_by !== undefined && 'decided_by' in workingPayload) {
+          delete workingPayload.decided_by;
+          canRetry = true;
+        }
+
+        if (errFields?.status !== undefined && statusIndex + 1 < orderedDecisionCandidates.length) {
+          statusIndex += 1;
+          workingPayload.status = orderedDecisionCandidates[statusIndex];
+          canRetry = true;
+        }
+
+        if (!canRetry) {
+          throw err;
+        }
       }
     }
+
+    if (!record) {
+      throw lastErr || new Error(`Failed to mark requisition as ${action}.`);
+    }
+
+    if (record?.status) {
+      resolvedPbDecisionStatus[action] = String(record.status).trim();
+    } else if (workingPayload.status) {
+      resolvedPbDecisionStatus[action] = String(workingPayload.status);
+    }
+
     invalidatePbCache('pb:');
     return { ok: true, requisition: normalizeRequisitionItem(record) };
   } catch (err: any) {

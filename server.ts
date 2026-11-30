@@ -3162,10 +3162,10 @@ const ALLOWED_FEE_NOTE_STATUSES = new Set([
 ]);
 
 function normalizeServerRequisitionStatus(raw: unknown): 'Pending Approval' | 'Approved' | 'Declined' | 'Canceled' {
-  const val = String(raw || '').trim();
-  if (val === 'Approved') return 'Approved';
-  if (val === 'Declined' || val === 'Denied' || val === 'Rejected') return 'Declined';
-  if (val === 'Canceled' || val === 'Cancelled' || val === 'Withdrawn') return 'Canceled';
+  const val = String(raw || '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+  if (val === 'approved') return 'Approved';
+  if (val === 'declined' || val === 'denied' || val === 'rejected') return 'Declined';
+  if (val === 'canceled' || val === 'cancelled' || val === 'withdrawn') return 'Canceled';
   return 'Pending Approval';
 }
 
@@ -3309,9 +3309,14 @@ app.post('/api/requisitions', (req: Request, res: Response) => {
       now.getMinutes()
     ).padStart(2, '0')}`;
 
+    const reqNo =
+      String(body.requisitionNo || body.requisition_no || body.referenceCode || '').trim() ||
+      generateServerReqReferenceCode(existing);
+
     const created = {
       id: `req-${Date.now()}-${randomUUID().slice(0, 6)}`,
-      referenceCode: generateServerReqReferenceCode(existing),
+      referenceCode: reqNo,
+      requisitionNo: reqNo,
       requesterId: String(body.requesterId || actor.id || '').trim() || undefined,
       requesterEmail: String(body.requesterEmail || actor.email || '').trim().toLowerCase() || undefined,
       requesterName: String(body.requesterName || 'Firm Staff').trim().slice(0, 140),
@@ -3325,7 +3330,7 @@ app.post('/api/requisitions', (req: Request, res: Response) => {
       dateRequired,
       // Authoritatively recomputed server-side from validated Budget details rows
       totalAmount: rowCheck.totalAmount,
-      purpose: activityName,
+      purpose: String(body.purpose || activityName).trim().slice(0, 240),
       amount: rowCheck.totalAmount,
       currency: 'UGX',
       status: 'Pending Approval',
