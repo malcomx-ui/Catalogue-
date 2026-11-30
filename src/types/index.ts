@@ -5,7 +5,8 @@ export type CanonicalUserRole =
   | 'team_lead'
   | 'lawyer'
   | 'clerk'
-  | 'admin_finance_assistant';
+  | 'admin_finance_assistant'
+  | 'finance_assistant';
 
 export type UserRole = CanonicalUserRole | 'admin' | 'office_admin' | string;
 
@@ -21,6 +22,7 @@ export const CANONICAL_ROLE_TITLES: Record<CanonicalUserRole, string> = {
   lawyer: 'Litigation Advocate',
   clerk: 'Court & Registry Clerk',
   admin_finance_assistant: 'Admin & Finance Assistant',
+  finance_assistant: 'Finance Assistant',
 };
 
 export const CANONICAL_ROLE_IDS: Record<CanonicalUserRole, string> = {
@@ -31,6 +33,7 @@ export const CANONICAL_ROLE_IDS: Record<CanonicalUserRole, string> = {
   lawyer: 'role-advocate',
   clerk: 'role-clerk',
   admin_finance_assistant: 'role-admin-finance-assistant',
+  finance_assistant: 'role-finance-assistant',
 };
 
 const KNOWN_TITLE_OWNER_ROLE: Record<string, CanonicalUserRole> = {
@@ -76,9 +79,12 @@ const KNOWN_TITLE_OWNER_ROLE: Record<string, CanonicalUserRole> = {
   clerk: 'clerk',
   // admin_finance_assistant
   'admin & finance assistant': 'admin_finance_assistant',
-  'finance assistant': 'admin_finance_assistant',
   admin_finance_assistant: 'admin_finance_assistant',
   'admin-finance-assistant': 'admin_finance_assistant',
+  // finance_assistant
+  'finance assistant': 'finance_assistant',
+  finance_assistant: 'finance_assistant',
+  'finance-assistant': 'finance_assistant',
 };
 
 export const USER_ROLE_LABELS: Record<string, string> = {
@@ -95,6 +101,7 @@ export const USER_ROLE_LABELS: Record<string, string> = {
   'role-team-lead': CANONICAL_ROLE_TITLES.team_lead,
   'role-advocate': CANONICAL_ROLE_TITLES.lawyer,
   'role-admin-finance-assistant': CANONICAL_ROLE_TITLES.admin_finance_assistant,
+  'role-finance-assistant': CANONICAL_ROLE_TITLES.finance_assistant,
   'role-clerk': CANONICAL_ROLE_TITLES.clerk,
 };
 
@@ -111,6 +118,7 @@ export const USER_ROLE_BADGES: Record<string, string> = {
   lawyer: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   advocate: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   admin_finance_assistant: 'bg-teal-100 text-teal-800 border-teal-200',
+  finance_assistant: 'bg-cyan-100 text-cyan-800 border-cyan-200',
   clerk: 'bg-slate-100 text-slate-800 border-slate-200',
   'role-super-admin': 'bg-purple-100 text-purple-800 border-purple-200',
   'role-partner': 'bg-purple-100 text-purple-800 border-purple-200',
@@ -118,6 +126,7 @@ export const USER_ROLE_BADGES: Record<string, string> = {
   'role-team-lead': 'bg-blue-100 text-blue-800 border-blue-200',
   'role-advocate': 'bg-emerald-100 text-emerald-800 border-emerald-200',
   'role-admin-finance-assistant': 'bg-teal-100 text-teal-800 border-teal-200',
+  'role-finance-assistant': 'bg-cyan-100 text-cyan-800 border-cyan-200',
   'role-clerk': 'bg-slate-100 text-slate-800 border-slate-200',
 };
 
@@ -152,9 +161,17 @@ export function resolveCanonicalRoleKey(
       tok === 'role-admin-finance-assistant' ||
       tok === 'admin_finance_assistant' ||
       tok === 'admin-finance-assistant' ||
-      tok === 'finance_assistant'
+      tok === 'admin & finance assistant'
     ) {
       return 'admin_finance_assistant';
+    }
+    if (
+      tok === 'role-finance-assistant' ||
+      tok === 'finance_assistant' ||
+      tok === 'finance-assistant' ||
+      tok === 'finance assistant'
+    ) {
+      return 'finance_assistant';
     }
     if (tok === 'role-admin' || tok === 'branch_admin' || tok === 'office_admin') {
       return 'branch_admin';
@@ -232,7 +249,9 @@ export function resolveCanonicalRoleMeta(
         r === 'role-admin-finance-assistant' ||
         r === 'admin_finance_assistant' ||
         r === 'admin-finance-assistant' ||
+        r === 'role-finance-assistant' ||
         r === 'finance_assistant' ||
+        r === 'finance-assistant' ||
         r === 'role-team-lead' ||
         r === 'role-lead' ||
         r === 'team_lead' ||
@@ -277,14 +296,31 @@ export function resolveCanonicalRoleMeta(
     r === 'role-admin-finance-assistant' ||
     r === 'admin_finance_assistant' ||
     r === 'admin-finance-assistant' ||
-    r === 'finance_assistant' ||
     rRaw === 'admin_finance_assistant' ||
-    rRaw === 'admin-finance-assistant'
+    rRaw === 'admin-finance-assistant' ||
+    rRaw === 'admin & finance assistant'
   ) {
     return {
       roleId: CANONICAL_ROLE_IDS.admin_finance_assistant,
       role: 'admin_finance_assistant',
       roleTitle: CANONICAL_ROLE_TITLES.admin_finance_assistant,
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
+  if (
+    r === 'role-finance-assistant' ||
+    r === 'finance_assistant' ||
+    r === 'finance-assistant' ||
+    rRaw === 'finance_assistant' ||
+    rRaw === 'finance-assistant' ||
+    rRaw === 'finance assistant'
+  ) {
+    return {
+      roleId: CANONICAL_ROLE_IDS.finance_assistant,
+      role: 'finance_assistant',
+      roleTitle: CANONICAL_ROLE_TITLES.finance_assistant,
       isSuperAdmin: false,
       isBranchAdmin: false,
     };
@@ -932,6 +968,9 @@ export {
   isSuperAdmin, 
   isBranchAdmin, 
   isAdminFinanceAssistant,
+  isFinanceAssistant,
+  isAnyFinanceAssistant,
+  canViewIndividualCaseDetails,
   canViewAllBranches,
   canModifyRecordInBranch,
   canAccessGlobalSettings,

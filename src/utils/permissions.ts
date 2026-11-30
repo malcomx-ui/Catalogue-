@@ -85,9 +85,12 @@ export function isSystemAdmin(user: UserProfile | null | undefined): boolean {
     role === 'admin_finance_assistant' ||
     role === 'admin-finance-assistant' ||
     role === 'finance_assistant' ||
+    role === 'finance-assistant' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'admin_finance_assistant' ||
-    (title.includes('admin') && title.includes('finance') && title.includes('assistant'))
+    roleId === 'role-finance-assistant' ||
+    roleId === 'finance_assistant' ||
+    (title.includes('finance') && title.includes('assistant'))
   ) {
     return false;
   }
@@ -169,18 +172,25 @@ export function canImportMortgages(
 export const isSuperAdmin = isSystemAdmin;
 
 /**
- * Checks if user is strictly an Admin & Finance Assistant
- * (View-all branches; Add/Edit/Delete strictly scoped to assigned branch)
+ * Checks if user is strictly an Admin & Finance Assistant (`admin_finance_assistant`)
+ * (View-all branches; Add/Edit/Delete strictly scoped to assigned branch; permanent HR & leave/requisition admin)
  */
 export function isAdminFinanceAssistant(user: UserProfile | null | undefined): boolean {
   if (!user || isSystemAdmin(user)) return false;
   const role = String(user.role || '').toLowerCase().trim();
   const roleId = String(user.roleId || (user as any).role_id || '').toLowerCase().trim();
   const title = String(user.roleTitle || (user as any).role_title || '').toLowerCase().trim();
+  if (
+    role === 'finance_assistant' ||
+    role === 'finance-assistant' ||
+    roleId === 'role-finance-assistant' ||
+    roleId === 'finance_assistant'
+  ) {
+    return false;
+  }
   return Boolean(
     role === 'admin_finance_assistant' ||
     role === 'admin-finance-assistant' ||
-    role === 'finance_assistant' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'admin_finance_assistant' ||
     (title.includes('admin') && title.includes('finance') && title.includes('assistant'))
@@ -188,10 +198,47 @@ export function isAdminFinanceAssistant(user: UserProfile | null | undefined): b
 }
 
 /**
+ * Checks if user is a Finance Assistant (`finance_assistant`)
+ * (Firm-wide finance/requisition approvals, disbursed financial report, and firm-wide aggregate statistics
+ * across all branches regardless of attached branch, without individual case details;
+ * HR Management unlocked only when Admin & Finance Assistant is on leave).
+ */
+export function isFinanceAssistant(user: UserProfile | null | undefined): boolean {
+  if (!user || isSystemAdmin(user) || isAdminFinanceAssistant(user)) return false;
+  const role = String(user.role || '').toLowerCase().trim();
+  const roleId = String(user.roleId || (user as any).role_id || '').toLowerCase().trim();
+  const title = String(user.roleTitle || (user as any).role_title || '').toLowerCase().trim();
+  return Boolean(
+    role === 'finance_assistant' ||
+    role === 'finance-assistant' ||
+    roleId === 'role-finance-assistant' ||
+    roleId === 'finance_assistant' ||
+    (!title.includes('admin') && title.includes('finance') && title.includes('assistant'))
+  );
+}
+
+/**
+ * Returns true if the user is either an `admin_finance_assistant` or a `finance_assistant`.
+ */
+export function isAnyFinanceAssistant(user: UserProfile | null | undefined): boolean {
+  return isAdminFinanceAssistant(user) || isFinanceAssistant(user);
+}
+
+/**
+ * Returns false for `finance_assistant` (who has firm-wide aggregate statistics and financial reports
+ * without individual case record details), and true for all other authorized firm roles.
+ */
+export function canViewIndividualCaseDetails(user: UserProfile | null | undefined): boolean {
+  if (!user) return false;
+  if (isFinanceAssistant(user)) return false;
+  return true;
+}
+
+/**
  * Checks if user is strictly a Branch Administrator (restricted to their branch)
  */
 export function isBranchAdmin(user: UserProfile | null | undefined): boolean {
-  if (!user || isSystemAdmin(user) || isAdminFinanceAssistant(user)) return false;
+  if (!user || isSystemAdmin(user) || isAnyFinanceAssistant(user)) return false;
   const role = String(user.role || '').toLowerCase().trim();
   const roleId = String(user.roleId || (user as any).role_id || '').toLowerCase().trim();
   return Boolean(
@@ -205,11 +252,11 @@ export function isBranchAdmin(user: UserProfile | null | undefined): boolean {
 }
 
 /**
- * Checks whether user can view cases and mortgages across all branches
+ * Checks whether user can view firm-wide data across all branches
  */
 export function canViewAllBranches(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
-  if (isSystemAdmin(user) || isAdminFinanceAssistant(user)) return true;
+  if (isSystemAdmin(user) || isAnyFinanceAssistant(user)) return true;
   const role = String(user.role || '').toLowerCase().trim();
   const roleId = String(user.roleId || (user as any).role_id || '').toLowerCase().trim();
   return (
@@ -224,6 +271,7 @@ export function canViewAllBranches(user: UserProfile | null | undefined): boolea
 /**
  * Checks whether user can add, edit, or delete a record (case or mortgage) in the given branch
  * - `super_admin` and `admin`: unrestricted across all branches
+ * - `finance_assistant`: cannot add/edit/delete individual case records
  * - `admin_finance_assistant` and branch staff: strictly limited to their assigned branch
  */
 export function canModifyRecordInBranch(
@@ -231,6 +279,7 @@ export function canModifyRecordInBranch(
   recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string } | string | null
 ): boolean {
   if (!user) return false;
+  if (isFinanceAssistant(user)) return false;
   if (isSystemAdmin(user)) return true;
 
   const userBranchId = String(user.branchId || (user as any).branch_id || '').trim();

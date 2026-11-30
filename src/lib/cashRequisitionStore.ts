@@ -201,10 +201,21 @@ export interface RequisitionApproverStep {
   approverRole: string;
 }
 
+export interface RequisitionNotifiedRecipient {
+  id?: string;
+  name: string;
+  email?: string;
+  roleTitle: string;
+}
+
 export interface ResolvedApprovalPath {
   primaryApproverId?: string;
   primaryApproverName: string;
   primaryApproverRole: string;
+  ccPartnerId?: string;
+  ccPartnerName: string;
+  ccPartnerEmail?: string;
+  notifiedRecipients: RequisitionNotifiedRecipient[];
   steps: RequisitionApproverStep[];
 }
 
@@ -242,6 +253,10 @@ export interface CashRequisitionItem {
   assignedApproverId?: string;
   assignedApproverName?: string;
   assignedApproverRole?: string;
+  ccPartnerId?: string;
+  ccPartnerName?: string;
+  ccPartnerEmail?: string;
+  notifiedRecipients?: RequisitionNotifiedRecipient[];
   logs: ApprovalLogEntry[];
 }
 
@@ -285,6 +300,10 @@ export interface CreateCashRequisitionInput {
   assignedApproverId?: string;
   assignedApproverName?: string;
   assignedApproverRole?: string;
+  ccPartnerId?: string;
+  ccPartnerName?: string;
+  ccPartnerEmail?: string;
+  notifiedRecipients?: RequisitionNotifiedRecipient[];
 }
 
 export interface ERequisitionValidationResult {
@@ -649,6 +668,7 @@ export interface EligibleRequisitionApprover {
   branchName: string;
   isSuperAdmin: boolean;
   isAdminFinanceAssistant: boolean;
+  isFinanceAssistant?: boolean;
 }
 
 function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
@@ -676,52 +696,58 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
       role === 'superadmin' ||
       role === 'super_admin' ||
       roleId === 'role_superadmin' ||
-      roleId === 'role_super_admin'
+      roleId === 'role_super_admin' ||
+      email === 'infosightug@gmail.com'
   );
   const roleTitleLower = roleTitle.toLowerCase();
+  const isFinanceAssistant = Boolean(
+    !isSuperAdmin &&
+      (role === 'finance_assistant' ||
+        roleId === 'role_finance_assistant' ||
+        roleId === 'finance_assistant' ||
+        (!roleTitleLower.includes('admin') &&
+          roleTitleLower.includes('finance') &&
+          roleTitleLower.includes('assistant')))
+  );
   const isAdminFinanceAssistant = Boolean(
     !isSuperAdmin &&
+      !isFinanceAssistant &&
       (role === 'admin_finance_assistant' ||
-        role === 'finance_assistant' ||
         roleId === 'role_admin_finance_assistant' ||
         roleId === 'admin_finance_assistant' ||
         (roleTitleLower.includes('admin') &&
           roleTitleLower.includes('finance') &&
           roleTitleLower.includes('assistant')))
   );
+  const isPartner = Boolean(
+    isSuperAdmin ||
+      role === 'managing_partner' ||
+      role === 'partner' ||
+      roleId === 'role_partner' ||
+      roleId === 'role_managing_partner' ||
+      roleTitleLower.includes('managing partner') ||
+      roleTitleLower.includes('super admin') ||
+      roleTitleLower === 'partner'
+  );
   const isBranchAdmin = Boolean(
     u?.isBranchAdmin || u?.is_branch_admin || role === 'branch_admin' || roleId === 'role_branch_admin'
   );
-  const hasApproverFlag = Boolean(
-    u?.isLevel1Approver ||
-      u?.is_level1_approver ||
-      u?.isLevel2Approver ||
-      u?.is_level2_approver ||
-      u?.isFinalApprover ||
-      u?.is_final_approver
-  );
-  const isApproverRole = Boolean(
+  const hasFinalApproverFlag = Boolean(u?.isFinalApprover || u?.is_final_approver);
+  const hasLevel2Flag = Boolean(u?.isLevel2Approver || u?.is_level2_approver);
+
+  // Direct-to-Final-Approver Rule:
+  // Final Approvers are Finance Assistant, Admin & Finance Assistant (acting on behalf of the Firm Partner),
+  // Firm Partner / Managing Partner / Super Admin, or staff explicitly flagged as Final Approver.
+  // Level 2 staff without Final Approver authority are treated strictly as Notified Recipients (no approval gate).
+  const isFinalApproverRole = Boolean(
     isSuperAdmin ||
+      isPartner ||
       isAdminFinanceAssistant ||
-      isBranchAdmin ||
-      hasApproverFlag ||
-      role === 'managing_partner' ||
-      role === 'partner' ||
-      role === 'admin' ||
-      role === 'hr_manager' ||
-      role === 'hr_admin' ||
-      role === 'team_lead' ||
-      roleId === 'role_partner' ||
-      roleId === 'role_managing_partner' ||
-      roleId === 'role_admin' ||
-      roleId === 'role_team_lead' ||
-      roleTitleLower.includes('managing partner') ||
-      roleTitleLower.includes('super admin') ||
-      roleTitleLower.includes('branch admin') ||
-      roleTitleLower.includes('hr manager') ||
-      roleTitleLower.includes('team lead') ||
-      roleTitleLower === 'partner'
+      isFinanceAssistant ||
+      hasFinalApproverFlag
   );
+
+  const isNotifiedOnlyLevel2 = Boolean(hasLevel2Flag && !isFinalApproverRole);
 
   return {
     id,
@@ -734,22 +760,65 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
       roleTitle ||
       (isSuperAdmin
         ? 'Managing Partner'
+        : isFinanceAssistant
+        ? 'Finance Assistant'
         : isAdminFinanceAssistant
         ? 'Admin & Finance Assistant'
-        : role || 'Approver'),
+        : role || 'Final Approver'),
     branchId: bMeta.id,
     branchName: bMeta.name,
     isSuperAdmin,
+    isPartner,
     isAdminFinanceAssistant,
+    isFinanceAssistant,
     isBranchAdmin,
-    isApproverRole,
+    isApproverRole: isFinalApproverRole,
+    isNotifiedOnlyLevel2,
     isInactive,
   };
 }
 
 /**
- * Returns active firm approvers (including Admin & Finance Assistant, Super Admins,
- * Partners, Branch Admins, Team Leads, and HR Managers), excluding the requester.
+ * Resolves the Firm Partner (Managing Partner / Partner) to keep in copy (CC)
+ * on all submitted and approved requisitions.
+ */
+export function resolveFirmPartnerForRequisitionCopy(
+  users: ApproverDirectoryCandidate[]
+): { id?: string; name: string; email?: string; roleTitle: string } {
+  const normalized = (users || [])
+    .map(normalizeRequisitionApproverCandidate)
+    .filter((u) => !u.isInactive && Boolean(u.name || u.email));
+
+  const partner =
+    normalized.find(
+      (u) =>
+        u.role === 'managing_partner' ||
+        u.roleTitle.toLowerCase().includes('managing partner') ||
+        u.email === 'infosightug@gmail.com' ||
+        u.isSuperAdmin
+    ) ||
+    normalized.find((u) => u.isPartner);
+
+  if (partner) {
+    return {
+      id: isValidPocketBaseId(partner.id) ? partner.id : partner.id || undefined,
+      name: partner.name || partner.email || 'Managing Partner',
+      email: partner.email || undefined,
+      roleTitle: partner.roleTitle || 'Managing Partner',
+    };
+  }
+
+  return {
+    name: 'Managing Partner (Firm Partner)',
+    email: 'infosightug@gmail.com',
+    roleTitle: 'Managing Partner',
+  };
+}
+
+/**
+ * Returns active firm Final Approvers (Finance Assistant, Admin & Finance Assistant
+ * acting on behalf of the Firm Partner, and Managing Partner / Partner), excluding the requester.
+ * Level 2 recipients are notified-only and never appear as an approval gate.
  */
 export function getEligibleRequisitionApprovers(params: {
   requesterId?: string;
@@ -781,11 +850,18 @@ export function getEligibleRequisitionApprovers(params: {
       branchId: u.branchId,
       branchName: u.branchName,
       isSuperAdmin: u.isSuperAdmin,
-      isAdminFinanceAssistant: u.isAdminFinanceAssistant,
+      isAdminFinanceAssistant: u.isAdminFinanceAssistant || u.isFinanceAssistant,
+      isFinanceAssistant: u.isFinanceAssistant,
     });
   }
 
-  return options.sort((a, b) => a.name.localeCompare(b.name));
+  // Sort Finance Assistant & Admin & Finance Assistant first (primary delegated final approvers on behalf of Firm Partner)
+  return options.sort((a, b) => {
+    const aFinance = a.isFinanceAssistant || a.isAdminFinanceAssistant ? 0 : 1;
+    const bFinance = b.isFinanceAssistant || b.isAdminFinanceAssistant ? 0 : 1;
+    if (aFinance !== bFinance) return aFinance - bFinance;
+    return a.name.localeCompare(b.name);
+  });
 }
 
 export function resolveRequisitionApprovalPath(params: {
@@ -796,7 +872,6 @@ export function resolveRequisitionApprovalPath(params: {
   users: ApproverDirectoryCandidate[];
   selectedApproverId?: string;
 }): ResolvedApprovalPath {
-  const branchMeta = resolveCanonicalBranchMeta(params.branchId, params.branchName);
   const reqId = String(params.requesterId || '').trim().toLowerCase();
   const reqEmail = String(params.requesterEmail || '').trim().toLowerCase();
   const chosenKey = String(params.selectedApproverId || '').trim().toLowerCase();
@@ -811,6 +886,19 @@ export function resolveRequisitionApprovalPath(params: {
     return true;
   };
 
+  const firmPartner = resolveFirmPartnerForRequisitionCopy(params.users || []);
+
+  // Collect any Level 2 staff purely as notified recipients (no approval gate)
+  const notifiedRecipients: RequisitionNotifiedRecipient[] = normalizedUsers
+    .filter((u) => isNotRequester(u) && u.isNotifiedOnlyLevel2)
+    .map((u) => ({
+      id: isValidPocketBaseId(u.id) ? u.id : u.id || undefined,
+      name: u.name || u.email,
+      email: u.email || undefined,
+      roleTitle: `${u.roleTitle} (Notified Only · No Approval Gate)`,
+    }));
+
+  // 1. If a Final Approver was explicitly selected by the requester, route directly to them
   if (chosenKey) {
     const explicitlySelected = normalizedUsers.find(
       (u) =>
@@ -823,14 +911,22 @@ export function resolveRequisitionApprovalPath(params: {
       const selectedPbId = isValidPocketBaseId(explicitlySelected.id)
         ? explicitlySelected.id
         : undefined;
+      const actsOnBehalf =
+        explicitlySelected.isFinanceAssistant || explicitlySelected.isAdminFinanceAssistant;
       return {
         primaryApproverId: selectedPbId || explicitlySelected.id,
         primaryApproverName: explicitlySelected.name || explicitlySelected.email,
         primaryApproverRole: explicitlySelected.roleTitle,
+        ccPartnerId: firmPartner.id,
+        ccPartnerName: firmPartner.name,
+        ccPartnerEmail: firmPartner.email,
+        notifiedRecipients,
         steps: [
           {
             step: 1,
-            label: 'Direct Approval',
+            label: actsOnBehalf
+              ? 'Direct Final Approval (On Behalf of Firm Partner)'
+              : 'Direct Final Approval',
             approverId: selectedPbId,
             approverName: explicitlySelected.name || explicitlySelected.email,
             approverRole: explicitlySelected.roleTitle,
@@ -840,24 +936,13 @@ export function resolveRequisitionApprovalPath(params: {
     }
   }
 
-  // Level 1 (regional branch reviewer when requester is outside Kampala HQ)
-  const branchReviewer =
-    branchMeta.id !== 'kla-hq'
-      ? normalizedUsers.find(
-          (u) =>
-            isNotRequester(u) &&
-            u.branchId === branchMeta.id &&
-            (u.role === 'branch_admin' ||
-              u.role === 'admin' ||
-              u.role === 'admin_finance_assistant' ||
-              u.roleTitle.toLowerCase().includes('branch') ||
-              u.roleTitle.toLowerCase().includes('admin') ||
-              u.roleTitle.toLowerCase().includes('finance'))
-        )
-      : undefined;
-
-  // Final approver: Managing Partner / Partner / Super Admin / Finance Approver
-  const managingPartner =
+  // 2. Default Direct-to-Final-Approver selection:
+  // Route directly from requester to Finance Assistant or Admin & Finance Assistant (on behalf of Firm Partner),
+  // or Managing Partner / Partner — with NO Level 2 approval gate.
+  const defaultFinalApprover =
+    normalizedUsers.find(
+      (u) => isNotRequester(u) && (u.isFinanceAssistant || u.isAdminFinanceAssistant)
+    ) ||
     normalizedUsers.find(
       (u) =>
         isNotRequester(u) &&
@@ -865,55 +950,40 @@ export function resolveRequisitionApprovalPath(params: {
           u.roleTitle.toLowerCase().includes('managing partner') ||
           u.isSuperAdmin)
     ) ||
-    normalizedUsers.find(
-      (u) =>
-        isNotRequester(u) &&
-        (u.role === 'partner' ||
-          u.roleId === 'role_partner' ||
-          u.roleTitle.toLowerCase().includes('partner'))
-    ) ||
-    normalizedUsers.find(
-      (u) =>
-        isNotRequester(u) &&
-        (u.role === 'admin_finance_assistant' ||
-          u.role === 'admin' ||
-          u.roleId === 'role_admin' ||
-          u.roleTitle.toLowerCase().includes('finance'))
-    );
-
-  const steps: RequisitionApproverStep[] = [];
-  if (branchReviewer && (!managingPartner || branchReviewer.id !== managingPartner.id)) {
-    steps.push({
-      step: 1,
-      label: `${branchMeta.code} Branch Review`,
-      approverId: isValidPocketBaseId(branchReviewer.id) ? branchReviewer.id : undefined,
-      approverName: branchReviewer.name || branchReviewer.email,
-      approverRole: branchReviewer.roleTitle,
-    });
-  }
+    normalizedUsers.find((u) => isNotRequester(u) && u.isPartner) ||
+    normalizedUsers.find((u) => isNotRequester(u) && u.isApproverRole);
 
   const finalApproverName =
-    managingPartner?.name || managingPartner?.email || 'Managing Partner';
-  const finalApproverRole = managingPartner?.roleTitle || 'Final Approver';
+    defaultFinalApprover?.name || defaultFinalApprover?.email || firmPartner.name || 'Managing Partner';
+  const finalApproverRole =
+    defaultFinalApprover?.roleTitle || 'Final Approver (On Behalf of Firm Partner)';
   const finalApproverId =
-    managingPartner && isValidPocketBaseId(managingPartner.id)
-      ? managingPartner.id
+    defaultFinalApprover && isValidPocketBaseId(defaultFinalApprover.id)
+      ? defaultFinalApprover.id
       : undefined;
+  const actsOnBehalf = Boolean(
+    defaultFinalApprover?.isFinanceAssistant || defaultFinalApprover?.isAdminFinanceAssistant
+  );
 
-  steps.push({
-    step: steps.length + 1,
-    label: steps.length === 0 ? 'Final Approval' : 'Final Approval (HQ)',
+  const step: RequisitionApproverStep = {
+    step: 1,
+    label: actsOnBehalf
+      ? 'Direct Final Approval (On Behalf of Firm Partner)'
+      : 'Direct Final Approval',
     approverId: finalApproverId,
     approverName: finalApproverName,
     approverRole: finalApproverRole,
-  });
+  };
 
-  const primary = steps[0];
   return {
-    primaryApproverId: primary.approverId || finalApproverId,
-    primaryApproverName: primary.approverName,
-    primaryApproverRole: primary.approverRole,
-    steps,
+    primaryApproverId: finalApproverId || defaultFinalApprover?.id,
+    primaryApproverName: finalApproverName,
+    primaryApproverRole: finalApproverRole,
+    ccPartnerId: firmPartner.id,
+    ccPartnerName: firmPartner.name,
+    ccPartnerEmail: firmPartner.email,
+    notifiedRecipients,
+    steps: [step],
   };
 }
 
@@ -1066,6 +1136,10 @@ interface RequisitionNotesMeta {
   assignedApproverId?: string;
   assignedApproverName?: string;
   assignedApproverRole?: string;
+  ccPartnerId?: string;
+  ccPartnerName?: string;
+  ccPartnerEmail?: string;
+  notifiedRecipients?: RequisitionNotifiedRecipient[];
   approverNote?: string;
   declineReason?: string;
   cancelReason?: string;
@@ -1110,6 +1184,10 @@ function serializeRequisitionNotesMeta(input: {
   assignedApproverId?: string;
   assignedApproverName?: string;
   assignedApproverRole?: string;
+  ccPartnerId?: string;
+  ccPartnerName?: string;
+  ccPartnerEmail?: string;
+  notifiedRecipients?: RequisitionNotifiedRecipient[];
   approverNote?: string;
   declineReason?: string;
   cancelReason?: string;
@@ -1133,6 +1211,12 @@ function serializeRequisitionNotesMeta(input: {
     ...(input.assignedApproverId ? { assignedApproverId: input.assignedApproverId } : {}),
     ...(input.assignedApproverName ? { assignedApproverName: input.assignedApproverName } : {}),
     ...(input.assignedApproverRole ? { assignedApproverRole: input.assignedApproverRole } : {}),
+    ...(input.ccPartnerId ? { ccPartnerId: input.ccPartnerId } : {}),
+    ...(input.ccPartnerName ? { ccPartnerName: input.ccPartnerName } : {}),
+    ...(input.ccPartnerEmail ? { ccPartnerEmail: input.ccPartnerEmail } : {}),
+    ...(Array.isArray(input.notifiedRecipients) && input.notifiedRecipients.length > 0
+      ? { notifiedRecipients: input.notifiedRecipients }
+      : {}),
     ...(input.approverNote ? { approverNote: input.approverNote } : {}),
     ...(input.declineReason ? { declineReason: input.declineReason } : {}),
     ...(input.cancelReason ? { cancelReason: input.cancelReason } : {}),
@@ -1386,22 +1470,18 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
       ''
   ).trim();
 
-  const rawLevel = Number(
-    raw?.current_level ??
-      raw?.currentLevel ??
-      raw?.approval_level ??
-      raw?.level ??
-      notesMeta?.currentLevel ??
-      0
-  );
-  const rawStageText = String(raw?.stage ?? notesMeta?.stage ?? '').trim();
-  const resolvedStage: RequisitionStage =
-    status === 'Pending Approval' &&
-    (rawStageText.toLowerCase() === 'level 1 approved' || rawLevel === 2)
-      ? 'Level 1 Approved'
-      : status;
-  const resolvedLevel: 1 | 2 | 3 =
-    status === 'Approved' ? 3 : resolvedStage === 'Level 1 Approved' || rawLevel === 2 ? 2 : 1;
+  // Direct-to-Final-Approver flow: eliminate intermediate Level 2 approval gate.
+  // Pending requisitions route directly from requester to the selected Final Approver.
+  const resolvedStage: RequisitionStage = status;
+  const resolvedLevel: 1 | 2 | 3 = status === 'Approved' ? 3 : 1;
+
+  const partnerCopy = resolveFirmPartnerForRequisitionCopy(unifiedDir as any);
+  const ccPartnerId = String(raw?.cc_partner_id ?? raw?.ccPartnerId ?? notesMeta?.ccPartnerId ?? partnerCopy.id ?? '').trim() || undefined;
+  const ccPartnerName = String(raw?.cc_partner_name ?? raw?.ccPartnerName ?? notesMeta?.ccPartnerName ?? partnerCopy.name ?? 'Managing Partner').trim();
+  const ccPartnerEmail = String(raw?.cc_partner_email ?? raw?.ccPartnerEmail ?? notesMeta?.ccPartnerEmail ?? partnerCopy.email ?? 'infosightug@gmail.com').trim() || undefined;
+  const notifiedRecipients = Array.isArray(raw?.notified_recipients ?? raw?.notifiedRecipients ?? notesMeta?.notifiedRecipients)
+    ? (raw?.notified_recipients ?? raw?.notifiedRecipients ?? notesMeta?.notifiedRecipients)
+    : undefined;
 
   return {
     id: String(raw?.id || `req-${Date.now()}`),
@@ -1437,6 +1517,10 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     assignedApproverId: assignedApproverId || undefined,
     assignedApproverName: assignedApproverName || undefined,
     assignedApproverRole: assignedApproverRole || undefined,
+    ccPartnerId,
+    ccPartnerName,
+    ccPartnerEmail,
+    notifiedRecipients,
     logs: parsedLogs,
   };
 }
@@ -1544,6 +1628,9 @@ export function buildNewCashRequisition(
   const cleanActivityName = String(input.activityName || '').trim();
   const cleanPurpose = String(input.purpose || cleanActivityName).trim();
 
+  const unifiedDir = readCachedUnifiedDirectory() || [];
+  const partnerCopy = resolveFirmPartnerForRequisitionCopy(unifiedDir as any);
+
   return {
     id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     referenceCode: reqNo,
@@ -1573,6 +1660,10 @@ export function buildNewCashRequisition(
     assignedApproverId: input.assignedApproverId,
     assignedApproverName: input.assignedApproverName || 'Managing Partner',
     assignedApproverRole: input.assignedApproverRole,
+    ccPartnerId: input.ccPartnerId || partnerCopy.id,
+    ccPartnerName: input.ccPartnerName || partnerCopy.name,
+    ccPartnerEmail: input.ccPartnerEmail || partnerCopy.email,
+    notifiedRecipients: input.notifiedRecipients,
     logs: [],
   };
 }
@@ -2053,6 +2144,12 @@ export async function createRequisitionInPocketBase(
     new Set(rows.map((r) => r.standardItems).filter(Boolean))
   ).join(', ') || 'General';
 
+  const unifiedDirForPartner = readCachedUnifiedDirectory() || [];
+  const partnerCopy = resolveFirmPartnerForRequisitionCopy(unifiedDirForPartner as any);
+  const resolvedCcPartnerId = input.ccPartnerId || partnerCopy.id;
+  const resolvedCcPartnerName = input.ccPartnerName || partnerCopy.name;
+  const resolvedCcPartnerEmail = input.ccPartnerEmail || partnerCopy.email;
+
   const serializedNotes = serializeRequisitionNotesMeta({
     activityName: cleanActivityName || cleanPurpose,
     activityInfo: cleanActivityInfo,
@@ -2071,6 +2168,10 @@ export async function createRequisitionInPocketBase(
     assignedApproverId: input.assignedApproverId,
     assignedApproverName: input.assignedApproverName,
     assignedApproverRole: input.assignedApproverRole,
+    ccPartnerId: resolvedCcPartnerId,
+    ccPartnerName: resolvedCcPartnerName,
+    ccPartnerEmail: resolvedCcPartnerEmail,
+    notifiedRecipients: input.notifiedRecipients,
     currentLevel: 1,
     stage: 'Pending Approval',
   });
@@ -2338,11 +2439,15 @@ export async function updateRequisitionStatusInPocketBase(
         : req.assignedApproverId,
     assignedApproverName: nextApproverName,
     assignedApproverRole: nextApproverRole,
+    ccPartnerId: req.ccPartnerId,
+    ccPartnerName: req.ccPartnerName,
+    ccPartnerEmail: req.ccPartnerEmail,
+    notifiedRecipients: req.notifiedRecipients,
     approverNote: cleanReason || req.approverNote,
     declineReason: action === 'Declined' ? cleanReason : req.declineReason,
     cancelReason:
       action === 'Canceled' ? cleanReason || 'Withdrawn by requester.' : req.cancelReason,
-    currentLevel: action === 'Approved' ? 3 : req.currentLevel === 2 ? 2 : 1,
+    currentLevel: action === 'Approved' ? 3 : 1,
     stage: action,
     logs: updatedLogs,
   });
@@ -2578,11 +2683,13 @@ export function requisitionBelongsToStaff(
 
 export interface RequisitionApprovalSummary {
   stepNumber: 1 | 2;
-  totalSteps: 2;
+  totalSteps: 1 | 2;
   levelLabel: string;
   statusLabel: RequisitionStatus;
   stageSummary: string;
   nextActionLabel: string;
+  ccPartnerSummary: string;
+  notifiedOnlySummary?: string;
   isComplete: boolean;
   isDenied: boolean;
   latestApproverNote: {
@@ -2604,6 +2711,13 @@ export function getRequisitionApprovalSummary(
   const logs = Array.isArray(req.logs) ? req.logs : [];
   const latestLog = logs.length > 0 ? logs[logs.length - 1] : undefined;
   const status = normalizeRequisitionStatus(req.status || req.stage);
+  const ccPartnerLabel = req.ccPartnerName
+    ? `CC: ${req.ccPartnerName} (Firm Partner)`
+    : 'CC: Firm Partner (Managing Partner)';
+  const notifiedOnlySummary =
+    Array.isArray(req.notifiedRecipients) && req.notifiedRecipients.length > 0
+      ? `Notified Only (No Approval Gate): ${req.notifiedRecipients.map((r) => r.name).join(', ')}`
+      : undefined;
 
   const fallbackReason =
     status === 'Declined'
@@ -2615,7 +2729,7 @@ export function getRequisitionApprovalSummary(
   const latestApproverNote = latestLog?.reason
     ? {
         reason: latestLog.reason.trim(),
-        actorName: latestLog.actorName || 'Approver',
+        actorName: latestLog.actorName || 'Final Approver',
         levelLabel: status,
         action: latestLog.action,
         timestamp: latestLog.timestamp || '',
@@ -2623,7 +2737,7 @@ export function getRequisitionApprovalSummary(
     : fallbackReason.trim()
     ? {
         reason: fallbackReason.trim(),
-        actorName: req.assignedApproverName || 'Approver',
+        actorName: req.assignedApproverName || 'Final Approver',
         levelLabel: status,
         action:
           status === 'Approved'
@@ -2640,17 +2754,19 @@ export function getRequisitionApprovalSummary(
       latestLog?.actorName ||
       (req.assignedApproverName && req.assignedApproverName !== 'Managing Partner'
         ? req.assignedApproverName
-        : '');
+        : req.assignedApproverName || '');
     const approvedByRole = latestLog?.actorRole || req.assignedApproverRole;
     return {
-      stepNumber: 2,
-      totalSteps: 2,
-      levelLabel: 'Approved',
+      stepNumber: 1,
+      totalSteps: 1,
+      levelLabel: 'Final Approved',
       statusLabel: 'Approved',
       stageSummary: approvedByName
-        ? `Approved by ${approvedByName}${approvedByRole ? ` (${approvedByRole})` : ''}`
-        : 'Approved',
-      nextActionLabel: 'Approved',
+        ? `Approved by ${approvedByName}${approvedByRole ? ` (${approvedByRole})` : ''} · ${ccPartnerLabel}`
+        : `Approved · ${ccPartnerLabel}`,
+      nextActionLabel: 'Approved & Disbursed',
+      ccPartnerSummary: ccPartnerLabel,
+      notifiedOnlySummary,
       isComplete: true,
       isDenied: false,
       latestApproverNote,
@@ -2666,14 +2782,18 @@ export function getRequisitionApprovalSummary(
       latestLog?.actorName ||
       (req.assignedApproverName && req.assignedApproverName !== 'Managing Partner'
         ? req.assignedApproverName
-        : '');
+        : req.assignedApproverName || '');
     return {
-      stepNumber: req.currentLevel === 2 ? 2 : 1,
-      totalSteps: 2,
+      stepNumber: 1,
+      totalSteps: 1,
       levelLabel: 'Declined',
       statusLabel: 'Declined',
-      stageSummary: declinedByName ? `Declined by ${declinedByName}` : 'Declined',
+      stageSummary: declinedByName
+        ? `Declined by ${declinedByName} · ${ccPartnerLabel}`
+        : `Declined · ${ccPartnerLabel}`,
       nextActionLabel: 'Declined',
+      ccPartnerSummary: ccPartnerLabel,
+      notifiedOnlySummary,
       isComplete: false,
       isDenied: true,
       latestApproverNote,
@@ -2686,14 +2806,16 @@ export function getRequisitionApprovalSummary(
 
   if (status === 'Canceled') {
     return {
-      stepNumber: req.currentLevel >= 2 ? 2 : 1,
-      totalSteps: 2,
+      stepNumber: 1,
+      totalSteps: 1,
       levelLabel: 'Withdrawn',
       statusLabel: 'Canceled',
       stageSummary: latestLog?.actorName
         ? `Withdrawn by ${latestLog.actorName}`
-        : 'Withdrawn',
+        : 'Withdrawn by Requester',
       nextActionLabel: 'Withdrawn',
+      ccPartnerSummary: ccPartnerLabel,
+      notifiedOnlySummary,
       isComplete: false,
       isDenied: false,
       latestApproverNote,
@@ -2704,31 +2826,15 @@ export function getRequisitionApprovalSummary(
     };
   }
 
-  if (req.stage === 'Level 1 Approved' || req.currentLevel === 2) {
-    return {
-      stepNumber: 2,
-      totalSteps: 2,
-      levelLabel: 'Level 2 Approval',
-      statusLabel: 'Pending Approval',
-      stageSummary: `Level 1 Approved · Awaiting ${req.assignedApproverName || 'Managing Partner'}`,
-      nextActionLabel: `Assigned to ${req.assignedApproverName || 'Managing Partner'}`,
-      isComplete: false,
-      isDenied: false,
-      latestApproverNote,
-      lastActorName: latestLog?.actorName,
-      lastActorRole: latestLog?.actorRole,
-      lastTimestamp: latestLog?.timestamp,
-      lastReason: latestLog?.reason || req.approverNote,
-    };
-  }
-
   return {
     stepNumber: 1,
-    totalSteps: 2,
-    levelLabel: 'Approval Process',
+    totalSteps: 1,
+    levelLabel: 'Direct Final Approval',
     statusLabel: 'Pending Approval',
-    stageSummary: `Pending Approval · ${req.assignedApproverName || 'Managing Partner'}`,
-    nextActionLabel: `Assigned to ${req.assignedApproverName || 'Managing Partner'}`,
+    stageSummary: `Direct to Final Approver: ${req.assignedApproverName || 'Finance Assistant / Managing Partner'} · ${ccPartnerLabel}`,
+    nextActionLabel: `Assigned to ${req.assignedApproverName || 'Final Approver'}`,
+    ccPartnerSummary: ccPartnerLabel,
+    notifiedOnlySummary,
     isComplete: false,
     isDenied: false,
     latestApproverNote,
@@ -2738,3 +2844,4 @@ export function getRequisitionApprovalSummary(
     lastReason: latestLog?.reason || req.approverNote,
   };
 }
+

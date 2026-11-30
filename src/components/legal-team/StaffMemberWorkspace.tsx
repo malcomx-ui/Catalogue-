@@ -39,6 +39,11 @@ import {
 import type { CaseItem, CourtHearing } from '../../types';
 import {
   formatLeaveAttachmentSize,
+  canAccessHrManagement,
+  canApproveCashRequisitions,
+  isFinanceAssistantUser,
+  isAdminFinanceAssistantOnLeave,
+  ADMIN_FINANCE_LEAVE_UPDATED_EVENT,
 } from '../../lib/hrSupabase';
 import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import { formatCalendarDateReadable } from '../../utils/personalTasks';
@@ -55,6 +60,9 @@ import { getTodayEatDateKey } from '../../utils/upcomingCases';
 import {
   CASH_REQUISITIONS_UPDATED_EVENT,
   computeRequisitionCommitments,
+  createRequisitionInPocketBase,
+  DEFAULT_REQUISITION_STANDARD_ITEMS,
+  exportRequisitionReportToCsv,
   fetchRequisitionsFromPocketBase,
   formatRequisitionMoney,
   getRequisitionApprovalSummary,
@@ -65,11 +73,14 @@ import {
   REQUISITION_STATUS_FILTER_TABS,
   saveLocalRequisitions,
   updateRequisitionStatusInPocketBase,
+  type ApprovalActionType,
   type CashRequisitionItem,
+  type CreateCashRequisitionInput,
   type RequisitionStaffIdentity,
   type RequisitionStatus,
   type RequisitionStatusFilterKey,
 } from '../../lib/cashRequisitionStore';
+import MkERequisitionForm from '../requisition/MkERequisitionForm';
 import {
   buildHrisLeaveStatusMessage,
   canActorReviewFinal,
@@ -99,11 +110,13 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Download,
   ExternalLink,
   Gavel,
   Gift,
   ListChecks,
   Loader2,
+  Lock,
   Mail,
   MessageSquareQuote,
   Paperclip,
@@ -115,6 +128,7 @@ import {
   SlidersHorizontal,
   UserCheck,
   UserCircle2,
+  UserCog,
   X,
   XCircle,
 } from 'lucide-react';
@@ -215,6 +229,14 @@ export interface StaffMemberWorkspaceProps {
   requisitions?: CashRequisitionItem[];
   onRefreshRequisitions?: () => Promise<void> | void;
   onWithdrawRequisition?: (req: CashRequisitionItem, reason: string) => Promise<unknown> | unknown;
+  onCreateRequisition?: (
+    input: CreateCashRequisitionInput
+  ) => Promise<CashRequisitionItem | null> | CashRequisitionItem | null;
+  onDecideRequisition?: (
+    req: CashRequisitionItem,
+    action: ApprovalActionType,
+    reason: string
+  ) => Promise<unknown> | unknown;
   onDecideApproval?: (id: string, decision: 'Approved' | 'Rejected') => void;
   wishes?: WorkspaceWishItem[];
   onSendWish?: (message: string) => Promise<void> | void;
@@ -327,6 +349,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   requisitions: requisitionsProp,
   onRefreshRequisitions,
   onWithdrawRequisition,
+  onCreateRequisition,
+  onDecideRequisition,
   onDecideApproval,
   wishes = [],
   onSendWish,
@@ -365,10 +389,59 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   }, [requisitionsProp, staff.userId, staff.id, staff.employeeId, staff.email, staff.name]);
 
   const requisitions = requisitionsProp !== undefined ? requisitionsProp : fallbackRequisitions;
-  const { cases, hearings, setSelectedCase, setActiveTab, navigateToRoute, currentUser, systemSettings } = useApp();
+  const {
+    cases,
+    hearings,
+    branches,
+    availableUsers,
+    setSelectedCase,
+    setActiveTab,
+    navigateToRoute,
+    currentUser,
+    systemSettings,
+  } = useApp();
   const configuredHolidays = systemSettings?.publicHolidays;
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isAdmin = !isPersonalMode && isUserAdmin(effectiveUser);
+  const isOnlyFinanceAssistant = useMemo(
+    () =>
+      isFinanceAssistantUser(effectiveUser) ||
+      staff.role === 'finance_assistant' ||
+      staff.roleTitle.trim().toLowerCase() === 'finance assistant',
+    [effectiveUser, staff.role, staff.roleTitle]
+  );
+  const isFirmFinanceApprover = useMemo(
+    () => isOnlyFinanceAssistant || canApproveCashRequisitions(effectiveUser),
+    [isOnlyFinanceAssistant, effectiveUser]
+  );
+  const [internalReviewingLeave, setInternalReviewingLeave] = useState<WorkspaceLeaveItem | null>(null);
+  const [leaveWorkflowTick, setLeaveWorkflowTick] = useState(0);
+  const [adminFinanceOnLeaveTick, setAdminFinanceOnLeaveTick] = useState(0);
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onLeaveUpdate = () => setAdminFinanceOnLeaveTick((v) => v + 1);
+    window.addEventListener(ADMIN_FINANCE_LEAVE_UPDATED_EVENT, onLeaveUpdate);
+    window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveUpdate);
+    return () => {
+      window.removeEventListener(ADMIN_FINANCE_LEAVE_UPDATED_EVENT, onLeaveUpdate);
+      window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveUpdate);
+    };
+  }, []);
+  const adminFinanceOnLeaveNow = useMemo(() => {
+    void adminFinanceOnLeaveTick;
+    void leaveWorkflowTick;
+    return isAdminFinanceAssistantOnLeave();
+  }, [adminFinanceOnLeaveTick, leaveWorkflowTick]);
+  const canOpenHrNow = useMemo(() => {
+    void adminFinanceOnLeaveTick;
+    return canAccessHrManagement(effectiveUser);
+  }, [effectiveUser, adminFinanceOnLeaveTick]);
+  const [isNewRequisitionOpen, setIsNewRequisitionOpen] = useState(false);
+  const [firmApprovalFilter, setFirmApprovalFilter] =
+    useState<RequisitionStatusFilterKey>('All');
+  const [decliningFirmReqId, setDecliningFirmReqId] = useState<string | null>(null);
+  const [declineFirmReasonDraft, setDeclineFirmReasonDraft] = useState('');
+  const [decidingFirmReqId, setDecidingFirmReqId] = useState<string | null>(null);
   const currentActorIdentity = useMemo(
     () =>
       effectiveUser
@@ -395,8 +468,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         : null,
     [effectiveUser]
   );
-  const [internalReviewingLeave, setInternalReviewingLeave] = useState<WorkspaceLeaveItem | null>(null);
-  const [leaveWorkflowTick, setLeaveWorkflowTick] = useState(0);
 
   // Local wish composer + cloud wishes hydration for this specific staff member
   const [wishDraft, setWishDraft] = useState('');
@@ -993,6 +1064,197 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     }
   };
 
+  // Firm-wide requisition approval & financial disbursed report metrics (for finance_assistant & admin_finance_assistant)
+  const firmRequisitionCommitments = useMemo(
+    () => computeRequisitionCommitments(requisitions),
+    [requisitions]
+  );
+
+  const firmFilteredRequisitions = useMemo(
+    () =>
+      requisitions.filter((req) => matchesRequisitionStatusFilter(req, firmApprovalFilter)),
+    [requisitions, firmApprovalFilter]
+  );
+
+  const firmDisbursedReport = useMemo(() => {
+    const approvedList = requisitions.filter(
+      (r) => normalizeRequisitionStatus(r.status || r.stage) === 'Approved'
+    );
+    const byStandardItem: Record<string, { count: number; amountUgx: number }> = {};
+    for (const stdItem of DEFAULT_REQUISITION_STANDARD_ITEMS) {
+      byStandardItem[stdItem] = { count: 0, amountUgx: 0 };
+    }
+    const byBranch: Record<string, { approvedCount: number; approvedUgx: number; pendingUgx: number }> = {};
+
+    for (const req of requisitions) {
+      const st = normalizeRequisitionStatus(req.status || req.stage);
+      const bName = String(req.branchName || req.branch || 'Kampala Central (Head Office)').trim();
+      if (!byBranch[bName]) {
+        byBranch[bName] = { approvedCount: 0, approvedUgx: 0, pendingUgx: 0 };
+      }
+      const amt = Number(req.totalAmount ?? req.amount) || 0;
+      if (st === 'Approved') {
+        byBranch[bName].approvedCount += 1;
+        byBranch[bName].approvedUgx += amt;
+        if (Array.isArray(req.budgetDetails) && req.budgetDetails.length > 0) {
+          for (const row of req.budgetDetails) {
+            const key = String(row.standardItems || 'Other').trim() || 'Other';
+            if (!byStandardItem[key]) {
+              byStandardItem[key] = { count: 0, amountUgx: 0 };
+            }
+            byStandardItem[key].count += 1;
+            byStandardItem[key].amountUgx += Number(row.amount) || 0;
+          }
+        } else {
+          const fallbackKey = DEFAULT_REQUISITION_STANDARD_ITEMS[0];
+          byStandardItem[fallbackKey].count += 1;
+          byStandardItem[fallbackKey].amountUgx += amt;
+        }
+      } else if (st === 'Pending Approval') {
+        byBranch[bName].pendingUgx += amt;
+      }
+    }
+
+    return {
+      approvedList,
+      byStandardItem: Object.entries(byStandardItem),
+      byBranch: Object.entries(byBranch).sort((a, b) => b[1].approvedUgx - a[1].approvedUgx),
+    };
+  }, [requisitions]);
+
+  const firmWideCaseStatistics = useMemo(() => {
+    const totalMatters = cases.length;
+    const closedMatters = cases.filter((c) => isCaseClosed(c)).length;
+    const activeMatters = Math.max(0, totalMatters - closedMatters);
+    const branchSummaryMap = new Map<
+      string,
+      { branchName: string; totalMatters: number; activeMatters: number; closedMatters: number }
+    >();
+
+    if (Array.isArray(branches)) {
+      for (const b of branches) {
+        if (!b?.name) continue;
+        branchSummaryMap.set(b.name, {
+          branchName: b.name,
+          totalMatters: 0,
+          activeMatters: 0,
+          closedMatters: 0,
+        });
+      }
+    }
+
+    for (const c of cases) {
+      const bName = String(c.branchName || c.branch || 'Kampala Central (Head Office)').trim();
+      const entry = branchSummaryMap.get(bName) || {
+        branchName: bName,
+        totalMatters: 0,
+        activeMatters: 0,
+        closedMatters: 0,
+      };
+      entry.totalMatters += 1;
+      if (isCaseClosed(c)) {
+        entry.closedMatters += 1;
+      } else {
+        entry.activeMatters += 1;
+      }
+      branchSummaryMap.set(bName, entry);
+    }
+
+    return {
+      totalMatters,
+      activeMatters,
+      closedMatters,
+      totalScheduledHearings: hearings.length,
+      byBranch: Array.from(branchSummaryMap.values()).sort(
+        (a, b) => b.totalMatters - a.totalMatters
+      ),
+    };
+  }, [cases, branches, hearings.length]);
+
+  const handleSubmitPersonalRequisition = async (
+    input: CreateCashRequisitionInput
+  ): Promise<boolean> => {
+    if (onCreateRequisition) {
+      const created = await onCreateRequisition(input);
+      if (created) {
+        setIsNewRequisitionOpen(false);
+        return true;
+      }
+      return false;
+    }
+    const pbRes = await createRequisitionInPocketBase(input, requisitions);
+    if (!pbRes.ok || !pbRes.requisition) {
+      showCleanMessage(
+        pbRes.error || 'Failed to submit requisition to PocketBase.',
+        'warning'
+      );
+      return false;
+    }
+    const created = pbRes.requisition;
+    setFallbackRequisitions((prev) => {
+      const next = [created, ...prev.filter((item) => item.id !== created.id)];
+      saveLocalRequisitions(next);
+      return next;
+    });
+    setIsNewRequisitionOpen(false);
+    showCleanMessage(
+      `MK eRequisition ${created.referenceCode} submitted (${formatRequisitionMoney(
+        created.totalAmount,
+        'UGX'
+      )}).`,
+      'success'
+    );
+    return true;
+  };
+
+  const handleFirmApproveOrDecline = async (
+    req: CashRequisitionItem,
+    action: 'Approved' | 'Declined',
+    reason: string
+  ) => {
+    const cleanReason = reason.trim();
+    if (action === 'Declined' && !cleanReason) {
+      showCleanMessage('A non-empty reason is required when declining a requisition.', 'warning');
+      return;
+    }
+    setDecidingFirmReqId(req.id);
+    try {
+      const note =
+        cleanReason ||
+        (action === 'Approved'
+          ? `Approved by ${staff.name} (${staff.roleTitle}) — Firm Partner copied (CC).`
+          : '');
+      if (onDecideRequisition) {
+        await onDecideRequisition(req, action, note);
+      } else {
+        const pbRes = await updateRequisitionStatusInPocketBase(
+          req,
+          action,
+          note,
+          staff.name,
+          staff.roleTitle
+        );
+        if (!pbRes.ok || !pbRes.requisition) {
+          showCleanMessage(
+            pbRes.error || `Unable to update ${req.referenceCode}.`,
+            'warning'
+          );
+          return;
+        }
+        setFallbackRequisitions((prev) => {
+          const next = prev.map((item) => (item.id === req.id ? pbRes.requisition! : item));
+          saveLocalRequisitions(next);
+          return next;
+        });
+        showCleanMessage(`${req.referenceCode} marked as ${action}.`, 'success');
+      }
+      setDecliningFirmReqId(null);
+      setDeclineFirmReasonDraft('');
+    } finally {
+      setDecidingFirmReqId(null);
+    }
+  };
+
   // Ordered cases for personal view: active matters first (soonest hearing / most recent), then concluded
   const prioritizedStaffCases = useMemo(
     () => sortCasesForStaffWorkspace(staffCases),
@@ -1320,15 +1582,21 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   </p>
                 </div>
                 <div className="px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px]">
-                  <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">My Cases</p>
+                  <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
+                    {isOnlyFinanceAssistant ? 'Firm Matters' : 'My Cases'}
+                  </p>
                   <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
-                    {staffCases.length}
+                    {isOnlyFinanceAssistant ? firmWideCaseStatistics.totalMatters : staffCases.length}
                   </p>
                 </div>
                 <div className="px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px]">
-                  <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Court Dates</p>
+                  <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
+                    {isOnlyFinanceAssistant ? 'Firm Queue' : 'Court Dates'}
+                  </p>
                   <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
-                    {upcomingHearings.length}
+                    {isOnlyFinanceAssistant
+                      ? firmRequisitionCommitments.counts['Pending Approval']
+                      : upcomingHearings.length}
                   </p>
                 </div>
                 <div className="px-3 py-2 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/15 border border-[#B3D7FF] dark:border-[#0070F2]/30 min-w-[96px]">
@@ -1339,24 +1607,54 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 </div>
               </div>
 
-              {onApplyLeave && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  disabled={activeLeaveRestriction.blocked}
-                  title={activeLeaveRestriction.message || undefined}
-                  onClick={() => {
-                    if (activeLeaveRestriction.blocked) return;
-                    onApplyLeave(staff.id);
-                  }}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+                  onClick={() => setIsNewRequisitionOpen((v) => !v)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-md bg-white dark:bg-[#171C22] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/20 border border-[#0070F2] text-[#0070F2] dark:text-[#4DB1FF] text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                 >
-                  <CalendarDays className="w-4 h-4 shrink-0" />
-                  <span>Request Leave</span>
+                  <Banknote className="w-4 h-4 shrink-0" />
+                  <span>{isNewRequisitionOpen ? 'Close eRequisition' : '+ New eRequisition'}</span>
                 </button>
-              )}
+
+                {onApplyLeave && (
+                  <button
+                    type="button"
+                    disabled={activeLeaveRestriction.blocked}
+                    title={activeLeaveRestriction.message || undefined}
+                    onClick={() => {
+                      if (activeLeaveRestriction.blocked) return;
+                      onApplyLeave(staff.id);
+                    }}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <CalendarDays className="w-4 h-4 shrink-0" />
+                    <span>Request Leave</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </section>
+
+        {isNewRequisitionOpen && (
+          <section className="bg-white dark:bg-[#1D232A] border border-[#0070F2]/50 rounded-lg p-5 shadow-xs">
+            <MkERequisitionForm
+              requesterName={staff.name}
+              requesterRole={staff.roleTitle}
+              requesterId={staff.userId || staff.id}
+              requesterEmail={staff.email}
+              branchId={staff.branchId}
+              branch={staff.branchName}
+              directoryUsers={availableUsers}
+              standardItems={systemSettings?.requisitionSettings?.standardItems}
+              onSubmit={(payload: CreateCashRequisitionInput) =>
+                handleSubmitPersonalRequisition(payload)
+              }
+              onCancel={() => setIsNewRequisitionOpen(false)}
+            />
+          </section>
+        )}
 
         {/* TOP WORK QUEUE: PERSONAL REQUISITION STATUS + MY CASES & MATTERS */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
@@ -1577,39 +1875,35 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                         </div>
                       </div>
 
-                      {/* Current Approval Level / Stage */}
+                      {/* Direct-to-Final-Approver Stage & Firm Partner CC */}
                       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#F5F6F7]/80 dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] text-[11px]">
                         <span className="font-semibold text-[#1D2D3E] dark:text-[#D5DCE3]">
                           {summary.stageSummary}
                         </span>
-                        <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold">
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-semibold">
                           <span
                             className={`px-1.5 py-0.5 rounded-[3px] border ${
-                              l1Denied
+                              l1Denied || l2Denied
                                 ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800'
-                                : l1Done
+                                : l2Done
                                 ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800'
                                 : 'bg-[#FFF4E5] dark:bg-amber-950/50 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800'
                             }`}
                           >
-                            L1
+                            Direct Final Approval
                           </span>
-                          <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
-                            →
+                          <span className="px-1.5 py-0.5 rounded-[3px] border bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40">
+                            CC: {req.ccPartnerName || 'Firm Partner'}
                           </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded-[3px] border ${
-                              l2Denied
-                                ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800'
-                                : l2Done
-                                ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800'
-                                : req.stage === 'Level 1 Approved'
-                                ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40'
-                                : 'bg-white dark:bg-[#1D232A] text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]'
-                            }`}
-                          >
-                            L2
-                          </span>
+                          {Array.isArray(req.notifiedRecipients) &&
+                            req.notifiedRecipients.length > 0 && (
+                              <span
+                                title={summary.notifiedOnlySummary || undefined}
+                                className="px-1.5 py-0.5 rounded-[3px] border bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]"
+                              >
+                                Notified Only ({req.notifiedRecipients.length})
+                              </span>
+                            )}
                         </div>
                       </div>
 
@@ -1679,169 +1973,556 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             )}
           </section>
 
-          {/* 2. MY CASES & MATTERS */}
-          <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-            <div className="px-4 py-2.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 min-w-0">
-                <Briefcase className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+          {/* 2. MY CASES & MATTERS (OR FIRM-WIDE STATISTICS & CONDITIONAL HR FOR FINANCE ASSISTANT) */}
+          {isOnlyFinanceAssistant ? (
+            <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+              <div className="px-4 py-3 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Building2 className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <div className="min-w-0">
+                    <h2 className="text-[14px] leading-[1.35] font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                      Firm-Wide Statistics &amp; Branch Overview
+                    </h2>
+                    <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                      {firmWideCaseStatistics.activeMatters} active · {firmWideCaseStatistics.closedMatters} concluded · All branches (No case record exposure)
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#B3D7FF] dark:border-[#0070F2]/40 text-[11px] font-semibold text-[#0057D2] dark:text-[#4DB1FF] shrink-0">
+                  Firm-Wide Scope
+                </span>
+              </div>
+
+              <div className="p-4 space-y-4">
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="p-3 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742]">
+                    <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Total Firm Matters</p>
+                    <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
+                      {firmWideCaseStatistics.totalMatters}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-[#EBF8EE]/60 dark:bg-emerald-950/20 border border-[#B7E4C0] dark:border-emerald-900/50">
+                    <p className="text-[11px] font-medium text-[#188918] dark:text-emerald-300">Active Docket</p>
+                    <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
+                      {firmWideCaseStatistics.activeMatters}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-[#EBF5FF]/70 dark:bg-[#0070F2]/10 border border-[#B3D7FF] dark:border-[#0070F2]/30">
+                    <p className="text-[11px] font-medium text-[#0057D2] dark:text-[#4DB1FF]">Concluded</p>
+                    <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
+                      {firmWideCaseStatistics.closedMatters}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Branch Statistical Aggregates (No individual case details) */}
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+                    Branch Aggregate Statistics (Attached Branch: {staff.branchName})
+                  </p>
+                  <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] max-h-[210px] overflow-y-auto">
+                    {firmWideCaseStatistics.byBranch.map((b) => (
+                      <div
+                        key={b.branchName}
+                        className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                          {b.branchName}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums shrink-0">
+                          {b.totalMatters} total · {b.activeMatters} active · {b.closedMatters} closed
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Conditional HR Management Access Status for Finance Assistant */}
+                <div
+                  className={`p-3.5 rounded-lg border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                    adminFinanceOnLeaveNow
+                      ? 'bg-[#EBF8EE]/70 dark:bg-emerald-950/30 border-[#B7E4C0] dark:border-emerald-800/60'
+                      : 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742]'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {adminFinanceOnLeaveNow ? (
+                      <UserCog className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <Lock className="w-4 h-4 text-[#556B82] dark:text-[#8A9DB2] shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
+                        {adminFinanceOnLeaveNow
+                          ? 'HR Management Unlocked (Admin & Finance Assistant on Leave)'
+                          : 'HR Management Locked (Active only when Admin & Finance Assistant is on Leave)'}
+                      </p>
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                        {adminFinanceOnLeaveNow
+                          ? 'Acting delegation active: you have temporary access to HR Management while Admin & Finance Assistant is on leave.'
+                          : 'Your Finance Assistant role has full firm-wide requisition approval and financial report access; HR Management unlocks automatically whenever Admin & Finance Assistant is on leave.'}
+                      </p>
+                    </div>
+                  </div>
+                  {canOpenHrNow && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('hr')}
+                      className="px-3 py-1.5 rounded-md bg-[#188918] hover:bg-[#136B13] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Open HR Management
+                    </button>
+                  )}
+                </div>
+              </div>
+            </section>
+          ) : (
+            <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+              <div className="px-4 py-2.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Briefcase className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <div className="min-w-0">
+                    <h2 className="text-[14px] leading-[1.35] font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                      My Cases &amp; Matters
+                    </h2>
+                    <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                      {activeStaffCases.length} active · {closedStaffCases.length} concluded
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleViewAllPersonalCases}
+                  className="text-xs leading-[1.4] font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  View all
+                </button>
+              </div>
+
+              {visiblePersonalCases.length === 0 ? (
+                <div className="p-6 text-center space-y-1">
+                  <Briefcase className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
+                  <p className="text-[14px] leading-[1.35] font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                    No case files assigned yet
+                  </p>
+                  <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
+                    Matters handled by or assigned to you appear here automatically.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                    {visiblePersonalCases.map((c) => {
+                      const closed = isCaseClosed(c);
+                      const nextDate = c.nextHearingDate || c.hearing_date;
+                      const dateFallback = !nextDate ? (c.lastUpdated || c.filingDate) : undefined;
+                      const clientLabel = c.clientName || c.client;
+                      const fileRef = c.suitNumber || c.case_number || c.firmRefNumber || 'Case File';
+                      const suitNo = c.suit_no && c.suit_no !== fileRef ? c.suit_no : '';
+                      const advocates = extractCaseAdvocateNames(c);
+                      const advocatesLabel = advocates.join(', ');
+                      const stageOrCourt = [c.stage, c.court].filter(Boolean).join(' · ') || 'Active Litigation';
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setSelectedCase(c)}
+                          className="w-full text-left px-4 py-2 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer flex items-center justify-between gap-2.5 group"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-1.5 min-w-0 text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
+                              <span className="font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] shrink-0 max-w-[140px] truncate">
+                                {fileRef}
+                              </span>
+                              {suitNo && (
+                                <>
+                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                    ·
+                                  </span>
+                                  <span className="font-mono tabular-nums shrink-0 max-w-[120px] truncate">
+                                    {suitNo}
+                                  </span>
+                                </>
+                              )}
+                              <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                ·
+                              </span>
+                              <span className="truncate shrink-0 max-w-[125px]">
+                                {c.branchName || c.branch || staff.branchName}
+                              </span>
+                              {clientLabel && (
+                                <>
+                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                    ·
+                                  </span>
+                                  <span className="truncate min-w-0">
+                                    {clientLabel}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            <p className="text-[14px] leading-[1.35] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition truncate">
+                              {c.title}
+                            </p>
+
+                            <div className="flex items-center gap-1.5 min-w-0 text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
+                              <span className="truncate min-w-0" title={stageOrCourt}>
+                                {stageOrCourt}
+                              </span>
+                              {advocatesLabel && (
+                                <>
+                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                    ·
+                                  </span>
+                                  <span
+                                    className="truncate min-w-0 text-[#556B82] dark:text-[#8A9DB2]"
+                                    title={advocatesLabel}
+                                  >
+                                    {advocatesLabel}
+                                  </span>
+                                </>
+                              )}
+                              {nextDate && !closed ? (
+                                <>
+                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                    ·
+                                  </span>
+                                  <span className="font-mono tabular-nums text-[#0064D9] dark:text-[#4DB1FF] shrink-0">
+                                    Next: {formatCalendarDateReadable(nextDate)}
+                                  </span>
+                                </>
+                              ) : dateFallback ? (
+                                <>
+                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                    ·
+                                  </span>
+                                  <span className="font-mono tabular-nums shrink-0">
+                                    {formatCalendarDateReadable(dateFallback)}
+                                  </span>
+                                </>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className={`px-2 py-0.5 rounded-[4px] border text-xs leading-[1.4] font-semibold whitespace-nowrap ${
+                                closed
+                                  ? 'bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border-[#D9DFE6] dark:border-slate-700'
+                                  : 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
+                              }`}
+                            >
+                              {c.status || (closed ? 'Concluded' : 'Active')}
+                            </span>
+                            <ExternalLink className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition shrink-0" />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {prioritizedStaffCases.length > 5 && (
+                    <div className="px-4 py-2 bg-[#F5F6F7]/70 dark:bg-[#171C22] border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-xs leading-[1.4]">
+                      <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                        Showing 5 of {prioritizedStaffCases.length} matters
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleViewAllPersonalCases}
+                        className="font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer tabular-nums"
+                      >
+                        View all ({prioritizedStaffCases.length})
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          )}
+        </div>
+
+        {/* FIRM-WIDE REQUISITION APPROVALS & FINANCIAL DISBURSED REPORT (For Finance Assistant & Admin & Finance Assistant) */}
+        {isFirmFinanceApprover && (
+          <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)] space-y-4 p-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E5E8EC] dark:border-[#2E3742] pb-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Banknote className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
                 <div className="min-w-0">
-                  <h2 className="text-[14px] leading-[1.35] font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                    My Cases &amp; Matters
+                  <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                    Firm-Wide Requisition Approvals &amp; Financial Disbursed Report
                   </h2>
-                  <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                    {activeStaffCases.length} active · {closedStaffCases.length} concluded
+                  <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                    Direct-to-final-approver workflow across all firm branches · Firm Partner copied (CC) on all requisitions
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={handleViewAllPersonalCases}
-                className="text-xs leading-[1.4] font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap shrink-0"
-              >
-                View all
-              </button>
-            </div>
 
-            {visiblePersonalCases.length === 0 ? (
-              <div className="p-6 text-center space-y-1">
-                <Briefcase className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
-                <p className="text-[14px] leading-[1.35] font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                  No case files assigned yet
-                </p>
-                <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
-                  Matters handled by or assigned to you appear here automatically.
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
-                  {visiblePersonalCases.map((c) => {
-                    const closed = isCaseClosed(c);
-                    const nextDate = c.nextHearingDate || c.hearing_date;
-                    const dateFallback = !nextDate ? (c.lastUpdated || c.filingDate) : undefined;
-                    const clientLabel = c.clientName || c.client;
-                    const fileRef = c.suitNumber || c.case_number || c.firmRefNumber || 'Case File';
-                    const suitNo = c.suit_no && c.suit_no !== fileRef ? c.suit_no : '';
-                    const advocates = extractCaseAdvocateNames(c);
-                    const advocatesLabel = advocates.join(', ');
-                    const stageOrCourt = [c.stage, c.court].filter(Boolean).join(' · ') || 'Active Litigation';
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <select
+                  aria-label="Filter firm-wide requisitions by status"
+                  value={firmApprovalFilter}
+                  onChange={(e) =>
+                    setFirmApprovalFilter(e.target.value as RequisitionStatusFilterKey)
+                  }
+                  className="h-8 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] cursor-pointer"
+                >
+                  {REQUISITION_STATUS_FILTER_TABS.map((tab) => {
+                    const count =
+                      tab.key === 'All'
+                        ? requisitions.length
+                        : firmRequisitionCommitments.counts[tab.key as RequisitionStatus] ?? 0;
+                    const label = tab.key === 'Declined' ? 'Declined / Rejected' : tab.label;
                     return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setSelectedCase(c)}
-                        className="w-full text-left px-4 py-2 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer flex items-center justify-between gap-2.5 group"
-                      >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-center gap-1.5 min-w-0 text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
-                            <span className="font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] shrink-0 max-w-[140px] truncate">
-                              {fileRef}
-                            </span>
-                            {suitNo && (
-                              <>
-                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                  ·
-                                </span>
-                                <span className="font-mono tabular-nums shrink-0 max-w-[120px] truncate">
-                                  {suitNo}
-                                </span>
-                              </>
-                            )}
-                            <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                              ·
-                            </span>
-                            <span className="truncate shrink-0 max-w-[125px]">
-                              {c.branchName || c.branch || staff.branchName}
-                            </span>
-                            {clientLabel && (
-                              <>
-                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                  ·
-                                </span>
-                                <span className="truncate min-w-0">
-                                  {clientLabel}
-                                </span>
-                              </>
-                            )}
-                          </div>
-
-                          <p className="text-[14px] leading-[1.35] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition truncate">
-                            {c.title}
-                          </p>
-
-                          <div className="flex items-center gap-1.5 min-w-0 text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
-                            <span className="truncate min-w-0" title={stageOrCourt}>
-                              {stageOrCourt}
-                            </span>
-                            {advocatesLabel && (
-                              <>
-                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                  ·
-                                </span>
-                                <span
-                                  className="truncate min-w-0 text-[#556B82] dark:text-[#8A9DB2]"
-                                  title={advocatesLabel}
-                                >
-                                  {advocatesLabel}
-                                </span>
-                              </>
-                            )}
-                            {nextDate && !closed ? (
-                              <>
-                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                  ·
-                                </span>
-                                <span className="font-mono tabular-nums text-[#0064D9] dark:text-[#4DB1FF] shrink-0">
-                                  Next: {formatCalendarDateReadable(nextDate)}
-                                </span>
-                              </>
-                            ) : dateFallback ? (
-                              <>
-                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                  ·
-                                </span>
-                                <span className="font-mono tabular-nums shrink-0">
-                                  {formatCalendarDateReadable(dateFallback)}
-                                </span>
-                              </>
-                            ) : null}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span
-                            className={`px-2 py-0.5 rounded-[4px] border text-xs leading-[1.4] font-semibold whitespace-nowrap ${
-                              closed
-                                ? 'bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border-[#D9DFE6] dark:border-slate-700'
-                                : 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
-                            }`}
-                          >
-                            {c.status || (closed ? 'Concluded' : 'Active')}
-                          </span>
-                          <ExternalLink className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition shrink-0" />
-                        </div>
-                      </button>
+                      <option key={tab.key} value={tab.key}>
+                        {label} ({count})
+                      </option>
                     );
                   })}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportRequisitionReportToCsv(
+                      firmDisbursedReport.approvedList.length > 0
+                        ? firmDisbursedReport.approvedList
+                        : requisitions,
+                      'ALL'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>Export Disbursed Report (CSV)</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Financial Disbursed & Commitment Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-lg bg-[#EBF8EE]/70 dark:bg-emerald-950/25 border border-[#B7E4C0] dark:border-emerald-800/60">
+                <p className="text-[11px] font-semibold text-[#188918] dark:text-emerald-300">
+                  Total Disbursed (Approved)
+                </p>
+                <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1 tabular-nums">
+                  {formatRequisitionMoney(firmRequisitionCommitments.approvedUgx, 'UGX')}
+                </p>
+                <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5 tabular-nums">
+                  {firmRequisitionCommitments.counts['Approved']} approved requisition(s)
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-lg bg-[#FFF4E5]/70 dark:bg-amber-950/25 border border-[#FAD6A5] dark:border-amber-800/60">
+                <p className="text-[11px] font-semibold text-[#C35500] dark:text-amber-300">
+                  Active Pending Commitments
+                </p>
+                <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1 tabular-nums">
+                  {formatRequisitionMoney(firmRequisitionCommitments.pendingCommitmentUgx, 'UGX')}
+                </p>
+                <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5 tabular-nums">
+                  {firmRequisitionCommitments.counts['Pending Approval']} awaiting final approval (Excludes Declined/Withdrawn)
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-lg bg-[#FFEFEF]/60 dark:bg-rose-950/25 border border-[#F7B9B9] dark:border-rose-800/60">
+                <p className="text-[11px] font-semibold text-[#AA0808] dark:text-rose-300">
+                  Declined / Rejected
+                </p>
+                <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1 tabular-nums">
+                  {firmRequisitionCommitments.counts['Declined']}
+                </p>
+                <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+                  Mandatory decline reason recorded
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742]">
+                <p className="text-[11px] font-semibold text-[#556B82] dark:text-[#A9B7C6]">
+                  Withdrawn by Requester
+                </p>
+                <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1 tabular-nums">
+                  {firmRequisitionCommitments.counts['Canceled']}
+                </p>
+                <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+                  Excluded from active pending commitments
+                </p>
+              </div>
+            </div>
+
+            {/* Disbursed Amounts Breakdown by Standard Item & Branch */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] p-3.5 space-y-2">
+                <p className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
+                  Approved &amp; Disbursed by Standard Item
+                </p>
+                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] text-xs">
+                  {firmDisbursedReport.byStandardItem.map(([itemLabel, stats]) => (
+                    <div key={itemLabel} className="py-1.5 flex items-center justify-between gap-2">
+                      <span className="font-medium text-[#1D2D3E] dark:text-[#D5DCE3]">
+                        {itemLabel}
+                      </span>
+                      <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
+                        {formatRequisitionMoney(stats.amountUgx, 'UGX')} ({stats.count})
+                      </span>
+                    </div>
+                  ))}
                 </div>
-                {prioritizedStaffCases.length > 5 && (
-                  <div className="px-4 py-2 bg-[#F5F6F7]/70 dark:bg-[#171C22] border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-xs leading-[1.4]">
-                    <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                      Showing 5 of {prioritizedStaffCases.length} matters
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleViewAllPersonalCases}
-                      className="font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer tabular-nums"
-                    >
-                      View all ({prioritizedStaffCases.length})
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
+              </div>
+
+              <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] p-3.5 space-y-2">
+                <p className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
+                  Disbursed &amp; Pending by Firm Branch
+                </p>
+                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] text-xs max-h-[175px] overflow-y-auto">
+                  {firmDisbursedReport.byBranch.length === 0 ? (
+                    <p className="py-2 text-[#556B82] dark:text-[#8A9DB2]">
+                      No branch requisition disbursements recorded yet.
+                    </p>
+                  ) : (
+                    firmDisbursedReport.byBranch.map(([branchLabel, stats]) => (
+                      <div
+                        key={branchLabel}
+                        className="py-1.5 flex items-center justify-between gap-2"
+                      >
+                        <span className="font-medium text-[#1D2D3E] dark:text-[#D5DCE3] truncate">
+                          {branchLabel}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums shrink-0">
+                          Disbursed: {formatRequisitionMoney(stats.approvedUgx, 'UGX')} · Pending:{' '}
+                          {formatRequisitionMoney(stats.pendingUgx, 'UGX')}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Firm-Wide Requisition Approval Queue */}
+            <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[420px] overflow-y-auto">
+              {firmFilteredRequisitions.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                  No firm-wide requisitions match the selected status filter.
+                </div>
+              ) : (
+                firmFilteredRequisitions.map((req) => {
+                  const st = normalizeRequisitionStatus(req.status || req.stage);
+                  const summary = getRequisitionApprovalSummary(req);
+                  const isPending = st === 'Pending Approval';
+                  const isDecliningThis = decliningFirmReqId === req.id;
+                  return (
+                    <div key={`firm-queue-${req.id}`} className="p-3.5 space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono font-bold text-[#0070F2] dark:text-[#4DB1FF]">
+                              {req.referenceCode}
+                            </span>
+                            <span className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                              {formatRequisitionMoney(req.totalAmount || req.amount, req.currency)}
+                            </span>
+                            <span className="text-[#556B82] dark:text-[#8A9DB2]">
+                              · Requester: <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{req.requesterName}</strong> ({req.branchName || req.branch})
+                            </span>
+                            {req.dateRequired && (
+                              <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                                · Required: {req.dateRequired}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                            {req.activityName || req.purpose}
+                          </p>
+                          <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                            {summary.stageSummary} · CC: {req.ccPartnerName || 'Firm Partner'}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {isPending && !isDecliningThis && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={decidingFirmReqId === req.id}
+                                onClick={() =>
+                                  void handleFirmApproveOrDecline(
+                                    req,
+                                    'Approved',
+                                    `Approved by ${staff.name} (${staff.roleTitle}) — Firm Partner copied (CC).`
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded bg-[#188918] hover:bg-[#136B13] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {decidingFirmReqId === req.id ? 'Saving...' : 'Approve'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={decidingFirmReqId === req.id}
+                                onClick={() => {
+                                  setDecliningFirmReqId(req.id);
+                                  setDeclineFirmReasonDraft('');
+                                }}
+                                className="px-2.5 py-1 rounded border border-[#F7B9B9] bg-[#FFEFEF] hover:bg-[#FFD9D9] text-[#AA0808] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                Decline
+                              </button>
+                            </>
+                          )}
+                          <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE]">
+                            {st === 'Canceled' ? 'Withdrawn' : st}
+                          </span>
+                        </div>
+                      </div>
+
+                      {isDecliningThis && (
+                        <div className="rounded-md border border-[#F7B9B9] dark:border-rose-800/70 bg-[#FFEFEF]/40 dark:bg-rose-950/25 p-2.5 space-y-2">
+                          <p className="text-[11px] font-semibold text-[#AA0808] dark:text-rose-200">
+                            Provide a mandatory decline reason for {req.referenceCode}:
+                          </p>
+                          <input
+                            type="text"
+                            value={declineFirmReasonDraft}
+                            onChange={(e) => setDeclineFirmReasonDraft(e.target.value)}
+                            placeholder="Reason for declining this requisition (required)..."
+                            className="w-full h-8 px-2.5 rounded bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-white"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDecliningFirmReqId(null);
+                                setDeclineFirmReasonDraft('');
+                              }}
+                              className="h-7 px-2.5 rounded border border-[#D9DFE6] bg-white text-[11px] font-semibold text-[#556B82] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={
+                                decidingFirmReqId === req.id || !declineFirmReasonDraft.trim()
+                              }
+                              onClick={() =>
+                                void handleFirmApproveOrDecline(
+                                  req,
+                                  'Declined',
+                                  declineFirmReasonDraft
+                                )
+                              }
+                              className="h-7 px-3 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              {decidingFirmReqId === req.id ? 'Declining...' : 'Confirm Decline'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </section>
-        </div>
+        )}
 
         {/* APPROVED REQUISITIONS MODULE (Synced from Approvals & eRequisition) */}
         <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
@@ -2440,135 +3121,139 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             )}
           </section>
 
-          {/* UPCOMING COURT DATES & DEADLINES */}
-          <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-            <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Calendar className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+          {/* UPCOMING COURT DATES & DEADLINES (Hidden for Finance Assistant so individual case records are not exposed) */}
+          {!isOnlyFinanceAssistant && (
+            <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+              <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Calendar className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                      Upcoming Hearings &amp; Deadlines
+                    </h2>
+                    <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                      {upcomingHearings.length} scheduled appearance{upcomingHearings.length === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('causelist')}
+                  className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Cause List
+                </button>
+              </div>
+
+              {upcomingHearings.length === 0 ? (
+                <div className="p-8 text-center space-y-1.5">
+                  <Calendar className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+                  <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                    No upcoming court dates scheduled
+                  </p>
+                  <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                    Hearings and mentions assigned to you appear here once calendared.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[360px] overflow-y-auto">
+                  {upcomingHearings.map((h) => (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() => {
+                        if (h.linkedCase) setSelectedCase(h.linkedCase);
+                        else setActiveTab('causelist');
+                      }}
+                      className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                          <Gavel className="w-3.5 h-3.5 shrink-0" />
+                          <span>{h.purpose}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[#556B82] dark:text-slate-300 font-mono tabular-nums">
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {formatCalendarDateReadable(h.date)} · {h.time}
+                          </span>
+                        </span>
+                      </div>
+                      <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
+                        {h.caseTitle}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                        <span className="font-mono font-semibold text-[#1D2D3E] dark:text-slate-300">
+                          {h.suitNumber}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">{h.court}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* COMPLETED / CLOSED HEARINGS (Hidden for Finance Assistant so individual case records are not exposed) */}
+          {!isOnlyFinanceAssistant && (
+            <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+              <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                    Upcoming Hearings &amp; Deadlines
+                    Completed &amp; Closed Hearings
                   </h2>
                   <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                    {upcomingHearings.length} scheduled appearance{upcomingHearings.length === 1 ? '' : 's'}
+                    {completedHearings.length} concluded record{completedHearings.length === 1 ? '' : 's'}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('causelist')}
-                className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap shrink-0"
-              >
-                Cause List
-              </button>
-            </div>
 
-            {upcomingHearings.length === 0 ? (
-              <div className="p-8 text-center space-y-1.5">
-                <Calendar className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
-                <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                  No upcoming court dates scheduled
-                </p>
-                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                  Hearings and mentions assigned to you appear here once calendared.
-                </p>
-              </div>
-            ) : (
-              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[360px] overflow-y-auto">
-                {upcomingHearings.map((h) => (
-                  <button
-                    key={h.id}
-                    type="button"
-                    onClick={() => {
-                      if (h.linkedCase) setSelectedCase(h.linkedCase);
-                      else setActiveTab('causelist');
-                    }}
-                    className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer space-y-1.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
-                        <Gavel className="w-3.5 h-3.5 shrink-0" />
-                        <span>{h.purpose}</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[#556B82] dark:text-slate-300 font-mono tabular-nums">
-                        <Clock className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {formatCalendarDateReadable(h.date)} · {h.time}
+              {completedHearings.length === 0 ? (
+                <div className="p-8 text-center space-y-1.5">
+                  <CheckCircle2 className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+                  <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                    No concluded hearings recorded yet
+                  </p>
+                  <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                    Completed appearances and disposed matters assigned to you are archived here.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[300px] overflow-y-auto">
+                  {completedHearings.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        if (item.linkedCase) setSelectedCase(item.linkedCase);
+                        else setActiveTab('causelist');
+                      }}
+                      className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer space-y-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#188918] dark:text-emerald-400">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>{item.status}</span>
                         </span>
-                      </span>
-                    </div>
-                    <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
-                      {h.caseTitle}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                      <span className="font-mono font-semibold text-[#1D2D3E] dark:text-slate-300">
-                        {h.suitNumber}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="truncate">{h.court}</span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* COMPLETED / CLOSED HEARINGS (Secondary Archive) */}
-          <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-            <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center gap-2.5">
-              <ShieldCheck className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
-              <div className="min-w-0">
-                <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                  Completed &amp; Closed Hearings
-                </h2>
-                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                  {completedHearings.length} concluded record{completedHearings.length === 1 ? '' : 's'}
-                </p>
-              </div>
-            </div>
-
-            {completedHearings.length === 0 ? (
-              <div className="p-8 text-center space-y-1.5">
-                <CheckCircle2 className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
-                <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                  No concluded hearings recorded yet
-                </p>
-                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                  Completed appearances and disposed matters assigned to you are archived here.
-                </p>
-              </div>
-            ) : (
-              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[300px] overflow-y-auto">
-                {completedHearings.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      if (item.linkedCase) setSelectedCase(item.linkedCase);
-                      else setActiveTab('causelist');
-                    }}
-                    className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer space-y-1"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#188918] dark:text-emerald-400">
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>{item.status}</span>
-                      </span>
-                      <span className="text-[#556B82] dark:text-[#8A9DB2] font-mono tabular-nums">
-                        {formatCalendarDateReadable(item.date)}
-                      </span>
-                    </div>
-                    <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
-                      {item.caseTitle}
-                    </p>
-                    <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] truncate">
-                      {item.suitNumber} · {item.court}
-                    </p>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
+                        <span className="text-[#556B82] dark:text-[#8A9DB2] font-mono tabular-nums">
+                          {formatCalendarDateReadable(item.date)}
+                        </span>
+                      </div>
+                      <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
+                        {item.caseTitle}
+                      </p>
+                      <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] truncate">
+                        {item.suitNumber} · {item.court}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* PERSONAL MILESTONES & COLLEAGUE WISHES */}
           <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 space-y-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">

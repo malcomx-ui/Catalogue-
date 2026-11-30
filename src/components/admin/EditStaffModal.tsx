@@ -5,7 +5,7 @@ import {
   resolveBranchMeta,
   getEffectiveUser,
   isStrictSuperAdmin,
-  isAdminFinanceAssistant,
+  isAnyFinanceAssistant,
 } from '../../lib/supabase';
 import {
   UserCheck,
@@ -80,7 +80,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
 
   const effectiveActor = getEffectiveUser(currentUser as any);
   const actorIsFinanceAssistant =
-    !isStrictSuperAdmin(effectiveActor) && isAdminFinanceAssistant(effectiveActor);
+    !isStrictSuperAdmin(effectiveActor) && isAnyFinanceAssistant(effectiveActor);
   const isPrimaryOwner = user.email?.trim().toLowerCase() === 'infosightug@gmail.com';
   const selectedRoleObj = roles.find((r) => r.id === roleId);
   const isRoleSuperAdmin = Boolean(selectedRoleObj?.isSuperAdmin || isPrimaryOwner);

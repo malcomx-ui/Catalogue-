@@ -54,6 +54,7 @@ import {
   canUserModifyCase,
   getEffectiveUser,
   isUserAdmin,
+  isFinanceAssistant,
 } from '../../lib/supabase';
 import { resolveCaseBranchForSave, DEFAULT_HQ_BRANCH_NAME } from '../../services/caseService';
 import { showCleanMessage } from '../../utils/notification';
@@ -1064,6 +1065,9 @@ export const CaseDetailModal: React.FC = () => {
   }
 
   const effectiveUserForEdit = getEffectiveUser(currentUser);
+  if (isFinanceAssistant(effectiveUserForEdit)) {
+    return null;
+  }
   const canModifyThisCase = canUserModifyCase(effectiveUserForEdit, selectedCase);
   const isBranchStaffUser = !isUserAdmin(effectiveUserForEdit);
 

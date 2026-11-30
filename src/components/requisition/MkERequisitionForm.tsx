@@ -314,6 +314,10 @@ export default function MkERequisitionForm({
         assignedApproverId: approvalPath.primaryApproverId,
         assignedApproverName: approvalPath.primaryApproverName,
         assignedApproverRole: approvalPath.primaryApproverRole,
+        ccPartnerId: approvalPath.ccPartnerId,
+        ccPartnerName: approvalPath.ccPartnerName,
+        ccPartnerEmail: approvalPath.ccPartnerEmail,
+        notifiedRecipients: approvalPath.notifiedRecipients,
       };
 
       const ok = await onSubmit(payload);
@@ -683,10 +687,13 @@ export default function MkERequisitionForm({
                     : 'border-[#D0D7DE] dark:border-[#394553]'
                 }`}
               >
-                <option value="">Please select</option>
+                <option value="">Please select final approver</option>
                 {eligibleApprovers.map((opt) => (
                   <option key={opt.id} value={opt.id}>
-                    {opt.name}
+                    {opt.name} — {opt.roleTitle}
+                    {opt.isFinanceAssistant || opt.isAdminFinanceAssistant
+                      ? ' (On Behalf of Firm Partner)'
+                      : ''}
                   </option>
                 ))}
               </select>
@@ -731,7 +738,7 @@ export default function MkERequisitionForm({
                 </div>
               </li>
 
-              {/* Dynamic PocketBase Approver Step(s) */}
+              {/* Node 2: Direct Final Approver (No Level 2 Approval Gate) */}
               {approvalPath.steps.map((step) => (
                 <li key={step.step} className="relative">
                   <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#F59E0B] text-white flex items-center justify-center">
@@ -747,7 +754,49 @@ export default function MkERequisitionForm({
                       </div>
                     </div>
                     <span className="text-[11px] font-semibold text-[#C35500] dark:text-amber-300">
-                      Approver
+                      Final Approver
+                    </span>
+                  </div>
+                </li>
+              ))}
+
+              {/* Node 3: Firm Partner Kept in Copy (CC) */}
+              <li className="relative">
+                <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#0F766E] text-white flex items-center justify-center text-[9px] font-bold">
+                  CC
+                </span>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                      {approvalPath.ccPartnerName || 'Managing Partner (Firm Partner)'}
+                    </div>
+                    <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                      Firm Partner in Copy (CC) on submitted &amp; approved requisitions
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400">
+                    In Copy (CC)
+                  </span>
+                </div>
+              </li>
+
+              {/* Optional Node 4: Level 2 Notified-Only Recipients (No Approval Gate) */}
+              {approvalPath.notifiedRecipients.map((recipient, idx) => (
+                <li key={recipient.id || `notified-${idx}`} className="relative">
+                  <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-slate-400 text-white flex items-center justify-center text-[9px] font-bold">
+                    i
+                  </span>
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                        {recipient.name}
+                      </div>
+                      <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                        {recipient.roleTitle}
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-semibold text-[#556B82] dark:text-slate-400">
+                      Notified Only
                     </span>
                   </div>
                 </li>

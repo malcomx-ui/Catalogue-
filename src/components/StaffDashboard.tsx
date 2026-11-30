@@ -6,6 +6,7 @@ import {
   canAccessHrManagement,
   canAccessRestrictedWorkflowNav,
   canAccessCashRequisitionsNav,
+  isFinanceAssistantUser,
   submitLeaveRequest,
 } from '../lib/hrSupabase';
 import {
@@ -388,6 +389,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
   const effectiveUser = useMemo(() => getEffectiveUser(propUser || ctxUser), [propUser, ctxUser]);
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
+  const isOnlyFinanceAssistant = isFinanceAssistantUser(effectiveUser);
   const canAccessHr = canAccessHrManagement(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
@@ -1537,14 +1539,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={triggerNewCase}
-            className="h-9 px-3.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_2px_6px_rgba(0,112,242,0.28)] transition-all duration-150 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>New Case File</span>
-          </button>
+          {!isOnlyFinanceAssistant && (
+            <button
+              type="button"
+              onClick={triggerNewCase}
+              className="h-9 px-3.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_2px_6px_rgba(0,112,242,0.28)] transition-all duration-150 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>New Case File</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1555,23 +1559,27 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <span>eRequisition</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => openQuickModal('document')}
-            className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
-          >
-            <Upload className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
-            <span>Upload Doc</span>
-          </button>
+          {!isOnlyFinanceAssistant && (
+            <>
+              <button
+                type="button"
+                onClick={() => openQuickModal('document')}
+                className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
+                <span>Upload Doc</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => openQuickModal('note')}
-            className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
-          >
-            <FileText className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
-            <span>Case Note</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => openQuickModal('note')}
+                className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
+              >
+                <FileText className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
+                <span>Case Note</span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -1811,7 +1819,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             </div>
 
             <div className="overflow-x-auto">
-              {upcomingCasesRows.length === 0 ? (
+              {isOnlyFinanceAssistant ? (
+                <div className="px-6 py-8 text-center space-y-2">
+                  <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
+                    Firm-Wide Statistics Mode ({upcomingCasesRows.length} scheduled appearances across {activeBranchLabel})
+                  </p>
+                  <p className="text-[11px] text-[#556B82] dark:text-slate-400">
+                    Finance Assistant role provides firm-wide statistical aggregates, branch metrics, requisition approvals, and financial disbursement reports without exposing individual case record particulars.
+                  </p>
+                </div>
+              ) : upcomingCasesRows.length === 0 ? (
                 <div className="px-6 py-10 text-center space-y-2.5">
                   <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
                     No upcoming hearing dates scheduled for {activeBranchLabel}.

@@ -66,7 +66,12 @@ import {
   canAccessRestrictedWorkflowNav,
   canAccessCashRequisitionsNav,
   canApproveCashRequisitions,
+  isFinanceAssistantUser,
+  syncAdminFinanceLeaveStatusFromPocketBase,
+  ADMIN_FINANCE_LEAVE_UPDATED_EVENT,
 } from './lib/hrSupabase';
+import { LEAVE_WORKFLOW_UPDATED_EVENT } from './lib/leaveWorkflow';
+import { STAFF_EMPLOYEES_UPDATED_EVENT } from './lib/staffEmployeeLink';
 import { LockedHrModule } from './components/LockedHrComponents';
 import { showCleanMessage } from './utils/notification';
 import {
@@ -309,8 +314,36 @@ const MainLayout: React.FC = () => {
       effectiveUser?.role?.toLowerCase().includes('partner')
   );
 
+  const [adminFinanceLeaveTick, setAdminFinanceLeaveTick] = useState(0);
+
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+    const syncDelegation = () => {
+      void syncAdminFinanceLeaveStatusFromPocketBase().then(() => {
+        setAdminFinanceLeaveTick((v) => v + 1);
+      });
+    };
+    syncDelegation();
+    const onDelegationUpdated = () => setAdminFinanceLeaveTick((v) => v + 1);
+    if (typeof window !== 'undefined') {
+      window.addEventListener(ADMIN_FINANCE_LEAVE_UPDATED_EVENT, onDelegationUpdated);
+      window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, syncDelegation);
+      window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, syncDelegation);
+      return () => {
+        window.removeEventListener(ADMIN_FINANCE_LEAVE_UPDATED_EVENT, onDelegationUpdated);
+        window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, syncDelegation);
+        window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, syncDelegation);
+      };
+    }
+    return undefined;
+  }, [isAuthenticated]);
+
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
-  const canOpenHr = canAccessHrManagement(effectiveUser);
+  const isOnlyFinanceAssistant = isFinanceAssistantUser(effectiveUser);
+  const canOpenHr = useMemo(() => {
+    void adminFinanceLeaveTick;
+    return canAccessHrManagement(effectiveUser);
+  }, [effectiveUser, adminFinanceLeaveTick]);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
 
@@ -541,14 +574,19 @@ const MainLayout: React.FC = () => {
             approvals={unifiedApprovalsForStaff}
             requisitions={cashRequisitions}
             onRefreshRequisitions={refreshCashRequisitions}
+            onCreateRequisition={handleCreateCashRequisition}
+            onDecideRequisition={handleDecideCashRequisition}
             onWithdrawRequisition={(req, reason) =>
               handleDecideCashRequisition(req, 'Canceled', reason || 'Withdrawn by requester.')
             }
           />
         )}
-        {activeTab === 'catalogue' && <CaseList />}
-        {activeTab === 'clients' && <ClientsDirectory />}
-        {activeTab === 'causelist' && <CauseListDiary />}
+        {activeTab === 'catalogue' &&
+          (isOnlyFinanceAssistant ? renderStaffDashboard() : <CaseList />)}
+        {activeTab === 'clients' &&
+          (isOnlyFinanceAssistant ? renderStaffDashboard() : <ClientsDirectory />)}
+        {activeTab === 'causelist' &&
+          (isOnlyFinanceAssistant ? renderStaffDashboard() : <CauseListDiary />)}
         {activeTab === 'debt_recovery' && <DebtRecoveryPlaceholder />}
         {activeTab === 'mortgages' && (
           <div className="w-full min-w-0 h-full min-h-[500px]">

@@ -11,6 +11,7 @@ import {
   findMatchingEmployee,
   emitStaffEmployeesUpdated,
 } from './staffEmployeeLink';
+import { readCachedUnifiedDirectory } from './staffDirectory';
 import { resolveCanonicalBranchMeta } from './branchRegistry';
 import {
   calculateUgandaWorkingDays,
@@ -191,7 +192,7 @@ export async function syncFirmUsersToHrModule(options?: {
   const authRecord = pb.authStore.record as (ActiveUser & { roleTitle?: string | null }) | null;
   const readOnly =
     Boolean(options?.readOnly) ||
-    Boolean(pb.authStore.isValid && authRecord && !isSuperAdminUser(authRecord) && isAdminFinanceAssistantUser(authRecord));
+    Boolean(pb.authStore.isValid && authRecord && !isSuperAdminUser(authRecord) && isAnyFinanceAssistantUser(authRecord));
   console.log('[HR Sync Debug] syncFirmUsersToHrModule() started', {
     skipCache,
     fallbackUsersCount: Array.isArray(options?.fallbackUsers) ? options.fallbackUsers.length : 0,
@@ -1903,8 +1904,8 @@ export function isHrManagerUser(
 }
 
 /**
- * Returns true if the signed-in user is an Admin & Finance Assistant
- * (and NOT a Super Admin / Managing Partner).
+ * Returns true if the signed-in user is strictly an Admin & Finance Assistant (`admin_finance_assistant`)
+ * (and NOT a Super Admin / Managing Partner or a standalone `finance_assistant`).
  */
 export function isAdminFinanceAssistantUser(
   user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
@@ -1916,13 +1917,22 @@ export function isAdminFinanceAssistantUser(
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, '_');
-  const normalizedTitle = String(user.roleTitle || (user as any).role_title || '')
+  const normalizedTitle = String(
+    user.roleTitle || (user as any).role_title || user.jobTitle || (user as any).job_title || ''
+  )
     .trim()
     .toLowerCase();
 
+  if (
+    normalizedRole === 'finance_assistant' ||
+    normalizedRoleId === 'role_finance_assistant' ||
+    normalizedRoleId === 'finance_assistant'
+  ) {
+    return false;
+  }
+
   return Boolean(
     normalizedRole === 'admin_finance_assistant' ||
-      normalizedRole === 'finance_assistant' ||
       normalizedRoleId === 'role_admin_finance_assistant' ||
       normalizedRoleId === 'admin_finance_assistant' ||
       (normalizedTitle.includes('admin') &&
@@ -1932,13 +1942,399 @@ export function isAdminFinanceAssistantUser(
 }
 
 /**
- * Returns true if the signed-in user is authorized to access HR Management
- * (Super Admins, Managing Partners, HR Managers, and Admin & Finance Assistants).
+ * Returns true if the signed-in user is a Finance Assistant (`finance_assistant`),
+ * a firm-wide finance role that can be attached to any branch in selection while retaining
+ * firm-wide requisition/finance approval access, disbursed financial reports, and firm-wide
+ * statistics (without individual case details), and conditional HR Management access
+ * when `admin_finance_assistant` is on leave.
  */
-export function canAccessHrManagement(
+export function isFinanceAssistantUser(
   user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
 ): boolean {
-  return isSuperAdminUser(user) || isHrManagerUser(user) || isAdminFinanceAssistantUser(user);
+  if (!user || isSuperAdminUser(user) || isAdminFinanceAssistantUser(user)) return false;
+
+  const normalizedRole = String(user.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const normalizedRoleId = String(user.roleId || user.role_id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const normalizedTitle = String(
+    user.roleTitle || (user as any).role_title || user.jobTitle || (user as any).job_title || ''
+  )
+    .trim()
+    .toLowerCase();
+
+  return Boolean(
+    normalizedRole === 'finance_assistant' ||
+      normalizedRoleId === 'role_finance_assistant' ||
+      normalizedRoleId === 'finance_assistant' ||
+      (!normalizedTitle.includes('admin') &&
+        normalizedTitle.includes('finance') &&
+        normalizedTitle.includes('assistant'))
+  );
+}
+
+/**
+ * Returns true if the user is either an `admin_finance_assistant` or a `finance_assistant`.
+ */
+export function isAnyFinanceAssistantUser(
+  user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
+): boolean {
+  return isAdminFinanceAssistantUser(user) || isFinanceAssistantUser(user);
+}
+
+export const ADMIN_FINANCE_LEAVE_STATE_STORAGE_KEY = 'mk_admin_finance_assistant_on_leave_v1';
+export const ADMIN_FINANCE_LEAVE_UPDATED_EVENT = 'mk:admin-finance-leave-status-updated';
+
+let cachedAdminFinanceOnLeaveMemory: {
+  onLeave: boolean;
+  adminNames: string[];
+  activeLeaveEnd?: string;
+  updatedAt: number;
+} | null = null;
+
+function getTodayEatIsoDate(): string {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Kampala',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    return formatter.format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+export function setAdminFinanceAssistantOnLeaveCache(state: {
+  onLeave: boolean;
+  adminNames?: string[];
+  activeLeaveEnd?: string;
+}): void {
+  const next = {
+    onLeave: Boolean(state.onLeave),
+    adminNames: Array.isArray(state.adminNames) ? state.adminNames : [],
+    activeLeaveEnd: state.activeLeaveEnd,
+    updatedAt: Date.now(),
+  };
+  cachedAdminFinanceOnLeaveMemory = next;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage?.setItem(ADMIN_FINANCE_LEAVE_STATE_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent(ADMIN_FINANCE_LEAVE_UPDATED_EVENT, { detail: next }));
+    } catch {}
+  }
+}
+
+/**
+ * Synchronously checks whether any `admin_finance_assistant` is currently on leave
+ * (either via employee/user status `'On Leave'` or an active approved leave record in `leave_requests`
+ * covering today's date in EAT).
+ */
+export function isAdminFinanceAssistantOnLeave(options?: {
+  overrideOnLeave?: boolean;
+  staffCandidates?: any[];
+  leaveRequests?: any[];
+}): boolean {
+  if (typeof options?.overrideOnLeave === 'boolean') {
+    return options.overrideOnLeave;
+  }
+
+  const todayIso = getTodayEatIsoDate();
+
+  // 1. Collect all known staff records (passed candidates + unified directory cache)
+  const directory = readCachedUnifiedDirectory();
+  const allStaff: any[] = [
+    ...(Array.isArray(options?.staffCandidates) ? options.staffCandidates : []),
+    ...(Array.isArray(directory) ? directory : []),
+  ];
+
+  const adminFinanceIds = new Set<string>();
+  const adminFinanceEmails = new Set<string>();
+  const adminFinanceNames = new Set<string>();
+
+  for (const person of allStaff) {
+    if (!person) continue;
+    const isAfa = isAdminFinanceAssistantUser({
+      id: person.id || person.userId || person.employeeId,
+      role: person.role,
+      roleId: person.roleId || person.role_id,
+      roleTitle: person.roleTitle || person.role_title || person.jobTitle || person.job_title,
+      email: person.email,
+      name: person.fullName || person.full_name || person.name,
+    });
+    if (!isAfa) continue;
+
+    const statusLower = String(person.status || '').trim().toLowerCase();
+    if (
+      statusLower === 'on leave' ||
+      statusLower === 'on_leave' ||
+      person.isOnLeave === true ||
+      person.is_on_leave === true
+    ) {
+      return true;
+    }
+
+    [person.id, person.employeeId, person.employee_id, person.userId, person.user_id]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+      .forEach((id) => adminFinanceIds.add(id));
+
+    const email = String(person.email || '').trim().toLowerCase();
+    if (email) adminFinanceEmails.add(email);
+
+    const fullName = String(person.fullName || person.full_name || person.name || '')
+      .trim()
+      .toLowerCase();
+    if (fullName) adminFinanceNames.add(fullName);
+  }
+
+  // 2. Check active approved leave requests from options or localStorage caches
+  const candidateLeaves: any[] = [];
+  if (Array.isArray(options?.leaveRequests)) {
+    candidateLeaves.push(...options.leaveRequests);
+  }
+  if (typeof window !== 'undefined') {
+    const leaveCacheKeys = ['mk_staff_leave_requests_v1', 'mk_clio_quick_leave_requests_v1'];
+    for (const key of leaveCacheKeys) {
+      try {
+        const raw = window.localStorage?.getItem(key);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            candidateLeaves.push(...parsed);
+          }
+        }
+      } catch {}
+    }
+  }
+
+  for (const req of candidateLeaves) {
+    if (!req) continue;
+    const display = getLeaveDisplayStatus(req);
+    const rawStatus = String(req.status || display.statusBucket || '').trim().toLowerCase();
+    const isApproved =
+      display.statusBucket === 'Approved' ||
+      rawStatus === 'approved' ||
+      rawStatus === 'final approved';
+    if (!isApproved) continue;
+
+    const startDate = String(req.start_date || req.startDate || '').slice(0, 10);
+    const endDate = String(req.end_date || req.endDate || startDate || '').slice(0, 10);
+    if (!startDate || !endDate) continue;
+    if (todayIso < startDate || todayIso > endDate) continue;
+
+    const reqEmpId = String(req.employee_id || req.employeeId || req.user_id || req.userId || '')
+      .trim()
+      .toLowerCase();
+    const reqEmail = String(
+      req.employee_email || req.employeeEmail || req.email || display.meta?.requesterEmail || ''
+    )
+      .trim()
+      .toLowerCase();
+    const reqName = String(
+      req.employee_name || req.employeeName || req.staffName || display.meta?.requesterName || ''
+    )
+      .trim()
+      .toLowerCase();
+    const reqRole = String(
+      req.role || req.employee_role || (display.meta as any)?.requesterRole || ''
+    )
+      .trim()
+      .toLowerCase();
+
+    const matchesAdminFinance =
+      (reqEmpId && adminFinanceIds.has(reqEmpId)) ||
+      (reqEmail && adminFinanceEmails.has(reqEmail)) ||
+      (reqName && adminFinanceNames.has(reqName)) ||
+      reqRole === 'admin_finance_assistant' ||
+      reqRole === 'admin & finance assistant';
+
+    if (matchesAdminFinance) {
+      return true;
+    }
+  }
+
+  // 3. Check persisted / memory cache synced from PocketBase
+  if (cachedAdminFinanceOnLeaveMemory) {
+    return cachedAdminFinanceOnLeaveMemory.onLeave;
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage?.getItem(ADMIN_FINANCE_LEAVE_STATE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.onLeave === 'boolean') {
+          cachedAdminFinanceOnLeaveMemory = parsed;
+          return parsed.onLeave;
+        }
+      }
+    } catch {}
+  }
+
+  return false;
+}
+
+/**
+ * Queries PocketBase (`users`, `employees`, `leave_requests`) to determine if any
+ * `admin_finance_assistant` is currently on leave, updates the reactive cache, and returns the state.
+ */
+export async function syncAdminFinanceLeaveStatusFromPocketBase(): Promise<{
+  onLeave: boolean;
+  adminNames: string[];
+  activeLeaveEnd?: string;
+}> {
+  try {
+    const [usersRes, empsRes, leavesRes] = await Promise.all([
+      safePbGetFullList<any>('users', { sort: '-created' }),
+      safePbGetFullList<any>('employees', { sort: '-created' }),
+      safePbGetFullList<any>('leave_requests', { sort: '-created' }),
+    ]);
+
+    const allUsers = Array.isArray(usersRes.data) ? usersRes.data : [];
+    const allEmps = Array.isArray(empsRes.data) ? empsRes.data : [];
+    const allLeaves = Array.isArray(leavesRes.data) ? leavesRes.data : [];
+
+    const afaIds = new Set<string>();
+    const afaEmails = new Set<string>();
+    const afaNames = new Set<string>();
+    const onLeaveNames: string[] = [];
+    let latestLeaveEnd: string | undefined;
+
+    const registerAfa = (rec: any) => {
+      if (!rec) return;
+      const isAfa = isAdminFinanceAssistantUser({
+        id: rec.id,
+        role: rec.role,
+        roleId: rec.role_id || rec.roleId,
+        roleTitle: rec.role_title || rec.roleTitle || rec.job_title || rec.jobTitle,
+        email: rec.email,
+        name: rec.full_name || rec.name,
+      });
+      if (!isAfa) return;
+
+      [rec.id, rec.employee_id, rec.employeeId, rec.user_id, rec.userId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+        .forEach((id) => afaIds.add(id));
+
+      const email = String(rec.email || '').trim().toLowerCase();
+      if (email) afaEmails.add(email);
+
+      const fullName = resolveEmployeeFullName(rec);
+      if (fullName) afaNames.add(fullName.toLowerCase());
+
+      const statusLower = String(rec.status || '').trim().toLowerCase();
+      if (statusLower === 'on leave' || statusLower === 'on_leave' || rec.is_on_leave === true) {
+        if (!onLeaveNames.includes(fullName)) onLeaveNames.push(fullName);
+      }
+    };
+
+    allUsers.forEach(registerAfa);
+    allEmps.forEach(registerAfa);
+
+    // Match employees linked to admin_finance_assistant users by email or user_id
+    allEmps.forEach((emp) => {
+      if (!emp) return;
+      const empId = String(emp.id || '').trim().toLowerCase();
+      const empUserId = String(emp.user_id || '').trim().toLowerCase();
+      const empEmail = String(emp.email || '').trim().toLowerCase();
+      if ((empUserId && afaIds.has(empUserId)) || (empEmail && afaEmails.has(empEmail))) {
+        if (empId) afaIds.add(empId);
+        const fullName = resolveEmployeeFullName(emp);
+        const statusLower = String(emp.status || '').trim().toLowerCase();
+        if (statusLower === 'on leave' || statusLower === 'on_leave') {
+          if (!onLeaveNames.includes(fullName)) onLeaveNames.push(fullName);
+        }
+      }
+    });
+
+    const todayIso = getTodayEatIsoDate();
+    for (const req of allLeaves) {
+      if (!req) continue;
+      const display = getLeaveDisplayStatus(req);
+      const rawStatus = String(req.status || '').trim().toLowerCase();
+      const isApproved =
+        display.statusBucket === 'Approved' ||
+        rawStatus === 'approved' ||
+        rawStatus === 'final approved';
+      if (!isApproved) continue;
+
+      const startDate = String(req.start_date || req.startDate || '').slice(0, 10);
+      const endDate = String(req.end_date || req.endDate || startDate || '').slice(0, 10);
+      if (!startDate || !endDate) continue;
+      if (todayIso < startDate || todayIso > endDate) continue;
+
+      const reqEmpId = String(req.employee_id || req.employeeId || req.user_id || '')
+        .trim()
+        .toLowerCase();
+      const reqEmail = String(req.employee_email || req.email || display.meta?.requesterEmail || '')
+        .trim()
+        .toLowerCase();
+      const reqName = String(req.employee_name || display.meta?.requesterName || '')
+        .trim()
+        .toLowerCase();
+
+      if (
+        (reqEmpId && afaIds.has(reqEmpId)) ||
+        (reqEmail && afaEmails.has(reqEmail)) ||
+        (reqName && afaNames.has(reqName))
+      ) {
+        const displayName =
+          String(req.employee_name || display.meta?.requesterName || 'Admin & Finance Assistant').trim();
+        if (!onLeaveNames.includes(displayName)) onLeaveNames.push(displayName);
+        if (!latestLeaveEnd || endDate > latestLeaveEnd) {
+          latestLeaveEnd = endDate;
+        }
+      }
+    }
+
+    const result = {
+      onLeave: onLeaveNames.length > 0,
+      adminNames: onLeaveNames,
+      activeLeaveEnd: latestLeaveEnd,
+    };
+    setAdminFinanceAssistantOnLeaveCache(result);
+    return result;
+  } catch {
+    const fallbackOnLeave = isAdminFinanceAssistantOnLeave();
+    return {
+      onLeave: fallbackOnLeave,
+      adminNames: cachedAdminFinanceOnLeaveMemory?.adminNames || [],
+      activeLeaveEnd: cachedAdminFinanceOnLeaveMemory?.activeLeaveEnd,
+    };
+  }
+}
+
+/**
+ * Returns true if the signed-in user is authorized to access HR Management:
+ * - Super Admins, Managing Partners, HR Managers, and Admin & Finance Assistants: always authorized
+ * - Finance Assistants (`finance_assistant`): authorized ONLY when `admin_finance_assistant` is on leave
+ */
+export function canAccessHrManagement(
+  user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null,
+  options?: {
+    overrideAdminFinanceOnLeave?: boolean;
+    overrideOnLeave?: boolean;
+    staffCandidates?: any[];
+    leaveRequests?: any[];
+  }
+): boolean {
+  if (isSuperAdminUser(user) || isHrManagerUser(user) || isAdminFinanceAssistantUser(user)) {
+    return true;
+  }
+  if (isFinanceAssistantUser(user)) {
+    return isAdminFinanceAssistantOnLeave({
+      overrideOnLeave:
+        typeof options?.overrideAdminFinanceOnLeave === 'boolean'
+          ? options.overrideAdminFinanceOnLeave
+          : options?.overrideOnLeave,
+      staffCandidates: options?.staffCandidates,
+      leaveRequests: options?.leaveRequests,
+    });
+  }
+  return false;
 }
 
 /**
@@ -1966,6 +2362,8 @@ export function canAccessCashRequisitionsNav(
 
 /**
  * Returns true if the user can approve or decline MK eRequisitions.
+ * Both `admin_finance_assistant` and `finance_assistant` have firm-wide requisition approval authority
+ * on behalf of the Firm Partner across all branches.
  */
 export function canApproveCashRequisitions(
   user?: (ActiveUser & { username?: string | null; roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
@@ -1974,7 +2372,8 @@ export function canApproveCashRequisitions(
   if (
     isSuperAdminUser(user) ||
     isPilotTesterUser(user) ||
-    isAdminFinanceAssistantUser(user)
+    isAdminFinanceAssistantUser(user) ||
+    isFinanceAssistantUser(user)
   ) {
     return true;
   }
@@ -1993,3 +2392,4 @@ export function canApproveCashRequisitions(
       normalizedRoleId === 'branch_admin'
   );
 }
+

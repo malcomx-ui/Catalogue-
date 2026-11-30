@@ -35,11 +35,15 @@ import {
 import { showCleanMessage } from '../../utils/notification';
 import {
   CASH_REQUISITIONS_UPDATED_EVENT,
+  createRequisitionInPocketBase,
   fetchRequisitionsFromPocketBase,
+  formatRequisitionMoney,
   loadLocalRequisitions,
   saveLocalRequisitions,
   updateRequisitionStatusInPocketBase,
+  type ApprovalActionType,
   type CashRequisitionItem,
+  type CreateCashRequisitionInput,
 } from '../../lib/cashRequisitionStore';
 import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import {
@@ -76,6 +80,14 @@ export interface MyWorkspaceViewProps {
   requisitions?: CashRequisitionItem[];
   onRefreshRequisitions?: (identity?: RequisitionRefreshIdentity) => Promise<void> | void;
   onWithdrawRequisition?: (req: CashRequisitionItem, reason: string) => Promise<unknown> | unknown;
+  onCreateRequisition?: (
+    input: CreateCashRequisitionInput
+  ) => Promise<CashRequisitionItem | null> | CashRequisitionItem | null;
+  onDecideRequisition?: (
+    req: CashRequisitionItem,
+    action: ApprovalActionType,
+    reason: string
+  ) => Promise<unknown> | unknown;
 }
 
 function getNextTaskStatus(
@@ -155,6 +167,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   requisitions: controlledRequisitions,
   onRefreshRequisitions,
   onWithdrawRequisition,
+  onCreateRequisition,
+  onDecideRequisition,
 }) => {
   const { currentUser, availableUsers, systemSettings, setActiveTab } = useApp();
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
@@ -754,6 +768,89 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     [onWithdrawRequisition, resolvedName, staffProfile.roleTitle]
   );
 
+  const handleCreatePersonalRequisition = useCallback(
+    async (input: CreateCashRequisitionInput): Promise<CashRequisitionItem | null> => {
+      if (onCreateRequisition) {
+        return await onCreateRequisition(input);
+      }
+      const enrichedInput: CreateCashRequisitionInput = {
+        ...input,
+        branchId: input.branchId || staffProfile.branchId || undefined,
+        branchName: input.branchName || input.branch || resolvedBranchName,
+        requesterId: input.requesterId || resolvedUserId || resolvedEmployeeId || undefined,
+        requesterEmail: input.requesterEmail || resolvedEmail || undefined,
+      };
+      const pbRes = await createRequisitionInPocketBase(enrichedInput, activeRequisitions);
+      if (!pbRes.ok || !pbRes.requisition) {
+        showCleanMessage(
+          pbRes.error || 'Failed to submit requisition to PocketBase.',
+          'warning'
+        );
+        return null;
+      }
+      const created = pbRes.requisition;
+      setFallbackRequisitions((prev) => {
+        const next = [created, ...prev.filter((item) => item.id !== created.id)];
+        saveLocalRequisitions(next);
+        return next;
+      });
+      showCleanMessage(
+        `MK eRequisition ${created.referenceCode} submitted (${formatRequisitionMoney(
+          created.totalAmount,
+          'UGX'
+        )}).`,
+        'success'
+      );
+      return created;
+    },
+    [
+      onCreateRequisition,
+      staffProfile.branchId,
+      resolvedBranchName,
+      resolvedUserId,
+      resolvedEmployeeId,
+      resolvedEmail,
+      activeRequisitions,
+    ]
+  );
+
+  const handleDecideFirmRequisition = useCallback(
+    async (req: CashRequisitionItem, action: ApprovalActionType, reason: string) => {
+      if (onDecideRequisition) {
+        return await onDecideRequisition(req, action, reason);
+      }
+      const cleanReason = reason.trim();
+      const normalizedAction: 'Approved' | 'Declined' | 'Canceled' =
+        action === 'Approved' ? 'Approved' : action === 'Canceled' ? 'Canceled' : 'Declined';
+      if (normalizedAction === 'Declined' && !cleanReason) {
+        showCleanMessage('Decline reason is required.', 'warning');
+        return null;
+      }
+      const pbRes = await updateRequisitionStatusInPocketBase(
+        req,
+        normalizedAction,
+        cleanReason,
+        resolvedName,
+        staffProfile.roleTitle
+      );
+      if (!pbRes.ok || !pbRes.requisition) {
+        showCleanMessage(
+          pbRes.error || `Unable to update ${req.referenceCode}.`,
+          'warning'
+        );
+        return null;
+      }
+      setFallbackRequisitions((prev) => {
+        const next = prev.map((item) => (item.id === req.id ? pbRes.requisition! : item));
+        saveLocalRequisitions(next);
+        return next;
+      });
+      showCleanMessage(`${req.referenceCode} marked as ${normalizedAction}.`, 'success');
+      return pbRes.requisition;
+    },
+    [onDecideRequisition, resolvedName, staffProfile.roleTitle]
+  );
+
   const handleManualRequisitionRefresh = useCallback(() => {
     return hydratePersonalData(true);
   }, [hydratePersonalData]);
@@ -771,6 +868,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         requisitions={activeRequisitions}
         onRefreshRequisitions={handleManualRequisitionRefresh}
         onWithdrawRequisition={handleWithdrawPersonalRequisition}
+        onCreateRequisition={handleCreatePersonalRequisition}
+        onDecideRequisition={handleDecideFirmRequisition}
         onApplyLeave={handleOpenLeaveModal}
       />
 

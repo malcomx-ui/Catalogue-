@@ -8,6 +8,9 @@ import {
   canAccessRestrictedWorkflowNav,
   canAccessCashRequisitionsNav,
   canApproveCashRequisitions,
+  isFinanceAssistantUser,
+  ADMIN_FINANCE_LEAVE_UPDATED_EVENT,
+  syncAdminFinanceLeaveStatusFromPocketBase,
 } from '../lib/hrSupabase';
 import type { RequisitionNotification } from '../lib/cashRequisitionStore';
 import {
@@ -152,9 +155,33 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     logout,
   } = useApp();
 
+  const [adminFinanceLeaveTick, setAdminFinanceLeaveTick] = useState(0);
+
+  useEffect(() => {
+    const onUpdated = () => setAdminFinanceLeaveTick((v) => v + 1);
+    const onLeaveWorkflow = () => {
+      void syncAdminFinanceLeaveStatusFromPocketBase().then(() => {
+        setAdminFinanceLeaveTick((v) => v + 1);
+      });
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(ADMIN_FINANCE_LEAVE_UPDATED_EVENT, onUpdated);
+      window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveWorkflow);
+      return () => {
+        window.removeEventListener(ADMIN_FINANCE_LEAVE_UPDATED_EVENT, onUpdated);
+        window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveWorkflow);
+      };
+    }
+    return undefined;
+  }, []);
+
   const effectiveUser = useMemo(() => getEffectiveUser(propUser || ctxUser), [propUser, ctxUser]);
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
-  const canAccessHr = canAccessHrManagement(effectiveUser);
+  const isOnlyFinanceAssistant = isFinanceAssistantUser(effectiveUser);
+  const canAccessHr = useMemo(() => {
+    void adminFinanceLeaveTick;
+    return canAccessHrManagement(effectiveUser);
+  }, [effectiveUser, adminFinanceLeaveTick]);
   const isAdmin = isUserAdmin(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
@@ -496,18 +523,23 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     const practiceItems: SidebarNavItem[] = [
       { id: 'workspace', label: 'Firm Workspace', icon: LayoutGrid, tab: 'dashboard' },
       { id: 'my_workspace', label: 'My Workspace', icon: UserCircle2, tab: 'my_workspace' },
-      { id: 'cases', label: 'Cases & Matters', icon: Briefcase, tab: 'catalogue' },
-      {
-        id: 'litigation_form',
-        label: 'Litigation Form',
-        icon: FilePlus2,
-        action: () => {
-          setActiveTab('catalogue');
-          setIsNewCaseModalOpen(true);
-        },
-      },
-      { id: 'calendar', label: 'Calendar & Deadlines', icon: Calendar, tab: 'causelist' },
     ];
+
+    if (!isOnlyFinanceAssistant) {
+      practiceItems.push(
+        { id: 'cases', label: 'Cases & Matters', icon: Briefcase, tab: 'catalogue' },
+        {
+          id: 'litigation_form',
+          label: 'Litigation Form',
+          icon: FilePlus2,
+          action: () => {
+            setActiveTab('catalogue');
+            setIsNewCaseModalOpen(true);
+          },
+        },
+        { id: 'calendar', label: 'Calendar & Deadlines', icon: Calendar, tab: 'causelist' }
+      );
+    }
 
     if (isSuperAdmin) {
       practiceItems.push({
@@ -613,6 +645,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     canAccessHr,
     isAdmin,
     isSuperAdmin,
+    isOnlyFinanceAssistant,
     approvalsBadgeCount,
     cashRequisitionsBadgeCount,
     messengerBadgeCount,

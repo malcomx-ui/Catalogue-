@@ -3184,9 +3184,12 @@ export function isUserAdmin(u: any): boolean {
     role === 'admin_finance_assistant' ||
     role === 'admin-finance-assistant' ||
     role === 'finance_assistant' ||
+    role === 'finance-assistant' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'admin_finance_assistant' ||
-    (title.includes('admin') && title.includes('finance') && title.includes('assistant'))
+    roleId === 'role-finance-assistant' ||
+    roleId === 'finance_assistant' ||
+    (title.includes('finance') && title.includes('assistant'))
   ) {
     return false;
   }
@@ -3318,19 +3321,52 @@ export function isAdminFinanceAssistant(u: any): boolean {
   ) {
     return false;
   }
+  if (
+    role === 'finance_assistant' ||
+    role === 'finance-assistant' ||
+    roleId === 'role-finance-assistant' ||
+    roleId === 'finance_assistant'
+  ) {
+    return false;
+  }
   return Boolean(
     role === 'admin_finance_assistant' ||
       role === 'admin-finance-assistant' ||
-      role === 'finance_assistant' ||
       roleId === 'role-admin-finance-assistant' ||
       roleId === 'admin_finance_assistant' ||
       (title.includes('admin') && title.includes('finance') && title.includes('assistant'))
   );
 }
 
-export function isUserBranchAdmin(u: any): boolean {
+export function isFinanceAssistant(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || isUserAdmin(effective) || isAdminFinanceAssistant(effective)) return false;
+  const role = String(effective.role || '').toLowerCase().trim();
+  const roleId = String(effective.roleId || (effective as any).role_id || '').toLowerCase().trim();
+  const title = String(effective.roleTitle || (effective as any).role_title || '').toLowerCase().trim();
+  return Boolean(
+    role === 'finance_assistant' ||
+      role === 'finance-assistant' ||
+      roleId === 'role-finance-assistant' ||
+      roleId === 'finance_assistant' ||
+      (!title.includes('admin') && title.includes('finance') && title.includes('assistant'))
+  );
+}
+
+export function isAnyFinanceAssistant(u: any): boolean {
+  return isAdminFinanceAssistant(u) || isFinanceAssistant(u);
+}
+
+export function canViewIndividualCaseDetails(u: any): boolean {
+  const effective = getEffectiveUser(u);
+  if (!effective) return false;
+  if (isFinanceAssistant(effective)) return false;
+  return true;
+}
+
+export function isUserBranchAdmin(u: any): boolean {
+  const effective = getEffectiveUser(u);
+  if (!effective || isUserAdmin(effective) || isAnyFinanceAssistant(effective)) return false;
   const role = String(effective.role || '').toLowerCase().trim();
   const roleId = String(effective.roleId || (effective as any).role_id || '').toLowerCase().trim();
   return Boolean(
@@ -3346,7 +3382,7 @@ export function isUserBranchAdmin(u: any): boolean {
 export function isUserLawyer(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective) return false;
-  if (isUserAdmin(effective) || isUserBranchAdmin(effective) || isAdminFinanceAssistant(effective)) return false;
+  if (isUserAdmin(effective) || isUserBranchAdmin(effective) || isAnyFinanceAssistant(effective)) return false;
   const role = String(effective.role || '').toLowerCase();
   const roleId = String(effective.roleId || (effective as any).role_id || '').toLowerCase();
   const title = String(effective.roleTitle || (effective as any).role_title || '').toLowerCase();
@@ -3373,7 +3409,7 @@ export function isBranchStaff(u: any): boolean {
 export function canUserViewAllBranches(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective) return false;
-  return isUserAdmin(effective) || isAdminFinanceAssistant(effective) || isUserLawyer(effective);
+  return isUserAdmin(effective) || isAnyFinanceAssistant(effective) || isUserLawyer(effective);
 }
 
 function normalizeComparableBranchName(val?: string | null): string {
@@ -3390,6 +3426,7 @@ function normalizeComparableBranchName(val?: string | null): string {
 export function canUserModifyCase(u: any, caseItem: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !caseItem) return false;
+  if (isFinanceAssistant(effective)) return false;
 
   if (isUserAdmin(effective)) {
     return true;
