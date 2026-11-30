@@ -2964,7 +2964,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? cleanCaseNumber(safeUpdates.suitNumber)
           : (safeUpdates as any).mk_case_no !== undefined
           ? cleanCaseNumber((safeUpdates as any).mk_case_no)
-          : cleanCaseNumber(base.suitNumber);
+          : (safeUpdates as any).case_no !== undefined
+          ? cleanCaseNumber((safeUpdates as any).case_no)
+          : cleanCaseNumber(base.suitNumber || (base as any).case_no);
 
       const updatedFirmRef =
         safeUpdates.firmRefNumber !== undefined
@@ -2974,7 +2976,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updatedRegistrySuitNo =
         (safeUpdates as any).suit_no !== undefined
           ? (safeUpdates as any).suit_no
-          : base.suit_no;
+          : (safeUpdates as any).file_code !== undefined
+          ? (safeUpdates as any).file_code
+          : (base.suit_no ?? (base as any).file_code ?? '');
 
       const resolvedTitle =
         safeUpdates.title !== undefined
@@ -3051,7 +3055,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         suitNumber: updatedSuitNo,
         case_number: updatedSuitNo,
         mk_case_no: updatedSuitNo,
+        case_no: updatedSuitNo,
         suit_no: updatedRegistrySuitNo,
+        file_code: updatedRegistrySuitNo,
         firmRefNumber: updatedFirmRef,
         title: resolvedTitle,
         case_title: resolvedTitle,
@@ -3140,12 +3146,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setSelectedCase((prev) => (prev && prev.id === caseId ? buildMergedCase(prev) : prev));
 
-    // Build clean partial payload for PocketBase so untouched/stale raw columns on baseCase never overwrite edits
+    // Build clean partial payload for PocketBase while passing baseCase so existing metadata keys are preserved
     const dbPayload: Partial<CaseItem> = { ...safeUpdates };
     let finalSavedCase: CaseItem | null = optimisticCase;
 
     try {
-      const persisted = await SupabaseService.updateCase(caseId, dbPayload);
+      const persisted = await SupabaseService.updateCase(caseId, dbPayload, baseCase);
       if (!persisted) {
         throw new Error('Could not save case updates to PocketBase.');
       }
@@ -3164,56 +3170,96 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? persistedAdvocates
           : (optimisticCase?.persons_in_conduct || []);
 
+      const resolvedCaseNo =
+        persisted.case_number ||
+        persisted.suitNumber ||
+        (persisted as any).case_no ||
+        (safeUpdates.case_number !== undefined
+          ? safeUpdates.case_number
+          : (optimisticCase?.case_number ?? ''));
+      const resolvedSuitNo =
+        persisted.suit_no ||
+        (persisted as any).file_code ||
+        ((safeUpdates as any).suit_no !== undefined
+          ? (safeUpdates as any).suit_no
+          : (optimisticCase?.suit_no ?? ''));
+
       const mergedPersisted: CaseItem = {
         ...(optimisticCase || ({} as CaseItem)),
         ...(safeUpdates as any),
         ...persisted,
         id: persisted.id || caseId,
-        suitNumber:
-          persisted.suitNumber !== undefined
-            ? persisted.suitNumber
-            : (optimisticCase?.suitNumber ?? ''),
-        case_number:
-          persisted.case_number !== undefined
-            ? persisted.case_number
-            : (optimisticCase?.case_number ?? ''),
-        suit_no:
-          persisted.suit_no !== undefined
-            ? persisted.suit_no
-            : ((safeUpdates as any).suit_no ?? optimisticCase?.suit_no ?? ''),
+        suitNumber: resolvedCaseNo,
+        case_number: resolvedCaseNo,
+        mk_case_no: resolvedCaseNo,
+        case_no: resolvedCaseNo,
+        suit_no: resolvedSuitNo,
+        file_code: resolvedSuitNo,
         title: persisted.title || optimisticCase?.title || '',
         district:
-          persisted.district !== undefined && persisted.district !== ''
-            ? persisted.district
-            : ((safeUpdates as any).district !== undefined
-                ? (safeUpdates as any).district
-                : (persisted.courtStation || optimisticCase?.district || '')),
+          (safeUpdates as any).district !== undefined
+            ? (safeUpdates as any).district
+            : (persisted.district || persisted.courtStation || optimisticCase?.district || ''),
         courtStation:
-          persisted.courtStation !== undefined && persisted.courtStation !== ''
-            ? persisted.courtStation
-            : (safeUpdates.courtStation !== undefined
-                ? safeUpdates.courtStation
-                : ((safeUpdates as any).district ?? persisted.district ?? optimisticCase?.courtStation ?? '')),
+          safeUpdates.courtStation !== undefined
+            ? safeUpdates.courtStation
+            : ((safeUpdates as any).district ?? persisted.courtStation ?? persisted.district ?? optimisticCase?.courtStation ?? ''),
+        file_location:
+          safeUpdates.file_location !== undefined
+            ? safeUpdates.file_location
+            : (persisted.file_location || optimisticCase?.file_location || ''),
+        physical_file_location:
+          safeUpdates.file_location !== undefined
+            ? safeUpdates.file_location
+            : (persisted.file_location || optimisticCase?.file_location || ''),
         target:
-          persisted.target !== undefined
-            ? persisted.target
-            : ((safeUpdates as any).target ?? optimisticCase?.target ?? ''),
+          (safeUpdates as any).target !== undefined
+            ? (safeUpdates as any).target
+            : (persisted.target ?? optimisticCase?.target ?? ''),
         verdict:
-          persisted.verdict !== undefined
-            ? persisted.verdict
-            : ((safeUpdates as any).verdict ?? optimisticCase?.verdict ?? ''),
+          (safeUpdates as any).verdict !== undefined
+            ? (safeUpdates as any).verdict
+            : (persisted.verdict ?? optimisticCase?.verdict ?? ''),
+        billing_status:
+          (safeUpdates as any).billing_status !== undefined
+            ? (safeUpdates as any).billing_status
+            : (persisted.billing_status ?? optimisticCase?.billing_status ?? ''),
+        payment_status:
+          (safeUpdates as any).payment_status !== undefined
+            ? (safeUpdates as any).payment_status
+            : (persisted.payment_status ?? optimisticCase?.payment_status ?? ''),
+        year_of_closure:
+          (safeUpdates as any).year_of_closure !== undefined
+            ? (safeUpdates as any).year_of_closure
+            : (persisted.year_of_closure ?? optimisticCase?.year_of_closure ?? null),
+        date_of_instructions:
+          (safeUpdates as any).date_of_instructions !== undefined
+            ? (safeUpdates as any).date_of_instructions
+            : (persisted.date_of_instructions || persisted.filingDate || optimisticCase?.date_of_instructions || ''),
+        filingDate:
+          safeUpdates.filingDate !== undefined
+            ? safeUpdates.filingDate
+            : (persisted.filingDate || persisted.date_of_instructions || optimisticCase?.filingDate || ''),
+        hearing_date:
+          safeUpdates.hearing_date !== undefined
+            ? safeUpdates.hearing_date
+            : (persisted.hearing_date || persisted.nextHearingDate || optimisticCase?.hearing_date || ''),
+        nextHearingDate:
+          safeUpdates.nextHearingDate !== undefined
+            ? safeUpdates.nextHearingDate
+            : (persisted.nextHearingDate || persisted.hearing_date || optimisticCase?.nextHearingDate || ''),
+        notes:
+          safeUpdates.notes !== undefined
+            ? safeUpdates.notes
+            : (persisted.notes ?? optimisticCase?.notes ?? ''),
         subject_matter:
-          persisted.subject_matter !== undefined && persisted.subject_matter !== ''
-            ? persisted.subject_matter
-            : ((safeUpdates as any).subject_matter !== undefined
-                ? (safeUpdates as any).subject_matter
-                : (persisted.briefSummary || optimisticCase?.subject_matter || '')),
+          (safeUpdates as any).subject_matter !== undefined
+            ? (safeUpdates as any).subject_matter
+            : (persisted.subject_matter || persisted.briefSummary || optimisticCase?.subject_matter || ''),
         briefSummary:
-          persisted.briefSummary !== undefined && persisted.briefSummary !== ''
-            ? persisted.briefSummary
-            : (safeUpdates.briefSummary !== undefined
-                ? safeUpdates.briefSummary
-                : ((safeUpdates as any).subject_matter ?? persisted.subject_matter ?? optimisticCase?.briefSummary ?? '')),
+          safeUpdates.briefSummary !== undefined
+            ? safeUpdates.briefSummary
+            : ((safeUpdates as any).subject_matter ?? persisted.briefSummary ?? persisted.subject_matter ?? optimisticCase?.briefSummary ?? ''),
         leadAdvocate:
           advocatesWereTouched && resolvedPersons.length === 0
             ? ''
@@ -3243,7 +3289,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? persisted.transferHistory
             : (safeUpdates as any).transferHistory || optimisticCase?.transferHistory || [],
         lastUpdated: persisted.lastUpdated || nowIso,
-      };
+      } as CaseItem;
       finalSavedCase = mergedPersisted;
 
       setCases((prev) => {

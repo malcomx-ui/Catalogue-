@@ -281,8 +281,21 @@ export function extractCaseAdvocates(
   const raw = caseItem as Record<string, unknown>;
   const expand =
     raw.expand && typeof raw.expand === 'object' ? (raw.expand as Record<string, unknown>) : null;
+  const meta: Record<string, unknown> | null = (() => {
+    if (!raw.metadata) return null;
+    if (typeof raw.metadata === 'object' && !Array.isArray(raw.metadata)) {
+      return raw.metadata as Record<string, unknown>;
+    }
+    if (typeof raw.metadata === 'string') {
+      const parsed = tryParseJsonArrayOrObject(raw.metadata);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    }
+    return null;
+  })();
 
-  // Ordered from primary/lead sources to all multi-advocate, assisting, and nested/expanded sources
+  // Ordered from primary/lead sources to all multi-advocate, assisting, metadata, and nested/expanded sources
   const orderedSources: unknown[] = [
     raw.leadAdvocate,
     raw.lead_advocate,
@@ -294,6 +307,12 @@ export function extractCaseAdvocates(
     raw.leadAdvocates,
     raw.assistingAdvocates,
     raw.assisting_advocates,
+    meta?.persons_in_conduct,
+    meta?.person_in_conduct,
+    meta?.lead_advocate,
+    meta?.leadAdvocate,
+    meta?.assisting_advocates,
+    meta?.assistingAdvocates,
     raw.co_counsel,
     raw.coCounsel,
     raw.other_advocates,

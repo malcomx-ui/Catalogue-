@@ -49,6 +49,7 @@ import {
   supabase,
   PocketBaseService,
   mapRowToCase,
+  parseCaseMetadata,
   resolveBranchId,
   canUserModifyCase,
   getEffectiveUser,
@@ -139,20 +140,44 @@ export function normalizeCaseStatusForForm(raw?: string | null): string {
   return rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1);
 }
 
+function firstNonEmptyStr(...candidates: any[]): string {
+  for (const val of candidates) {
+    if (val !== undefined && val !== null) {
+      const str = String(val).trim();
+      if (str !== '' && str !== 'undefined' && str !== 'null') {
+        return String(val);
+      }
+    }
+  }
+  return '';
+}
+
 export function buildEditFormFromCase(caseObj: any): CaseEditFormState {
   if (!caseObj) return { ...EMPTY_CASE_EDIT_FORM };
 
-  const extractedPersons = extractCaseAdvocateNames(caseObj);
+  const meta = parseCaseMetadata(caseObj.metadata);
+  const mergedSource = { ...meta, ...caseObj, metadata: meta };
+
+  const extractedPersons = extractCaseAdvocateNames(mergedSource);
   const initialPersons: string[] = extractedPersons.length > 0 ? extractedPersons : [''];
 
-  const rawPersonIds: (string | null)[] = Array.isArray(caseObj.person_in_conduct_ids)
-    ? caseObj.person_in_conduct_ids.map((id: any) => (id ? String(id).trim() : null))
+  const rawPersonIdsSource = Array.isArray(caseObj.person_in_conduct_ids) && caseObj.person_in_conduct_ids.length > 0
+    ? caseObj.person_in_conduct_ids
+    : Array.isArray(meta.person_in_conduct_ids)
+    ? meta.person_in_conduct_ids
+    : extractCaseAdvocateIds(mergedSource);
+
+  const rawPersonIds: (string | null)[] = Array.isArray(rawPersonIdsSource)
+    ? rawPersonIdsSource.map((id: any) => (id ? String(id).trim() : null))
     : [];
   const primaryPersonId =
     String(
       caseObj.person_in_conduct_id ||
         caseObj.employee_id ||
         caseObj.lead_advocate_id ||
+        meta.person_in_conduct_id ||
+        meta.employee_id ||
+        meta.lead_advocate_id ||
         rawPersonIds[0] ||
         ''
     ).trim() || null;
@@ -162,47 +187,119 @@ export function buildEditFormFromCase(caseObj: any): CaseEditFormState {
     return null;
   });
 
-  const rawInstructions =
-    caseObj.date_of_instructions ?? caseObj.filing_date ?? caseObj.filingDate ?? '';
-  const rawHearing =
-    caseObj.hearing_date ?? caseObj.next_hearing_date ?? caseObj.nextHearingDate ?? '';
+  const rawInstructions = firstNonEmptyStr(
+    caseObj.date_of_instructions,
+    caseObj.filing_date,
+    caseObj.filingDate,
+    meta.date_of_instructions,
+    meta.filing_date
+  );
+  const rawHearing = firstNonEmptyStr(
+    caseObj.hearing_date,
+    caseObj.next_hearing_date,
+    caseObj.nextHearingDate,
+    meta.hearing_date,
+    meta.next_hearing_date
+  );
+
+  const rawYoc =
+    caseObj.year_of_closure ??
+    caseObj.yearOfClosure ??
+    meta.year_of_closure ??
+    (caseObj.closed_date ? String(caseObj.closed_date).slice(0, 4) : null);
 
   return {
-    title: caseObj.title ?? caseObj.case_title ?? '',
-    case_number:
-      caseObj.case_number ??
-      caseObj.mk_case_no ??
-      caseObj.suit_number ??
-      caseObj.suitNumber ??
-      caseObj.file_no ??
-      '',
-    suit_no: caseObj.suit_no ?? '',
-    client: caseObj.client_name ?? caseObj.clientName ?? caseObj.client ?? '',
-    branch: caseObj.branch_name ?? caseObj.branchName ?? caseObj.assigned_branch ?? caseObj.branch ?? '',
-    case_type: caseObj.case_type ?? caseObj.nature_of_case ?? caseObj.division ?? 'Civil',
-    status: normalizeCaseStatusForForm(caseObj.status),
+    title: firstNonEmptyStr(caseObj.title, caseObj.case_title, meta.title, meta.case_title),
+    case_number: firstNonEmptyStr(
+      caseObj.case_number,
+      caseObj.case_no,
+      caseObj.mk_case_no,
+      caseObj.suit_number,
+      caseObj.suitNumber,
+      caseObj.file_no,
+      meta.case_number,
+      meta.mk_case_no,
+      meta.case_no
+    ),
+    suit_no: firstNonEmptyStr(
+      caseObj.suit_no,
+      caseObj.file_code,
+      meta.suit_no,
+      meta.file_code
+    ),
+    client: firstNonEmptyStr(
+      caseObj.client_name,
+      caseObj.clientName,
+      caseObj.client,
+      meta.client_name,
+      meta.client
+    ),
+    branch: firstNonEmptyStr(
+      caseObj.branch_name,
+      caseObj.branchName,
+      caseObj.assigned_branch,
+      caseObj.branch,
+      meta.branch_name,
+      meta.branch
+    ),
+    case_type:
+      firstNonEmptyStr(
+        caseObj.case_type,
+        caseObj.nature_of_case,
+        meta.case_type,
+        meta.nature_of_case,
+        caseObj.division
+      ) || 'Civil',
+    status: normalizeCaseStatusForForm(caseObj.status || meta.status),
     date_of_instructions: normalizeDateInputValue(rawInstructions),
     hearing_date: normalizeDateInputValue(rawHearing),
-    court: caseObj.court ?? 'High Court of Uganda',
-    district: caseObj.district ?? caseObj.court_station ?? caseObj.courtStation ?? '',
-    person_in_conduct:
-      caseObj.person_in_conduct ?? (extractedPersons.join(', ') || caseObj.leadAdvocate || ''),
+    court: firstNonEmptyStr(caseObj.court, meta.court) || 'High Court of Uganda',
+    district: firstNonEmptyStr(
+      caseObj.district,
+      caseObj.court_station,
+      caseObj.courtStation,
+      meta.district,
+      meta.court_station
+    ),
+    person_in_conduct: firstNonEmptyStr(
+      caseObj.person_in_conduct,
+      extractedPersons.join(', '),
+      caseObj.leadAdvocate,
+      caseObj.lead_advocate,
+      meta.person_in_conduct
+    ),
     person_in_conduct_id: primaryPersonId,
     persons_in_conduct: initialPersons,
     person_in_conduct_ids: initialPersonIds,
-    file_location: caseObj.file_location ?? caseObj.physical_file_location ?? caseObj.fileLocation ?? '',
-    target: caseObj.target ?? '',
-    subject_matter: caseObj.subject_matter ?? caseObj.brief_summary ?? caseObj.briefSummary ?? '',
-    notes: caseObj.notes ?? '',
+    file_location: firstNonEmptyStr(
+      caseObj.file_location,
+      caseObj.physical_file_location,
+      caseObj.fileLocation,
+      meta.file_location,
+      meta.physical_file_location
+    ),
+    target: firstNonEmptyStr(caseObj.target, meta.target),
+    subject_matter: firstNonEmptyStr(
+      caseObj.subject_matter,
+      caseObj.brief_summary,
+      caseObj.briefSummary,
+      meta.subject_matter,
+      meta.brief_summary
+    ),
+    notes: firstNonEmptyStr(caseObj.notes, meta.notes),
     year_of_closure:
-      caseObj.year_of_closure != null && caseObj.year_of_closure !== ''
-        ? String(caseObj.year_of_closure)
-        : caseObj.yearOfClosure != null && caseObj.yearOfClosure !== ''
-        ? String(caseObj.yearOfClosure)
-        : '',
-    billing_status: caseObj.billing_status ?? caseObj.billingStatus ?? '',
-    payment_status: caseObj.payment_status ?? caseObj.paymentStatus ?? '',
-    verdict: caseObj.verdict ?? '',
+      rawYoc != null && String(rawYoc).trim() !== '' ? String(rawYoc).trim() : '',
+    billing_status: firstNonEmptyStr(
+      caseObj.billing_status,
+      caseObj.billingStatus,
+      meta.billing_status
+    ),
+    payment_status: firstNonEmptyStr(
+      caseObj.payment_status,
+      caseObj.paymentStatus,
+      meta.payment_status
+    ),
+    verdict: firstNonEmptyStr(caseObj.verdict, meta.verdict),
   };
 }
 
@@ -369,16 +466,31 @@ export const CaseDetailModal: React.FC = () => {
 
         const primaryRec: any = fetchedIsStrictlyNewer && matchingFetched ? matchingFetched : rawSelectedCase;
         const secondaryRec: any = fetchedIsStrictlyNewer ? rawSelectedCase : (matchingFetched || {});
+        const primaryMeta = parseCaseMetadata(primaryRec?.metadata);
+        const secondaryMeta = parseCaseMetadata(secondaryRec?.metadata);
+        const primaryIsStrictlyNewer = rawIsStrictlyNewer || fetchedIsStrictlyNewer;
 
         const pickField = (...keys: string[]): string => {
+          // 1. Check for non-empty string on primaryRec and its metadata across all alias keys
           for (const k of keys) {
-            if (primaryRec && primaryRec[k] !== undefined && primaryRec[k] !== null) {
-              return String(primaryRec[k]);
+            const val = primaryRec?.[k] ?? primaryMeta?.[k];
+            if (val !== undefined && val !== null && String(val).trim() !== '') {
+              return String(val);
             }
           }
+          // 2. If primaryRec is strictly newer (e.g. user just cleared a field on save) and explicitly defines one of the keys as empty string, respect the cleared empty string
+          if (primaryIsStrictlyNewer) {
+            for (const k of keys) {
+              if (primaryRec && (primaryRec[k] === '' || primaryMeta[k] === '')) {
+                return '';
+              }
+            }
+          }
+          // 3. Check for non-empty string on secondaryRec (e.g. freshly fetched PocketBase record) and its metadata
           for (const k of keys) {
-            if (secondaryRec && secondaryRec[k] !== undefined && secondaryRec[k] !== null) {
-              return String(secondaryRec[k]);
+            const val = secondaryRec?.[k] ?? secondaryMeta?.[k];
+            if (val !== undefined && val !== null && String(val).trim() !== '') {
+              return String(val);
             }
           }
           return '';
@@ -412,14 +524,22 @@ export const CaseDetailModal: React.FC = () => {
           : Array.from(new Set([...rawIds, ...fetchedIds]));
 
         const joinedAdvocates = resolvedAdvocates.join(', ');
+        const resolvedCaseNo = pickField('case_number', 'suitNumber', 'case_no', 'mk_case_no', 'suit_number');
+        const resolvedSuitNo = pickField('suit_no', 'file_code', 'suitNo');
 
         return {
+          ...secondaryMeta,
           ...(matchingFetched || {}),
+          ...primaryMeta,
           ...rawSelectedCase,
           ...(fetchedIsStrictlyNewer && matchingFetched ? matchingFetched : {}),
-          suitNumber: pickField('case_number', 'suitNumber', 'mk_case_no', 'suit_number'),
-          case_number: pickField('case_number', 'suitNumber', 'mk_case_no', 'suit_number'),
-          suit_no: pickField('suit_no', 'suitNo'),
+          metadata: { ...secondaryMeta, ...primaryMeta },
+          suitNumber: resolvedCaseNo,
+          case_number: resolvedCaseNo,
+          case_no: resolvedCaseNo,
+          mk_case_no: resolvedCaseNo,
+          suit_no: resolvedSuitNo,
+          file_code: resolvedSuitNo,
           title: pickField('title', 'case_title'),
           case_type: pickField('case_type', 'nature_of_case', 'division') || 'Civil',
           status: pickField('status') || 'Active',
@@ -435,7 +555,13 @@ export const CaseDetailModal: React.FC = () => {
           person_in_conduct: joinedAdvocates,
           assistingAdvocates: resolvedAdvocates.slice(1),
           assisting_advocates: resolvedAdvocates.slice(1),
-          person_in_conduct_id: resolvedAdvocateIds[0] || primaryRec?.person_in_conduct_id || secondaryRec?.person_in_conduct_id || null,
+          person_in_conduct_id:
+            resolvedAdvocateIds[0] ||
+            primaryRec?.person_in_conduct_id ||
+            primaryMeta?.person_in_conduct_id ||
+            secondaryRec?.person_in_conduct_id ||
+            secondaryMeta?.person_in_conduct_id ||
+            null,
           person_in_conduct_ids: resolvedAdvocateIds,
           courtStation: pickField('courtStation', 'district', 'court_station'),
           district: pickField('district', 'courtStation', 'court_station'),
@@ -451,7 +577,12 @@ export const CaseDetailModal: React.FC = () => {
           notes: pickField('notes'),
           billing_status: pickField('billing_status', 'billingStatus'),
           payment_status: pickField('payment_status', 'paymentStatus'),
-          year_of_closure: primaryRec?.year_of_closure ?? secondaryRec?.year_of_closure ?? null,
+          year_of_closure:
+            primaryRec?.year_of_closure ??
+            primaryMeta?.year_of_closure ??
+            secondaryRec?.year_of_closure ??
+            secondaryMeta?.year_of_closure ??
+            null,
           progressiveNotes:
             rawSelectedCase.progressiveNotes && rawSelectedCase.progressiveNotes.length > 0
               ? rawSelectedCase.progressiveNotes
@@ -661,9 +792,11 @@ export const CaseDetailModal: React.FC = () => {
         title: editForm.title.trim(),
         case_title: editForm.title.trim(),
         case_number: editForm.case_number.trim(),
+        case_no: editForm.case_number.trim(),
         mk_case_no: editForm.case_number.trim(),
         suitNumber: editForm.case_number.trim(),
         suit_no: editForm.suit_no.trim(),
+        file_code: editForm.suit_no.trim(),
         client: editForm.client.trim(),
         clientName: editForm.client.trim(),
         client_name: editForm.client.trim(),
@@ -1030,6 +1163,10 @@ export const CaseDetailModal: React.FC = () => {
                 type="button"
                 onClick={() => {
                   if (!canModifyThisCase) return;
+                  if (activeCase) {
+                    setEditForm(buildEditFormFromCase(activeCase));
+                  }
+                  setEditError(null);
                   setIsEditing(!isEditing);
                 }}
                 disabled={!canModifyThisCase}
@@ -1471,7 +1608,13 @@ export const CaseDetailModal: React.FC = () => {
               <div className="flex items-center gap-2 sm:gap-3">
                 <button
                   type="button"
-                  onClick={() => setIsEditing(false)}
+                  onClick={() => {
+                    if (activeCase) {
+                      setEditForm(buildEditFormFromCase(activeCase));
+                    }
+                    setEditError(null);
+                    setIsEditing(false);
+                  }}
                   className="px-4 py-2 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl font-medium transition-colors"
                 >
                   Cancel

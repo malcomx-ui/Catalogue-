@@ -31,8 +31,8 @@ export default function CasesPage({ userSession }: CasesPageProps) {
       return {
         ...c,
         id: c.id !== undefined && c.id !== null ? String(c.id) : '',
-        case_number: c.mk_case_no || c.case_number || c.suit_number || c.suitNumber || 'Suit Pending',
-        suit_no: c.suit_no || '',
+        case_number: c.case_no || c.mk_case_no || c.case_number || c.suit_number || c.suitNumber || 'Suit Pending',
+        suit_no: c.suit_no || c.file_code || '',
         case_title: c.case_title || c.title || 'Litigation Matter',
         client_name: c.client_name || c.clientName || c.client || 'Client',
         lawyer:
@@ -56,10 +56,12 @@ export default function CasesPage({ userSession }: CasesPageProps) {
       const filtered = trimmed
         ? contextCases.filter((c: any) =>
             [
+              c?.case_no,
               c?.case_number,
               c?.suitNumber,
               c?.mk_case_no,
               c?.suit_no,
+              c?.file_code,
               c?.title,
               c?.case_title,
               c?.client,

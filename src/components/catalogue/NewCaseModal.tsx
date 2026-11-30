@@ -329,8 +329,11 @@ export const NewCaseModal: React.FC = () => {
 
       const payload = {
         case_number: finalCaseNumber,
+        case_no: finalCaseNumber,
+        mk_case_no: finalCaseNumber,
         suitNumber: finalCaseNumber,
         suit_no: form.suit_no.trim(),
+        file_code: form.suit_no.trim(),
         title: form.title.trim(),
         branch: resolvedBranchName,
         branchName: resolvedBranchName,
@@ -614,6 +617,19 @@ export const NewCaseModal: React.FC = () => {
               </div>
 
               <div className="space-y-1.5">
+                <label htmlFor="new_hearing_date" className="block font-medium text-slate-700 dark:text-slate-300">
+                  {getField('nextHearingDate', 'Hearing date').label}
+                </label>
+                <input
+                  id="new_hearing_date"
+                  type="date"
+                  value={form.hearing_date}
+                  onChange={(e) => set('hearing_date', e.target.value)}
+                  className="w-full tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1.5">
                 <label htmlFor="court" className="block font-medium text-slate-700 dark:text-slate-300">
                   {getField('court', 'Court').label} *
                 </label>
@@ -744,6 +760,20 @@ export const NewCaseModal: React.FC = () => {
 
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-1.5">
+                <label htmlFor="new_yoc" className="block font-medium text-slate-700 dark:text-slate-300">
+                  {getField('yearOfClosure', 'Year of closure').label}
+                </label>
+                <input
+                  id="new_yoc"
+                  type="number"
+                  value={form.year_of_closure}
+                  onChange={(e) => set('year_of_closure', e.target.value)}
+                  placeholder="e.g. 2026"
+                  className="w-full font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1.5">
                 <label htmlFor="billing" className="block font-medium text-slate-700 dark:text-slate-300">
                   Billing status
                 </label>
@@ -768,6 +798,20 @@ export const NewCaseModal: React.FC = () => {
                   onChange={(e) => set('payment_status', e.target.value)}
                   placeholder="e.g. Paid, 50% Advance Received"
                   className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1.5 md:col-span-2">
+                <label htmlFor="new_verdict" className="block font-medium text-slate-700 dark:text-slate-300">
+                  {getField('verdict', 'Verdict').label}
+                </label>
+                <textarea
+                  id="new_verdict"
+                  rows={2}
+                  value={form.verdict}
+                  onChange={(e) => set('verdict', e.target.value)}
+                  placeholder="Court ruling, judgment, or settlement outcome..."
+                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-blue-600"
                 />
               </div>
             </div>
