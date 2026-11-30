@@ -1362,8 +1362,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           {/* 1. PERSONAL REQUISITION STATUS */}
           <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-            <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742]">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Banknote className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
                   <div className="min-w-0">
@@ -1391,89 +1391,46 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-                  {requisitionCounts.inProgress > 0 && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border border-[#FAD6A5] dark:border-amber-800/60 tabular-nums">
-                      <Clock className="w-3 h-3 shrink-0" />
-                      {requisitionCounts.inProgress} Pending
-                    </span>
-                  )}
-                  {requisitionCounts.approved > 0 && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border border-[#B7E4C0] dark:border-emerald-800/60 tabular-nums">
-                      <CheckCircle2 className="w-3 h-3 shrink-0" />
-                      {requisitionCounts.approved} Approved
-                    </span>
-                  )}
-                  {requisitionCounts.denied > 0 && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border border-[#F7B9B9] dark:border-rose-800/60 tabular-nums">
-                      <XCircle className="w-3 h-3 shrink-0" />
-                      {requisitionCounts.denied} Declined
-                    </span>
-                  )}
-                  {requisitionCounts.withdrawn > 0 && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#F1F3F5] dark:bg-[#242C35] text-[#556B82] dark:text-[#A9B7C6] border border-[#D9DFE6] dark:border-[#394553] tabular-nums">
-                      <Ban className="w-3 h-3 shrink-0" />
-                      {requisitionCounts.withdrawn} Withdrawn
-                    </span>
-                  )}
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                  <select
+                    aria-label="Filter personal requisitions by status"
+                    value={requisitionStatusFilter}
+                    onChange={(e) =>
+                      setRequisitionStatusFilter(e.target.value as RequisitionStatusFilterKey)
+                    }
+                    className="h-7 px-2.5 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] text-[#1D2D3E] dark:text-[#EAECEE] text-[11px] font-semibold focus:outline-none focus:border-[#0070F2] cursor-pointer tabular-nums"
+                  >
+                    {REQUISITION_STATUS_FILTER_TABS.map((tab) => {
+                      const tabCount =
+                        tab.key === 'All'
+                          ? requisitionCounts.total
+                          : tab.key === 'Pending Approval'
+                          ? requisitionCounts.inProgress
+                          : tab.key === 'Approved'
+                          ? requisitionCounts.approved
+                          : tab.key === 'Declined'
+                          ? requisitionCounts.denied
+                          : requisitionCounts.withdrawn;
+                      const tabLabel = tab.key === 'Declined' ? 'Declined / Rejected' : tab.label;
+                      return (
+                        <option key={tab.key} value={tab.key}>
+                          {tabLabel} ({tabCount})
+                        </option>
+                      );
+                    })}
+                  </select>
+
                   <button
                     type="button"
                     onClick={() => void handleManualRequisitionsRefresh()}
                     disabled={refreshingReqs}
                     title="Sync requisitions from PocketBase"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#556B82] dark:text-[#A9B7C6] cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 h-7 px-2.5 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#556B82] dark:text-[#A9B7C6] cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3 h-3 ${refreshingReqs ? 'animate-spin' : ''}`} />
                     <span>Sync</span>
                   </button>
                 </div>
-              </div>
-
-              {/* Status Filter Sub-Tabs */}
-              <div
-                className="flex flex-wrap items-center gap-1.5"
-                role="tablist"
-                aria-label="Filter personal requisitions by status"
-              >
-                {REQUISITION_STATUS_FILTER_TABS.map((tab) => {
-                  const tabCount =
-                    tab.key === 'All'
-                      ? requisitionCounts.total
-                      : tab.key === 'Pending Approval'
-                      ? requisitionCounts.inProgress
-                      : tab.key === 'Approved'
-                      ? requisitionCounts.approved
-                      : tab.key === 'Declined'
-                      ? requisitionCounts.denied
-                      : requisitionCounts.withdrawn;
-                  const tabLabel = tab.key === 'Declined' ? 'Declined / Rejected' : tab.label;
-                  const active = requisitionStatusFilter === tab.key;
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setRequisitionStatusFilter(tab.key)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition cursor-pointer ${
-                        active
-                          ? 'bg-[#0070F2] text-white border-[#0070F2]'
-                          : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#A9B7C6] border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/50'
-                      }`}
-                    >
-                      <span>{tabLabel}</span>
-                      <span
-                        className={`px-1.5 py-0.2 rounded text-[10px] tabular-nums ${
-                          active
-                            ? 'bg-white/20 text-white'
-                            : 'bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE]'
-                        }`}
-                      >
-                        {tabCount}
-                      </span>
-                    </button>
-                  );
-                })}
               </div>
             </div>
 
