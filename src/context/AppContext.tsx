@@ -65,6 +65,7 @@ import {
   isOnlySuperAdmin,
   isUserBranchAdmin,
   isAdminFinanceAssistant,
+  isFinanceAssistant,
   isUserLawyer,
   isBranchStaff,
   canUserViewAllBranches,
@@ -438,7 +439,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const validUsers = parsed
             .filter((u: any) => u && u.id && u.email && !isDemoLawyerName(u.name))
             .map((u: any) => {
-              const rMeta = resolveUserRoleMeta(u.role, u.roleId || u.role_id, Boolean(u.isSuperAdmin), u.email);
+              const rMeta = resolveUserRoleMeta(
+                u.role,
+                u.roleId || u.role_id,
+                Boolean(u.isSuperAdmin),
+                u.email,
+                u.roleTitle || u.role_title
+              );
               return {
                 ...u,
                 role: (rMeta.isCustom ? u.role : rMeta.role) as any,
@@ -464,7 +471,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           cached.role,
           cached.roleId || (cached as any).role_id,
           Boolean(cached.isSuperAdmin),
-          cached.email
+          cached.email,
+          cached.roleTitle || (cached as any).role_title
         );
         return {
           ...EMPTY_USER,
@@ -885,6 +893,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
+    // 3b. Finance Assistant -> Firm-wide financial reporting & requisition approvals across all offices; no case detail/modification access
+    if (isFinanceAssistant(currentUser)) {
+      return {
+        canViewAllBranches: true,
+        canCreateCases: false,
+        canEditCases: false,
+        canDeleteCases: false,
+        canBulkImport: false,
+        canBulkExport: false,
+        canPrintCauseList: false,
+        canScheduleHearings: false,
+        canRecordOutcomes: false,
+        canLogFileMovement: false,
+        canManageDocuments: false,
+        canViewFinancials: true,
+        canManageRoles: false,
+        canManageUsers: false,
+        canManageBranches: false,
+        canManageSettings: false,
+        can_import_mortgages: explicitUserMortgageImport,
+        canImportMortgages: explicitUserMortgageImport,
+      };
+    }
+
     // 4. Litigation Lawyers (Advocates, Regional Team Leads) -> Global read/litigation access across branches, no Admin panels
     if (isUserLawyer(currentUser)) {
       return {
@@ -941,7 +973,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       profile?.role || user?.user_metadata?.role,
       profile?.role_id || profile?.roleId || user?.user_metadata?.role_id,
       Boolean(profile?.is_super_admin ?? profile?.isSuperAdmin ?? user?.user_metadata?.is_super_admin),
-      email
+      email,
+      profile?.role_title || profile?.roleTitle || user?.user_metadata?.role_title
     );
     const branchMeta = resolveBranchMeta(
       profile?.branch_id || profile?.branchId || user?.user_metadata?.branch_id,
@@ -993,8 +1026,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrentUser(loggedInUser);
     setIsAuthenticated(true);
 
-    // Redirect immediately to dashboard and apply branch viewing scope
-    setActiveTab('dashboard');
+    const currentPath =
+      typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') : '';
+    const stayOnMyWorkspace = currentPath === '/my-workspace';
+    const nextTab = stayOnMyWorkspace ? 'my_workspace' : 'dashboard';
+    const nextPath = stayOnMyWorkspace ? '/my-workspace' : '/dashboard';
+
+    // Redirect immediately to workspace/dashboard and apply branch viewing scope
+    setActiveTab(nextTab);
     if (canUserViewAllBranches(loggedInUser)) {
       setSelectedBranchFilter('all');
     } else {
@@ -1003,7 +1042,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       if (typeof window !== 'undefined' && window.history && window.history.pushState) {
-        window.history.pushState(null, '', '/dashboard');
+        window.history.pushState(null, '', nextPath);
       }
     } catch (e) {}
 
@@ -1305,12 +1344,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return u;
     };
 
-    // If PocketBase returned multiple accounts, it is authoritative across the firm directory
-    if (cleanLive.length > 1) {
-      return cleanLive.map(enrichWithSavedPasswords);
-    }
-
-    // Otherwise (only 1 self record returned due to PocketBase users listRule), merge into prev instead of wiping newly created accounts
+    // Merge authoritative live records into prev so newly created accounts are never lost
     const next = [...prev.filter((p) => p && (p.email || p.id) && !isDemoLawyerName(p.name))];
     cleanLive.forEach((fresh) => {
       const enriched = enrichWithSavedPasswords(fresh);
@@ -2020,7 +2054,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           String(actorEffective.email).toLowerCase() === String(target.email).toLowerCase())
     );
 
-    const hasRoleUpdate = actorCanEditSystemFlags && (updates.roleId !== undefined || updates.role !== undefined);
+    const hasRoleUpdate = actorCanEditSystemFlags && (updates.roleId !== undefined || updates.role !== undefined || updates.roleTitle !== undefined);
     const resolvedRoleId = updates.roleId || (typeof updates.role === 'string' && updates.role.startsWith('role-') ? updates.role : undefined);
     const roleObj = resolvedRoleId ? roles.find((r) => r.id === resolvedRoleId) : undefined;
     const roleMeta = hasRoleUpdate
@@ -2036,7 +2070,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updates.role,
             resolvedRoleId || updates.role,
             roleObj ? roleObj.isSuperAdmin : updates.isSuperAdmin,
-            cleanUpdatedEmail
+            cleanUpdatedEmail,
+            updates.roleTitle || (updates as any).role_title || roleObj?.name
           ))
       : null;
 
@@ -2181,7 +2216,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const bMeta = resolveBranchMeta(p.branch_id || branchMeta.id, p.branch_name || p.branch || branchMeta.name);
         const rMeta = (p.role_id || '').startsWith('role-custom-')
           ? { roleId: p.role_id, role: p.role_id, roleTitle: p.role_title || mergedUpdates.roleTitle || 'Custom Role', isSuperAdmin: false, isBranchAdmin: false }
-          : resolveUserRoleMeta(p.role, p.role_id || mergedUpdates.roleId, Boolean(p.is_super_admin), p.email || cleanUpdatedEmail);
+          : resolveUserRoleMeta(
+              p.role,
+              p.role_id || mergedUpdates.roleId,
+              Boolean(p.is_super_admin),
+              p.email || cleanUpdatedEmail,
+              p.role_title || mergedUpdates.roleTitle
+            );
 
         const resolvedCanImportMortgages =
           p.can_import_mortgages !== undefined || p.canImportMortgages !== undefined

@@ -7,6 +7,7 @@ import {
   invalidatePbCache,
   formatPocketBaseError,
   isMissingCollectionError,
+  writePocketBaseUserRecord,
 } from './pocketbase';
 import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
 import {
@@ -85,8 +86,13 @@ function resolveCanonicalBranchFallback(branchId?: string | null, branchName?: s
   return resolveCanonicalBranchMeta(branchId, branchName);
 }
 
-function resolveCanonicalRoleFallback(rawRole?: string | null, rawRoleId?: string | null, email?: string | null) {
-  return resolveCanonicalRoleMeta(rawRole, rawRoleId, undefined, email);
+function resolveCanonicalRoleFallback(
+  rawRole?: string | null,
+  rawRoleId?: string | null,
+  email?: string | null,
+  rawRoleTitle?: string | null
+) {
+  return resolveCanonicalRoleMeta(rawRole, rawRoleId, undefined, email, rawRoleTitle);
 }
 
 export function findMatchingEmployee<T extends Record<string, any>>(
@@ -223,7 +229,8 @@ export async function reconcileUserEmployeeLinks(
       u?.role,
       u?.role_id || u?.roleId,
       Boolean(u?.is_super_admin ?? u?.isSuperAdmin),
-      cleanEmail
+      cleanEmail,
+      u?.role_title || u?.roleTitle || matched?.job_title
     );
     const expectedJobTitle = uRoleMeta.isCustom
       ? resolveRoleDisplayTitle(uRoleMeta.role, u?.role_title || u?.roleTitle, uRoleMeta.roleId, 'Firm Staff')
@@ -281,7 +288,8 @@ export async function reconcileUserEmployeeLinks(
         u?.role,
         u?.role_id || u?.roleId,
         Boolean(u?.is_super_admin ?? u?.isSuperAdmin),
-        cleanEmail
+        cleanEmail,
+        u?.role_title || u?.roleTitle || matched?.job_title
       );
       const expectedJobTitle = uRoleMeta.isCustom
         ? resolveRoleDisplayTitle(uRoleMeta.role, u?.role_title || u?.roleTitle, uRoleMeta.roleId, 'Firm Staff')
@@ -405,7 +413,8 @@ export async function ensureEmployeeForUser(
     userRecord?.role,
     userRecord?.role_id || userRecord?.roleId,
     Boolean(userRecord?.is_super_admin ?? userRecord?.isSuperAdmin),
-    cleanEmail
+    cleanEmail,
+    userRecord?.role_title || userRecord?.roleTitle
   );
   const jobTitleLabel = roleMeta.isCustom
     ? formatEmployeeJobTitle(roleMeta.role, userRecord?.role_title || userRecord?.roleTitle, roleMeta.roleId)
@@ -498,9 +507,9 @@ export async function ensureEmployeeForUser(
         !userRecord?.is_system_user ||
         userRoleNeedsRepair)
     ) {
-      await pb
-        .collection('users')
-        .update(validUserId, {
+      await writePocketBaseUserRecord(
+        (p) => pb.collection('users').update(validUserId, p),
+        {
           employee_id: linkedEmployeeId,
           is_employee: true,
           has_user_account: true,
@@ -512,8 +521,8 @@ export async function ensureEmployeeForUser(
                 role_title: jobTitleLabel,
               }
             : {}),
-        })
-        .catch(() => null);
+        }
+      ).catch(() => null);
     }
 
     invalidatePbCache('pb:list:employees');
@@ -682,7 +691,8 @@ export async function ensureUserForEmployee(
   const roleMeta = resolveCanonicalRoleFallback(
     options?.role,
     options?.roleId,
-    cleanEmail
+    cleanEmail,
+    options?.roleTitle || employeeRecord?.job_title
   );
   const effectiveIsEmployee = options?.isEmployee !== false;
 
@@ -700,7 +710,7 @@ export async function ensureUserForEmployee(
     if (validEmployeeId) {
       updatePayload.employee_id = validEmployeeId;
     }
-    if (options?.roleId || options?.role) {
+    if (options?.roleId || options?.role || options?.roleTitle || employeeRecord?.job_title) {
       updatePayload.role = roleMeta.role;
       updatePayload.role_id = roleMeta.roleId;
       updatePayload.role_title = resolvedRoleTitle;
@@ -723,7 +733,10 @@ export async function ensureUserForEmployee(
     }
 
     try {
-      const updatedUser = await pb.collection('users').update(String(matchedUser.id), updatePayload);
+      const updatedUser = await writePocketBaseUserRecord(
+        (p) => pb.collection('users').update(String(matchedUser.id), p),
+        updatePayload
+      );
       if (validEmployeeId) {
         const syncedTitle = resolveRoleDisplayTitle(
           updatedUser.role || roleMeta.role,
@@ -822,7 +835,10 @@ export async function ensureUserForEmployee(
       ...(validEmployeeId ? { employee_id: validEmployeeId } : {}),
     };
 
-    const createdUser = await pb.collection('users').create(createPayload);
+    const createdUser = await writePocketBaseUserRecord(
+      (p) => pb.collection('users').create(p),
+      createPayload
+    );
     if (validEmployeeId && createdUser?.id) {
       await safePbUpdate('employees', validEmployeeId, {
         user_id: String(createdUser.id),

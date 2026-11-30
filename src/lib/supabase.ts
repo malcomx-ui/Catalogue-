@@ -22,6 +22,7 @@ import {
   safePbCreate,
   isCollectionKnownMissing,
   invalidatePbCache,
+  writePocketBaseUserRecord,
 } from './pocketbase';
 import {
   ensureEmployeeForUser,
@@ -169,13 +170,19 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
 
     const rawRole = user.role || source?.role;
     const rawRoleId = user.roleId || (user as any).role_id || source?.roleId || (source as any)?.role_id;
+    const rawRoleTitle =
+      user.roleTitle ||
+      (user as any).role_title ||
+      (user as any).job_title ||
+      source?.roleTitle ||
+      (source as any)?.role_title;
     const rawIsSuperAdmin =
       user.isSuperAdmin !== undefined
         ? Boolean(user.isSuperAdmin)
         : (user as any).is_super_admin !== undefined
         ? Boolean((user as any).is_super_admin)
         : Boolean(source?.isSuperAdmin);
-    const roleMeta = resolveUserRoleMeta(rawRole, rawRoleId, rawIsSuperAdmin, effectiveEmail);
+    const roleMeta = resolveUserRoleMeta(rawRole, rawRoleId, rawIsSuperAdmin, effectiveEmail, rawRoleTitle);
     const isBranchAdmin =
       user.isBranchAdmin !== undefined
         ? Boolean(user.isBranchAdmin)
@@ -201,7 +208,7 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
       role_id: roleMeta.roleId || rawRoleId,
       roleTitle: resolveRoleDisplayTitle(
         roleMeta.role,
-        user.roleTitle || (user as any).role_title || source?.roleTitle,
+        rawRoleTitle,
         roleMeta.roleId
       ),
       branchId: branchMeta.id || 'kla-hq',
@@ -221,11 +228,13 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
       cached.branchName || (cached as any).branch_name || (cached as any).branch
     );
     const cachedEmail = String(cached.email || '').trim().toLowerCase();
+    const cachedRoleTitle = cached.roleTitle || (cached as any).role_title || (cached as any).job_title;
     const roleMeta = resolveUserRoleMeta(
       cached.role,
       cached.roleId || (cached as any).role_id,
       Boolean(cached.isSuperAdmin ?? (cached as any).is_super_admin),
-      cachedEmail
+      cachedEmail,
+      cachedRoleTitle
     );
     const canImportMortgagesFlag = Boolean(
       roleMeta.isSuperAdmin ||
@@ -2457,12 +2466,57 @@ export const PocketBaseService = {
       });
     }
 
-    if (pb.authStore.isValid && pb.authStore.record) {
+      if (pb.authStore.isValid && pb.authStore.record) {
       addRecord(pb.authStore.record);
     }
 
     // Attach live linked employee_id, employee/system flags, and approver booleans across all returned users
     const localOverrides = readLocalHrOverrides();
+    if (pbUsersCount <= 1) {
+      Object.values(localOverrides).forEach((ov: any) => {
+        if (!ov || typeof ov !== 'object') return;
+        const hasAccount = Boolean(
+          ov.has_user_account ??
+            ov.hasUserAccount ??
+            ov.is_system_user ??
+            ov.isSystemUser ??
+            isValidPocketBaseId(ov.user_id || ov.userId)
+        );
+        if (!hasAccount) return;
+        const em = String(ov.email || '').trim().toLowerCase();
+        const uid = String(ov.user_id || ov.userId || ov.id || '').trim();
+        if (!em && !uid) return;
+        const alreadyPresent = staffList.some(
+          (u) => (em && u.email.toLowerCase() === em) || (uid && u.id === uid)
+        );
+        if (!alreadyPresent) {
+          addRecord({
+            id: isValidPocketBaseId(uid) ? uid : ov.employee_id || ov.id || uid,
+            email: em,
+            full_name: resolveSafeFullName({
+              full_name: ov.full_name,
+              name: ov.name,
+              first_name: ov.first_name,
+              last_name: ov.last_name,
+              email: em,
+            }),
+            role: ov.role,
+            role_id: ov.role_id || ov.roleId,
+            role_title: ov.role_title || ov.roleTitle || ov.job_title,
+            branch_id: ov.branch_id || ov.branchId,
+            branch_name: ov.branch_name || ov.branchName || ov.department || 'Kampala Central (Head Office)',
+            is_suspended: Boolean(ov.is_suspended) || String(ov.status || '').toLowerCase() === 'inactive',
+            employee_id: ov.employee_id || ov.employeeId || null,
+            is_employee: ov.is_employee !== undefined ? Boolean(ov.is_employee) : true,
+            has_user_account: true,
+            is_system_user: true,
+            is_level1_approver: Boolean(ov.is_level1_approver ?? ov.isLevel1Approver),
+            is_level2_approver: Boolean(ov.is_level2_approver ?? ov.isLevel2Approver),
+            is_final_approver: Boolean(ov.is_final_approver ?? ov.isFinalApprover),
+          });
+        }
+      });
+    }
     staffList.forEach((u, idx) => {
       const matchedEmp = empRows.length > 0
         ? findMatchingEmployee(empRows, {
@@ -2526,9 +2580,15 @@ export const PocketBaseService = {
     const prevEmail = updates.previousEmail ? updates.previousEmail.trim().toLowerCase() : undefined;
     const lookupEmail = prevEmail || cleanEmail;
 
-    const hasRoleChange = updates.roleId !== undefined || updates.role !== undefined;
+    const hasRoleChange = updates.roleId !== undefined || updates.role !== undefined || updates.roleTitle !== undefined;
     const roleMeta = hasRoleChange
-      ? resolveUserRoleMeta(updates.role, updates.roleId, updates.isSuperAdmin, cleanEmail || prevEmail)
+      ? resolveUserRoleMeta(
+          updates.role,
+          updates.roleId,
+          updates.isSuperAdmin,
+          cleanEmail || prevEmail,
+          updates.roleTitle || (updates as any).role_title
+        )
       : null;
 
     const hasBranchChange = updates.branchId !== undefined || updates.branchName !== undefined;
@@ -2638,20 +2698,10 @@ export const PocketBaseService = {
         targetEmail: lookupEmail || cleanEmail,
       });
 
-      let updated: any;
-      try {
-        updated = await pb.collection('users').update(targetId, protectedPayload);
-      } catch (primaryErr: any) {
-        if (hasApproverFlagUpdate && primaryErr?.status === 400) {
-          const corePayload = { ...protectedPayload };
-          delete corePayload.is_level1_approver;
-          delete corePayload.is_level2_approver;
-          delete corePayload.is_final_approver;
-          updated = await pb.collection('users').update(targetId, corePayload);
-        } else {
-          throw primaryErr;
-        }
-      }
+      const updated = await writePocketBaseUserRecord(
+        (p) => pb.collection('users').update(targetId, p),
+        protectedPayload
+      );
       let linkedEmployeeId: string | null =
         updated?.employee_id || (typeof explicitEmployeeId === 'string' ? explicitEmployeeId : null) || null;
       let syncWarning: string | undefined;
@@ -2852,7 +2902,8 @@ export const PocketBaseService = {
         u.role,
         u.roleId || u.role_id,
         u.isSuperAdmin ?? u.is_super_admin,
-        cleanEmail
+        cleanEmail,
+        u.roleTitle || u.role_title
       );
       const baseRoll = String(u.advocateRollNo || u.advocate_roll_no || '').split(':::[PW]:')[0].trim();
       const effectiveRoleTitle = roleMeta.isCustom
@@ -2866,29 +2917,32 @@ export const PocketBaseService = {
           ? Boolean(u.is_branch_admin)
           : roleMeta.isBranchAdmin;
 
-      const created = await pb.collection('users').create({
-        email: cleanEmail,
-        emailVisibility: true,
-        password: cleanPass,
-        passwordConfirm: cleanPass,
-        name: cleanName,
-        full_name: cleanName,
-        role: roleMeta.role,
-        role_id: roleMeta.roleId,
-        role_title: effectiveRoleTitle,
-        branch: bMeta.name,
-        branch_name: bMeta.name,
-        branch_id: bMeta.id,
-        is_super_admin: roleMeta.isSuperAdmin,
-        is_branch_admin: effectiveIsBranchAdmin,
-        can_import_mortgages: effectiveCanImport,
-        must_change_password: u.mustChangePassword !== false,
-        is_suspended: false,
-        advocate_roll_no: baseRoll,
-        is_employee: true,
-        has_user_account: true,
-        is_system_user: true,
-      });
+      const created = await writePocketBaseUserRecord(
+        (p) => pb.collection('users').create(p),
+        {
+          email: cleanEmail,
+          emailVisibility: true,
+          password: cleanPass,
+          passwordConfirm: cleanPass,
+          name: cleanName,
+          full_name: cleanName,
+          role: roleMeta.role,
+          role_id: roleMeta.roleId,
+          role_title: effectiveRoleTitle,
+          branch: bMeta.name,
+          branch_name: bMeta.name,
+          branch_id: bMeta.id,
+          is_super_admin: roleMeta.isSuperAdmin,
+          is_branch_admin: effectiveIsBranchAdmin,
+          can_import_mortgages: effectiveCanImport,
+          must_change_password: u.mustChangePassword !== false,
+          is_suspended: false,
+          advocate_roll_no: baseRoll,
+          is_employee: true,
+          has_user_account: true,
+          is_system_user: true,
+        }
+      );
 
       await ensureEmployeeForUser(created, {
         isEmployee: true,
@@ -2938,11 +2992,12 @@ export const PocketBaseService = {
       u.branchId || (u as any).branch_id,
       u.branchName || (u as any).branch_name || (u as any).branch
     );
-    const roleMeta = resolveUserRoleMeta(
+      const roleMeta = resolveUserRoleMeta(
       u.role,
       u.roleId || (u as any).role_id,
       u.isSuperAdmin ?? (u as any).is_super_admin,
-      cleanEmail
+      cleanEmail,
+      u.roleTitle || (u as any).role_title
     );
     const baseRoll = String(u.advocateRollNo || (u as any).advocate_roll_no || '').split(':::[PW]:')[0].trim();
     const cleanPass = String(u.password || u.temporaryPassword || '').trim();
@@ -2962,6 +3017,10 @@ export const PocketBaseService = {
       const isL2 = Boolean(u.isLevel2Approver ?? u.is_level2_approver);
       const isFinal = Boolean(u.isFinalApprover ?? u.is_final_approver);
 
+      const resolvedRoleTitle = roleMeta.isCustom
+        ? (u.roleTitle || (u as any).role_title || roleMeta.roleTitle)
+        : roleMeta.roleTitle;
+
       const userPayload: Record<string, any> = {
         email: cleanEmail,
         emailVisibility: true,
@@ -2969,9 +3028,7 @@ export const PocketBaseService = {
         full_name: cleanName,
         role: roleMeta.role,
         role_id: roleMeta.roleId,
-        role_title: roleMeta.isCustom
-          ? (u.roleTitle || (u as any).role_title || roleMeta.roleTitle)
-          : roleMeta.roleTitle,
+        role_title: resolvedRoleTitle,
         branch: bMeta.name,
         branch_name: bMeta.name,
         branch_id: bMeta.id,
@@ -2990,28 +3047,16 @@ export const PocketBaseService = {
         ...(requestedEmployeeId ? { employee_id: requestedEmployeeId } : {}),
       };
 
-      const saveUserSafe = async (fn: (p: Record<string, any>) => Promise<any>) => {
-        try {
-          return await fn(userPayload);
-        } catch (err: any) {
-          if (err?.status === 400) {
-            const corePayload = { ...userPayload };
-            delete corePayload.is_level1_approver;
-            delete corePayload.is_level2_approver;
-            delete corePayload.is_final_approver;
-            return await fn(corePayload);
-          }
-          throw err;
-        }
-      };
-
       let savedRecord: any;
       if (existing?.id) {
         if (cleanPass.length >= 8) {
           userPayload.password = cleanPass;
           userPayload.passwordConfirm = cleanPass;
         }
-        savedRecord = await saveUserSafe((p) => pb.collection('users').update(existing.id, p));
+        savedRecord = await writePocketBaseUserRecord(
+          (p) => pb.collection('users').update(existing.id, p),
+          userPayload
+        );
       } else {
         if (cleanPass.length < 8) {
           return {
@@ -3023,7 +3068,10 @@ export const PocketBaseService = {
 
         userPayload.password = cleanPass;
         userPayload.passwordConfirm = cleanPass;
-        savedRecord = await saveUserSafe((p) => pb.collection('users').create(p));
+        savedRecord = await writePocketBaseUserRecord(
+          (p) => pb.collection('users').create(p),
+          userPayload
+        );
       }
 
       let linkedEmployeeId: string | null = savedRecord?.employee_id || requestedEmployeeId || null;
@@ -3051,16 +3099,30 @@ export const PocketBaseService = {
         linkWarning = `User saved, HR employee link notice: ${empSync.error}`;
       }
 
-      if (isL1 || isL2 || isFinal) {
-        const approverOv = {
-          is_level1_approver: isL1,
-          is_level2_approver: isL2,
-          is_final_approver: isFinal,
-        };
-        if (cleanEmail) writeLocalHrOverride(cleanEmail, approverOv);
-        if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, approverOv);
-        if (savedRecord?.id) writeLocalHrOverride(String(savedRecord.id), approverOv);
-      }
+      const staffOverridePatch = {
+        user_id: savedRecord?.id ? String(savedRecord.id) : null,
+        employee_id: linkedEmployeeId,
+        email: cleanEmail,
+        full_name: cleanName,
+        name: cleanName,
+        role: roleMeta.role,
+        role_id: roleMeta.roleId,
+        role_title: resolvedRoleTitle,
+        job_title: resolvedRoleTitle,
+        branch_id: bMeta.id,
+        branch_name: bMeta.name,
+        department: bMeta.name,
+        status: u.isSuspended ? 'Inactive' : 'Active',
+        is_employee: true,
+        has_user_account: true,
+        is_system_user: true,
+        is_level1_approver: isL1,
+        is_level2_approver: isL2,
+        is_final_approver: isFinal,
+      };
+      if (cleanEmail) writeLocalHrOverride(cleanEmail, staffOverridePatch);
+      if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, staffOverridePatch);
+      if (savedRecord?.id) writeLocalHrOverride(String(savedRecord.id), staffOverridePatch);
 
       invalidatePbCache('pb:list:users');
       invalidatePbCache('pb:page:users');
@@ -3549,8 +3611,14 @@ export function canUserModifyMortgage(u: any, record: any): boolean {
   return false;
 }
 
-export function resolveUserRoleMeta(rawRole?: string, rawRoleId?: string, isSuper?: boolean, email?: string) {
-  return resolveCanonicalRoleMeta(rawRole, rawRoleId, isSuper, email);
+export function resolveUserRoleMeta(
+  rawRole?: string,
+  rawRoleId?: string,
+  isSuper?: boolean,
+  email?: string,
+  rawRoleTitle?: string
+) {
+  return resolveCanonicalRoleMeta(rawRole, rawRoleId, isSuper, email, rawRoleTitle);
 }
 
 export function mapRowToUser(u: any): User {
@@ -3562,7 +3630,8 @@ export function mapRowToUser(u: any): User {
     u.role,
     u.role_id || u.roleId,
     Boolean(u.is_super_admin ?? u.isSuperAdmin),
-    email
+    email,
+    u.role_title || u.roleTitle || u.job_title
   );
 
   const branchMeta = resolveBranchMeta(
@@ -3643,13 +3712,11 @@ export function mapUserToFirmUserRow(u: Partial<User>): any {
     row.full_name = safeName;
   }
   if (u.email !== undefined) row.email = u.email.trim().toLowerCase();
-  if (u.role !== undefined || u.roleId !== undefined) {
-    const meta = resolveUserRoleMeta(u.role, u.roleId, u.isSuperAdmin, u.email);
+  if (u.role !== undefined || u.roleId !== undefined || u.roleTitle !== undefined) {
+    const meta = resolveUserRoleMeta(u.role, u.roleId, u.isSuperAdmin, u.email, u.roleTitle);
     row.role = meta.role;
     row.role_id = meta.roleId;
     row.role_title = meta.isCustom ? (u.roleTitle || meta.roleTitle) : meta.roleTitle;
-  } else if (u.roleTitle !== undefined) {
-    row.role_title = u.roleTitle;
   }
   if (u.branchId !== undefined) row.branch_id = resolveBranchId(u.branchId, u.branchName);
   if (u.branchName !== undefined) {

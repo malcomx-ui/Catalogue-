@@ -49,7 +49,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     if (user.roleId?.startsWith('role-custom-') && roles.some((r) => r.id === user.roleId)) {
       return user.roleId;
     }
-    const meta = resolveUserRoleMeta(user.role, user.roleId, user.isSuperAdmin, user.email);
+    const meta = resolveUserRoleMeta(user.role, user.roleId, user.isSuperAdmin, user.email, user.roleTitle);
     if (roles.some((r) => r.id === meta.roleId)) {
       return meta.roleId;
     }
@@ -343,7 +343,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
 
             <div>
               <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
-                Branch / Circuit Station
+                Office / Branch Station
               </label>
               <select
                 value={branchId}

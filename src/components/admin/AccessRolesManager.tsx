@@ -1510,7 +1510,7 @@ NOTIFY pgrst, 'reload schema';`;
 
                 <div>
                   <label htmlFor="staff-branch-select" className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Branch Station *
+                    Office / Branch Station *
                   </label>
                   <select
                     id="staff-branch-select"

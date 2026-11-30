@@ -3,6 +3,7 @@ import {
   ActiveUser,
   isSuperAdminUser,
   isAdminFinanceAssistantUser,
+  isAnyFinanceAssistantUser,
   canDeleteStaffOrEmployee,
   canAccessHrManagement,
   canApproveCashRequisitions,
@@ -1085,7 +1086,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const isAuthorized = !gateForSuperAdmin || canAccessHrManagement(currentUser);
   const isSuperAdmin = isSuperAdminUser(currentUser);
   const canDeleteEmployees = canDeleteStaffOrEmployee(currentUser);
-  const isFinanceAssistant = !isSuperAdmin && isAdminFinanceAssistantUser(currentUser);
+  const isFinanceAssistant = !isSuperAdmin && isAnyFinanceAssistantUser(currentUser);
   const canApproveRequisitions = canApproveCashRequisitions(currentUser);
   const pendingRequisitionsCount = useMemo(
     () =>
@@ -1516,6 +1517,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const hasLinkedAccount = Boolean(
       emp.has_user_account || emp.is_system_user || emp.linked_profile_id || emp.user_id || matchedUser
     );
+    const inferredRoleMeta = resolveCanonicalRoleMeta(
+      matchedUser?.role,
+      matchedUser?.roleId,
+      matchedUser?.isSuperAdmin,
+      emp.email || matchedUser?.email,
+      emp.job_title || matchedUser?.roleTitle
+    );
     setEditingEmployee(emp);
     setEmpForm({
       first_name: emp.first_name || '',
@@ -1529,7 +1537,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasLinkedAccount,
       user_id: String(emp.user_id || emp.linked_profile_id || matchedUser?.id || ''),
-      user_role_id: matchedUser?.roleId || roles.find((r) => r.id === 'role-advocate')?.id || 'role-advocate',
+      user_role_id:
+        inferredRoleMeta.roleId ||
+        matchedUser?.roleId ||
+        roles.find((r) => r.id === 'role-advocate')?.id ||
+        'role-advocate',
       user_branch_id:
         matchedUser?.branchId ||
         branches.find((b) => b.name === emp.department)?.id ||
@@ -1869,20 +1881,32 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         return rest;
       };
 
+      const stripOptionalEmpCols = (src: Record<string, any>) => {
+        const {
+          is_level1_approver: _l1,
+          is_level2_approver: _l2,
+          is_final_approver: _lf,
+          is_employee: _ie,
+          has_user_account: _hua,
+          is_system_user: _isu,
+          user_id: _uid,
+          date_of_birth: _dob1,
+          dob: _dob2,
+          ...rest
+        } = src;
+        return rest;
+      };
+
       if (editingEmployee) {
         if (editingEmployee.source === 'firm_profile') {
           let res = await safePbCreate<any>('employees', payload);
           if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
             res = await safePbCreate<any>('employees', stripApproverCols(payload));
           }
+          if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
+            res = await safePbCreate<any>('employees', stripOptionalEmpCols(payload));
+          }
           if (res.error) {
-            const overrideKey = editingEmployee.email || editingEmployee.id;
-            writeLocalHrOverride(overrideKey, { id: editingEmployee.id, ...payload, date_of_birth: normalizedDob });
-            setEmployees((prev) =>
-              prev.map((item) =>
-                item.id === editingEmployee.id ? { ...item, ...payload, date_of_birth: normalizedDob } : item
-              )
-            );
             savedLocalFallback = true;
           } else if (res.data?.id) {
             persistedEmployeeId = String(res.data.id);
@@ -1893,18 +1917,34 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 400) {
             upd = await safePbUpdate<any>('employees', editingEmployee.id, stripApproverCols(payload));
           }
-          if (upd.error) throw new Error(formatPocketBaseError(upd.error, 'Failed to update employee record.'));
-          persistedEmployeeId = String(upd.data?.id || editingEmployee.id);
-          persistedRecord = upd.data;
+          if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 400) {
+            upd = await safePbUpdate<any>('employees', editingEmployee.id, stripOptionalEmpCols(payload));
+          }
+          if (upd.error) {
+            savedLocalFallback = true;
+            persistedEmployeeId = String(editingEmployee.id);
+          } else {
+            persistedEmployeeId = String(upd.data?.id || editingEmployee.id);
+            persistedRecord = upd.data;
+          }
         }
       } else {
         let ins = await safePbCreate<any>('employees', payload);
         if (ins.error && Number(ins.error?.status ?? ins.error?.response?.code ?? 0) === 400) {
           ins = await safePbCreate<any>('employees', stripApproverCols(payload));
         }
-        if (ins.error) throw new Error(formatPocketBaseError(ins.error, 'Failed to add employee record.'));
-        persistedEmployeeId = ins.data?.id ? String(ins.data.id) : null;
-        persistedRecord = ins.data;
+        if (ins.error && Number(ins.error?.status ?? ins.error?.response?.code ?? 0) === 400) {
+          ins = await safePbCreate<any>('employees', stripOptionalEmpCols(payload));
+        }
+        if (ins.error) {
+          if (!empForm.has_user_account) {
+            throw new Error(formatPocketBaseError(ins.error, 'Failed to add employee record.'));
+          }
+          savedLocalFallback = true;
+        } else {
+          persistedEmployeeId = ins.data?.id ? String(ins.data.id) : null;
+          persistedRecord = ins.data;
+        }
       }
 
       const returnedDob = normalizedDob
@@ -1920,11 +1960,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           empForm.user_role_id,
           empForm.user_role_id,
           Boolean(selectedRoleObj?.isSuperAdmin),
-          cleanEmail
+          cleanEmail,
+          payload.job_title || selectedRoleObj?.name
         );
         const canonicalLinkTitle = linkRoleMeta.isCustom
           ? (selectedRoleObj?.name || payload.job_title || linkRoleMeta.roleTitle)
           : linkRoleMeta.roleTitle;
+        if (!payload.job_title) {
+          payload.job_title = canonicalLinkTitle;
+        }
         const linkRes = await ensureUserForEmployee(
           {
             id: persistedEmployeeId || editingEmployee?.id || '',
@@ -1944,8 +1988,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         );
         if (linkRes.userId) {
           linkedUserId = linkRes.userId;
+          if (!persistedEmployeeId) {
+            persistedEmployeeId = linkRes.userId;
+          }
         }
         if (!linkRes.success && linkRes.error) {
+          if (savedLocalFallback && !editingEmployee) {
+            throw new Error(linkRes.error);
+          }
           showCleanMessage(`Employee saved, user account link notice: ${linkRes.error}`, 'warning');
         } else if (linkRes.created) {
           linkMessage = ' & provisioned system user login';
@@ -1962,39 +2012,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
-
-      if (savedLocalFallback) {
-        patchCachedUnifiedDirectoryEntry(
-          {
-            id: editingEmployee?.id,
-            employeeId: editingEmployee?.id,
-            userId: linkedUserId,
-            email: payload.email,
-          },
-          { dateOfBirth: returnedDob }
-        );
-        patchMonthlyStaffBirthdaysCacheFromEmployee({
-          id: editingEmployee?.id,
-          employeeId: editingEmployee?.id,
-          userId: linkedUserId,
-          email: payload.email,
-          fullName: payload.full_name,
-          firstName: payload.first_name,
-          lastName: payload.last_name,
-          role: payload.job_title,
-          department: payload.department,
-          dateOfBirth: returnedDob,
-          status: payload.status,
-        });
-        setIsEmpModalOpen(false);
-        setSavingEmployee(false);
-        emitStaffBirthdaysUpdated();
-        showCleanMessage(
-          `Saved HR details for ${payload.first_name} ${payload.last_name} locally.`,
-          'warning'
-        );
-        return;
-      }
+      invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+      invalidatePbCache('pb:unified:directory');
 
       // Patch local state in place immediately so user sees updates without waiting
       setEmployees((prev) => {
@@ -2144,7 +2164,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       // Background non-blocking refresh
       void Promise.all([
         refreshStaffFromSupabase?.(true),
-        loadHrData({ forceRefresh: false }),
+        loadHrData({ forceRefresh: true }),
       ]).catch((err) => {
         console.warn('Background staff refresh notice:', err);
       });
@@ -3165,371 +3185,401 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       {/* MODAL: ADD / EDIT EMPLOYEE */}
       {isEmpModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-xl overflow-hidden">
-            <div className="bg-slate-950 px-6 py-4 text-white flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-bold">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-slate-900 rounded-xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-2xl max-h-[calc(100dvh-1rem)] sm:max-h-[90vh] flex flex-col min-w-0 overflow-hidden my-auto">
+            <div className="bg-slate-950 px-4 sm:px-6 py-3.5 sm:py-4 text-white flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-bold truncate">
                   {editingEmployee ? 'Edit Employee Profile' : 'Add New Employee'}
                 </h2>
-                <p className="text-[11px] text-slate-400">
+                <p className="text-[11px] text-slate-400 truncate">
                   Saved directly to the Supabase HR employees table
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setIsEmpModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveEmployee} className="p-6 space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    First Name <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={empForm.first_name}
-                    onChange={(e) => setEmpForm((p) => ({ ...p, first_name: e.target.value }))}
-                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Last Name <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={empForm.last_name}
-                    onChange={(e) => setEmpForm((p) => ({ ...p, last_name: e.target.value }))}
-                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    value={empForm.email}
-                    onChange={(e) => setEmpForm((p) => ({ ...p, email: e.target.value }))}
-                    placeholder="advocate@mkadvocates.ug"
-                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Phone Number
-                  </label>
-                  <input
-                    type="text"
-                    value={empForm.phone_number}
-                    onChange={(e) => setEmpForm((p) => ({ ...p, phone_number: e.target.value }))}
-                    placeholder="+256 7XX XXX XXX"
-                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Job Title
-                  </label>
-                  <input
-                    type="text"
-                    value={empForm.job_title}
-                    onChange={(e) => setEmpForm((p) => ({ ...p, job_title: e.target.value }))}
-                    placeholder="e.g. Senior Associate"
-                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Department
-                  </label>
-                  <select
-                    value={empForm.department}
-                    onChange={(e) => setEmpForm((p) => ({ ...p, department: e.target.value }))}
-                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  >
-                    {departmentsList.map((dept) => (
-                      <option key={dept} value={dept}>
-                        {dept}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Date of Birth
-                  </label>
-                  <input
-                    type="date"
-                    value={empForm.date_of_birth}
-                    onChange={(e) => setEmpForm((p) => ({ ...p, date_of_birth: e.target.value }))}
-                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Employment Status
-                  </label>
-                  <select
-                    value={empForm.status}
-                    onChange={(e) => setEmpForm((p) => ({ ...p, status: e.target.value }))}
-                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  >
-                    {EMPLOYEE_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Employee & System User Linking Flags */}
-              {!isFinanceAssistant && (
-              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-slate-800 dark:text-slate-200">
-                    HR &amp; System Access Flags
-                  </span>
-                  {empForm.user_id && (
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                      user_id: {empForm.user_id}
-                    </span>
-                  )}
-                </div>
-
-                <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={empForm.is_employee}
-                    onChange={(e) => setEmpForm((p) => ({ ...p, is_employee: e.target.checked }))}
-                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
-                  />
-                  <div>
-                    <span className="font-semibold text-slate-900 dark:text-slate-100 block">
-                      Active HR Employee Record (<code className="font-mono text-[10px]">is_employee</code>)
-                    </span>
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Maintains this staff member inside the HR Employee Directory &amp; leave registry.
-                    </span>
-                  </div>
-                </label>
-
-                <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={empForm.has_user_account}
-                    onChange={(e) => setEmpForm((p) => ({ ...p, has_user_account: e.target.checked }))}
-                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600"
-                  />
-                  <div>
-                    <span className="font-semibold text-slate-900 dark:text-slate-100 block">
-                      Create / Link System User Account (<code className="font-mono text-[10px]">has_user_account</code> / <code className="font-mono text-[10px]">is_system_user</code>)
-                    </span>
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Leave unchecked for employee-only HR records. Check to idempotently link or create a portal login in PocketBase <code className="font-mono text-[10px]">users</code>.
-                    </span>
-                  </div>
-                </label>
-
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
-                  <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px]">
-                    Leave Approval Authority Flags
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
-                      <input
-                        type="checkbox"
-                        checked={empForm.is_level1_approver}
-                        onChange={(e) => setEmpForm((p) => ({ ...p, is_level1_approver: e.target.checked }))}
-                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
-                      />
-                      <span className="font-medium">Level 1 Approver</span>
+            <form
+              onSubmit={handleSaveEmployee}
+              className="flex flex-col flex-1 min-h-0 min-w-0 overflow-hidden text-xs"
+            >
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4 min-w-0">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 min-w-0">
+                  <div className="min-w-0">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      First Name <span className="text-rose-500">*</span>
                     </label>
-                    <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
-                      <input
-                        type="checkbox"
-                        checked={empForm.is_level2_approver}
-                        onChange={(e) => setEmpForm((p) => ({ ...p, is_level2_approver: e.target.checked }))}
-                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
-                      />
-                      <span className="font-medium">Level 2 Approver</span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
-                      <input
-                        type="checkbox"
-                        checked={empForm.is_final_approver}
-                        onChange={(e) => setEmpForm((p) => ({ ...p, is_final_approver: e.target.checked }))}
-                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
-                      />
-                      <span className="font-medium">Final Approver</span>
-                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={empForm.first_name}
+                      onChange={(e) => setEmpForm((p) => ({ ...p, first_name: e.target.value }))}
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
                   </div>
-                </div>
+                  <div className="min-w-0">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Last Name <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={empForm.last_name}
+                      onChange={(e) => setEmpForm((p) => ({ ...p, last_name: e.target.value }))}
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                  </div>
 
-                {empForm.has_user_account && (() => {
-                  const matchedExisting = findMatchingUser(availableUsers, {
-                    userId: empForm.user_id,
-                    employeeId: editingEmployee?.id,
-                    email: empForm.email,
-                  });
-                  if (matchedExisting) {
-                    return (
-                      <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-[11px] text-emerald-800 dark:text-emerald-200">
-                        Matched existing system user account <strong>{matchedExisting.email}</strong> (ID: <code className="font-mono">{matchedExisting.id}</code>) — saving will link records without creating duplicates.
-                      </div>
-                    );
-                  }
-                  return (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-700">
-                      <div>
-                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          System Role
-                        </label>
-                        <select
-                          value={empForm.user_role_id}
-                          onChange={(e) => setEmpForm((p) => ({ ...p, user_role_id: e.target.value }))}
-                          className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-900 dark:text-slate-100"
-                        >
-                          {roles.map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {r.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Branch Station
-                        </label>
-                        <select
-                          value={empForm.user_branch_id}
-                          onChange={(e) => setEmpForm((p) => ({ ...p, user_branch_id: e.target.value }))}
-                          className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-900 dark:text-slate-100"
-                        >
-                          {branches.map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {b.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Initial Password (8+ chars)
-                        </label>
-                        <input
-                          type="text"
-                          value={empForm.user_password}
-                          onChange={(e) => setEmpForm((p) => ({ ...p, user_password: e.target.value }))}
-                          placeholder="MK@Law2026"
-                          className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-              )}
+                  <div className="min-w-0">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Email Address
+                    </label>
+                    <input
+                      type="email"
+                      value={empForm.email}
+                      onChange={(e) => setEmpForm((p) => ({ ...p, email: e.target.value }))}
+                      placeholder="advocate@mkadvocates.ug"
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Phone Number
+                    </label>
+                    <input
+                      type="text"
+                      value={empForm.phone_number}
+                      onChange={(e) => setEmpForm((p) => ({ ...p, phone_number: e.target.value }))}
+                      placeholder="+256 7XX XXX XXX"
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                  </div>
 
-              {/* Individual Leave Days Setup (Mid-Year Onboarding / Current Year Starting Balance) */}
-              {leaveTypes.filter((t) => t.isActive).length > 0 && (
-                <div className="bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-800/60 rounded-xl p-3.5 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="font-bold text-slate-900 dark:text-slate-100 block">
-                        Individual Leave Days Setup ({currentEatYear} Starting Balance)
-                      </span>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Configure starting leave days for mid-year onboarding. Immediately sets {currentEatYear} balance and resets on 31 Dec (0 carry-forward).
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const resetMap: Record<string, string> = {};
-                        leaveTypes
-                          .filter((t) => t.isActive)
-                          .forEach((t) => {
-                            resetMap[t.code] = String(t.permittedDays);
-                          });
-                        setEmpInitialLeaveDays(resetMap);
+                  <div className="min-w-0">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Job Title
+                    </label>
+                    <input
+                      type="text"
+                      value={empForm.job_title}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const norm = val.trim().toLowerCase();
+                        setEmpForm((p) => {
+                          const next = { ...p, job_title: val };
+                          if (norm === 'finance assistant' || norm === 'finance_assistant') {
+                            next.user_role_id = 'role-finance-assistant';
+                          } else if (norm === 'admin & finance assistant' || norm === 'admin_finance_assistant') {
+                            next.user_role_id = 'role-admin-finance-assistant';
+                          }
+                          return next;
+                        });
                       }}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 transition cursor-pointer"
+                      placeholder="e.g. Finance Assistant or Senior Associate"
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Office / Department
+                    </label>
+                    <select
+                      value={empForm.department}
+                      onChange={(e) => setEmpForm((p) => ({ ...p, department: e.target.value }))}
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                     >
-                      Reset to Standard
-                    </button>
+                      {departmentsList.map((dept) => (
+                        <option key={dept} value={dept}>
+                          {dept}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {leaveTypes
-                      .filter((t) => t.isActive)
-                      .map((lt) => {
-                        const val =
-                          empInitialLeaveDays[lt.code] !== undefined
-                            ? empInitialLeaveDays[lt.code]
-                            : String(lt.permittedDays);
-                        return (
-                          <div
-                            key={lt.code}
-                            className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
-                                {lt.name}
-                              </div>
-                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                Standard: {lt.permittedDays}d
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <input
-                                type="number"
-                                min={0}
-                                max={365}
-                                value={val}
-                                onChange={(e) =>
-                                  setEmpInitialLeaveDays((prev) => ({
-                                    ...prev,
-                                    [lt.code]: e.target.value,
-                                  }))
-                                }
-                                className="w-16 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-2 py-1 text-right font-mono font-bold text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                              />
-                              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                                days
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
+                  <div className="min-w-0">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Date of Birth
+                    </label>
+                    <input
+                      type="date"
+                      value={empForm.date_of_birth}
+                      onChange={(e) => setEmpForm((p) => ({ ...p, date_of_birth: e.target.value }))}
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Employment Status
+                    </label>
+                    <select
+                      value={empForm.status}
+                      onChange={(e) => setEmpForm((p) => ({ ...p, status: e.target.value }))}
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    >
+                      {EMPLOYEE_STATUSES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
-              )}
 
-              <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-200 dark:border-slate-800">
+                {/* Employee & System User Linking Flags */}
+                {!isFinanceAssistant && (
+                  <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-3 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <span className="font-bold text-slate-800 dark:text-slate-200">
+                        HR &amp; System Access Flags
+                      </span>
+                      {empForm.user_id && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 truncate max-w-full">
+                          user_id: {empForm.user_id}
+                        </span>
+                      )}
+                    </div>
+
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={empForm.is_employee}
+                        onChange={(e) => setEmpForm((p) => ({ ...p, is_employee: e.target.checked }))}
+                        className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 block break-words">
+                          Active HR Employee Record (<code className="font-mono text-[10px]">is_employee</code>)
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400 break-words">
+                          Maintains this staff member inside the HR Employee Directory &amp; leave registry.
+                        </span>
+                      </div>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={empForm.has_user_account}
+                        onChange={(e) => setEmpForm((p) => ({ ...p, has_user_account: e.target.checked }))}
+                        className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 block break-words">
+                          Create / Link System User Account (<code className="font-mono text-[10px]">has_user_account</code> / <code className="font-mono text-[10px]">is_system_user</code>)
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400 break-words">
+                          Leave unchecked for employee-only HR records. Check to idempotently link or create a portal login in PocketBase <code className="font-mono text-[10px]">users</code>.
+                        </span>
+                      </div>
+                    </label>
+
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2 min-w-0">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px]">
+                        Leave Approval Authority Flags
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 min-w-0">
+                        <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={empForm.is_level1_approver}
+                            onChange={(e) => setEmpForm((p) => ({ ...p, is_level1_approver: e.target.checked }))}
+                            className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600 shrink-0"
+                          />
+                          <span className="font-medium truncate">Level 1 Approver</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={empForm.is_level2_approver}
+                            onChange={(e) => setEmpForm((p) => ({ ...p, is_level2_approver: e.target.checked }))}
+                            className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600 shrink-0"
+                          />
+                          <span className="font-medium truncate">Level 2 Approver</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={empForm.is_final_approver}
+                            onChange={(e) => setEmpForm((p) => ({ ...p, is_final_approver: e.target.checked }))}
+                            className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600 shrink-0"
+                          />
+                          <span className="font-medium truncate">Final Approver</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {empForm.has_user_account && (() => {
+                      const matchedExisting = findMatchingUser(availableUsers, {
+                        userId: empForm.user_id,
+                        employeeId: editingEmployee?.id,
+                        email: empForm.email,
+                      });
+                      return (
+                        <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-700 min-w-0">
+                          {matchedExisting && (
+                            <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-[11px] text-emerald-800 dark:text-emerald-200 break-words">
+                              Matched existing system user account <strong>{matchedExisting.email}</strong> (ID: <code className="font-mono">{matchedExisting.id}</code>) — saving will sync role and office without creating duplicates.
+                            </div>
+                          )}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 min-w-0">
+                            <div className="min-w-0">
+                              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                System Role
+                              </label>
+                              <select
+                                value={empForm.user_role_id}
+                                onChange={(e) => {
+                                  const nextRoleId = e.target.value;
+                                  const roleObj = roles.find((r) => r.id === nextRoleId);
+                                  setEmpForm((p) => ({
+                                    ...p,
+                                    user_role_id: nextRoleId,
+                                    job_title:
+                                      !p.job_title.trim() || roles.some((r) => r.name.toLowerCase() === p.job_title.trim().toLowerCase())
+                                        ? (roleObj?.name || p.job_title)
+                                        : p.job_title,
+                                  }));
+                                }}
+                                className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-[11px] text-slate-900 dark:text-slate-100"
+                              >
+                                {roles.map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    {r.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="min-w-0">
+                              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                Office / Branch Station
+                              </label>
+                              <select
+                                value={empForm.user_branch_id}
+                                onChange={(e) => setEmpForm((p) => ({ ...p, user_branch_id: e.target.value }))}
+                                className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-[11px] text-slate-900 dark:text-slate-100"
+                              >
+                                {branches.map((b) => (
+                                  <option key={b.id} value={b.id}>
+                                    {b.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            {!matchedExisting && (
+                              <div className="min-w-0 sm:col-span-2 lg:col-span-1">
+                                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                  Initial Password (8+ chars)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={empForm.user_password}
+                                  onChange={(e) => setEmpForm((p) => ({ ...p, user_password: e.target.value }))}
+                                  placeholder="MK@Law2026"
+                                  className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-[11px] font-mono text-slate-900 dark:text-slate-100"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {/* Individual Leave Days Setup (Mid-Year Onboarding / Current Year Starting Balance) */}
+                {leaveTypes.filter((t) => t.isActive).length > 0 && (
+                  <div className="bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-800/60 rounded-xl p-3.5 space-y-2.5 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="min-w-0">
+                        <span className="font-bold text-slate-900 dark:text-slate-100 block">
+                          Individual Leave Days Setup ({currentEatYear} Starting Balance)
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Configure starting leave days for mid-year onboarding. Immediately sets {currentEatYear} balance and resets on 31 Dec (0 carry-forward).
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const resetMap: Record<string, string> = {};
+                          leaveTypes
+                            .filter((t) => t.isActive)
+                            .forEach((t) => {
+                              resetMap[t.code] = String(t.permittedDays);
+                            });
+                          setEmpInitialLeaveDays(resetMap);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 transition cursor-pointer shrink-0"
+                      >
+                        Reset to Standard
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+                      {leaveTypes
+                        .filter((t) => t.isActive)
+                        .map((lt) => {
+                          const val =
+                            empInitialLeaveDays[lt.code] !== undefined
+                              ? empInitialLeaveDays[lt.code]
+                              : String(lt.permittedDays);
+                          return (
+                            <div
+                              key={lt.code}
+                              className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 min-w-0"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                  {lt.name}
+                                </div>
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  Standard: {lt.permittedDays}d
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={365}
+                                  value={val}
+                                  onChange={(e) =>
+                                    setEmpInitialLeaveDays((prev) => ({
+                                      ...prev,
+                                      [lt.code]: e.target.value,
+                                    }))
+                                  }
+                                  className="w-16 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-2 py-1 text-right font-mono font-bold text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                                />
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                                  days
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="shrink-0 px-4 sm:px-6 py-3.5 sm:py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/95 dark:bg-slate-900/95 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 sm:gap-2.5">
                 <button
                   type="button"
                   onClick={() => setIsEmpModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer"
+                  className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium text-center cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingEmployee}
-                  className="px-5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold disabled:opacity-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   {savingEmployee && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>{editingEmployee ? 'Save Changes' : 'Create Employee'}</span>

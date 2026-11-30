@@ -141,10 +141,12 @@ export interface ResolvedRoleMeta {
 
 export function resolveCanonicalRoleKey(
   rawRole?: string | null,
-  rawRoleId?: string | null
+  rawRoleId?: string | null,
+  rawRoleTitle?: string | null
 ): CanonicalUserRole | null {
   const rId = String(rawRoleId || '').toLowerCase().trim();
   const rRaw = String(rawRole || '').toLowerCase().trim();
+  const rTitle = String(rawRoleTitle || '').toLowerCase().trim();
   if (rId.startsWith('role-custom-') || rRaw.startsWith('role-custom-')) {
     return null;
   }
@@ -158,20 +160,20 @@ export function resolveCanonicalRoleKey(
       return 'partner';
     }
     if (
-      tok === 'role-admin-finance-assistant' ||
-      tok === 'admin_finance_assistant' ||
-      tok === 'admin-finance-assistant' ||
-      tok === 'admin & finance assistant'
-    ) {
-      return 'admin_finance_assistant';
-    }
-    if (
       tok === 'role-finance-assistant' ||
       tok === 'finance_assistant' ||
       tok === 'finance-assistant' ||
       tok === 'finance assistant'
     ) {
       return 'finance_assistant';
+    }
+    if (
+      tok === 'role-admin-finance-assistant' ||
+      tok === 'admin_finance_assistant' ||
+      tok === 'admin-finance-assistant' ||
+      tok === 'admin & finance assistant'
+    ) {
+      return 'admin_finance_assistant';
     }
     if (tok === 'role-admin' || tok === 'branch_admin' || tok === 'office_admin') {
       return 'branch_admin';
@@ -197,21 +199,33 @@ export function resolveCanonicalRoleKey(
     return null;
   };
 
-  return checkToken(rRaw) || checkToken(rId);
+  // If explicit role_title / job_title is "Finance Assistant" (without "admin"), honor it over a fallback select value
+  if (
+    rTitle === 'finance assistant' ||
+    rTitle === 'finance_assistant' ||
+    rTitle === 'finance-assistant' ||
+    rTitle === 'role-finance-assistant'
+  ) {
+    return 'finance_assistant';
+  }
+
+  return checkToken(rId) || checkToken(rRaw) || checkToken(rTitle);
 }
 
 /**
  * Resolves canonical PocketBase `role`, `roleId`, matching `roleTitle`, and admin flags
- * from any combination of raw role string, roleId, super-admin flag, and email.
+ * from any combination of raw role string, roleId, super-admin flag, email, and explicit roleTitle.
  */
 export function resolveCanonicalRoleMeta(
   rawRole?: string | null,
   rawRoleId?: string | null,
   isSuper?: boolean,
-  email?: string | null
+  email?: string | null,
+  rawRoleTitle?: string | null
 ): ResolvedRoleMeta {
   const rId = String(rawRoleId || '').toLowerCase().trim();
   const rRaw = String(rawRole || '').toLowerCase().trim();
+  const rTitle = String(rawRoleTitle || '').toLowerCase().trim();
   const r = rId || rRaw;
   const cleanEmail = String(email || '').toLowerCase().trim();
 
@@ -227,6 +241,12 @@ export function resolveCanonicalRoleMeta(
     };
   }
 
+  const isExplicitFinanceAssistantTitle =
+    rTitle === 'finance assistant' ||
+    rTitle === 'finance_assistant' ||
+    rTitle === 'finance-assistant' ||
+    rTitle === 'role-finance-assistant';
+
   const isPrimaryOwner = cleanEmail === 'infosightug@gmail.com';
   const explicitSuperRole =
     r === 'role-super-admin' ||
@@ -239,32 +259,33 @@ export function resolveCanonicalRoleMeta(
   const explicitPartnerRole = r === 'role-partner' || (rRaw === 'partner' && rId !== 'role-super-admin');
 
   const explicitNonSuperRole = Boolean(
-    r &&
-      !explicitSuperRole &&
-      !explicitPartnerRole &&
-      (
-        r === 'role-admin' ||
-        r === 'branch_admin' ||
-        r === 'office_admin' ||
-        r === 'role-admin-finance-assistant' ||
-        r === 'admin_finance_assistant' ||
-        r === 'admin-finance-assistant' ||
-        r === 'role-finance-assistant' ||
-        r === 'finance_assistant' ||
-        r === 'finance-assistant' ||
-        r === 'role-team-lead' ||
-        r === 'role-lead' ||
-        r === 'team_lead' ||
-        r === 'lead' ||
-        r === 'litigation_lead' ||
-        r === 'role-clerk' ||
-        r === 'clerk' ||
-        r === 'registry_clerk' ||
-        r === 'court_clerk' ||
-        r === 'role-advocate' ||
-        r === 'lawyer' ||
-        r === 'advocate'
-      )
+    isExplicitFinanceAssistantTitle ||
+      (r &&
+        !explicitSuperRole &&
+        !explicitPartnerRole &&
+        (
+          r === 'role-admin' ||
+          r === 'branch_admin' ||
+          r === 'office_admin' ||
+          r === 'role-admin-finance-assistant' ||
+          r === 'admin_finance_assistant' ||
+          r === 'admin-finance-assistant' ||
+          r === 'role-finance-assistant' ||
+          r === 'finance_assistant' ||
+          r === 'finance-assistant' ||
+          r === 'role-team-lead' ||
+          r === 'role-lead' ||
+          r === 'team_lead' ||
+          r === 'lead' ||
+          r === 'litigation_lead' ||
+          r === 'role-clerk' ||
+          r === 'clerk' ||
+          r === 'registry_clerk' ||
+          r === 'court_clerk' ||
+          r === 'role-advocate' ||
+          r === 'lawyer' ||
+          r === 'advocate'
+        ))
   );
 
   if (
@@ -293,23 +314,7 @@ export function resolveCanonicalRoleMeta(
   }
 
   if (
-    r === 'role-admin-finance-assistant' ||
-    r === 'admin_finance_assistant' ||
-    r === 'admin-finance-assistant' ||
-    rRaw === 'admin_finance_assistant' ||
-    rRaw === 'admin-finance-assistant' ||
-    rRaw === 'admin & finance assistant'
-  ) {
-    return {
-      roleId: CANONICAL_ROLE_IDS.admin_finance_assistant,
-      role: 'admin_finance_assistant',
-      roleTitle: CANONICAL_ROLE_TITLES.admin_finance_assistant,
-      isSuperAdmin: false,
-      isBranchAdmin: false,
-    };
-  }
-
-  if (
+    isExplicitFinanceAssistantTitle ||
     r === 'role-finance-assistant' ||
     r === 'finance_assistant' ||
     r === 'finance-assistant' ||
@@ -321,6 +326,26 @@ export function resolveCanonicalRoleMeta(
       roleId: CANONICAL_ROLE_IDS.finance_assistant,
       role: 'finance_assistant',
       roleTitle: CANONICAL_ROLE_TITLES.finance_assistant,
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
+  if (
+    r === 'role-admin-finance-assistant' ||
+    r === 'admin_finance_assistant' ||
+    r === 'admin-finance-assistant' ||
+    rRaw === 'admin_finance_assistant' ||
+    rRaw === 'admin-finance-assistant' ||
+    rRaw === 'admin & finance assistant' ||
+    rTitle === 'admin & finance assistant' ||
+    rTitle === 'admin_finance_assistant' ||
+    rTitle === 'admin-finance-assistant'
+  ) {
+    return {
+      roleId: CANONICAL_ROLE_IDS.admin_finance_assistant,
+      role: 'admin_finance_assistant',
+      roleTitle: CANONICAL_ROLE_TITLES.admin_finance_assistant,
       isSuperAdmin: false,
       isBranchAdmin: false,
     };
@@ -397,7 +422,7 @@ export function resolveRoleDisplayTitle(
   roleId?: string | null,
   fallbackLabel: string = 'Staff Member'
 ): string {
-  const canonicalRole = resolveCanonicalRoleKey(role, roleId);
+  const canonicalRole = resolveCanonicalRoleKey(role, roleId, explicitRoleTitle);
   const trimmedTitle = String(explicitRoleTitle || '').trim();
   const normTitle = trimmedTitle.toLowerCase();
 
@@ -432,7 +457,7 @@ export function getUserRoleLabel(role?: string | null, explicitRoleTitle?: strin
   }
   const key = String(role || '').toLowerCase().trim();
   if (USER_ROLE_LABELS[key]) return USER_ROLE_LABELS[key];
-  const canonical = resolveCanonicalRoleKey(role, role);
+  const canonical = resolveCanonicalRoleKey(role, role, explicitRoleTitle);
   if (canonical) return CANONICAL_ROLE_TITLES[canonical];
   return role ? String(role) : 'Staff Member';
 }

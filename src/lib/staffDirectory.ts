@@ -376,9 +376,17 @@ export function mergeUnifiedStaffRecords(
     const employeeId = employeeIdRaw && employeeIdRaw !== userIdRaw ? employeeIdRaw : employeeIdRaw || null;
     const userId = userIdRaw || null;
 
-    const hasRealUserRecord = Boolean(cluster.userRow?.id || cluster.fallbackRow?.id);
+    const hasRealUserRecord = Boolean(
+      cluster.userRow?.id ||
+        cluster.fallbackRow?.id ||
+        isValidPocketBaseId(ov.user_id || ov.userId)
+    );
     const hasAccountFlag = Boolean(
       hasRealUserRecord ||
+        ov.has_user_account ||
+        ov.hasUserAccount ||
+        ov.is_system_user ||
+        ov.isSystemUser ||
         e.has_user_account ||
         e.hasUserAccount ||
         e.is_system_user ||
@@ -389,6 +397,8 @@ export function mergeUnifiedStaffRecords(
     const isEmployeeFlag =
       e.is_employee !== undefined
         ? Boolean(e.is_employee)
+        : ov.is_employee !== undefined
+        ? Boolean(ov.is_employee)
         : u.is_employee !== undefined
         ? Boolean(u.is_employee)
         : u.isEmployee !== undefined
@@ -419,25 +429,30 @@ export function mergeUnifiedStaffRecords(
     const firstName = String(ov.first_name || e.first_name || '').trim() || split.first_name;
     const lastName = String(ov.last_name || e.last_name || '').trim() || split.last_name;
 
+    const explicitRoleTitleHint = String(
+      u.role_title || u.roleTitle || ov.role_title || ov.roleTitle || ov.job_title || e.job_title || ''
+    ).trim();
+
     const roleMeta = resolveCanonicalRoleMeta(
-      u.role || e.role,
-      u.role_id || u.roleId || e.role_id,
-      Boolean(u.is_super_admin ?? u.isSuperAdmin),
-      email
+      u.role || ov.role || e.role,
+      u.role_id || u.roleId || ov.role_id || ov.roleId || e.role_id,
+      Boolean(u.is_super_admin ?? u.isSuperAdmin ?? ov.is_super_admin),
+      email,
+      explicitRoleTitleHint
     );
     const preferredCustomTitle =
       roleMeta.isCustom
-        ? String(u.role_title || u.roleTitle || ov.job_title || e.job_title || '').trim()
+        ? explicitRoleTitleHint
         : '';
 
     const resolvedRoleTitle = hasAccountFlag
       ? resolveRoleDisplayTitle(
           roleMeta.role,
-          preferredCustomTitle || u.role_title || u.roleTitle || ov.job_title || e.job_title,
+          preferredCustomTitle || explicitRoleTitleHint,
           roleMeta.roleId
         )
       : String(ov.job_title || e.job_title || '').trim() ||
-        resolveRoleDisplayTitle(e.role, e.job_title, e.role_id, 'Firm Staff');
+        resolveRoleDisplayTitle(e.role || ov.role, e.job_title || ov.job_title, e.role_id || ov.role_id, 'Firm Staff');
 
     const rawBranchId = String(
       u.branch_id || u.branchId || ov.branch_id || e.branch_id || ''

@@ -583,4 +583,100 @@ export async function safePbDelete(
   }
 }
 
+const OPTIONAL_USER_EXTRA_FIELDS = [
+  'is_level1_approver',
+  'is_level2_approver',
+  'is_final_approver',
+  'has_user_account',
+  'is_system_user',
+  'employee_id',
+  'role_id',
+  'date_of_birth',
+  'dob',
+] as const;
+
+function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<string, any>): any {
+  if (!record || typeof record !== 'object') return record;
+  const reqRole = String(requestedPayload?.role || '').trim().toLowerCase();
+  const reqRoleId = String(requestedPayload?.role_id || '').trim().toLowerCase();
+  const recTitle = String(record?.role_title || requestedPayload?.role_title || '').trim().toLowerCase();
+  if (
+    reqRole === 'finance_assistant' ||
+    reqRoleId === 'role-finance-assistant' ||
+    recTitle === 'finance assistant' ||
+    recTitle === 'finance_assistant'
+  ) {
+    return {
+      ...record,
+      role: 'finance_assistant',
+      role_id: 'role-finance-assistant',
+      role_title: record?.role_title || 'Finance Assistant',
+    };
+  }
+  return record;
+}
+
+/**
+ * Safely creates or updates a PocketBase `users` record.
+ * - First attempts the exact payload (e.g. `role: 'finance_assistant'`, `role_title: 'Finance Assistant'`).
+ * - If PocketBase returns HTTP 400 `validation_invalid_value` on `role` (when the `users.role` select
+ *   options in PocketBase haven't added `finance_assistant` yet) or rejects optional non-schema columns,
+ *   automatically retries with compatible schema values while preserving `role_title: 'Finance Assistant'`.
+ */
+export async function writePocketBaseUserRecord(
+  writer: (payload: Record<string, any>) => Promise<any>,
+  payload: Record<string, any>
+): Promise<any> {
+  try {
+    const saved = await writer(payload);
+    invalidatePbCache('pb:');
+    return normalizeReturnedUserRoleRecord(saved, payload);
+  } catch (primaryErr: any) {
+    const status = Number(primaryErr?.status ?? primaryErr?.response?.code ?? 0);
+    if (status !== 400) {
+      throw primaryErr;
+    }
+
+    const dataErrors = primaryErr?.response?.data || {};
+    const hasRoleValidationError = Boolean(dataErrors?.role);
+    const isFinanceAssistantRequest =
+      String(payload?.role || '').trim().toLowerCase() === 'finance_assistant' ||
+      String(payload?.role_id || '').trim().toLowerCase() === 'role-finance-assistant' ||
+      String(payload?.role_title || '').trim().toLowerCase() === 'finance assistant';
+
+    const retryPayload: Record<string, any> = { ...payload };
+
+    if (isFinanceAssistantRequest && (hasRoleValidationError || Object.keys(dataErrors).length === 0)) {
+      retryPayload.role = 'admin_finance_assistant';
+      retryPayload.role_id = 'role-finance-assistant';
+      retryPayload.role_title = 'Finance Assistant';
+    }
+
+    // If specific non-core fields failed validation or no field details were returned, strip optional extra columns
+    for (const field of OPTIONAL_USER_EXTRA_FIELDS) {
+      if (dataErrors?.[field] || !hasRoleValidationError) {
+        delete retryPayload[field];
+      }
+    }
+
+    try {
+      const savedRetry = await writer(retryPayload);
+      invalidatePbCache('pb:');
+      return normalizeReturnedUserRoleRecord(savedRetry, payload);
+    } catch (retryErr: any) {
+      const retryStatus = Number(retryErr?.status ?? retryErr?.response?.code ?? 0);
+      if (retryStatus === 400 && isFinanceAssistantRequest) {
+        const minimalPayload: Record<string, any> = { ...retryPayload, role: 'admin_finance_assistant', role_title: 'Finance Assistant' };
+        for (const field of OPTIONAL_USER_EXTRA_FIELDS) {
+          delete minimalPayload[field];
+        }
+        const savedMinimal = await writer(minimalPayload);
+        invalidatePbCache('pb:');
+        return normalizeReturnedUserRoleRecord(savedMinimal, payload);
+      }
+      throw retryErr;
+    }
+  }
+}
+
 export default pb;
