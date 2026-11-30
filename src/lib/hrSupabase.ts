@@ -1188,11 +1188,18 @@ export async function submitLeaveRequest(
       };
     }
 
+    const resolvedEmpName = String(
+      input.employee_name || 'Staff Member'
+    ).trim();
+
     const baseJsonPayload = {
       employee_id: resolvedEmployeeId,
+      employee_name: resolvedEmpName,
       leave_type: leaveType,
       start_date: startDate,
       end_date: endDate,
+      from_date: startDate,
+      return_date: endDate,
       reason: reason ?? '',
       status,
     };
@@ -1208,9 +1215,12 @@ export async function submitLeaveRequest(
       ) => {
         const fd = new FormData();
         fd.append('employee_id', resolvedEmployeeId);
+        fd.append('employee_name', resolvedEmpName);
         fd.append('leave_type', leaveType);
         fd.append('start_date', startDate);
         fd.append('end_date', endDate);
+        fd.append('from_date', startDate);
+        fd.append('return_date', endDate);
         fd.append('reason', reason ?? '');
         fd.append('status', status);
         for (const f of filesToAttach) {
