@@ -17,7 +17,7 @@ export interface CasesPageProps {
 }
 
 export default function CasesPage({ userSession }: CasesPageProps) {
-  const { currentUser, setSelectedCase } = useApp();
+  const { currentUser, setSelectedCase, cases: contextCases } = useApp();
   const [cases, setCases] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -25,9 +25,59 @@ export default function CasesPage({ userSession }: CasesPageProps) {
   // Fallback to active app context user session if prop not supplied
   const effectiveUser = userSession?.user || currentUser;
 
+  const normalizeCasesForDirectory = (rawList: any[]) => {
+    return (Array.isArray(rawList) ? rawList : []).map((c: any) => {
+      const branchName = c.assigned_branch || c.branchName || c.branch || c.branch_name || 'Kampala Central (Head Office)';
+      return {
+        ...c,
+        id: c.id !== undefined && c.id !== null ? String(c.id) : '',
+        case_number: c.mk_case_no || c.case_number || c.suit_number || c.suitNumber || 'Suit Pending',
+        suit_no: c.suit_no || '',
+        case_title: c.case_title || c.title || 'Litigation Matter',
+        client_name: c.client_name || c.clientName || c.client || 'Client',
+        lawyer:
+          c.lead_advocates ||
+          c.lawyer ||
+          c.lead_advocate ||
+          c.leadAdvocate ||
+          c.person_in_conduct ||
+          'Counsel Assigned',
+        branch: branchName,
+        branch_name: branchName,
+        branch_id: c.branch_id || c.branchId || resolveBranchId(undefined, branchName),
+        status: c.status || 'Active',
+      };
+    });
+  };
+
   useEffect(() => {
+    const trimmed = searchQuery.trim().toLowerCase();
+    if (Array.isArray(contextCases) && contextCases.length > 0) {
+      const filtered = trimmed
+        ? contextCases.filter((c: any) =>
+            [
+              c?.case_number,
+              c?.suitNumber,
+              c?.mk_case_no,
+              c?.suit_no,
+              c?.title,
+              c?.case_title,
+              c?.client,
+              c?.clientName,
+              c?.client_name,
+              c?.leadAdvocate,
+              c?.person_in_conduct,
+              c?.branchName,
+              c?.branch,
+              c?.status,
+            ].some((v) => String(v || '').toLowerCase().includes(trimmed))
+          )
+        : contextCases;
+      setCases(normalizeCasesForDirectory(filtered));
+      return;
+    }
     fetchCases();
-  }, [searchQuery]);
+  }, [searchQuery, contextCases]);
 
   const fetchCases = async () => {
     setLoading(true);
@@ -37,29 +87,10 @@ export default function CasesPage({ userSession }: CasesPageProps) {
       const res = await fetch(url, { cache: 'no-store' });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success) {
-        throw new Error(json?.error || 'Failed to fetch cases from PostgreSQL.');
+        throw new Error(json?.error || 'Failed to fetch cases from database.');
       }
       const data = Array.isArray(json.data) ? json.data : [];
-
-      // Normalize row fields for table display
-      const normalized = data.map((c: any) => {
-        const branchName = c.assigned_branch || c.branch || c.branch_name || 'Kampala Central (Head Office)';
-        return {
-          ...c,
-          id: c.id !== undefined && c.id !== null ? String(c.id) : '',
-          case_number: c.mk_case_no || c.case_number || c.suit_number || 'Suit Pending',
-          suit_no: c.suit_no || '',
-          case_title: c.case_title || c.title || 'Litigation Matter',
-          client_name: c.client_name || c.client || 'Client',
-          lawyer: c.lead_advocates || c.lawyer || c.lead_advocate || c.person_in_conduct || 'Counsel Assigned',
-          branch: branchName,
-          branch_name: branchName,
-          branch_id: c.branch_id || c.branchId || resolveBranchId(undefined, branchName),
-          status: c.status || 'Active',
-        };
-      });
-
-      setCases(normalized);
+      setCases(normalizeCasesForDirectory(data));
     } catch (error: any) {
       console.error('Error searching cases:', error.message);
     } finally {

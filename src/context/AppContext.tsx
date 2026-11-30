@@ -2907,9 +2907,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return savedCase;
   };
 
-  // Update Case Details - Permanently writes to Supabase
+  // Update Case Details - Permanently writes to PocketBase & syncs state
   const updateCase = async (caseId: string, updatedData: Partial<CaseItem>): Promise<CaseItem | null> => {
     const effectiveUser = getEffectiveUser(currentUser);
+    const safeUpdates: Partial<CaseItem> = { ...updatedData };
     // Enforce strict branch-level isolation: Super Admins and Admins exempt; Finance Assistants & branch staff restricted to own branch
     const existing = cases.find((c) => c.id === caseId);
     if (existing && !canUserModifyCase(effectiveUser, existing)) {
@@ -2921,10 +2922,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     if (
       !isUserAdmin(effectiveUser) &&
-      (updatedData.branchId || updatedData.branchName || (updatedData as any).branch) &&
+      (safeUpdates.branchId || safeUpdates.branchName || (safeUpdates as any).branch) &&
       !canUserModifyCase(effectiveUser, {
-        branchId: updatedData.branchId,
-        branchName: updatedData.branch || updatedData.branchName,
+        branchId: safeUpdates.branchId,
+        branchName: safeUpdates.branch || safeUpdates.branchName,
       })
     ) {
       // Branch staff and Admin & Finance Assistants cannot reassign case to another branch
@@ -2932,111 +2933,184 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `Permission Notice: Only Administrators can transfer or reassign a file outside ${effectiveUser.branchName || 'your assigned branch'}.`,
         'warning'
       );
-      delete updatedData.branchId;
-      delete updatedData.branchName;
-      delete (updatedData as any).branch;
+      delete safeUpdates.branchId;
+      delete safeUpdates.branchName;
+      delete (safeUpdates as any).branch;
+      delete (safeUpdates as any).branch_id;
+      delete (safeUpdates as any).branch_name;
+      delete (safeUpdates as any).assigned_branch;
     }
 
-    const branchObj = updatedData.branchId
-      ? branches.find((b) => b.id === updatedData.branchId)
-      : updatedData.branch
-      ? branches.find((b) => b.name === updatedData.branch)
+    const branchObj = safeUpdates.branchId
+      ? branches.find((b) => b.id === safeUpdates.branchId)
+      : safeUpdates.branch || safeUpdates.branchName
+      ? branches.find((b) => b.name === (safeUpdates.branch || safeUpdates.branchName))
       : undefined;
 
-    const baseCase = existing || selectedCase;
+    if (branchObj) {
+      safeUpdates.branchId = branchObj.id;
+      safeUpdates.branchName = branchObj.name;
+      (safeUpdates as any).branch = branchObj.name;
+    }
+
+    const baseCase = existing || (selectedCase && selectedCase.id === caseId ? selectedCase : undefined);
     const nowIso = new Date().toISOString();
 
     const buildMergedCase = (base: CaseItem): CaseItem => {
       const updatedSuitNo =
-        updatedData.case_number !== undefined
-          ? cleanCaseNumber(updatedData.case_number)
-          : updatedData.suitNumber !== undefined
-          ? cleanCaseNumber(updatedData.suitNumber)
+        safeUpdates.case_number !== undefined
+          ? cleanCaseNumber(safeUpdates.case_number)
+          : safeUpdates.suitNumber !== undefined
+          ? cleanCaseNumber(safeUpdates.suitNumber)
+          : (safeUpdates as any).mk_case_no !== undefined
+          ? cleanCaseNumber((safeUpdates as any).mk_case_no)
           : cleanCaseNumber(base.suitNumber);
 
       const updatedFirmRef =
-        updatedData.firmRefNumber !== undefined
-          ? cleanCaseNumber(updatedData.firmRefNumber)
+        safeUpdates.firmRefNumber !== undefined
+          ? cleanCaseNumber(safeUpdates.firmRefNumber)
           : cleanCaseNumber(base.firmRefNumber);
 
       const updatedRegistrySuitNo =
-        (updatedData as any).suit_no !== undefined
-          ? (updatedData as any).suit_no
+        (safeUpdates as any).suit_no !== undefined
+          ? (safeUpdates as any).suit_no
           : base.suit_no;
 
+      const resolvedTitle =
+        safeUpdates.title !== undefined
+          ? safeUpdates.title
+          : (safeUpdates as any).case_title !== undefined
+          ? (safeUpdates as any).case_title
+          : base.title;
+
+      const resolvedCaseType =
+        safeUpdates.case_type !== undefined
+          ? safeUpdates.case_type
+          : (safeUpdates as any).nature_of_case !== undefined
+          ? (safeUpdates as any).nature_of_case
+          : (base.case_type || (base as any).nature_of_case);
+
+      const resolvedInstructionsDate =
+        (safeUpdates as any).date_of_instructions !== undefined
+          ? (safeUpdates as any).date_of_instructions
+          : safeUpdates.filingDate !== undefined
+          ? safeUpdates.filingDate
+          : ((base as any).date_of_instructions ?? base.filingDate);
+
       const resolvedHearingDate =
-        updatedData.hearing_date !== undefined
-          ? updatedData.hearing_date
-          : updatedData.nextHearingDate !== undefined
-          ? updatedData.nextHearingDate
-          : base.hearing_date;
+        safeUpdates.hearing_date !== undefined
+          ? safeUpdates.hearing_date
+          : safeUpdates.nextHearingDate !== undefined
+          ? safeUpdates.nextHearingDate
+          : (base.hearing_date ?? base.nextHearingDate);
 
       const resolvedClient =
-        updatedData.client !== undefined
-          ? updatedData.client
-          : updatedData.clientName !== undefined
-          ? updatedData.clientName
+        safeUpdates.client !== undefined
+          ? safeUpdates.client
+          : safeUpdates.clientName !== undefined
+          ? safeUpdates.clientName
+          : (safeUpdates as any).client_name !== undefined
+          ? (safeUpdates as any).client_name
           : base.clientName;
 
+      const resolvedDistrict =
+        (safeUpdates as any).district !== undefined
+          ? (safeUpdates as any).district
+          : safeUpdates.courtStation !== undefined
+          ? safeUpdates.courtStation
+          : ((base as any).district ?? base.courtStation);
+
       const resolvedSummary =
-        (updatedData as any).subject_matter !== undefined
-          ? (updatedData as any).subject_matter
-          : updatedData.briefSummary !== undefined
-          ? updatedData.briefSummary
-          : base.briefSummary;
+        (safeUpdates as any).subject_matter !== undefined
+          ? (safeUpdates as any).subject_matter
+          : safeUpdates.briefSummary !== undefined
+          ? safeUpdates.briefSummary
+          : ((base as any).subject_matter ?? base.briefSummary);
+
+      const resolvedFileLocation =
+        safeUpdates.file_location !== undefined
+          ? safeUpdates.file_location
+          : (safeUpdates as any).physical_file_location !== undefined
+          ? (safeUpdates as any).physical_file_location
+          : (base.file_location ?? (base as any).physical_file_location);
+
+      const resolvedBranchId = branchObj ? branchObj.id : (safeUpdates.branchId || base.branchId);
+      const resolvedBranchName = branchObj
+        ? branchObj.name
+        : (safeUpdates.branchName || safeUpdates.branch || base.branchName);
 
       return {
         ...base,
-        ...updatedData,
-        branchId: branchObj ? branchObj.id : (updatedData.branchId || base.branchId),
-        branchName: branchObj ? branchObj.name : (updatedData.branchName || updatedData.branch || base.branchName),
-        branch: branchObj ? branchObj.name : (updatedData.branch || updatedData.branchName || base.branchName),
+        ...safeUpdates,
+        branchId: resolvedBranchId,
+        branch_id: resolvedBranchId,
+        branchName: resolvedBranchName,
+        assigned_branch: resolvedBranchName,
+        branch_name: resolvedBranchName,
+        branch: resolvedBranchName,
         suitNumber: updatedSuitNo,
         case_number: updatedSuitNo,
+        mk_case_no: updatedSuitNo,
         suit_no: updatedRegistrySuitNo,
         firmRefNumber: updatedFirmRef,
+        title: resolvedTitle,
+        case_title: resolvedTitle,
+        case_type: resolvedCaseType,
+        nature_of_case: resolvedCaseType,
         clientName: resolvedClient,
+        client_name: resolvedClient,
         client: resolvedClient,
+        district: resolvedDistrict,
+        courtStation: resolvedDistrict,
+        court_station: resolvedDistrict,
         briefSummary: resolvedSummary,
         subject_matter: resolvedSummary,
+        brief_summary: resolvedSummary,
+        date_of_instructions: resolvedInstructionsDate,
+        filingDate: resolvedInstructionsDate,
+        filing_date: resolvedInstructionsDate,
         nextHearingDate: resolvedHearingDate,
         hearing_date: resolvedHearingDate,
+        next_hearing_date: resolvedHearingDate,
+        file_location: resolvedFileLocation,
+        physical_file_location: resolvedFileLocation,
         ...(() => {
           const advocatesTouched =
-            updatedData.persons_in_conduct !== undefined ||
-            updatedData.person_in_conduct !== undefined ||
-            updatedData.leadAdvocate !== undefined ||
-            updatedData.assistingAdvocates !== undefined;
+            safeUpdates.persons_in_conduct !== undefined ||
+            safeUpdates.person_in_conduct !== undefined ||
+            safeUpdates.leadAdvocate !== undefined ||
+            safeUpdates.assistingAdvocates !== undefined;
           const resolvedAdvocates = advocatesTouched
-            ? extractCaseAdvocateNames(updatedData)
+            ? extractCaseAdvocateNames(safeUpdates)
             : extractCaseAdvocateNames(base);
           const mergedAdvocateIds =
-            updatedData.person_in_conduct_ids !== undefined
-              ? updatedData.person_in_conduct_ids.filter(Boolean)
+            safeUpdates.person_in_conduct_ids !== undefined
+              ? safeUpdates.person_in_conduct_ids.filter(Boolean)
               : extractCaseAdvocateIds(base);
           const resolvedPrimaryId =
-            updatedData.person_in_conduct_id !== undefined
-              ? updatedData.person_in_conduct_id
-              : updatedData.employee_id !== undefined
-              ? updatedData.employee_id
-              : updatedData.lead_advocate_id !== undefined
-              ? updatedData.lead_advocate_id
+            safeUpdates.person_in_conduct_id !== undefined
+              ? safeUpdates.person_in_conduct_id
+              : safeUpdates.employee_id !== undefined
+              ? safeUpdates.employee_id
+              : safeUpdates.lead_advocate_id !== undefined
+              ? safeUpdates.lead_advocate_id
               : mergedAdvocateIds[0] ?? base.person_in_conduct_id ?? base.employee_id ?? null;
 
           return {
             leadAdvocate:
-              resolvedAdvocates[0] ??
-              updatedData.leadAdvocate ??
-              base.leadAdvocate ??
-              '',
+              advocatesTouched && resolvedAdvocates.length === 0
+                ? ''
+                : (resolvedAdvocates[0] ?? safeUpdates.leadAdvocate ?? base.leadAdvocate ?? ''),
             lead_advocate: resolvedAdvocates.join(', '),
             lead_advocates: resolvedAdvocates.join(', '),
             persons_in_conduct: resolvedAdvocates,
             person_in_conduct:
-              resolvedAdvocates.join(', ') ||
-              updatedData.person_in_conduct ||
-              base.person_in_conduct ||
-              '',
+              advocatesTouched && resolvedAdvocates.length === 0
+                ? ''
+                : (resolvedAdvocates.join(', ') ||
+                  safeUpdates.person_in_conduct ||
+                  base.person_in_conduct ||
+                  ''),
             assistingAdvocates: resolvedAdvocates.slice(1),
             assisting_advocates: resolvedAdvocates.slice(1),
             person_in_conduct_id: resolvedPrimaryId,
@@ -3046,123 +3120,177 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         })(),
         lastUpdated: nowIso,
-      };
+      } as CaseItem;
     };
 
-    let updatedCaseObj: CaseItem | null = baseCase && baseCase.id === caseId ? buildMergedCase(baseCase) : null;
+    const optimisticCase: CaseItem | null = baseCase ? buildMergedCase(baseCase) : null;
 
-    setCases((prev) => {
-      const updatedList = prev.map((c) => {
-        if (c.id === caseId) {
-          const merged = buildMergedCase(c);
-          updatedCaseObj = merged;
-          return merged;
-        }
-        return c;
+    if (optimisticCase) {
+      setCases((prev) => {
+        const hasMatch = prev.some((c) => c.id === caseId);
+        const updatedList = hasMatch
+          ? prev.map((c) => (c.id === caseId ? buildMergedCase(c) : c))
+          : [optimisticCase, ...prev];
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(updatedList));
+        } catch (e) {}
+        return updatedList;
       });
-      try {
-        localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(updatedList));
-      } catch (e) {}
-      return updatedList;
-    });
-
-    if (selectedCase && selectedCase.id === caseId) {
-      setSelectedCase((prev) => (prev ? buildMergedCase(prev) : null));
     }
 
-    // Persist update via PocketBase service
-    if (updatedCaseObj) {
-      try {
-        const persisted = await SupabaseService.updateCase(caseId, updatedCaseObj);
+    setSelectedCase((prev) => (prev && prev.id === caseId ? buildMergedCase(prev) : prev));
 
-        if (persisted) {
-          const persistedAdvocates = extractCaseAdvocateNames(persisted);
-          const persistedAdvocateIds = extractCaseAdvocateIds(persisted);
-          const mergedPersisted: CaseItem = {
-            ...(updatedCaseObj || ({} as CaseItem)),
-            ...(updatedData as any),
-            ...persisted,
-            id: persisted.id || caseId,
-            suitNumber: persisted.suitNumber || updatedCaseObj?.suitNumber || '',
-            case_number: persisted.case_number || updatedCaseObj?.case_number || '',
-            suit_no: persisted.suit_no !== undefined ? persisted.suit_no : ((updatedData as any).suit_no ?? ''),
-            district: persisted.district || persisted.courtStation || (updatedData as any).district || '',
-            courtStation: persisted.courtStation || persisted.district || (updatedData as any).district || updatedData.courtStation || '',
-            target: persisted.target !== undefined ? persisted.target : ((updatedData as any).target ?? updatedCaseObj?.target ?? ''),
-            verdict: persisted.verdict !== undefined ? persisted.verdict : ((updatedData as any).verdict ?? updatedCaseObj?.verdict ?? ''),
-            subject_matter: persisted.subject_matter || persisted.briefSummary || (updatedData as any).subject_matter || '',
-            briefSummary: persisted.briefSummary || persisted.subject_matter || (updatedData as any).subject_matter || '',
-            leadAdvocate: persistedAdvocates[0] || persisted.leadAdvocate || '',
-            persons_in_conduct: persistedAdvocates,
-            person_in_conduct: persistedAdvocates.join(', ') || persisted.person_in_conduct || '',
-            assistingAdvocates: persistedAdvocates.slice(1),
-            person_in_conduct_ids:
-              persistedAdvocateIds.length > 0
-                ? persistedAdvocateIds
-                : updatedCaseObj?.person_in_conduct_ids || [],
-            progressiveNotes:
-              persisted.progressiveNotes?.length
-                ? persisted.progressiveNotes
-                : (updatedData as any).progressiveNotes || updatedCaseObj?.progressiveNotes || [],
-            fileMovementHistory:
-              persisted.fileMovementHistory?.length
-                ? persisted.fileMovementHistory
-                : (updatedData as any).fileMovementHistory || updatedCaseObj?.fileMovementHistory || [],
-            transferHistory:
-              persisted.transferHistory?.length
-                ? persisted.transferHistory
-                : (updatedData as any).transferHistory || updatedCaseObj?.transferHistory || [],
-            lastUpdated: persisted.lastUpdated || nowIso,
-          };
-          updatedCaseObj = mergedPersisted;
-          setCases((prev) => {
-            const nextList = prev.map((c) => (c.id === caseId ? mergedPersisted : c));
-            try {
-              localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(nextList));
-            } catch (e) {}
-            return nextList;
-          });
-          if (selectedCase && selectedCase.id === caseId) {
-            setSelectedCase(mergedPersisted);
-          }
-        }
-        broadcastCasesSync();
+    // Build clean partial payload for PocketBase so untouched/stale raw columns on baseCase never overwrite edits
+    const dbPayload: Partial<CaseItem> = { ...safeUpdates };
+    let finalSavedCase: CaseItem | null = optimisticCase;
 
-        if (isSupabaseConfigured && updatedCaseObj) {
-          SupabaseService.logAudit({
-            case_id: updatedCaseObj.id,
-            case_number: updatedCaseObj.suitNumber,
-            action: 'UPDATE',
-            performed_by: currentUser.id,
-            user_email: currentUser.email,
-            user_role: currentUser.role,
-            branch: updatedCaseObj.branchName || currentUser.branchName,
-            changes: {
-              updatedFields: Object.keys(updatedData),
-              updates: updatedData,
-            },
-          }).then(() => refreshAuditLogs()).catch(() => {});
-        }
-      } catch (err: any) {
-        if (existing) {
-          setCases((prev) => {
-            const reverted = prev.map((c) => (c.id === caseId ? existing : c));
-            try {
-              localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(reverted));
-            } catch (e) {}
-            return reverted;
-          });
-          if (selectedCase && selectedCase.id === caseId) {
-            setSelectedCase(existing);
-          }
-        }
-        const errMsg = err?.message || 'Failed to update case record in database.';
-        showCleanMessage(`Case update failed: ${errMsg}`, 'error');
-        throw new Error(errMsg);
+    try {
+      const persisted = await SupabaseService.updateCase(caseId, dbPayload);
+      if (!persisted) {
+        throw new Error('Could not save case updates to PocketBase.');
       }
+
+      const persistedAdvocates = extractCaseAdvocateNames(persisted);
+      const persistedAdvocateIds = extractCaseAdvocateIds(persisted);
+      const advocatesWereTouched =
+        safeUpdates.persons_in_conduct !== undefined ||
+        safeUpdates.person_in_conduct !== undefined ||
+        safeUpdates.leadAdvocate !== undefined ||
+        safeUpdates.assistingAdvocates !== undefined;
+      const resolvedPersons =
+        advocatesWereTouched && extractCaseAdvocateNames(safeUpdates).length === 0
+          ? []
+          : persistedAdvocates.length > 0
+          ? persistedAdvocates
+          : (optimisticCase?.persons_in_conduct || []);
+
+      const mergedPersisted: CaseItem = {
+        ...(optimisticCase || ({} as CaseItem)),
+        ...(safeUpdates as any),
+        ...persisted,
+        id: persisted.id || caseId,
+        suitNumber:
+          persisted.suitNumber !== undefined
+            ? persisted.suitNumber
+            : (optimisticCase?.suitNumber ?? ''),
+        case_number:
+          persisted.case_number !== undefined
+            ? persisted.case_number
+            : (optimisticCase?.case_number ?? ''),
+        suit_no:
+          persisted.suit_no !== undefined
+            ? persisted.suit_no
+            : ((safeUpdates as any).suit_no ?? optimisticCase?.suit_no ?? ''),
+        title: persisted.title || optimisticCase?.title || '',
+        district:
+          persisted.district !== undefined && persisted.district !== ''
+            ? persisted.district
+            : ((safeUpdates as any).district !== undefined
+                ? (safeUpdates as any).district
+                : (persisted.courtStation || optimisticCase?.district || '')),
+        courtStation:
+          persisted.courtStation !== undefined && persisted.courtStation !== ''
+            ? persisted.courtStation
+            : (safeUpdates.courtStation !== undefined
+                ? safeUpdates.courtStation
+                : ((safeUpdates as any).district ?? persisted.district ?? optimisticCase?.courtStation ?? '')),
+        target:
+          persisted.target !== undefined
+            ? persisted.target
+            : ((safeUpdates as any).target ?? optimisticCase?.target ?? ''),
+        verdict:
+          persisted.verdict !== undefined
+            ? persisted.verdict
+            : ((safeUpdates as any).verdict ?? optimisticCase?.verdict ?? ''),
+        subject_matter:
+          persisted.subject_matter !== undefined && persisted.subject_matter !== ''
+            ? persisted.subject_matter
+            : ((safeUpdates as any).subject_matter !== undefined
+                ? (safeUpdates as any).subject_matter
+                : (persisted.briefSummary || optimisticCase?.subject_matter || '')),
+        briefSummary:
+          persisted.briefSummary !== undefined && persisted.briefSummary !== ''
+            ? persisted.briefSummary
+            : (safeUpdates.briefSummary !== undefined
+                ? safeUpdates.briefSummary
+                : ((safeUpdates as any).subject_matter ?? persisted.subject_matter ?? optimisticCase?.briefSummary ?? '')),
+        leadAdvocate:
+          advocatesWereTouched && resolvedPersons.length === 0
+            ? ''
+            : (resolvedPersons[0] || persisted.leadAdvocate || ''),
+        persons_in_conduct: resolvedPersons,
+        person_in_conduct:
+          advocatesWereTouched && resolvedPersons.length === 0
+            ? ''
+            : (resolvedPersons.join(', ') || persisted.person_in_conduct || ''),
+        assistingAdvocates: resolvedPersons.slice(1),
+        person_in_conduct_ids:
+          advocatesWereTouched && resolvedPersons.length === 0
+            ? []
+            : persistedAdvocateIds.length > 0
+            ? persistedAdvocateIds
+            : (optimisticCase?.person_in_conduct_ids || []),
+        progressiveNotes:
+          persisted.progressiveNotes?.length
+            ? persisted.progressiveNotes
+            : (safeUpdates as any).progressiveNotes || optimisticCase?.progressiveNotes || [],
+        fileMovementHistory:
+          persisted.fileMovementHistory?.length
+            ? persisted.fileMovementHistory
+            : (safeUpdates as any).fileMovementHistory || optimisticCase?.fileMovementHistory || [],
+        transferHistory:
+          persisted.transferHistory?.length
+            ? persisted.transferHistory
+            : (safeUpdates as any).transferHistory || optimisticCase?.transferHistory || [],
+        lastUpdated: persisted.lastUpdated || nowIso,
+      };
+      finalSavedCase = mergedPersisted;
+
+      setCases((prev) => {
+        const hasMatch = prev.some((c) => c.id === caseId);
+        const nextList = hasMatch
+          ? prev.map((c) => (c.id === caseId ? mergedPersisted : c))
+          : [mergedPersisted, ...prev];
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(nextList));
+        } catch (e) {}
+        return nextList;
+      });
+      setSelectedCase((prev) => (prev && prev.id === caseId ? mergedPersisted : prev));
+      broadcastCasesSync();
+
+      if (isSupabaseConfigured && finalSavedCase) {
+        SupabaseService.logAudit({
+          case_id: finalSavedCase.id,
+          case_number: finalSavedCase.suitNumber,
+          action: 'UPDATE',
+          performed_by: currentUser.id,
+          user_email: currentUser.email,
+          user_role: currentUser.role,
+          branch: finalSavedCase.branchName || currentUser.branchName,
+          changes: {
+            updatedFields: Object.keys(safeUpdates),
+            updates: safeUpdates,
+          },
+        }).then(() => refreshAuditLogs()).catch(() => {});
+      }
+    } catch (err: any) {
+      if (existing) {
+        setCases((prev) => {
+          const reverted = prev.map((c) => (c.id === caseId ? existing : c));
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(reverted));
+          } catch (e) {}
+          return reverted;
+        });
+        setSelectedCase((prev) => (prev && prev.id === caseId ? existing : prev));
+      }
+      const errMsg = err?.message || 'Failed to update case record in database.';
+      showCleanMessage(`Case update failed: ${errMsg}`, 'error');
+      throw new Error(errMsg);
     }
 
-    return updatedCaseObj;
+    return finalSavedCase;
   };
 
   // Permanently delete case from PostgreSQL via DELETE /api/cases/:id
@@ -3301,6 +3429,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (liveCases) {
           lastCasesFetchAtRef.current = Date.now();
+          let syncedRemoteById = new Map<string, CaseItem>();
           setCases((prev) => {
             const prevById = new Map(prev.map((p) => [p.id, p]));
             const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
@@ -3315,11 +3444,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 progressiveNotes: lc.progressiveNotes?.length ? lc.progressiveNotes : (old.progressiveNotes || []),
                 fileMovementHistory: lc.fileMovementHistory?.length ? lc.fileMovementHistory : (old.fileMovementHistory || []),
                 transferHistory: lc.transferHistory?.length ? lc.transferHistory : (old.transferHistory || []),
-                suit_no: lc.suit_no || old.suit_no || '',
-                target: lc.target || old.target || '',
-                verdict: lc.verdict || old.verdict || '',
+                suit_no: lc.suit_no !== undefined ? lc.suit_no : (old.suit_no || ''),
+                target: lc.target !== undefined ? lc.target : (old.target || ''),
+                verdict: lc.verdict !== undefined ? lc.verdict : (old.verdict || ''),
               };
             });
+            syncedRemoteById = new Map(mergedRemote.map((m) => [m.id, m]));
             const preservedOtherBranches =
               normalizedScope !== 'all'
                 ? prev.filter((c) => {
@@ -3332,6 +3462,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               localStorage.setItem(LOCAL_STORAGE_KEY_CASES, JSON.stringify(merged));
             } catch (e) {}
             return merged;
+          });
+          setSelectedCase((prev) => {
+            if (!prev?.id) return prev;
+            const fresh = syncedRemoteById.get(prev.id);
+            if (!fresh) return prev;
+            const prevMs = prev.lastUpdated ? Date.parse(prev.lastUpdated) : 0;
+            const freshMs = fresh.lastUpdated ? Date.parse(fresh.lastUpdated) : 0;
+            return freshMs >= prevMs ? fresh : prev;
           });
           setIsServerConnected(true);
           setLastGlobalSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));

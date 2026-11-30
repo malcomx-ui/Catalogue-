@@ -56,7 +56,8 @@ function parseDateForDb(d: any): string | null {
   if (!d) return null;
   const s = String(d).trim();
   if (!s || s === 'undefined' || s === 'null') return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const isoPrefix = s.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/);
+  if (isoPrefix?.[1]) return isoPrefix[1];
   const parsed = new Date(s);
   if (!isNaN(parsed.getTime())) {
     return parsed.toISOString().split('T')[0];
@@ -519,8 +520,12 @@ export function mapRowToCase(row: any): CaseItem {
   const resolvedClient = row.client_name || row.client || row.clientName || '';
   const resolvedSummary = row.subject_matter || row.brief_summary || row.briefSummary || '';
   const resolvedDistrict = row.district || row.court_station || row.courtStation || '';
-  const resolvedInstructionsDate = row.date_of_instructions || row.filing_date || row.filingDate || '';
-  const resolvedHearingDate = row.hearing_date || row.next_hearing_date || row.nextHearingDate || '';
+  const resolvedInstructionsDate =
+    parseDateForDb(row.date_of_instructions || row.filing_date || row.filingDate) ||
+    String(row.date_of_instructions || row.filing_date || row.filingDate || '').trim();
+  const resolvedHearingDate =
+    parseDateForDb(row.hearing_date || row.next_hearing_date || row.nextHearingDate) ||
+    String(row.hearing_date || row.next_hearing_date || row.nextHearingDate || '').trim();
   const resolvedCaseNo = row.mk_case_no || row.case_number || row.suit_number || row.suitNumber || '';
   const resolvedTitle = row.case_title || row.title || '';
   const resolvedCaseType = row.nature_of_case || row.case_type || row.division || 'Civil';
@@ -559,10 +564,10 @@ export function mapRowToCase(row: any): CaseItem {
     opposingFirm: row.opposing_firm || row.opposingFirm || '',
     opposingCounsel: row.opposing_counsel || row.opposingCounsel || '',
     claimValueUGX: Number(row.claim_value_ugx ?? row.claimValueUGX) || 0,
-    filingDate: row.filing_date || resolvedInstructionsDate,
+    filingDate: parseDateForDb(row.filing_date) || resolvedInstructionsDate,
     date_of_instructions: resolvedInstructionsDate,
     hearing_date: resolvedHearingDate,
-    nextHearingDate: row.next_hearing_date || resolvedHearingDate,
+    nextHearingDate: parseDateForDb(row.next_hearing_date) || resolvedHearingDate,
     nextHearingPurpose: row.next_hearing_purpose || row.nextHearingPurpose || '',
     syncedAcrossBranches: true,
     documentsCount: Number(row.documents_count ?? row.documentsCount) || 0,
@@ -721,7 +726,7 @@ export function mapPartialCaseToRow(c: Partial<CaseItem>): any {
   const row: any = {};
 
   if (c.suitNumber !== undefined || (c as any).case_number !== undefined || (c as any).mk_case_no !== undefined) {
-    const val = c.suitNumber ?? (c as any).case_number ?? (c as any).mk_case_no ?? '';
+    const val = (c as any).case_number ?? c.suitNumber ?? (c as any).mk_case_no ?? '';
     row.mk_case_no = val || '';
     row.case_number = val || '';
     row.suit_number = val || '';
@@ -729,34 +734,34 @@ export function mapPartialCaseToRow(c: Partial<CaseItem>): any {
   if ((c as any).suit_no !== undefined) row.suit_no = (c as any).suit_no || '';
   if (c.firmRefNumber !== undefined) row.firm_ref_number = c.firmRefNumber || '';
   if (c.title !== undefined || (c as any).case_title !== undefined) {
-    const titleVal = c.title !== undefined ? c.title : (c as any).case_title || '';
+    const titleVal = c.title !== undefined ? c.title : ((c as any).case_title ?? '');
     row.title = titleVal;
     row.case_title = titleVal;
   }
   if (c.clientName !== undefined || (c as any).client !== undefined || (c as any).client_name !== undefined) {
-    const clientVal = c.clientName ?? (c as any).client ?? (c as any).client_name ?? '';
+    const clientVal = (c as any).client ?? c.clientName ?? (c as any).client_name ?? '';
     row.client_name = clientVal;
     row.client = clientVal;
   }
   if (c.court !== undefined) row.court = c.court;
-  if (c.division !== undefined || (c as any).case_type !== undefined) {
-    row.division = c.division || (c as any).case_type || '';
+  if (c.division !== undefined || (c as any).case_type !== undefined || (c as any).nature_of_case !== undefined) {
+    row.division = c.division ?? (c as any).case_type ?? (c as any).nature_of_case ?? '';
   }
   if ((c as any).case_type !== undefined || (c as any).nature_of_case !== undefined) {
-    const nat = (c as any).nature_of_case || (c as any).case_type || '';
+    const nat = (c as any).case_type ?? (c as any).nature_of_case ?? '';
     row.case_type = nat;
     row.nature_of_case = nat;
   }
   if (c.presidingJudge !== undefined) row.presiding_judge = c.presidingJudge;
   if (c.courtStation !== undefined || (c as any).district !== undefined) {
-    const stationVal = c.courtStation ?? (c as any).district ?? '';
-    row.court_station = stationVal;
-    row.district = (c as any).district ?? c.courtStation ?? '';
+    const stationVal = (c as any).district !== undefined ? (c as any).district : (c.courtStation ?? '');
+    row.court_station = stationVal || '';
+    row.district = stationVal || '';
   }
   if (c.stage !== undefined) row.stage = c.stage;
   if (c.priority !== undefined) row.priority = c.priority;
-  if (c.branchId !== undefined || c.branchName !== undefined || (c as any).branch !== undefined) {
-    const bName = c.branchName || (c as any).branch || '';
+  if (c.branchId !== undefined || c.branchName !== undefined || (c as any).branch !== undefined || (c as any).assigned_branch !== undefined || (c as any).branch_name !== undefined) {
+    const bName = c.branchName || (c as any).branch_name || (c as any).assigned_branch || (c as any).branch || '';
     row.branch_id = resolveBranchId(c.branchId, bName);
     row.assigned_branch = bName;
     row.branch_name = bName;
@@ -818,22 +823,29 @@ export function mapPartialCaseToRow(c: Partial<CaseItem>): any {
   if (c.opposingCounsel !== undefined) row.opposing_counsel = c.opposingCounsel;
   if (c.claimValueUGX !== undefined) row.claim_value_ugx = Number(c.claimValueUGX) || 0;
   if (c.filingDate !== undefined || (c as any).date_of_instructions !== undefined) {
-    const fd = parseDateForDb(c.filingDate || (c as any).date_of_instructions);
+    const rawInstr =
+      (c as any).date_of_instructions !== undefined ? (c as any).date_of_instructions : c.filingDate;
+    const fd = parseDateForDb(rawInstr) || '';
     row.filing_date = fd;
     row.date_of_instructions = fd;
   }
   if (c.hearing_date !== undefined || c.nextHearingDate !== undefined) {
-    const hd = parseDateForDb(c.hearing_date || c.nextHearingDate);
+    const rawHearing = c.hearing_date !== undefined ? c.hearing_date : c.nextHearingDate;
+    const hd = parseDateForDb(rawHearing) || '';
     row.hearing_date = hd;
     row.next_hearing_date = hd;
   }
   if (c.nextHearingPurpose !== undefined) row.next_hearing_purpose = c.nextHearingPurpose;
   if (c.status !== undefined) row.status = c.status;
-  if ((c as any).year_of_closure !== undefined) row.year_of_closure = (c as any).year_of_closure || null;
+  if ((c as any).year_of_closure !== undefined) {
+    const yoc = (c as any).year_of_closure;
+    row.year_of_closure = yoc === null || yoc === '' ? '' : Number(yoc) || '';
+  }
   if ((c as any).billing_status !== undefined) row.billing_status = (c as any).billing_status || '';
   if ((c as any).payment_status !== undefined) row.payment_status = (c as any).payment_status || '';
   if (c.briefSummary !== undefined || (c as any).subject_matter !== undefined) {
-    const sumVal = (c as any).subject_matter ?? c.briefSummary ?? '';
+    const sumVal =
+      (c as any).subject_matter !== undefined ? (c as any).subject_matter : (c.briefSummary ?? '');
     row.brief_summary = sumVal;
     row.subject_matter = sumVal;
   }
@@ -973,6 +985,8 @@ const OPTIONAL_CASE_PERSON_ID_FIELDS = [
   'employee_id',
   'lead_advocate_id',
   'person_in_conduct_ids',
+  'assisting_advocate_ids',
+  'assigned_staff_ids',
 ];
 
 const OPTIONAL_CASE_STRINGIFIABLE_LIST_FIELDS = [
@@ -980,12 +994,56 @@ const OPTIONAL_CASE_STRINGIFIABLE_LIST_FIELDS = [
   'persons_in_conduct',
 ];
 
+const OPTIONAL_CASE_DATE_FIELDS = [
+  'filing_date',
+  'date_of_instructions',
+  'hearing_date',
+  'next_hearing_date',
+  'reminder_at',
+  'updated_at',
+];
+
+const OPTIONAL_CASE_ALIAS_FIELDS = [
+  'updated_at',
+  'suit_number',
+  'case_number',
+  'firm_ref_number',
+  'division',
+  'case_type',
+  'stage',
+  'priority',
+  'court_station',
+  'assigned_branch',
+  'branch_name',
+  'branch',
+  'lead_advocate',
+  'lead_advocates',
+  'person_in_conduct',
+  'client',
+  'title',
+  'brief_summary',
+  'file_location',
+  'parties',
+  'progressive_notes',
+  'file_movement_history',
+  'transfer_history',
+  'view_category',
+  'color_tag',
+  'claim_value_ugx',
+  'next_hearing_purpose',
+  'presiding_judge',
+  'opposing_firm',
+  'opposing_counsel',
+  'year_of_closure',
+];
+
 async function executePbCaseWrite(
   writer: (payload: Record<string, any>) => Promise<any>,
   initialPayload: Record<string, any>
 ): Promise<any> {
   let workingPayload: Record<string, any> = { ...initialPayload };
-  for (let attempt = 0; attempt < 6; attempt++) {
+  const triedStatusVariants = new Set<string>();
+  for (let attempt = 0; attempt < 10; attempt++) {
     try {
       return await writer(workingPayload);
     } catch (err: any) {
@@ -1010,6 +1068,50 @@ async function executePbCaseWrite(
       });
 
       OPTIONAL_CASE_PERSON_ID_FIELDS.forEach((key) => {
+        if (key in fieldErrors && key in nextPayload) {
+          delete nextPayload[key];
+          modified = true;
+        }
+      });
+
+      OPTIONAL_CASE_DATE_FIELDS.forEach((key) => {
+        if (key in fieldErrors && key in nextPayload) {
+          const cur = nextPayload[key];
+          if (cur === null || cur === undefined) {
+            nextPayload[key] = '';
+          } else if (typeof cur === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cur)) {
+            nextPayload[key] = `${cur} 00:00:00.000Z`;
+          } else {
+            delete nextPayload[key];
+          }
+          modified = true;
+        }
+      });
+
+      if ('status' in fieldErrors && 'status' in nextPayload) {
+        const curStatus = String(nextPayload.status || '').trim();
+        triedStatusVariants.add(curStatus);
+        const candidates = [
+          curStatus.toLowerCase(),
+          curStatus.replace(/\s*\/\s*.*$/, '').trim(),
+          curStatus.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, ''),
+          curStatus.charAt(0).toUpperCase() + curStatus.slice(1).toLowerCase(),
+        ].filter((cand) => cand && !triedStatusVariants.has(cand));
+        if (candidates.length > 0) {
+          nextPayload.status = candidates[0];
+          triedStatusVariants.add(candidates[0]);
+          modified = true;
+        }
+      }
+
+      if ('year_of_closure' in fieldErrors && 'year_of_closure' in nextPayload) {
+        if (nextPayload.year_of_closure === '' || nextPayload.year_of_closure === null) {
+          delete nextPayload.year_of_closure;
+          modified = true;
+        }
+      }
+
+      OPTIONAL_CASE_ALIAS_FIELDS.forEach((key) => {
         if (key in fieldErrors && key in nextPayload) {
           delete nextPayload[key];
           modified = true;
@@ -1051,6 +1153,7 @@ function buildCasesBranchFilter(
   if (cityToken && cityToken.length >= 3) {
     const safeCity = escapePbFilterValue(cityToken);
     clauses.push(
+      `assigned_branch~"${safeCity}"`,
       `branch_name~"${safeCity}"`,
       `branch~"${safeCity}"`
     );
@@ -1277,6 +1380,20 @@ export const PocketBaseService = {
 
   async updateCase(id: string, updates: Partial<CaseItem>): Promise<CaseItem | null> {
     if (!id) return null;
+    if (!isValidPocketBaseId(id) || isCollectionKnownMissing('cases')) {
+      const apiRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+      if (apiRes?.ok && apiRes.json?.success && apiRes.json?.data) {
+        invalidatePbCache('pb:list:cases');
+        invalidatePbCache('pb:page:cases');
+        return mapRowToCase(apiRes.json.data);
+      }
+      throw new Error(apiRes?.json?.error || 'Failed to update case record.');
+    }
+
     const payload = mapPartialCaseToRow(updates);
     try {
       const updated = await executePbCaseWrite(
@@ -1298,7 +1415,9 @@ export const PocketBaseService = {
         updates.assistingAdvocates !== undefined;
       const fallbackPersons = extractCaseAdvocateNames(updates);
       const mergedPersons = advocatesTouched
-        ? (fallbackPersons.length >= (mapped.persons_in_conduct?.length || 0)
+        ? (fallbackPersons.length === 0
+            ? []
+            : fallbackPersons.length >= (mapped.persons_in_conduct?.length || 0)
             ? fallbackPersons
             : mapped.persons_in_conduct || fallbackPersons)
         : mapped.persons_in_conduct?.length
@@ -1307,27 +1426,35 @@ export const PocketBaseService = {
       const fallbackIds = extractCaseAdvocateIds(updates);
       const mappedIds = mapped.person_in_conduct_ids || [];
       const mergedIds = advocatesTouched
-        ? (fallbackIds.length >= mappedIds.length ? fallbackIds : mappedIds)
+        ? (fallbackPersons.length === 0
+            ? []
+            : fallbackIds.length >= mappedIds.length
+            ? fallbackIds
+            : mappedIds)
         : mappedIds.length
         ? mappedIds
         : fallbackIds;
       return {
         ...mapped,
-        leadAdvocate: mergedPersons[0] || mapped.leadAdvocate || '',
+        leadAdvocate: advocatesTouched && fallbackPersons.length === 0 ? '' : (mergedPersons[0] || mapped.leadAdvocate || ''),
         persons_in_conduct: mergedPersons,
-        person_in_conduct: mergedPersons.join(', ') || mapped.person_in_conduct || '',
+        person_in_conduct: advocatesTouched && fallbackPersons.length === 0 ? '' : (mergedPersons.join(', ') || mapped.person_in_conduct || ''),
         assistingAdvocates: mergedPersons.slice(1),
         person_in_conduct_id:
-          mapped.person_in_conduct_id ||
-          updates.person_in_conduct_id ||
-          mergedIds[0] ||
-          null,
+          advocatesTouched && fallbackPersons.length === 0
+            ? null
+            : mapped.person_in_conduct_id ||
+              updates.person_in_conduct_id ||
+              mergedIds[0] ||
+              null,
         employee_id:
-          mapped.employee_id ||
-          updates.employee_id ||
-          updates.person_in_conduct_id ||
-          mergedIds[0] ||
-          null,
+          advocatesTouched && fallbackPersons.length === 0
+            ? null
+            : mapped.employee_id ||
+              updates.employee_id ||
+              updates.person_in_conduct_id ||
+              mergedIds[0] ||
+              null,
         person_in_conduct_ids: mergedIds,
       };
     } catch (pbErr: any) {
@@ -1339,6 +1466,7 @@ export const PocketBaseService = {
         });
         if (apiRes?.ok && apiRes.json?.success && apiRes.json?.data) {
           invalidatePbCache('pb:list:cases');
+          invalidatePbCache('pb:page:cases');
           return mapRowToCase(apiRes.json.data);
         }
       }

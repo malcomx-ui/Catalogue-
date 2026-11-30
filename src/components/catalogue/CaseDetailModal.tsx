@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CaseItem, CaseStage, CASE_TYPES, CASE_STATUSES, UGANDA_DISTRICTS, FileMovementRecord, ProgressiveNote, resolveRoleDisplayTitle } from '../../types';
 import {
@@ -56,6 +56,155 @@ import {
 } from '../../lib/supabase';
 import { resolveCaseBranchForSave, DEFAULT_HQ_BRANCH_NAME } from '../../services/caseService';
 import { showCleanMessage } from '../../utils/notification';
+
+export interface CaseEditFormState {
+  title: string;
+  case_number: string;
+  suit_no: string;
+  client: string;
+  branch: string;
+  case_type: string;
+  status: string;
+  date_of_instructions: string;
+  hearing_date: string;
+  court: string;
+  district: string;
+  person_in_conduct: string;
+  person_in_conduct_id: string | null;
+  file_location: string;
+  target: string;
+  subject_matter: string;
+  notes: string;
+  year_of_closure: string;
+  billing_status: string;
+  payment_status: string;
+  verdict: string;
+  persons_in_conduct: string[];
+  person_in_conduct_ids: (string | null)[];
+}
+
+export const EMPTY_CASE_EDIT_FORM: CaseEditFormState = {
+  title: '',
+  case_number: '',
+  suit_no: '',
+  client: '',
+  branch: '',
+  case_type: 'Civil',
+  status: 'Active',
+  date_of_instructions: '',
+  hearing_date: '',
+  court: '',
+  district: '',
+  person_in_conduct: '',
+  person_in_conduct_id: null,
+  file_location: '',
+  target: '',
+  subject_matter: '',
+  notes: '',
+  year_of_closure: '',
+  billing_status: '',
+  payment_status: '',
+  verdict: '',
+  persons_in_conduct: [],
+  person_in_conduct_ids: [],
+};
+
+function normalizeDateInputValue(raw: any): string {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  if (!s || s === 'undefined' || s === 'null') return '';
+  const match = s.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/);
+  if (match?.[1]) return match[1];
+  const parsed = new Date(s);
+  if (!isNaN(parsed.getTime())) {
+    return parsed.toISOString().split('T')[0];
+  }
+  return '';
+}
+
+export function normalizeCaseStatusForForm(raw?: string | null): string {
+  const rawStatus = String(raw || 'Active').trim();
+  if (!rawStatus) return 'Active';
+  const statusLower = rawStatus.toLowerCase();
+  if (statusLower === 'archived') return 'Archived';
+  if (statusLower === 'closed') return 'Closed';
+  if (statusLower.includes('execution')) return 'At Execution';
+  if (statusLower === 'mention') return 'Mention';
+  if (statusLower.includes('ruling') || statusLower.includes('judgment')) return 'Pending Ruling / Judgment';
+  if (statusLower === 'pending') return 'Pending';
+  if (statusLower === 'instructions') return 'Instructions';
+  if (statusLower === 'adjourned') return 'Adjourned';
+  if (statusLower === 'dormant' || statusLower === 'inactive') return 'Dormant';
+  if (statusLower === 'active') return 'Active';
+  return rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1);
+}
+
+export function buildEditFormFromCase(caseObj: any): CaseEditFormState {
+  if (!caseObj) return { ...EMPTY_CASE_EDIT_FORM };
+
+  const extractedPersons = extractCaseAdvocateNames(caseObj);
+  const initialPersons: string[] = extractedPersons.length > 0 ? extractedPersons : [''];
+
+  const rawPersonIds: (string | null)[] = Array.isArray(caseObj.person_in_conduct_ids)
+    ? caseObj.person_in_conduct_ids.map((id: any) => (id ? String(id).trim() : null))
+    : [];
+  const primaryPersonId =
+    String(
+      caseObj.person_in_conduct_id ||
+        caseObj.employee_id ||
+        caseObj.lead_advocate_id ||
+        rawPersonIds[0] ||
+        ''
+    ).trim() || null;
+  const initialPersonIds: (string | null)[] = initialPersons.map((_, idx) => {
+    if (rawPersonIds[idx]) return rawPersonIds[idx];
+    if (idx === 0) return primaryPersonId;
+    return null;
+  });
+
+  const rawInstructions =
+    caseObj.date_of_instructions ?? caseObj.filing_date ?? caseObj.filingDate ?? '';
+  const rawHearing =
+    caseObj.hearing_date ?? caseObj.next_hearing_date ?? caseObj.nextHearingDate ?? '';
+
+  return {
+    title: caseObj.title ?? caseObj.case_title ?? '',
+    case_number:
+      caseObj.case_number ??
+      caseObj.mk_case_no ??
+      caseObj.suit_number ??
+      caseObj.suitNumber ??
+      caseObj.file_no ??
+      '',
+    suit_no: caseObj.suit_no ?? '',
+    client: caseObj.client_name ?? caseObj.clientName ?? caseObj.client ?? '',
+    branch: caseObj.branch_name ?? caseObj.branchName ?? caseObj.assigned_branch ?? caseObj.branch ?? '',
+    case_type: caseObj.case_type ?? caseObj.nature_of_case ?? caseObj.division ?? 'Civil',
+    status: normalizeCaseStatusForForm(caseObj.status),
+    date_of_instructions: normalizeDateInputValue(rawInstructions),
+    hearing_date: normalizeDateInputValue(rawHearing),
+    court: caseObj.court ?? 'High Court of Uganda',
+    district: caseObj.district ?? caseObj.court_station ?? caseObj.courtStation ?? '',
+    person_in_conduct:
+      caseObj.person_in_conduct ?? (extractedPersons.join(', ') || caseObj.leadAdvocate || ''),
+    person_in_conduct_id: primaryPersonId,
+    persons_in_conduct: initialPersons,
+    person_in_conduct_ids: initialPersonIds,
+    file_location: caseObj.file_location ?? caseObj.physical_file_location ?? caseObj.fileLocation ?? '',
+    target: caseObj.target ?? '',
+    subject_matter: caseObj.subject_matter ?? caseObj.brief_summary ?? caseObj.briefSummary ?? '',
+    notes: caseObj.notes ?? '',
+    year_of_closure:
+      caseObj.year_of_closure != null && caseObj.year_of_closure !== ''
+        ? String(caseObj.year_of_closure)
+        : caseObj.yearOfClosure != null && caseObj.yearOfClosure !== ''
+        ? String(caseObj.yearOfClosure)
+        : '',
+    billing_status: caseObj.billing_status ?? caseObj.billingStatus ?? '',
+    payment_status: caseObj.payment_status ?? caseObj.paymentStatus ?? '',
+    verdict: caseObj.verdict ?? '',
+  };
+}
 
 export const CaseDetailModal: React.FC = () => {
   const {
@@ -126,32 +275,11 @@ export const CaseDetailModal: React.FC = () => {
   const [quickNoteContent, setQuickNoteContent] = useState('');
   const [quickNoteCategory, setQuickNoteCategory] = useState<ProgressiveNote['category']>('General');
 
-  // Edit form state
-  const [editForm, setEditForm] = useState({
-    title: '',
-    case_number: '',
-    suit_no: '',
-    client: '',
-    branch: '',
-    case_type: 'Civil',
-    status: 'active',
-    date_of_instructions: '',
-    hearing_date: '',
-    court: '',
-    district: '',
-    person_in_conduct: '',
-    person_in_conduct_id: null as string | null,
-    file_location: '',
-    target: '',
-    subject_matter: '',
-    notes: '',
-    year_of_closure: '',
-    billing_status: '',
-    payment_status: '',
-    verdict: '',
-    persons_in_conduct: [] as string[],
-    person_in_conduct_ids: [] as (string | null)[],
-  });
+  // Edit form state (strictly isolated per active case ID)
+  const [editForm, setEditForm] = useState<CaseEditFormState>(() =>
+    buildEditFormFromCase(rawSelectedCase)
+  );
+  const lastCaseIdRef = useRef<string | null>(rawSelectedCase?.id ? String(rawSelectedCase.id) : null);
 
   // Schedule hearing state
   const [isSchedulingHearing, setIsSchedulingHearing] = useState(false);
@@ -168,13 +296,31 @@ export const CaseDetailModal: React.FC = () => {
 
   // Fetch fresh case from PocketBase (with /api/cases fallback) on mount / rawSelectedCase change
   useEffect(() => {
+    const nextCaseId = rawSelectedCase?.id ? String(rawSelectedCase.id) : null;
+    if (lastCaseIdRef.current !== nextCaseId) {
+      lastCaseIdRef.current = nextCaseId;
+      setFetchedRecord(null);
+      setIsEditing(false);
+      setIsSavingEdit(false);
+      setEditError(null);
+      setConfirmDeletePending(false);
+      setActiveTab('overview');
+      setIsTransferring(false);
+      setTransferReason('');
+      setIsRecordingMovement(false);
+      setIsAddingNote(false);
+      setIsSchedulingHearing(false);
+      setIsUploadingDoc(false);
+      setEditForm(buildEditFormFromCase(rawSelectedCase));
+    }
+
     if (!rawSelectedCase) {
       setFetchedRecord(null);
       return;
     }
 
     let isMounted = true;
-    const caseId = rawSelectedCase.id;
+    const caseId = String(rawSelectedCase.id || '');
     const fileNo = rawSelectedCase.case_number || rawSelectedCase.suitNumber || (rawSelectedCase as any).file_no;
 
     async function fetchCaseDetail() {
@@ -182,7 +328,7 @@ export const CaseDetailModal: React.FC = () => {
       try {
         let fetchedCase: any = null;
         if (caseId) {
-          fetchedCase = await PocketBaseService.fetchCaseById(String(caseId));
+          fetchedCase = await PocketBaseService.fetchCaseById(caseId);
         }
         if (!fetchedCase && fileNo) {
           const res = await fetch(`/api/cases/${encodeURIComponent(String(fileNo))}`, { cache: 'no-store' });
@@ -193,7 +339,7 @@ export const CaseDetailModal: React.FC = () => {
             }
           }
         }
-        if (fetchedCase && isMounted) {
+        if (fetchedCase && isMounted && (!caseId || !fetchedCase.id || String(fetchedCase.id) === caseId)) {
           setFetchedRecord(fetchedCase);
         }
       } catch (err) {
@@ -207,20 +353,41 @@ export const CaseDetailModal: React.FC = () => {
     return () => { isMounted = false; };
   }, [rawSelectedCase?.id, rawSelectedCase?.case_number, rawSelectedCase?.suitNumber]);
 
-  // Combined active case record: prefer the fresher timestamp without resurrecting removed advocates
+  // Combined active case record: only merge matching-ID fetchedRecord and prefer fresher timestamp without resurrecting cleared fields
   const activeCase: any = rawSelectedCase
     ? (() => {
+        const matchingFetched =
+          fetchedRecord && String(fetchedRecord.id || '') === String(rawSelectedCase.id || '')
+            ? fetchedRecord
+            : null;
         const rawAdvocates = extractCaseAdvocateNames(rawSelectedCase);
-        const fetchedAdvocates = fetchedRecord ? extractCaseAdvocateNames(fetchedRecord) : [];
+        const fetchedAdvocates = matchingFetched ? extractCaseAdvocateNames(matchingFetched) : [];
         const rawUpdatedMs = rawSelectedCase.lastUpdated ? Date.parse(rawSelectedCase.lastUpdated) : 0;
-        const fetchedUpdatedMs = fetchedRecord?.lastUpdated ? Date.parse(fetchedRecord.lastUpdated) : 0;
+        const fetchedUpdatedMs = matchingFetched?.lastUpdated ? Date.parse(matchingFetched.lastUpdated) : 0;
         const rawIsStrictlyNewer = Boolean(rawUpdatedMs && fetchedUpdatedMs && rawUpdatedMs > fetchedUpdatedMs);
         const fetchedIsStrictlyNewer = Boolean(fetchedUpdatedMs && rawUpdatedMs && fetchedUpdatedMs > rawUpdatedMs);
 
+        const primaryRec: any = fetchedIsStrictlyNewer && matchingFetched ? matchingFetched : rawSelectedCase;
+        const secondaryRec: any = fetchedIsStrictlyNewer ? rawSelectedCase : (matchingFetched || {});
+
+        const pickField = (...keys: string[]): string => {
+          for (const k of keys) {
+            if (primaryRec && primaryRec[k] !== undefined && primaryRec[k] !== null) {
+              return String(primaryRec[k]);
+            }
+          }
+          for (const k of keys) {
+            if (secondaryRec && secondaryRec[k] !== undefined && secondaryRec[k] !== null) {
+              return String(secondaryRec[k]);
+            }
+          }
+          return '';
+        };
+
         const resolvedAdvocates: string[] = rawIsStrictlyNewer
-          ? (rawAdvocates.length > 0 ? rawAdvocates : fetchedAdvocates)
+          ? rawAdvocates
           : fetchedIsStrictlyNewer
-          ? (fetchedAdvocates.length > 0 ? fetchedAdvocates : rawAdvocates)
+          ? fetchedAdvocates
           : rawAdvocates.length > 1 || fetchedAdvocates.length <= rawAdvocates.length
           ? rawAdvocates
           : (() => {
@@ -237,139 +404,78 @@ export const CaseDetailModal: React.FC = () => {
             })();
 
         const rawIds = extractCaseAdvocateIds(rawSelectedCase);
-        const fetchedIds = fetchedRecord ? extractCaseAdvocateIds(fetchedRecord) : [];
+        const fetchedIds = matchingFetched ? extractCaseAdvocateIds(matchingFetched) : [];
         const resolvedAdvocateIds = rawIsStrictlyNewer
-          ? (rawIds.length > 0 ? rawIds : fetchedIds)
+          ? rawIds
           : fetchedIsStrictlyNewer
-          ? (fetchedIds.length > 0 ? fetchedIds : rawIds)
+          ? fetchedIds
           : Array.from(new Set([...rawIds, ...fetchedIds]));
 
         const joinedAdvocates = resolvedAdvocates.join(', ');
 
         return {
-          ...(fetchedRecord || {}),
+          ...(matchingFetched || {}),
           ...rawSelectedCase,
-          suitNumber: rawSelectedCase.suitNumber || rawSelectedCase.case_number || fetchedRecord?.suit_number || fetchedRecord?.case_number || '',
-          case_number: rawSelectedCase.case_number || rawSelectedCase.suitNumber || fetchedRecord?.case_number || fetchedRecord?.suit_number || '',
-          suit_no: rawSelectedCase.suit_no || (rawSelectedCase as any).suitNo || fetchedRecord?.suit_no || '',
-          clientName: rawSelectedCase.clientName || (rawSelectedCase as any).client || fetchedRecord?.client_name || '',
-          client: (rawSelectedCase as any).client || rawSelectedCase.clientName || fetchedRecord?.client_name || '',
-          branchName: rawSelectedCase.branchName || (rawSelectedCase as any).branch || fetchedRecord?.branch_name || '',
-          branch: (rawSelectedCase as any).branch || rawSelectedCase.branchName || fetchedRecord?.branch_name || '',
-          leadAdvocate: resolvedAdvocates[0] || rawSelectedCase.leadAdvocate || (rawSelectedCase as any).person_in_conduct || fetchedRecord?.lead_advocate || '',
-          lead_advocate: joinedAdvocates || rawSelectedCase.leadAdvocate || '',
-          lead_advocates: joinedAdvocates || rawSelectedCase.leadAdvocate || '',
+          ...(fetchedIsStrictlyNewer && matchingFetched ? matchingFetched : {}),
+          suitNumber: pickField('case_number', 'suitNumber', 'mk_case_no', 'suit_number'),
+          case_number: pickField('case_number', 'suitNumber', 'mk_case_no', 'suit_number'),
+          suit_no: pickField('suit_no', 'suitNo'),
+          title: pickField('title', 'case_title'),
+          case_type: pickField('case_type', 'nature_of_case', 'division') || 'Civil',
+          status: pickField('status') || 'Active',
+          court: pickField('court'),
+          clientName: pickField('clientName', 'client', 'client_name'),
+          client: pickField('client', 'clientName', 'client_name'),
+          branchName: pickField('branchName', 'branch_name', 'assigned_branch', 'branch'),
+          branch: pickField('branch', 'branchName', 'branch_name', 'assigned_branch'),
+          leadAdvocate: resolvedAdvocates[0] || '',
+          lead_advocate: joinedAdvocates,
+          lead_advocates: joinedAdvocates,
           persons_in_conduct: resolvedAdvocates,
-          person_in_conduct: joinedAdvocates || (rawSelectedCase as any).person_in_conduct || fetchedRecord?.person_in_conduct || '',
+          person_in_conduct: joinedAdvocates,
           assistingAdvocates: resolvedAdvocates.slice(1),
           assisting_advocates: resolvedAdvocates.slice(1),
-          person_in_conduct_id:
-            rawSelectedCase.person_in_conduct_id ||
-            (rawSelectedCase as any).employee_id ||
-            rawSelectedCase.lead_advocate_id ||
-            resolvedAdvocateIds[0] ||
-            fetchedRecord?.person_in_conduct_id ||
-            fetchedRecord?.employee_id ||
-            fetchedRecord?.lead_advocate_id ||
-            null,
+          person_in_conduct_id: resolvedAdvocateIds[0] || primaryRec?.person_in_conduct_id || secondaryRec?.person_in_conduct_id || null,
           person_in_conduct_ids: resolvedAdvocateIds,
-          courtStation: rawSelectedCase.courtStation || (rawSelectedCase as any).district || fetchedRecord?.court_station || '',
-          district: (rawSelectedCase as any).district || rawSelectedCase.courtStation || fetchedRecord?.court_station || '',
-          briefSummary: rawSelectedCase.briefSummary || (rawSelectedCase as any).subject_matter || fetchedRecord?.brief_summary || '',
-          subject_matter: (rawSelectedCase as any).subject_matter || rawSelectedCase.briefSummary || fetchedRecord?.brief_summary || '',
-          filingDate: rawSelectedCase.filingDate || (rawSelectedCase as any).date_of_instructions || fetchedRecord?.filing_date || '',
-          date_of_instructions: (rawSelectedCase as any).date_of_instructions || rawSelectedCase.filingDate || fetchedRecord?.filing_date || '',
-          hearing_date: (rawSelectedCase as any).hearing_date || rawSelectedCase.nextHearingDate || fetchedRecord?.hearing_date || fetchedRecord?.next_hearing_date || '',
-          nextHearingDate: rawSelectedCase.nextHearingDate || (rawSelectedCase as any).hearing_date || fetchedRecord?.next_hearing_date || fetchedRecord?.hearing_date || '',
-          file_location: (rawSelectedCase as any).file_location || (rawSelectedCase as any).fileLocation || fetchedRecord?.file_location || '',
-          target: (rawSelectedCase as any).target ?? fetchedRecord?.target ?? '',
-          verdict: (rawSelectedCase as any).verdict ?? fetchedRecord?.verdict ?? '',
-          notes: (rawSelectedCase as any).notes ?? fetchedRecord?.notes ?? '',
-          billing_status: (rawSelectedCase as any).billing_status ?? fetchedRecord?.billing_status ?? '',
-          payment_status: (rawSelectedCase as any).payment_status ?? fetchedRecord?.payment_status ?? '',
-          year_of_closure: (rawSelectedCase as any).year_of_closure ?? fetchedRecord?.year_of_closure ?? null,
+          courtStation: pickField('courtStation', 'district', 'court_station'),
+          district: pickField('district', 'courtStation', 'court_station'),
+          briefSummary: pickField('briefSummary', 'subject_matter', 'brief_summary'),
+          subject_matter: pickField('subject_matter', 'briefSummary', 'brief_summary'),
+          filingDate: pickField('filingDate', 'date_of_instructions', 'filing_date'),
+          date_of_instructions: pickField('date_of_instructions', 'filingDate', 'filing_date'),
+          hearing_date: pickField('hearing_date', 'nextHearingDate', 'next_hearing_date'),
+          nextHearingDate: pickField('nextHearingDate', 'hearing_date', 'next_hearing_date'),
+          file_location: pickField('file_location', 'physical_file_location', 'fileLocation'),
+          target: pickField('target'),
+          verdict: pickField('verdict'),
+          notes: pickField('notes'),
+          billing_status: pickField('billing_status', 'billingStatus'),
+          payment_status: pickField('payment_status', 'paymentStatus'),
+          year_of_closure: primaryRec?.year_of_closure ?? secondaryRec?.year_of_closure ?? null,
           progressiveNotes:
             rawSelectedCase.progressiveNotes && rawSelectedCase.progressiveNotes.length > 0
               ? rawSelectedCase.progressiveNotes
-              : fetchedRecord?.progressiveNotes || rawSelectedCase.progressiveNotes || [],
+              : matchingFetched?.progressiveNotes || rawSelectedCase.progressiveNotes || [],
           fileMovementHistory:
             rawSelectedCase.fileMovementHistory && rawSelectedCase.fileMovementHistory.length > 0
               ? rawSelectedCase.fileMovementHistory
-              : fetchedRecord?.fileMovementHistory || rawSelectedCase.fileMovementHistory || [],
+              : matchingFetched?.fileMovementHistory || rawSelectedCase.fileMovementHistory || [],
           transferHistory:
             rawSelectedCase.transferHistory && rawSelectedCase.transferHistory.length > 0
               ? rawSelectedCase.transferHistory
-              : fetchedRecord?.transferHistory || rawSelectedCase.transferHistory || [],
-          parties: rawSelectedCase.parties || fetchedRecord?.parties || [],
+              : matchingFetched?.transferHistory || rawSelectedCase.transferHistory || [],
+          parties: rawSelectedCase.parties || matchingFetched?.parties || [],
         };
       })()
     : null;
 
-  // Single authoritative reference for both Supabase fields and camelCase frontend props
+  // Single authoritative reference for both PocketBase fields and camelCase frontend props
   const selectedCase: any = activeCase;
 
-  // Initialize / resync edit form when activeCase changes (without clobbering active typing)
+  // Initialize / resync edit form when activeCase changes (without clobbering active typing for the same case)
   useEffect(() => {
     if (activeCase && !isEditing) {
-      const extractedPersons = extractCaseAdvocateNames(activeCase);
-      const initialPersons: string[] = extractedPersons.length > 0 ? extractedPersons : [''];
-
-      const rawPersonIds: (string | null)[] = Array.isArray(activeCase.person_in_conduct_ids)
-        ? activeCase.person_in_conduct_ids.map((id: any) => (id ? String(id).trim() : null))
-        : [];
-      const primaryPersonId =
-        String(
-          activeCase.person_in_conduct_id ||
-            activeCase.employee_id ||
-            activeCase.lead_advocate_id ||
-            rawPersonIds[0] ||
-            ''
-        ).trim() || null;
-      const initialPersonIds: (string | null)[] = initialPersons.map((_, idx) => {
-        if (rawPersonIds[idx]) return rawPersonIds[idx];
-        if (idx === 0) return primaryPersonId;
-        return null;
-      });
-
-      const rawStatus = (activeCase.status || 'Active').trim();
-      const statusLower = rawStatus.toLowerCase();
-      const mappedStatus =
-        statusLower === 'archived' ? 'Archived' :
-        statusLower === 'closed' ? 'Closed' :
-        statusLower.includes('execution') ? 'At Execution' :
-        statusLower === 'mention' ? 'Mention' :
-        statusLower.includes('ruling') ? 'Pending Ruling / Judgment' :
-        statusLower === 'pending' ? 'Pending' :
-        statusLower === 'instructions' ? 'Instructions' :
-        statusLower === 'adjourned' ? 'Adjourned' :
-        statusLower === 'dormant' || statusLower === 'inactive' ? 'Dormant' :
-        rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1);
-
-      setEditForm({
-        title: activeCase.title || '',
-        case_number: activeCase.case_number || activeCase.suit_number || activeCase.suitNumber || activeCase.file_no || '',
-        suit_no: activeCase.suit_no || '',
-        client: activeCase.client_name || activeCase.clientName || activeCase.client || '',
-        branch: activeCase.branch_name || activeCase.branchName || activeCase.branch || '',
-        case_type: activeCase.case_type || activeCase.division || 'Civil',
-        status: mappedStatus,
-        date_of_instructions: activeCase.filing_date || activeCase.date_of_instructions || activeCase.filingDate || '',
-        hearing_date: activeCase.hearing_date || activeCase.next_hearing_date || activeCase.nextHearingDate || '',
-        court: activeCase.court || 'High Court of Uganda',
-        district: activeCase.court_station || activeCase.courtStation || activeCase.district || '',
-        person_in_conduct: activeCase.person_in_conduct || extractedPersons.join(', ') || activeCase.leadAdvocate || '',
-        person_in_conduct_id: primaryPersonId,
-        persons_in_conduct: initialPersons,
-        person_in_conduct_ids: initialPersonIds,
-        file_location: activeCase.file_location || activeCase.fileLocation || '',
-        target: activeCase.target || '',
-        subject_matter: activeCase.brief_summary || activeCase.briefSummary || activeCase.subject_matter || '',
-        notes: activeCase.notes || '',
-        year_of_closure: activeCase.year_of_closure != null ? String(activeCase.year_of_closure) : (activeCase.yearOfClosure != null ? String(activeCase.yearOfClosure) : ''),
-        billing_status: activeCase.billing_status || activeCase.billingStatus || '',
-        payment_status: activeCase.payment_status || activeCase.paymentStatus || '',
-        verdict: activeCase.verdict || '',
-      });
+      setEditForm(buildEditFormFromCase(activeCase));
       setTargetBranchId(branches.find((b) => b.id !== (activeCase.branch_id || activeCase.branchId))?.id || branches[0]?.id || '');
       setNewHearingJudge(activeCase.presiding_judge || activeCase.presidingJudge || '');
       setFromLoc(activeCase.file_location || `${activeCase.branch_name || activeCase.branchName || 'Kampala Central'} Registry Cabinet`);
@@ -525,10 +631,10 @@ export const CaseDetailModal: React.FC = () => {
     const validPersonIds = validPairs
       .map((entry) => entry.id)
       .filter((id): id is string => Boolean(id));
-    const primaryLead = validPersons[0] || editForm.person_in_conduct.trim() || selectedCase.leadAdvocate || '';
-    const primaryLeadId = validPairs[0]?.id || editForm.person_in_conduct_id || null;
+    const primaryLead = validPersons[0] || '';
+    const primaryLeadId = validPairs[0]?.id || (validPersons.length > 0 ? editForm.person_in_conduct_id : null) || null;
     const assistingAdvocates = validPersons.slice(1);
-    const combinedPersons = validPersons.length > 0 ? validPersons.join(', ') : primaryLead;
+    const combinedPersons = validPersons.join(', ');
 
     const resolvedStatus = editForm.status || activeCase.status || 'Active';
     const selectedBranchMeta = resolveCaseBranchForSave(
@@ -549,29 +655,36 @@ export const CaseDetailModal: React.FC = () => {
 
     setIsSavingEdit(true);
     setEditError(null);
+    const editingCaseId = String(selectedCase.id);
     try {
-      const saved = await updateCase(selectedCase.id, {
+      const saved = await updateCase(editingCaseId, {
         title: editForm.title.trim(),
+        case_title: editForm.title.trim(),
         case_number: editForm.case_number.trim(),
+        mk_case_no: editForm.case_number.trim(),
         suitNumber: editForm.case_number.trim(),
         suit_no: editForm.suit_no.trim(),
         client: editForm.client.trim(),
         clientName: editForm.client.trim(),
+        client_name: editForm.client.trim(),
         branch: selectedBranchMeta.branchName,
         branchName: selectedBranchMeta.branchName,
+        assigned_branch: selectedBranchMeta.branchName,
+        branch_name: selectedBranchMeta.branchName,
         branchId: selectedBranchMeta.branchId,
         case_type: editForm.case_type,
+        nature_of_case: editForm.case_type,
         division: editForm.case_type as any,
         status: resolvedStatus as any,
         date_of_instructions: editForm.date_of_instructions,
-        filingDate: editForm.date_of_instructions || selectedCase.filingDate,
+        filingDate: editForm.date_of_instructions,
         hearing_date: editForm.hearing_date,
         nextHearingDate: editForm.hearing_date,
         court: editForm.court.trim(),
         district: editForm.district.trim(),
-        courtStation: editForm.district.trim() || selectedCase.courtStation,
+        courtStation: editForm.district.trim(),
         person_in_conduct: combinedPersons,
-        persons_in_conduct: validPersons.length > 0 ? validPersons : (primaryLead ? [primaryLead] : []),
+        persons_in_conduct: validPersons,
         person_in_conduct_id: primaryLeadId,
         person_in_conduct_ids: validPersonIds,
         employee_id: primaryLeadId,
@@ -579,9 +692,10 @@ export const CaseDetailModal: React.FC = () => {
         leadAdvocate: primaryLead,
         assistingAdvocates: assistingAdvocates,
         file_location: editForm.file_location.trim(),
+        physical_file_location: editForm.file_location.trim(),
         target: editForm.target.trim(),
         subject_matter: editForm.subject_matter.trim(),
-        briefSummary: editForm.subject_matter.trim() || selectedCase.briefSummary,
+        briefSummary: editForm.subject_matter.trim(),
         notes: editForm.notes.trim(),
         year_of_closure: editForm.year_of_closure
           ? Number(editForm.year_of_closure)
@@ -591,16 +705,19 @@ export const CaseDetailModal: React.FC = () => {
         billing_status: editForm.billing_status.trim(),
         payment_status: editForm.payment_status.trim(),
         verdict: editForm.verdict.trim(),
-      });
+      } as any);
       if (!saved) {
         const msg = 'Could not save case updates. Please verify your permissions and connection.';
         setEditError(msg);
         showCleanMessage(msg, 'error');
         return;
       }
-      setFetchedRecord(saved);
+      if (lastCaseIdRef.current === editingCaseId) {
+        setFetchedRecord(saved);
+        setEditForm(buildEditFormFromCase(saved));
+        setIsEditing(false);
+      }
       showCleanMessage('Case record updated and saved.', 'success');
-      setIsEditing(false);
     } catch (err: any) {
       console.error('Update case error:', err);
       const errMsg = err?.message || 'Failed to save case updates.';
@@ -1063,6 +1180,9 @@ export const CaseDetailModal: React.FC = () => {
                     onChange={(e) => setEdit('case_type', e.target.value)}
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:border-blue-600"
                   >
+                    {editForm.case_type && !(CASE_TYPES as readonly string[]).includes(editForm.case_type) && (
+                      <option value={editForm.case_type}>{editForm.case_type}</option>
+                    )}
                     {CASE_TYPES.map((t) => (
                       <option key={t} value={t}>
                         {t}
@@ -1082,6 +1202,9 @@ export const CaseDetailModal: React.FC = () => {
                     onChange={(e) => setEdit('status', e.target.value)}
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:border-blue-600"
                   >
+                    {editForm.status && !CASE_STATUSES.some((s) => s.value === editForm.status) && (
+                      <option value={editForm.status}>{editForm.status}</option>
+                    )}
                     {CASE_STATUSES.map((s) => (
                       <option key={s.value} value={s.value}>
                         {s.label}
