@@ -434,6 +434,111 @@ export function computeRequisitionCommitments(items: CashRequisitionItem[]): {
   };
 }
 
+export function getRequisitionYears(
+  item: Pick<CashRequisitionItem, 'dateRequired' | 'createdAt'>
+): number[] {
+  const years = new Set<number>();
+  for (const raw of [item.dateRequired, item.createdAt]) {
+    const match = String(raw || '').trim().match(/^(\d{4})/);
+    if (match) {
+      const yr = Number(match[1]);
+      if (Number.isFinite(yr) && yr >= 2000 && yr <= 2100) {
+        years.add(yr);
+      }
+    }
+  }
+  return Array.from(years);
+}
+
+export function doesRequisitionMatchYear(
+  item: Pick<CashRequisitionItem, 'dateRequired' | 'createdAt'>,
+  year: number | 'ALL'
+): boolean {
+  if (year === 'ALL') return true;
+  const years = getRequisitionYears(item);
+  return years.includes(year);
+}
+
+export function getAvailableRequisitionYears(
+  items: Array<Pick<CashRequisitionItem, 'dateRequired' | 'createdAt'>>,
+  currentYear: number = new Date().getFullYear()
+): number[] {
+  const years = new Set<number>([currentYear]);
+  for (const item of items || []) {
+    for (const yr of getRequisitionYears(item)) {
+      years.add(yr);
+    }
+  }
+  return Array.from(years).sort((a, b) => b - a);
+}
+
+function escapeCsvCell(value: unknown): string {
+  const str = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function exportRequisitionReportToCsv(
+  items: CashRequisitionItem[],
+  year: number | 'ALL'
+): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const headers = [
+    'Requisition No',
+    'Requester',
+    'Branch',
+    'Activity Name',
+    'Fee Note Status',
+    'Standard Items',
+    'Date Required',
+    'Total Amount (UGX)',
+    'Status',
+    'Approver',
+    'Reviewer Notes',
+    'Created At',
+  ];
+  const rows = (items || []).map((item) => {
+    const status = normalizeRequisitionStatus(item.status || item.stage);
+    const standardItemsList = (item.budgetDetails || [])
+      .map((r) => r.standardItems)
+      .filter(Boolean)
+      .join('; ');
+    const notes =
+      status === 'Declined'
+        ? item.declineReason || item.approverNote || ''
+        : status === 'Canceled'
+        ? item.cancelReason || ''
+        : item.approverNote || '';
+    return [
+      item.referenceCode,
+      item.requesterName,
+      item.branchName || item.branch,
+      item.activityName || item.purpose,
+      item.feeNoteStatus || '',
+      standardItemsList,
+      item.dateRequired || '',
+      item.totalAmount ?? item.amount ?? 0,
+      status,
+      item.assignedApproverName || '',
+      notes,
+      item.createdAt || '',
+    ]
+      .map(escapeCsvCell)
+      .join(',');
+  });
+
+  const csvContent = [headers.map(escapeCsvCell).join(','), ...rows].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `MK_eRequisition_Report_${year}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 export function validateERequisitionInput(params: {
   activityName: string;
   feeNoteStatus: string;
