@@ -7,6 +7,7 @@ import {
   canAccessHrManagement,
   canAccessRestrictedWorkflowNav,
   canAccessCashRequisitionsNav,
+  canApproveCashRequisitions,
 } from '../lib/hrSupabase';
 import type { RequisitionNotification } from '../lib/cashRequisitionStore';
 import {
@@ -157,6 +158,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const isAdmin = isUserAdmin(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
+  const canApproveRequisitions = canApproveCashRequisitions(effectiveUser);
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [logoErrorStep, setLogoErrorStep] = useState(0);
@@ -308,6 +310,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         rules: systemSettings?.notificationRules,
         canAccessRestrictedWorkflow,
         canAccessCashRequisitions,
+        canApproveCashRequisitions: canApproveRequisitions,
+        canAccessHr,
         isSuperAdmin,
         selectedBranchFilter,
         userBranchId: effectiveUser?.branchId,
@@ -325,6 +329,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       systemSettings?.notificationRules,
       canAccessRestrictedWorkflow,
       canAccessCashRequisitions,
+      canApproveRequisitions,
+      canAccessHr,
       isSuperAdmin,
       selectedBranchFilter,
       effectiveUser?.branchId,
@@ -363,7 +369,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   };
 
   const markAllUnifiedNotificationsRead = () => {
-    if ((canAccessRestrictedWorkflow || canAccessCashRequisitions) && onMarkAllDecisionNotificationsRead) {
+    if (
+      (canAccessRestrictedWorkflow || canAccessCashRequisitions || canApproveRequisitions) &&
+      onMarkAllDecisionNotificationsRead
+    ) {
       onMarkAllDecisionNotificationsRead();
     }
     const leaveNotifIds = unifiedNotifications
@@ -393,6 +402,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       setActiveReviewLeaveId(item.leaveRequestId);
       setNotifPopoverOpen(false);
       return;
+    }
+    if (item.targetHrSubTab && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('mk_open_hr_subtab', { detail: item.targetHrSubTab })
+      );
     }
     setActiveTab(item.targetTab);
     setNotifPopoverOpen(false);
@@ -914,7 +928,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                   <div className="px-4 py-3 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#242C35] flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white">
-                        {canAccessRestrictedWorkflow || canAccessCashRequisitions
+                        {canAccessRestrictedWorkflow || canAccessCashRequisitions || canApproveRequisitions
                           ? 'Firm & Workflow Notifications'
                           : 'Court & Matter Notifications'}
                       </p>
@@ -1013,16 +1027,25 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                       >
                         Announcements
                       </button>
-                      {canAccessCashRequisitions && (
+                      {(canAccessCashRequisitions || canAccessHr) && (
                         <button
                           type="button"
                           onClick={() => {
-                            setActiveTab('cash_requisitions');
+                            if (canAccessCashRequisitions) {
+                              setActiveTab('cash_requisitions');
+                            } else {
+                              if (typeof window !== 'undefined') {
+                                window.dispatchEvent(
+                                  new CustomEvent('mk_open_hr_subtab', { detail: 'erequisition' })
+                                );
+                              }
+                              setActiveTab('hr');
+                            }
                             setNotifPopoverOpen(false);
                           }}
                           className="text-xs font-semibold text-[#556B82] dark:text-slate-300 hover:text-[#0070F2] dark:hover:text-white cursor-pointer"
                         >
-                          Requisitions
+                          {canAccessCashRequisitions ? 'Requisitions' : 'eRequisition'}
                         </button>
                       )}
                       {isAdmin && (

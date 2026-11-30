@@ -1953,16 +1953,15 @@ export function canAccessRestrictedWorkflowNav(
 }
 
 /**
- * Controls visibility and route access for the MK eRequisition (`cash_requisitions`) workspace.
- * Extends access to Admin & Finance Assistants while leaving other restricted workflow tabs unchanged.
+ * Controls visibility and route access for the standalone main-nav `cash_requisitions` workspace.
+ * `admin_finance_assistant` manages firm-wide eRequisitions directly inside the HR Management
+ * (`eRequisition` tab bar alongside `Leave Requests`), while Super Admins and `clerk.fortportal`
+ * retain their existing main navigation access unchanged.
  */
 export function canAccessCashRequisitionsNav(
   user?: (ActiveUser & { username?: string | null; roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
 ): boolean {
-  return (
-    canAccessRestrictedWorkflowNav(user) ||
-    isAdminFinanceAssistantUser(user)
-  );
+  return canAccessRestrictedWorkflowNav(user);
 }
 
 /**

@@ -1098,6 +1098,27 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<
     'employees' | 'leaves' | 'policies' | 'birthdays' | 'erequisition'
   >('employees');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOpenSubTab = (event: Event) => {
+      const target = (event as CustomEvent<string>)?.detail;
+      if (
+        target === 'employees' ||
+        target === 'leaves' ||
+        target === 'policies' ||
+        target === 'birthdays' ||
+        target === 'erequisition'
+      ) {
+        setSelectedEmployeeId(null);
+        setActiveSubTab(target);
+      }
+    };
+    window.addEventListener('mk_open_hr_subtab', handleOpenSubTab);
+    return () => {
+      window.removeEventListener('mk_open_hr_subtab', handleOpenSubTab);
+    };
+  }, []);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<HrEmployee[]>(() => {
     const cached = readCachedUnifiedDirectory();
@@ -2417,6 +2438,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           employeeId: currentUser?.employeeId || currentUser?.employee_id || null,
           email: currentUser?.email || null,
           name: currentUser?.name || null,
+          isAdminFinanceAssistant: isFinanceAssistant,
         },
         stage: 'final',
       });

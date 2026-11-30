@@ -2242,13 +2242,23 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </h3>
                   </div>
                   <div className="flex items-center gap-2">
-                    {canAccessCashRequisitions && (
+                    {(canAccessCashRequisitions || canAccessHr) && (
                       <button
                         type="button"
                         onClick={() => {
                           setActiveModal(null);
-                          if (onOpenCashRequisitions) onOpenCashRequisitions();
-                          else setActiveTab('cash_requisitions');
+                          if (onOpenCashRequisitions) {
+                            onOpenCashRequisitions();
+                          } else if (canAccessCashRequisitions) {
+                            setActiveTab('cash_requisitions');
+                          } else if (canAccessHr) {
+                            if (typeof window !== 'undefined') {
+                              window.dispatchEvent(
+                                new CustomEvent('mk_open_hr_subtab', { detail: 'erequisition' })
+                              );
+                            }
+                            setActiveTab('hr');
+                          }
                         }}
                         className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer"
                       >

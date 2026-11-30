@@ -37,7 +37,7 @@ import {
   routeLevel1ApprovedLeave,
   type LeaveFinalRouteType,
 } from '../../lib/leaveWorkflow';
-import { formatLeaveAttachmentSize } from '../../lib/hrSupabase';
+import { formatLeaveAttachmentSize, isAdminFinanceAssistantUser } from '../../lib/hrSupabase';
 import type { UnifiedStaffMember } from '../../lib/staffDirectory';
 import {
   checkLeaveBalanceWarning,
@@ -157,6 +157,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
       ),
       isSuperAdmin: Boolean(currentUser?.isSuperAdmin),
       isBranchAdmin: Boolean(currentUser?.isBranchAdmin),
+      isAdminFinanceAssistant: isAdminFinanceAssistantUser(currentUser),
       branchId: currentUser?.branchId || matched?.branchId || null,
       branchName: currentUser?.branchName || matched?.branchName || null,
     };
@@ -483,7 +484,11 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
         leave,
         actor: {
           ...currentActor,
-          isHrAdmin: Boolean(currentActor.isSuperAdmin || currentActor.isBranchAdmin),
+          isHrAdmin: Boolean(
+            currentActor.isSuperAdmin ||
+              currentActor.isBranchAdmin ||
+              currentActor.isAdminFinanceAssistant
+          ),
         },
         reason: withdrawReason.trim() || undefined,
       });

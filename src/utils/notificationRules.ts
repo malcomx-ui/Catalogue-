@@ -27,7 +27,9 @@ export interface UnifiedNotificationItem {
   subtitle: string;
   body: string;
   timestampLabel: string;
-  targetTab: 'announcements' | 'cash_requisitions' | 'causelist' | 'approvals' | 'my_workspace';
+  targetTab: 'announcements' | 'cash_requisitions' | 'causelist' | 'approvals' | 'my_workspace' | 'hr';
+  /** Optional HR Management sub-tab target when targetTab === 'hr' */
+  targetHrSubTab?: 'employees' | 'leaves' | 'policies' | 'birthdays' | 'erequisition';
   /** Original RequisitionNotification id when category === 'requisition' */
   requisitionNotificationId?: string;
   /** Leave request id when category === 'leave' */
@@ -46,6 +48,8 @@ export interface EvaluateNotificationRulesParams {
   rules?: Partial<NotificationRulesConfig> | null;
   canAccessRestrictedWorkflow: boolean;
   canAccessCashRequisitions?: boolean;
+  canApproveCashRequisitions?: boolean;
+  canAccessHr?: boolean;
   isSuperAdmin: boolean;
   selectedBranchFilter: string;
   userBranchId?: string | null;
@@ -240,7 +244,16 @@ export function evaluateNotificationRules(
 
   // 1. Cash Requisition Decision Notifications (RBAC-enforced)
   const canSeeCashRequisitionAlerts =
-    params.canAccessCashRequisitions ?? params.canAccessRestrictedWorkflow;
+    Boolean(params.canAccessCashRequisitions ?? params.canAccessRestrictedWorkflow) ||
+    Boolean(params.canApproveCashRequisitions);
+  const reqTargetTab: UnifiedNotificationItem['targetTab'] = params.canAccessCashRequisitions
+    ? 'cash_requisitions'
+    : params.canAccessHr
+    ? 'hr'
+    : 'my_workspace';
+  const reqTargetHrSubTab =
+    !params.canAccessCashRequisitions && params.canAccessHr ? 'erequisition' : undefined;
+
   if (canSeeCashRequisitionAlerts && rules.enableCashRequisitionAlerts) {
     params.decisionNotifications.forEach((n) => {
       const badgeTone: UnifiedNotificationItem['badgeTone'] =
@@ -257,7 +270,8 @@ export function evaluateNotificationRules(
         subtitle: `For ${n.recipientName} · By ${n.actorName}`,
         body: `Reason: "${n.reason}"`,
         timestampLabel: n.createdAt,
-        targetTab: 'cash_requisitions',
+        targetTab: reqTargetTab,
+        targetHrSubTab: reqTargetHrSubTab,
         requisitionNotificationId: n.id,
       });
     });

@@ -580,6 +580,27 @@ export default function CashRequisitionModule({
                 const isPending = status === 'Pending Approval';
                 const cardError = decisionErrors[req.id];
                 const isBusy = busyId === req.id;
+                const assignedIdMatch = Boolean(
+                  currentUserId &&
+                    req.assignedApproverId &&
+                    req.assignedApproverId.trim().toLowerCase() === currentUserId.trim().toLowerCase()
+                );
+                const assignedNameMatch = Boolean(
+                  currentUserName &&
+                    req.assignedApproverName &&
+                    req.assignedApproverName.trim().toLowerCase() === currentUserName.trim().toLowerCase()
+                );
+                const isRequesterSelf = Boolean(
+                  (currentUserId &&
+                    req.requesterId &&
+                    req.requesterId.trim().toLowerCase() === currentUserId.trim().toLowerCase()) ||
+                    (currentUserEmail &&
+                      req.requesterEmail &&
+                      req.requesterEmail.trim().toLowerCase() === currentUserEmail.trim().toLowerCase())
+                );
+                const cardCanApprove = Boolean(
+                  isApprover || (!isRequesterSelf && (assignedIdMatch || assignedNameMatch))
+                );
 
                 return (
                   <article
@@ -666,7 +687,7 @@ export default function CashRequisitionModule({
                           <span>
                             {isExpanded
                               ? 'Hide details'
-                              : isPending && isApprover
+                              : isPending && cardCanApprove
                               ? `Review & Budget details (${req.budgetDetails?.length || 1})`
                               : `Budget details (${req.budgetDetails?.length || 1})`}
                           </span>
@@ -760,7 +781,7 @@ export default function CashRequisitionModule({
 
                           {isPending && (
                             <div className="rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] p-3 space-y-2.5">
-                              {isApprover && (
+                              {cardCanApprove && (
                                 <div>
                                   <label
                                     htmlFor={`decision-note-${req.id}`}
@@ -800,7 +821,7 @@ export default function CashRequisitionModule({
 
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  {isApprover && (
+                                  {cardCanApprove && (
                                     <>
                                       <button
                                         type="button"

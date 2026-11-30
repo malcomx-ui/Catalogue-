@@ -579,8 +579,13 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     (_staffId?: string, preferredLeaveType?: string) => {
       setInitialModalLeaveType(preferredLeaveType || '');
       setIsLeaveModalOpen(true);
+      void loadUnifiedDirectory({ fallbackUsers: availableUsers }).then((list) => {
+        if (Array.isArray(list) && list.length > 0) {
+          setUnifiedStaffDirectory(list);
+        }
+      });
     },
-    []
+    [availableUsers]
   );
 
   const handleSubmitPersonalLeave = async (payload: ProgressiveLeaveSubmitPayload) => {

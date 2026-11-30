@@ -25,6 +25,7 @@ import {
   computeBudgetRowsTotal,
   validateERequisitionInput,
   formatRequisitionMoney,
+  getEligibleRequisitionApprovers,
   resolveRequisitionApprovalPath,
   fetchPocketBaseUsersForApproval,
   getConfiguredRequisitionStandardItems,
@@ -83,6 +84,7 @@ export default function MkERequisitionForm({
   const [feeNoteStatus, setFeeNoteStatus] = useState<FeeNoteStatus | ''>('');
   const [budgetRows, setBudgetRows] = useState<EditableBudgetRow[]>(() => [makeEmptyRow()]);
   const [dateRequired, setDateRequired] = useState('');
+  const [selectedApproverId, setSelectedApproverId] = useState('');
   const [attemptedSubmit, setAttemptedSubmit] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -110,15 +112,18 @@ export default function MkERequisitionForm({
     [standardItems, sharedStandardItems]
   );
 
-  // Load PocketBase `users` records for live Approval Process routing
+  // Load PocketBase `users` records (with profile/directory fallback) for direct approver selection
   useEffect(() => {
-    if (Array.isArray(directoryUsers) && directoryUsers.length > 0) {
-      setPbUsers(directoryUsers);
-      return;
-    }
     let active = true;
+    const baseList = Array.isArray(directoryUsers) ? directoryUsers : [];
+    if (baseList.length > 0) {
+      setPbUsers(baseList);
+    }
     fetchPocketBaseUsersForApproval().then((list) => {
-      if (active && list.length > 0) {
+      if (!active) return;
+      if (list.length > baseList.length) {
+        setPbUsers(list);
+      } else if (baseList.length === 0 && list.length > 0) {
         setPbUsers(list);
       }
     });
@@ -145,6 +150,22 @@ export default function MkERequisitionForm({
     [branchId, branch, authRecord?.branch_id, authRecord?.branch_name]
   );
 
+  const eligibleApprovers = useMemo(
+    () =>
+      getEligibleRequisitionApprovers({
+        requesterId: resolvedRequesterId,
+        requesterEmail: resolvedRequesterEmail,
+        users: pbUsers,
+      }),
+    [resolvedRequesterId, resolvedRequesterEmail, pbUsers]
+  );
+
+  useEffect(() => {
+    if (selectedApproverId && !eligibleApprovers.some((opt) => opt.id === selectedApproverId)) {
+      setSelectedApproverId('');
+    }
+  }, [eligibleApprovers, selectedApproverId]);
+
   const validation = useMemo(
     () =>
       validateERequisitionInput({
@@ -157,7 +178,16 @@ export default function MkERequisitionForm({
   );
 
   const totalAmount = useMemo(() => computeBudgetRowsTotal(budgetRows), [budgetRows]);
-  const isReadyForApproval = validation.valid;
+  const requiresApproverSelection = eligibleApprovers.length > 0;
+  const approverMissing = requiresApproverSelection && !selectedApproverId;
+  const missingLabelsWithApprover = useMemo(
+    () =>
+      approverMissing
+        ? [...validation.missingLabels, 'Approver']
+        : validation.missingLabels,
+    [approverMissing, validation.missingLabels]
+  );
+  const isReadyForApproval = validation.valid && !approverMissing;
 
   const approvalPath = useMemo(
     () =>
@@ -167,8 +197,16 @@ export default function MkERequisitionForm({
         branchId: branchMeta.id,
         branchName: branchMeta.name,
         users: pbUsers,
+        selectedApproverId: selectedApproverId || undefined,
       }),
-    [resolvedRequesterId, resolvedRequesterEmail, branchMeta.id, branchMeta.name, pbUsers]
+    [
+      resolvedRequesterId,
+      resolvedRequesterEmail,
+      branchMeta.id,
+      branchMeta.name,
+      pbUsers,
+      selectedApproverId,
+    ]
   );
 
   const handleRowChange = (
@@ -231,6 +269,7 @@ export default function MkERequisitionForm({
     setFeeNoteStatus('');
     setBudgetRows([makeEmptyRow()]);
     setDateRequired('');
+    setSelectedApproverId('');
     setAttemptedSubmit(false);
     setSubmitError(null);
   };
@@ -240,8 +279,12 @@ export default function MkERequisitionForm({
     setAttemptedSubmit(true);
     setSubmitError(null);
 
-    if (!validation.valid) {
-      setSubmitError('Complete all required fields with Amount in UGX > 0.');
+    if (!validation.valid || approverMissing) {
+      setSubmitError(
+        approverMissing && validation.valid
+          ? 'Please select an approver.'
+          : 'Complete all required fields with Amount in UGX > 0.'
+      );
       return;
     }
 
@@ -591,7 +634,7 @@ export default function MkERequisitionForm({
           </div>
         </section>
 
-        {/* 5. Approval Process (Live Lark-Style Timeline) */}
+        {/* 5. Approval Process (Direct Approver Selection + Live Lark-Style Timeline) */}
         <section className="space-y-3 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742]">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] uppercase tracking-wider">
@@ -618,9 +661,46 @@ export default function MkERequisitionForm({
             </span>
           </div>
 
+          {eligibleApprovers.length > 0 && (
+            <div>
+              <label
+                htmlFor="mk-req-approver"
+                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+              >
+                <span className="text-[#AA0808] mr-0.5">*</span>Approver
+              </label>
+              <select
+                id="mk-req-approver"
+                required
+                value={selectedApproverId}
+                onChange={(e) => {
+                  setSelectedApproverId(e.target.value);
+                  if (submitError) setSubmitError(null);
+                }}
+                className={`${inputBaseClass} ${
+                  attemptedSubmit && approverMissing
+                    ? 'border-[#AA0808] dark:border-rose-500'
+                    : 'border-[#D0D7DE] dark:border-[#394553]'
+                }`}
+              >
+                <option value="">Please select</option>
+                {eligibleApprovers.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.name}
+                  </option>
+                ))}
+              </select>
+              {attemptedSubmit && approverMissing && (
+                <p className="mt-1 text-xs text-[#AA0808] dark:text-rose-400">
+                  Approver is required.
+                </p>
+              )}
+            </div>
+          )}
+
           {!isReadyForApproval ? (
             <div className="flex flex-wrap gap-1.5">
-              {validation.missingLabels.map((label) => (
+              {missingLabelsWithApprover.map((label) => (
                 <span
                   key={label}
                   className="inline-flex items-center px-2 py-0.5 rounded bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[11px] font-medium text-[#556B82] dark:text-[#A9B7C6]"

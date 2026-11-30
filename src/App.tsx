@@ -177,9 +177,21 @@ const MainLayout: React.FC = () => {
   const handleApprovalDecision = useCallback(
     (id: string, decision: 'Approved' | 'Rejected') => {
       if (id.startsWith('cash-')) {
-        setActiveTab('cash_requisitions');
+        const effUser = getEffectiveUser(currentUser);
+        if (canAccessCashRequisitionsNav(effUser)) {
+          setActiveTab('cash_requisitions');
+        } else if (canAccessHrManagement(effUser)) {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('mk_open_hr_subtab', { detail: 'erequisition' })
+            );
+          }
+          setActiveTab('hr');
+        } else {
+          setActiveTab('my_workspace');
+        }
         showCleanMessage(
-          'Cash requisitions require a mandatory decision reason — complete Level 1 / Level 2 review in Cash Requisitions.',
+          'Cash requisitions require a mandatory decision reason — complete review in MK eRequisition.',
           'info'
         );
         return;
@@ -190,7 +202,7 @@ const MainLayout: React.FC = () => {
         decision === 'Approved' ? 'success' : 'warning'
       );
     },
-    [setActiveTab]
+    [currentUser, setActiveTab]
   );
 
   // Preserve mk_case_catalogue_cases_v2 snapshot for instant UI hydration; only clear legacy obsolete keys once
@@ -443,7 +455,16 @@ const MainLayout: React.FC = () => {
         if (canAccessRestrictedWorkflow) setActiveTab('approvals');
       }}
       onOpenCashRequisitions={() => {
-        if (canAccessCashRequisitions) setActiveTab('cash_requisitions');
+        if (canAccessCashRequisitions) {
+          setActiveTab('cash_requisitions');
+        } else if (canOpenHr) {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('mk_open_hr_subtab', { detail: 'erequisition' })
+            );
+          }
+          setActiveTab('hr');
+        }
       }}
       onCreateCashRequisition={handleCreateCashRequisition}
       onOpenDocuments={() => {

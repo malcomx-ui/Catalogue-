@@ -8,6 +8,7 @@ import {
 } from './pocketbase';
 import { getEffectiveUser } from './supabase';
 import { resolveCanonicalBranchMeta } from './branchRegistry';
+import { readCachedUnifiedDirectory } from './staffDirectory';
 
 export const FEE_NOTE_STATUS_OPTIONS = [
   'Fully Paid',
@@ -488,6 +489,166 @@ export interface ApproverDirectoryCandidate {
   branch_name?: string;
   isSuperAdmin?: boolean;
   is_super_admin?: boolean;
+  isBranchAdmin?: boolean;
+  is_branch_admin?: boolean;
+  isLevel1Approver?: boolean;
+  is_level1_approver?: boolean;
+  isLevel2Approver?: boolean;
+  is_level2_approver?: boolean;
+  isFinalApprover?: boolean;
+  is_final_approver?: boolean;
+  isSuspended?: boolean;
+  is_suspended?: boolean;
+  status?: string;
+}
+
+export interface EligibleRequisitionApprover {
+  id: string;
+  name: string;
+  email?: string;
+  role: string;
+  roleTitle: string;
+  branchId: string;
+  branchName: string;
+  isSuperAdmin: boolean;
+  isAdminFinanceAssistant: boolean;
+}
+
+function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
+  const rawUserId = String(u?.userId || u?.user_id || '').trim();
+  const rawId = String(u?.id || '').trim();
+  const id = (isValidPocketBaseId(rawUserId) ? rawUserId : rawUserId || rawId).trim();
+  const name = String(u?.name || u?.full_name || '').trim();
+  const email = String(u?.email || '').trim().toLowerCase();
+  const role = String(u?.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const roleId = String(u?.roleId || u?.role_id || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const roleTitle = String(u?.roleTitle || u?.role_title || '').trim();
+  const bMeta = resolveCanonicalBranchMeta(
+    u?.branchId || u?.branch_id,
+    u?.branchName || u?.branch_name
+  );
+  const statusNorm = String(u?.status || '').trim().toLowerCase();
+  const isInactive =
+    Boolean(u?.isSuspended || u?.is_suspended) ||
+    statusNorm === 'inactive' ||
+    statusNorm === 'suspended' ||
+    statusNorm === 'terminated';
+  const isSuperAdmin = Boolean(
+    u?.isSuperAdmin ||
+      u?.is_super_admin ||
+      role === 'superadmin' ||
+      role === 'super_admin' ||
+      roleId === 'role_superadmin' ||
+      roleId === 'role_super_admin'
+  );
+  const roleTitleLower = roleTitle.toLowerCase();
+  const isAdminFinanceAssistant = Boolean(
+    !isSuperAdmin &&
+      (role === 'admin_finance_assistant' ||
+        role === 'finance_assistant' ||
+        roleId === 'role_admin_finance_assistant' ||
+        roleId === 'admin_finance_assistant' ||
+        (roleTitleLower.includes('admin') &&
+          roleTitleLower.includes('finance') &&
+          roleTitleLower.includes('assistant')))
+  );
+  const isBranchAdmin = Boolean(
+    u?.isBranchAdmin || u?.is_branch_admin || role === 'branch_admin' || roleId === 'role_branch_admin'
+  );
+  const hasApproverFlag = Boolean(
+    u?.isLevel1Approver ||
+      u?.is_level1_approver ||
+      u?.isLevel2Approver ||
+      u?.is_level2_approver ||
+      u?.isFinalApprover ||
+      u?.is_final_approver
+  );
+  const isApproverRole = Boolean(
+    isSuperAdmin ||
+      isAdminFinanceAssistant ||
+      isBranchAdmin ||
+      hasApproverFlag ||
+      role === 'managing_partner' ||
+      role === 'partner' ||
+      role === 'admin' ||
+      role === 'hr_manager' ||
+      role === 'hr_admin' ||
+      role === 'team_lead' ||
+      roleId === 'role_partner' ||
+      roleId === 'role_managing_partner' ||
+      roleId === 'role_admin' ||
+      roleId === 'role_team_lead' ||
+      roleTitleLower.includes('managing partner') ||
+      roleTitleLower.includes('super admin') ||
+      roleTitleLower.includes('branch admin') ||
+      roleTitleLower.includes('hr manager') ||
+      roleTitleLower.includes('team lead') ||
+      roleTitleLower === 'partner'
+  );
+
+  return {
+    id,
+    rawId,
+    name: name || email,
+    email,
+    role,
+    roleId,
+    roleTitle:
+      roleTitle ||
+      (isSuperAdmin
+        ? 'Managing Partner'
+        : isAdminFinanceAssistant
+        ? 'Admin & Finance Assistant'
+        : role || 'Approver'),
+    branchId: bMeta.id,
+    branchName: bMeta.name,
+    isSuperAdmin,
+    isAdminFinanceAssistant,
+    isBranchAdmin,
+    isApproverRole,
+    isInactive,
+  };
+}
+
+/**
+ * Returns active firm approvers (including Admin & Finance Assistant, Super Admins,
+ * Partners, Branch Admins, Team Leads, and HR Managers), excluding the requester.
+ */
+export function getEligibleRequisitionApprovers(params: {
+  requesterId?: string;
+  requesterEmail?: string;
+  users: ApproverDirectoryCandidate[];
+}): EligibleRequisitionApprover[] {
+  const reqId = String(params.requesterId || '').trim().toLowerCase();
+  const reqEmail = String(params.requesterEmail || '').trim().toLowerCase();
+  const seen = new Set<string>();
+  const options: EligibleRequisitionApprover[] = [];
+
+  for (const rawUser of params.users || []) {
+    const u = normalizeRequisitionApproverCandidate(rawUser);
+    if (!u.name && !u.email) continue;
+    if (u.isInactive || !u.isApproverRole) continue;
+    if (reqId && (u.id.toLowerCase() === reqId || u.rawId.toLowerCase() === reqId)) continue;
+    if (reqEmail && u.email && u.email === reqEmail) continue;
+
+    const dedupeKey = u.email ? `email:${u.email}` : `id:${u.id.toLowerCase() || u.name.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    options.push({
+      id: u.id || u.email,
+      name: u.name,
+      email: u.email || undefined,
+      role: u.role,
+      roleTitle: u.roleTitle,
+      branchId: u.branchId,
+      branchName: u.branchName,
+      isSuperAdmin: u.isSuperAdmin,
+      isAdminFinanceAssistant: u.isAdminFinanceAssistant,
+    });
+  }
+
+  return options.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function resolveRequisitionApprovalPath(params: {
@@ -496,43 +657,51 @@ export function resolveRequisitionApprovalPath(params: {
   branchId?: string;
   branchName?: string;
   users: ApproverDirectoryCandidate[];
+  selectedApproverId?: string;
 }): ResolvedApprovalPath {
   const branchMeta = resolveCanonicalBranchMeta(params.branchId, params.branchName);
   const reqId = String(params.requesterId || '').trim().toLowerCase();
   const reqEmail = String(params.requesterEmail || '').trim().toLowerCase();
+  const chosenKey = String(params.selectedApproverId || '').trim().toLowerCase();
 
   const normalizedUsers = (params.users || [])
-    .map((u) => {
-      const id = String(u?.userId || u?.user_id || u?.id || '').trim();
-      const name = String(u?.name || u?.full_name || '').trim();
-      const email = String(u?.email || '').trim().toLowerCase();
-      const role = String(u?.role || '').trim().toLowerCase();
-      const roleId = String(u?.roleId || u?.role_id || '').trim().toLowerCase();
-      const roleTitle = String(u?.roleTitle || u?.role_title || '').trim();
-      const bMeta = resolveCanonicalBranchMeta(
-        u?.branchId || u?.branch_id,
-        u?.branchName || u?.branch_name
-      );
-      const isSuperAdmin = Boolean(u?.isSuperAdmin || u?.is_super_admin || role === 'superadmin' || roleId === 'role-superadmin');
-      return {
-        id,
-        name,
-        email,
-        role,
-        roleId,
-        roleTitle: roleTitle || (isSuperAdmin ? 'Managing Partner' : role || 'Approver'),
-        branchId: bMeta.id,
-        branchName: bMeta.name,
-        isSuperAdmin,
-      };
-    })
-    .filter((u) => Boolean(u.name || u.email));
+    .map(normalizeRequisitionApproverCandidate)
+    .filter((u) => !u.isInactive && Boolean(u.name || u.email));
 
   const isNotRequester = (u: (typeof normalizedUsers)[number]) => {
-    if (reqId && u.id && u.id.toLowerCase() === reqId) return false;
+    if (reqId && (u.id.toLowerCase() === reqId || u.rawId.toLowerCase() === reqId)) return false;
     if (reqEmail && u.email && u.email === reqEmail) return false;
     return true;
   };
+
+  if (chosenKey) {
+    const explicitlySelected = normalizedUsers.find(
+      (u) =>
+        isNotRequester(u) &&
+        (u.id.toLowerCase() === chosenKey ||
+          u.rawId.toLowerCase() === chosenKey ||
+          (u.email && u.email === chosenKey))
+    );
+    if (explicitlySelected) {
+      const selectedPbId = isValidPocketBaseId(explicitlySelected.id)
+        ? explicitlySelected.id
+        : undefined;
+      return {
+        primaryApproverId: selectedPbId || explicitlySelected.id,
+        primaryApproverName: explicitlySelected.name || explicitlySelected.email,
+        primaryApproverRole: explicitlySelected.roleTitle,
+        steps: [
+          {
+            step: 1,
+            label: 'Direct Approval',
+            approverId: selectedPbId,
+            approverName: explicitlySelected.name || explicitlySelected.email,
+            approverRole: explicitlySelected.roleTitle,
+          },
+        ],
+      };
+    }
+  }
 
   // Level 1 (regional branch reviewer when requester is outside Kampala HQ)
   const branchReviewer =
@@ -563,7 +732,7 @@ export function resolveRequisitionApprovalPath(params: {
       (u) =>
         isNotRequester(u) &&
         (u.role === 'partner' ||
-          u.roleId === 'role-partner' ||
+          u.roleId === 'role_partner' ||
           u.roleTitle.toLowerCase().includes('partner'))
     ) ||
     normalizedUsers.find(
@@ -571,7 +740,7 @@ export function resolveRequisitionApprovalPath(params: {
         isNotRequester(u) &&
         (u.role === 'admin_finance_assistant' ||
           u.role === 'admin' ||
-          u.roleId === 'role-admin' ||
+          u.roleId === 'role_admin' ||
           u.roleTitle.toLowerCase().includes('finance'))
     );
 
@@ -612,16 +781,75 @@ export function resolveRequisitionApprovalPath(params: {
 }
 
 export async function fetchPocketBaseUsersForApproval(): Promise<ApproverDirectoryCandidate[]> {
-  if (!isPocketBaseConfigured) return [];
-  try {
-    const res = await safePbGetFullList<ApproverDirectoryCandidate>('users', {
-      pageSize: 150,
-      cacheTtlMs: 30000,
-    });
-    return Array.isArray(res.data) ? res.data : [];
-  } catch {
-    return [];
+  const byEmailOrId = new Map<string, ApproverDirectoryCandidate>();
+  const mergeCandidate = (row: ApproverDirectoryCandidate) => {
+    const em = String(row?.email || '').trim().toLowerCase();
+    const uid = String(row?.userId || row?.user_id || row?.id || '').trim().toLowerCase();
+    const key = em ? `email:${em}` : uid ? `id:${uid}` : '';
+    if (!key) return;
+    const prev = byEmailOrId.get(key);
+    byEmailOrId.set(key, prev ? { ...prev, ...row } : row);
+  };
+
+  if (isPocketBaseConfigured) {
+    try {
+      const res = await safePbGetFullList<ApproverDirectoryCandidate>('users', {
+        pageSize: 150,
+        cacheTtlMs: 30000,
+      });
+      if (Array.isArray(res.data)) {
+        res.data.forEach(mergeCandidate);
+      }
+    } catch {
+      // Fall through to profile/cache fallbacks
+    }
   }
+
+  if (byEmailOrId.size <= 1 && typeof fetch === 'function') {
+    try {
+      const token = pb?.authStore?.token;
+      const res = await fetch('/api/profiles', {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      if (res.ok) {
+        const payload = await res.json().catch(() => null);
+        const rows = Array.isArray(payload?.profiles)
+          ? payload.profiles
+          : Array.isArray(payload)
+          ? payload
+          : [];
+        rows.forEach((p: any) => mergeCandidate(p));
+      }
+    } catch {
+      // Ignore if /api/profiles unavailable
+    }
+  }
+
+  const cachedUnified = readCachedUnifiedDirectory();
+  if (Array.isArray(cachedUnified) && cachedUnified.length > 0) {
+    cachedUnified.forEach((m) =>
+      mergeCandidate({
+        id: m.userId || m.id,
+        userId: m.userId,
+        name: m.fullName,
+        email: m.email,
+        role: m.role,
+        roleId: m.roleId,
+        roleTitle: m.roleTitle,
+        branchId: m.branchId,
+        branchName: m.branchName,
+        isSuperAdmin: m.isSuperAdmin,
+        isBranchAdmin: m.isBranchAdmin,
+        isLevel1Approver: m.isLevel1Approver,
+        isLevel2Approver: m.isLevel2Approver,
+        isFinalApprover: m.isFinalApprover,
+        isSuspended: m.isSuspended,
+        status: m.status,
+      })
+    );
+  }
+
+  return Array.from(byEmailOrId.values());
 }
 
 function parseBudgetDetailsField(raw: any, fallbackPurpose: string, fallbackTotal: number): RequisitionBudgetRow[] {

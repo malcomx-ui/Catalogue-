@@ -34,6 +34,7 @@ export interface LeaveActorIdentity {
   employeeId?: string | null;
   email?: string | null;
   name?: string | null;
+  isAdminFinanceAssistant?: boolean;
 }
 
 export interface LeaveWorkflowMetadata {
@@ -1073,6 +1074,70 @@ function isMemberActive(member: UnifiedStaffMember): boolean {
   return true;
 }
 
+function isAdminFinanceAssistantMember(member: UnifiedStaffMember): boolean {
+  const roleNorm = cleanToken(member.role).replace(/[\s-]+/g, '_');
+  const roleIdNorm = cleanToken(member.roleId).replace(/[\s-]+/g, '_');
+  const roleTitleNorm = cleanToken(member.roleTitle);
+  const jobTitleNorm = cleanToken(member.jobTitle);
+  return Boolean(
+    roleNorm === 'admin_finance_assistant' ||
+      roleNorm === 'finance_assistant' ||
+      roleIdNorm === 'role_admin_finance_assistant' ||
+      roleIdNorm === 'admin_finance_assistant' ||
+      (roleTitleNorm.includes('admin') &&
+        roleTitleNorm.includes('finance') &&
+        roleTitleNorm.includes('assistant')) ||
+      (jobTitleNorm.includes('admin') &&
+        jobTitleNorm.includes('finance') &&
+        jobTitleNorm.includes('assistant'))
+  );
+}
+
+function isEligibleLeaveApproverMember(member: UnifiedStaffMember): boolean {
+  if (!isMemberActive(member)) return false;
+  if (
+    member.isLevel1Approver ||
+    member.isLevel2Approver ||
+    member.isFinalApprover ||
+    member.isSuperAdmin ||
+    member.isBranchAdmin
+  ) {
+    return true;
+  }
+  if (isAdminFinanceAssistantMember(member)) return true;
+
+  const roleNorm = cleanToken(member.role).replace(/[\s-]+/g, '_');
+  const roleIdNorm = cleanToken(member.roleId).replace(/[\s-]+/g, '_');
+  const roleTitleNorm = cleanToken(member.roleTitle);
+  const jobTitleNorm = cleanToken(member.jobTitle);
+
+  return Boolean(
+    roleNorm === 'super_admin' ||
+      roleNorm === 'superadmin' ||
+      roleNorm === 'managing_partner' ||
+      roleNorm === 'partner' ||
+      roleNorm === 'branch_admin' ||
+      roleNorm === 'hr_manager' ||
+      roleNorm === 'hr_admin' ||
+      roleNorm === 'team_lead' ||
+      roleIdNorm === 'role_super_admin' ||
+      roleIdNorm === 'role_partner' ||
+      roleIdNorm === 'role_managing_partner' ||
+      roleIdNorm === 'role_branch_admin' ||
+      roleIdNorm === 'role_team_lead' ||
+      roleTitleNorm.includes('managing partner') ||
+      roleTitleNorm.includes('super admin') ||
+      roleTitleNorm.includes('branch admin') ||
+      roleTitleNorm.includes('hr manager') ||
+      roleTitleNorm.includes('team lead') ||
+      jobTitleNorm.includes('managing partner') ||
+      jobTitleNorm.includes('branch admin') ||
+      jobTitleNorm.includes('hr manager') ||
+      roleTitleNorm === 'partner' ||
+      jobTitleNorm === 'partner'
+  );
+}
+
 export function isKampalaAdminPartnerProxyMember(member: UnifiedStaffMember): boolean {
   if (!isMemberActive(member)) return false;
   const branchTokens = [
@@ -1087,18 +1152,20 @@ export function isKampalaAdminPartnerProxyMember(member: UnifiedStaffMember): bo
     cleanToken(member.branchId) === 'kla-hq' || branchTokens.includes('kampala');
   if (!isKampala) return false;
 
-  const roleNorm = cleanToken(member.role);
-  const roleIdNorm = cleanToken(member.roleId);
+  const roleNorm = cleanToken(member.role).replace(/[\s-]+/g, '_');
+  const roleIdNorm = cleanToken(member.roleId).replace(/[\s-]+/g, '_');
   const roleTitleNorm = cleanToken(member.roleTitle);
   const jobTitleNorm = cleanToken(member.jobTitle);
   return Boolean(
     member.isBranchAdmin ||
       member.isSuperAdmin ||
+      isAdminFinanceAssistantMember(member) ||
       roleNorm === 'branch_admin' ||
       roleNorm === 'super_admin' ||
       roleNorm === 'partner' ||
-      roleIdNorm === 'role-branch-admin' ||
-      roleIdNorm === 'role-super-admin' ||
+      roleNorm === 'managing_partner' ||
+      roleIdNorm === 'role_branch_admin' ||
+      roleIdNorm === 'role_super_admin' ||
       roleTitleNorm.includes('branch admin') ||
       jobTitleNorm.includes('branch admin') ||
       roleTitleNorm.includes('managing partner')
@@ -1117,23 +1184,40 @@ function toCleanApproverOption(member: UnifiedStaffMember): CleanApproverOption 
   };
 }
 
+function dedupeApproverOptions(options: CleanApproverOption[]): CleanApproverOption[] {
+  const seen = new Set<string>();
+  const out: CleanApproverOption[] = [];
+  for (const opt of options) {
+    const emailKey = cleanToken(opt.email);
+    const uidKey = cleanToken(opt.userId || opt.id);
+    const key = emailKey ? `email:${emailKey}` : `id:${uidKey}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(opt);
+  }
+  return out;
+}
+
 /**
  * Clean-name Level 1 approver options.
- * Strictly filters by `isLevel1Approver` and excludes the requester.
+ * Includes active approvers (`isLevel1Approver`, `admin_finance_assistant`, partners,
+ * super/branch admins, HR managers, team leads) and excludes the requester.
  */
 export function getEligibleLevel1Approvers(
   staff: UnifiedStaffMember[],
   requester?: LeaveActorIdentity | null
 ): CleanApproverOption[] {
-  return (staff || [])
-    .filter((m) => isMemberActive(m) && Boolean(m.isLevel1Approver))
+  const raw = (staff || [])
+    .filter((m) => isEligibleLeaveApproverMember(m))
     .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
     .map(toCleanApproverOption)
     .sort((a, b) => a.label.localeCompare(b.label));
+  return dedupeApproverOptions(raw);
 }
 
 /**
- * Clean-name Final approver options (staff flagged as Final or Level 2 approvers).
+ * Clean-name Final approver options (staff flagged as Final or Level 2 approvers,
+ * Super Admins, Managing Partners / Partners, or Admin & Finance Assistants).
  * Strictly excludes BOTH the requester AND the Level 1 approver.
  */
 export function getEligibleFinalApprovers(
@@ -1141,12 +1225,24 @@ export function getEligibleFinalApprovers(
   requester?: LeaveActorIdentity | null,
   level1Approver?: LeaveActorIdentity | null
 ): CleanApproverOption[] {
-  return (staff || [])
-    .filter((m) => isMemberActive(m) && Boolean(m.isFinalApprover || m.isLevel2Approver))
+  const raw = (staff || [])
+    .filter((m) => {
+      if (!isMemberActive(m)) return false;
+      const roleNorm = cleanToken(m.role).replace(/[\s-]+/g, '_');
+      return Boolean(
+        m.isFinalApprover ||
+          m.isLevel2Approver ||
+          m.isSuperAdmin ||
+          isAdminFinanceAssistantMember(m) ||
+          roleNorm === 'partner' ||
+          roleNorm === 'managing_partner'
+      );
+    })
     .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
     .filter((m) => !level1Approver || !isSameLeaveIdentity(memberToIdentity(m), level1Approver))
     .map(toCleanApproverOption)
     .sort((a, b) => a.label.localeCompare(b.label));
+  return dedupeApproverOptions(raw);
 }
 
 /**
@@ -1158,12 +1254,13 @@ export function getEligibleKampalaPartnerAdmins(
   requester?: LeaveActorIdentity | null,
   level1Approver?: LeaveActorIdentity | null
 ): CleanApproverOption[] {
-  return (staff || [])
+  const raw = (staff || [])
     .filter((m) => isKampalaAdminPartnerProxyMember(m))
     .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
     .filter((m) => !level1Approver || !isSameLeaveIdentity(memberToIdentity(m), level1Approver))
     .map(toCleanApproverOption)
     .sort((a, b) => a.label.localeCompare(b.label));
+  return dedupeApproverOptions(raw);
 }
 
 export function canActorReviewLevel1(
@@ -1171,6 +1268,7 @@ export function canActorReviewLevel1(
     isLevel1Approver?: boolean;
     isSuperAdmin?: boolean;
     isBranchAdmin?: boolean;
+    isAdminFinanceAssistant?: boolean;
   }) | null | undefined,
   leave: Record<string, any>
 ): boolean {
@@ -1178,17 +1276,19 @@ export function canActorReviewLevel1(
   if (isLeaveRequester(actor, leave)) return false;
   const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
   if (meta.workflowStage !== 'pending_level1') return false;
+  if (actor.isSuperAdmin || actor.isAdminFinanceAssistant) return true;
   const assignedL1 = extractLevel1Identity(meta);
   if (assignedL1) {
-    return isSameLeaveIdentity(actor, assignedL1) || Boolean(actor.isSuperAdmin);
+    return isSameLeaveIdentity(actor, assignedL1);
   }
-  return Boolean(actor.isLevel1Approver || actor.isSuperAdmin || actor.isBranchAdmin);
+  return Boolean(actor.isLevel1Approver || actor.isBranchAdmin);
 }
 
 export function canActorRouteLevel1(
   actor: (LeaveActorIdentity & {
     isLevel1Approver?: boolean;
     isSuperAdmin?: boolean;
+    isAdminFinanceAssistant?: boolean;
   }) | null | undefined,
   leave: Record<string, any>
 ): boolean {
@@ -1196,11 +1296,12 @@ export function canActorRouteLevel1(
   if (isLeaveRequester(actor, leave)) return false;
   const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
   if (meta.workflowStage !== 'level1_approved') return false;
+  if (actor.isSuperAdmin || actor.isAdminFinanceAssistant) return true;
   const assignedL1 = extractLevel1Identity(meta);
   if (assignedL1) {
-    return isSameLeaveIdentity(actor, assignedL1) || Boolean(actor.isSuperAdmin);
+    return isSameLeaveIdentity(actor, assignedL1);
   }
-  return Boolean(actor.isLevel1Approver || actor.isSuperAdmin);
+  return Boolean(actor.isLevel1Approver);
 }
 
 export function canActorReviewFinal(
@@ -1209,6 +1310,7 @@ export function canActorReviewFinal(
     isLevel2Approver?: boolean;
     isSuperAdmin?: boolean;
     isBranchAdmin?: boolean;
+    isAdminFinanceAssistant?: boolean;
     branchId?: string | null;
     branchName?: string | null;
   }) | null | undefined,
@@ -1221,14 +1323,14 @@ export function canActorReviewFinal(
   const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
   if (meta.workflowStage !== 'awaiting_final_approval') return false;
 
+  if (actor.isSuperAdmin || actor.isAdminFinanceAssistant) return true;
   const assignedFinal = extractFinalIdentity(meta);
   if (assignedFinal) {
-    return isSameLeaveIdentity(actor, assignedFinal) || Boolean(actor.isSuperAdmin);
+    return isSameLeaveIdentity(actor, assignedFinal);
   }
   return Boolean(
     actor.isFinalApprover ||
       actor.isLevel2Approver ||
-      actor.isSuperAdmin ||
       (actor.isBranchAdmin &&
         (cleanToken(actor.branchId) === 'kla-hq' ||
           cleanToken(actor.branchName).includes('kampala')))
