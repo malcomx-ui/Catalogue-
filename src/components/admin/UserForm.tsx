@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { showCleanMessage } from '../../utils/notification';
-import { resolveBranchMeta, resolveUserRoleMeta } from '../../lib/supabase';
+import {
+  resolveBranchMeta,
+  resolveUserRoleMeta,
+  getEffectiveUser,
+  isStrictSuperAdmin,
+} from '../../lib/supabase';
 import { CANONICAL_ROLE_TITLES, resolveCanonicalRoleKey } from '../../types';
 
 export interface UserFormProps {
@@ -77,24 +82,29 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
     try {
       const canonicalBranchName = selectedBranch?.name || resolvedBranch.name;
       const roleMeta = resolveUserRoleMeta(roleId, roleId, undefined, email.trim().toLowerCase());
+      const actorIsSuperAdmin = isStrictSuperAdmin(getEffectiveUser());
       const payload = {
         ...(initialData?.id ? { id: initialData.id } : {}),
         full_name: fullName.trim(),
         name: fullName.trim(),
         email: email.trim().toLowerCase(),
-        roleId: roleMeta.roleId,
-        role_id: roleMeta.roleId,
-        role: roleMeta.role,
-        roleTitle: roleMeta.roleTitle,
-        role_title: roleMeta.roleTitle,
+        ...(actorIsSuperAdmin
+          ? {
+              roleId: roleMeta.roleId,
+              role_id: roleMeta.roleId,
+              role: roleMeta.role,
+              roleTitle: roleMeta.roleTitle,
+              role_title: roleMeta.roleTitle,
+              is_super_admin: roleMeta.isSuperAdmin,
+              is_branch_admin: roleMeta.isBranchAdmin,
+            }
+          : {}),
         // Always assign a valid branch_id & matching branch_name from the mandatory branch selector
         branch_id: resolvedBranch.id,
         branch_name: canonicalBranchName,
         branchId: resolvedBranch.id,
         branchName: canonicalBranchName,
         branch: canonicalBranchName,
-        is_super_admin: roleMeta.isSuperAdmin,
-        is_branch_admin: roleMeta.isBranchAdmin,
       };
 
       await onSave(payload);

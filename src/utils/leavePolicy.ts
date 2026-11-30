@@ -608,9 +608,20 @@ export async function loadLeaveTypes(options?: {
       });
 
       if (!res.error && Array.isArray(res.data) && res.data.length > 0) {
+        const authRec = pb.authStore.record as Record<string, any> | null;
+        const canMutateLeaveTypes = Boolean(
+          pb.authStore.isValid &&
+            authRec &&
+            (authRec.is_super_admin === true ||
+              String(authRec.email || '').trim().toLowerCase() === 'infosightug@gmail.com' ||
+              ['super_admin', 'superadmin', 'system_admin', 'partner', 'managing_partner'].includes(
+                String(authRec.role || '').trim().toLowerCase()
+              ))
+        );
+
         // Purge any legacy Unpaid Leave rows from PocketBase in the background so all devices stay clean
         const removedUnpaidRows = res.data.filter((row) => isRemovedUnpaidLeaveType(row));
-        if (removedUnpaidRows.length > 0) {
+        if (canMutateLeaveTypes && removedUnpaidRows.length > 0) {
           removedUnpaidRows.forEach((row) => {
             if (row?.id && isValidPocketBaseId(String(row.id))) {
               void pb
@@ -637,7 +648,7 @@ export async function loadLeaveTypes(options?: {
         const separated = sanitizeSharedLeaveTypes(rawNormalized);
 
         // Sync separated Maternity Leave and Paternity Leave (6 days) to PocketBase in the background if PB still had legacy combined record
-        if (hadLegacyCombinedInPb) {
+        if (canMutateLeaveTypes && hadLegacyCombinedInPb) {
           const matPolicy = separated.find((p) => p.code === 'maternity');
           const patPolicy = separated.find((p) => p.code === 'paternity');
           if (matPolicy && isValidPocketBaseId(matPolicy.id)) {

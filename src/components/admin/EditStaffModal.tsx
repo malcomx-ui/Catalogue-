@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
 import { User, Branch, CustomRole } from '../../types';
-import { resolveUserRoleMeta, resolveBranchMeta } from '../../lib/supabase';
+import {
+  resolveUserRoleMeta,
+  resolveBranchMeta,
+  getEffectiveUser,
+  isStrictSuperAdmin,
+  isAdminFinanceAssistant,
+} from '../../lib/supabase';
 import {
   UserCheck,
   Building2,
@@ -20,6 +26,7 @@ interface EditStaffModalProps {
   user: User;
   roles: CustomRole[];
   branches: Branch[];
+  currentUser?: User | null;
   onSave: (updates: Partial<User>) => Promise<{ success: boolean; error?: string }> | { success: boolean; error?: string };
   onClose: () => void;
   onOpenWelcomePackage?: (updatedUser: User) => void;
@@ -29,6 +36,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   user,
   roles,
   branches,
+  currentUser,
   onSave,
   onClose,
   onOpenWelcomePackage,
@@ -70,6 +78,9 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
+  const effectiveActor = getEffectiveUser(currentUser as any);
+  const actorIsFinanceAssistant =
+    !isStrictSuperAdmin(effectiveActor) && isAdminFinanceAssistant(effectiveActor);
   const isPrimaryOwner = user.email?.trim().toLowerCase() === 'infosightug@gmail.com';
   const selectedRoleObj = roles.find((r) => r.id === roleId);
   const isRoleSuperAdmin = Boolean(selectedRoleObj?.isSuperAdmin || isPrimaryOwner);
@@ -102,35 +113,45 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     const selectedBranch = branches.find((b) => b.id === branchId) || branches[0];
     const resolvedBranchMeta = resolveBranchMeta(selectedBranch?.id || branchId, selectedBranch?.name || user.branchName);
 
-    const updates: Partial<User> = {
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      roleId: resolvedRoleId,
-      role: resolvedRole,
-      roleTitle: resolvedRoleTitle,
-      isSuperAdmin: resolvedIsSuperAdmin,
-      isBranchAdmin: resolvedIsBranchAdmin,
-      can_import_mortgages: resolvedIsSuperAdmin || isRoleSuperAdmin ? true : canImportMortgagesFlag,
-      canImportMortgages: resolvedIsSuperAdmin || isRoleSuperAdmin ? true : canImportMortgagesFlag,
-      branchId: resolvedBranchMeta.id,
-      branchName: selectedBranch?.name || resolvedBranchMeta.name || user.branchName,
-      advocateRollNo: rollNo.trim() || undefined,
-      mustChangePassword,
-      isEmployee: isEmployeeFlag,
-      is_employee: isEmployeeFlag,
-      hasUserAccount: true,
-      has_user_account: true,
-      isSystemUser: true,
-      is_system_user: true,
-      employeeId: user.employeeId || user.employee_id || null,
-      employee_id: user.employeeId || user.employee_id || null,
-      isLevel1Approver,
-      is_level1_approver: isLevel1Approver,
-      isLevel2Approver,
-      is_level2_approver: isLevel2Approver,
-      isFinalApprover,
-      is_final_approver: isFinalApprover,
-    };
+    const updates: Partial<User> = actorIsFinanceAssistant
+      ? {
+          name: name.trim(),
+          email: email.trim().toLowerCase(),
+          branchId: resolvedBranchMeta.id,
+          branchName: selectedBranch?.name || resolvedBranchMeta.name || user.branchName,
+          advocateRollNo: rollNo.trim() || undefined,
+          employeeId: user.employeeId || user.employee_id || null,
+          employee_id: user.employeeId || user.employee_id || null,
+        }
+      : {
+          name: name.trim(),
+          email: email.trim().toLowerCase(),
+          roleId: resolvedRoleId,
+          role: resolvedRole,
+          roleTitle: resolvedRoleTitle,
+          isSuperAdmin: resolvedIsSuperAdmin,
+          isBranchAdmin: resolvedIsBranchAdmin,
+          can_import_mortgages: resolvedIsSuperAdmin || isRoleSuperAdmin ? true : canImportMortgagesFlag,
+          canImportMortgages: resolvedIsSuperAdmin || isRoleSuperAdmin ? true : canImportMortgagesFlag,
+          branchId: resolvedBranchMeta.id,
+          branchName: selectedBranch?.name || resolvedBranchMeta.name || user.branchName,
+          advocateRollNo: rollNo.trim() || undefined,
+          mustChangePassword,
+          isEmployee: isEmployeeFlag,
+          is_employee: isEmployeeFlag,
+          hasUserAccount: true,
+          has_user_account: true,
+          isSystemUser: true,
+          is_system_user: true,
+          employeeId: user.employeeId || user.employee_id || null,
+          employee_id: user.employeeId || user.employee_id || null,
+          isLevel1Approver,
+          is_level1_approver: isLevel1Approver,
+          isLevel2Approver,
+          is_level2_approver: isLevel2Approver,
+          isFinalApprover,
+          is_final_approver: isFinalApprover,
+        };
 
     if (password.trim() !== '') {
       if (password.trim().length < 8) {
@@ -281,15 +302,17 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
               </button>
             </div>
 
-            <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 pt-1">
-              <input
-                type="checkbox"
-                checked={mustChangePassword}
-                onChange={(e) => setMustChangePassword(e.target.checked)}
-                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-slate-900 focus:ring-slate-900"
-              />
-              <span>Require user to set a new password on their next login</span>
-            </label>
+            {!actorIsFinanceAssistant && (
+              <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 pt-1">
+                <input
+                  type="checkbox"
+                  checked={mustChangePassword}
+                  onChange={(e) => setMustChangePassword(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-slate-900 focus:ring-slate-900"
+                />
+                <span>Require user to set a new password on their next login</span>
+              </label>
+            )}
           </div>
 
           {/* Assigned Role & Station Grid */}
@@ -298,18 +321,24 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
               <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
                 Assigned Access Role
               </label>
-              <select
-                disabled={isPrimaryOwner}
-                value={roleId}
-                onChange={(e) => setRoleId(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400"
-              >
-                {roles.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name}
-                  </option>
-                ))}
-              </select>
+              {actorIsFinanceAssistant ? (
+                <div className="w-full bg-slate-100 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-700 dark:text-slate-300 font-medium">
+                  {selectedRoleObj?.name || user.roleTitle || user.role}
+                </div>
+              ) : (
+                <select
+                  disabled={isPrimaryOwner}
+                  value={roleId}
+                  onChange={(e) => setRoleId(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400"
+                >
+                  {roles.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             <div>
@@ -348,97 +377,101 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
             </div>
           </div>
 
-          {/* Explicit Feature Permission: Mortgage Bulk Import */}
-          <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 rounded-xl space-y-1.5">
-            <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
-              <Shield className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>Special Portfolio Permission</span>
-            </div>
-            <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 pt-0.5">
-              <input
-                type="checkbox"
-                disabled={isRoleSuperAdmin}
-                checked={isRoleSuperAdmin ? true : canImportMortgagesFlag}
-                onChange={(e) => setCanImportMortgagesFlag(e.target.checked)}
-                className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600 disabled:opacity-60"
-              />
-              <div>
-                <span className="font-semibold text-slate-900 dark:text-slate-100 block">
-                  Allow Bulk Mortgage Import (<code className="font-mono text-[10px]">can_import_mortgages</code>)
-                </span>
-                <span className="text-slate-500 dark:text-slate-400">
-                  {isRoleSuperAdmin
-                    ? 'Automatically granted to Managing Partner / Super Admin accounts.'
-                    : 'Explicitly grants this staff member access to bulk Excel mortgage import tools.'}
-                </span>
+          {!actorIsFinanceAssistant && (
+            <>
+              {/* Explicit Feature Permission: Mortgage Bulk Import */}
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 rounded-xl space-y-1.5">
+                <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
+                  <Shield className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Special Portfolio Permission</span>
+                </div>
+                <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 pt-0.5">
+                  <input
+                    type="checkbox"
+                    disabled={isRoleSuperAdmin}
+                    checked={isRoleSuperAdmin ? true : canImportMortgagesFlag}
+                    onChange={(e) => setCanImportMortgagesFlag(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600 disabled:opacity-60"
+                  />
+                  <div>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+                      Allow Bulk Mortgage Import (<code className="font-mono text-[10px]">can_import_mortgages</code>)
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {isRoleSuperAdmin
+                        ? 'Automatically granted to Managing Partner / Super Admin accounts.'
+                        : 'Explicitly grants this staff member access to bulk Excel mortgage import tools.'}
+                    </span>
+                  </div>
+                </label>
               </div>
-            </label>
-          </div>
 
-          {/* HR Employee & System User Link */}
-          <div className="bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/60 p-3.5 rounded-xl space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-slate-800 dark:text-slate-200">HR Employee &amp; Directory Link</span>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                has_user_account: true
-              </span>
-            </div>
-            <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300">
-              <input
-                type="checkbox"
-                checked={isEmployeeFlag}
-                onChange={(e) => setIsEmployeeFlag(e.target.checked)}
-                className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
-              />
-              <div>
-                <span className="font-semibold text-slate-900 dark:text-slate-100 block">
-                  Linked to HR Employee Directory (<code className="font-mono text-[10px]">is_employee: true</code>, <code className="font-mono text-[10px]">is_system_user: true</code>)
-                </span>
-                <span className="text-slate-500 dark:text-slate-400">
-                  {user.employeeId || user.employee_id
-                    ? `Linked Employee ID: ${user.employeeId || user.employee_id}`
-                    : 'Automatically links to the matching HR employees record by ID or email without creating duplicates.'}
-                </span>
+              {/* HR Employee & System User Link */}
+              <div className="bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/60 p-3.5 rounded-xl space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 dark:text-slate-200">HR Employee &amp; Directory Link</span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                    has_user_account: true
+                  </span>
+                </div>
+                <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={isEmployeeFlag}
+                    onChange={(e) => setIsEmployeeFlag(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                  />
+                  <div>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+                      Linked to HR Employee Directory (<code className="font-mono text-[10px]">is_employee: true</code>, <code className="font-mono text-[10px]">is_system_user: true</code>)
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {user.employeeId || user.employee_id
+                        ? `Linked Employee ID: ${user.employeeId || user.employee_id}`
+                        : 'Automatically links to the matching HR employees record by ID or email without creating duplicates.'}
+                    </span>
+                  </div>
+                </label>
               </div>
-            </label>
-          </div>
 
-          {/* Leave Approval Eligibility Flags (Independent Booleans) */}
-          <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 rounded-xl space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-slate-800 dark:text-slate-200">Leave Approval Authority</span>
-              <span className="text-[10px] text-slate-500 dark:text-slate-400">Independent roles</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
-              <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
-                <input
-                  type="checkbox"
-                  checked={isLevel1Approver}
-                  onChange={(e) => setIsLevel1Approver(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
-                />
-                <span className="font-semibold">Level 1 Approver</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
-                <input
-                  type="checkbox"
-                  checked={isLevel2Approver}
-                  onChange={(e) => setIsLevel2Approver(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
-                />
-                <span className="font-semibold">Level 2 Approver</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
-                <input
-                  type="checkbox"
-                  checked={isFinalApprover}
-                  onChange={(e) => setIsFinalApprover(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600"
-                />
-                <span className="font-semibold">Final Approver</span>
-              </label>
-            </div>
-          </div>
+              {/* Leave Approval Eligibility Flags (Independent Booleans) */}
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 rounded-xl space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 dark:text-slate-200">Leave Approval Authority</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">Independent roles</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+                  <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
+                    <input
+                      type="checkbox"
+                      checked={isLevel1Approver}
+                      onChange={(e) => setIsLevel1Approver(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                    />
+                    <span className="font-semibold">Level 1 Approver</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
+                    <input
+                      type="checkbox"
+                      checked={isLevel2Approver}
+                      onChange={(e) => setIsLevel2Approver(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                    />
+                    <span className="font-semibold">Level 2 Approver</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2">
+                    <input
+                      type="checkbox"
+                      checked={isFinalApprover}
+                      onChange={(e) => setIsFinalApprover(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <span className="font-semibold">Final Approver</span>
+                  </label>
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Footer Buttons */}
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-end gap-2">

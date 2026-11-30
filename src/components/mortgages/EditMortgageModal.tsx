@@ -190,18 +190,19 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
     async function loadLawyers() {
       try {
         const { data, error: staffErr } = await safePbGetFullList<any>('users', {
-          sort: 'full_name',
           pageSize: 150,
         });
         if (!staffErr && Array.isArray(data)) {
           setLawyersList(
-            data.map((u: any) => ({
-              id: u.id,
-              full_name: u.full_name || u.name || u.email || 'Firm Advocate',
-              name: u.name || u.full_name || u.email || 'Firm Advocate',
-              role: u.role,
-              email: u.email,
-            }))
+            data
+              .map((u: any) => ({
+                id: u.id,
+                full_name: u.full_name || u.name || u.email || 'Firm Advocate',
+                name: u.name || u.full_name || u.email || 'Firm Advocate',
+                role: u.role,
+                email: u.email,
+              }))
+              .sort((a, b) => a.full_name.localeCompare(b.full_name))
           );
         }
       } catch (e) {

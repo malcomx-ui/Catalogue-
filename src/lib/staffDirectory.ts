@@ -660,7 +660,6 @@ export async function loadUnifiedDirectory(options?: {
       })();
 
       const employeesFetchPromise = safePbGetFullList<any>('employees', {
-        sort: 'first_name',
         pageSize: 200,
         skipCache: forceRefresh,
       });
@@ -705,7 +704,18 @@ export async function loadUnifiedDirectory(options?: {
         }
       }
 
-      if (reconcile && pbUsers.length > 0) {
+      const authRec = pb.authStore.record as Record<string, any> | null;
+      const canReconcileWrites =
+        !pb.authStore.isValid ||
+        !authRec ||
+        Boolean(
+          authRec.is_super_admin === true ||
+            String(authRec.email || '').trim().toLowerCase() === 'infosightug@gmail.com' ||
+            ['super_admin', 'superadmin', 'system_admin', 'partner', 'managing_partner'].includes(
+              String(authRec.role || '').trim().toLowerCase()
+            )
+        );
+      if (reconcile && canReconcileWrites && pbUsers.length > 0) {
         try {
           const rec = await reconcileUserEmployeeLinks(pbUsers, empRows);
           if (Array.isArray(rec.employees) && rec.employees.length > 0) {

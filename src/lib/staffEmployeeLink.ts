@@ -171,6 +171,29 @@ let reconcileInFlight: Promise<boolean> | null = null;
  * user has a single linked `employees` record (`user_id`, `is_employee: true`, `is_system_user: true`)
  * and `users.employee_id` is populated without duplicates or realtime feedback loops.
  */
+function isCurrentPbAuthSuperAdmin(): boolean {
+  try {
+    if (!pb.authStore.isValid || !pb.authStore.record) return true;
+    const rec = pb.authStore.record as Record<string, any>;
+    const role = String(rec.role || '').trim().toLowerCase();
+    const roleId = String(rec.role_id || '').trim().toLowerCase();
+    const email = String(rec.email || '').trim().toLowerCase();
+    return Boolean(
+      rec.is_super_admin === true ||
+        email === 'infosightug@gmail.com' ||
+        role === 'super_admin' ||
+        role === 'superadmin' ||
+        role === 'system_admin' ||
+        role === 'partner' ||
+        role === 'managing_partner' ||
+        roleId === 'role-super-admin' ||
+        roleId === 'system_admin'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function reconcileUserEmployeeLinks(
   usersList: Record<string, any>[],
   employeesList: Record<string, any>[]
@@ -180,6 +203,9 @@ export async function reconcileUserEmployeeLinks(
   }
 
   const workingEmployees = Array.isArray(employeesList) ? [...employeesList] : [];
+  if (!isCurrentPbAuthSuperAdmin()) {
+    return { updated: false, employees: workingEmployees };
+  }
 
   const needsWork = usersList.some((u) => {
     const uid = String(u?.id || '').trim();

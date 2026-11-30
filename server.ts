@@ -84,16 +84,45 @@ async function pbListCollection<T = any>(
   const items: T[] = [];
   let page = 1;
   let totalPages = 1;
+  let effectiveParams: Record<string, string> = { ...queryParams };
   while (page <= totalPages && page <= 20) {
     const qs = new URLSearchParams({
-      ...queryParams,
+      ...effectiveParams,
       page: String(page),
       perPage: String(perPage),
     }).toString();
-    const res = await pbRequest<{ items?: T[]; totalPages?: number }>(
+    let res = await pbRequest<{ items?: T[]; totalPages?: number }>(
       `/api/collections/${encodeURIComponent(collection)}/records?${qs}`,
       { token }
     );
+    if (!res.ok && res.status === 400 && page === 1) {
+      if (effectiveParams.sort !== undefined) {
+        const { sort: _ignoredSort, ...withoutSort } = effectiveParams;
+        effectiveParams = withoutSort;
+        const retryQs = new URLSearchParams({
+          ...effectiveParams,
+          page: String(page),
+          perPage: String(perPage),
+        }).toString();
+        res = await pbRequest<{ items?: T[]; totalPages?: number }>(
+          `/api/collections/${encodeURIComponent(collection)}/records?${retryQs}`,
+          { token }
+        );
+      }
+      if (!res.ok && res.status === 400 && effectiveParams.filter !== undefined) {
+        const { filter: _ignoredFilter, ...withoutFilter } = effectiveParams;
+        effectiveParams = withoutFilter;
+        const retryQs2 = new URLSearchParams({
+          ...effectiveParams,
+          page: String(page),
+          perPage: String(perPage),
+        }).toString();
+        res = await pbRequest<{ items?: T[]; totalPages?: number }>(
+          `/api/collections/${encodeURIComponent(collection)}/records?${retryQs2}`,
+          { token }
+        );
+      }
+    }
     if (!res.ok) {
       if (res.status === 404 || String(res.error || '').toLowerCase().includes('missing collection context')) {
         knownMissingPbCollections.add(collection);
@@ -1517,6 +1546,8 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       must_change_password,
       can_import_mortgages,
       canImportMortgages,
+      isEmployee,
+      is_employee,
     } = req.body;
 
     const resolvedEmail = (email || '').trim().toLowerCase();
@@ -1540,6 +1571,27 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         : undefined;
 
     const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    const bearerToken = extractBearerToken(req);
+    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (bearerToken && !verifiedPbActor && !actor.hasMatchedDbUser) {
+      return res.status(401).json({ success: false, error: 'Invalid or expired authentication token.' });
+    }
+
+    const pbActorRole = verifiedPbActor
+      ? resolveCanonicalRole(
+          verifiedPbActor.role_id || verifiedPbActor.role,
+          verifiedPbActor.role_title,
+          verifiedPbActor.is_super_admin,
+          verifiedPbActor.email
+        )
+      : null;
+    const actorIsSuperAdmin = pbActorRole
+      ? pbActorRole.isSuperAdmin
+      : Boolean(actor.hasActor && actor.isSuperAdmin);
+    const actorEmail = String(verifiedPbActor?.email || actor.email || '').trim().toLowerCase();
+    const actorId = String(verifiedPbActor?.id || actor.id || '').trim();
+
     const existingDbUser = (db.users || []).find(
       (u: any) =>
         (targetId && u.id === targetId) ||
@@ -1549,28 +1601,6 @@ const handleUserUpdate = async (req: Request, res: Response) => {
 
     const effectiveEmail = resolvedEmail || prevEmail || (existingDbUser?.email || '').trim().toLowerCase();
     const lookupPreviousEmail = prevEmail || (existingDbUser?.email || '').trim().toLowerCase();
-
-    // Resolve canonical station and role (preserve existing values when partial update omits branch or role)
-    const branchMeta =
-      rawBranchId || rawBranchName
-        ? resolveCanonicalBranch(rawBranchId, rawBranchName)
-        : resolveCanonicalBranch(existingDbUser?.branchId, existingDbUser?.branchName);
-
-    const roleMeta =
-      rawRoleId || rawRoleTitle
-        ? resolveCanonicalRole(rawRoleId, rawRoleTitle, isSuperInput, effectiveEmail)
-        : resolveCanonicalRole(
-            existingDbUser?.roleId || existingDbUser?.role,
-            existingDbUser?.roleTitle,
-            isSuperInput ?? existingDbUser?.isSuperAdmin,
-            effectiveEmail
-          );
-
-    if (isBranchInput !== undefined && !roleMeta.isSuperAdmin && roleMeta.roleId !== 'role-admin') {
-      roleMeta.isBranchAdmin = isBranchInput;
-    }
-
-    const bearerToken = extractBearerToken(req);
 
     // 1. Resolve existing PocketBase user record when token is available
     let authUserId: string | null = targetId && !targetId.startsWith('user-') ? targetId : null;
@@ -1593,17 +1623,122 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       }
     }
 
+    const existingTargetRoleMeta = resolveCanonicalRole(
+      existingProfile?.role_id || existingProfile?.role || existingDbUser?.roleId || existingDbUser?.role,
+      existingProfile?.role_title || existingDbUser?.roleTitle,
+      existingProfile?.is_super_admin ?? existingDbUser?.isSuperAdmin,
+      effectiveEmail || existingProfile?.email
+    );
+    const existingTargetIsSuspended = Boolean(
+      existingProfile?.is_suspended ?? existingDbUser?.isSuspended ?? false
+    );
+    const existingTargetCanImport = Boolean(
+      existingTargetRoleMeta.isSuperAdmin ||
+        isExplicitMortgageImportEmail(effectiveEmail || existingProfile?.email) ||
+        existingProfile?.can_import_mortgages ||
+        existingDbUser?.can_import_mortgages ||
+        existingDbUser?.canImportMortgages
+    );
+    const existingTargetMustChange = Boolean(
+      existingProfile?.must_change_password ?? existingDbUser?.mustChangePassword ?? false
+    );
+    const existingTargetIsEmployee =
+      existingProfile?.is_employee !== undefined
+        ? Boolean(existingProfile.is_employee)
+        : (existingDbUser as any)?.isEmployee !== undefined
+        ? Boolean((existingDbUser as any).isEmployee)
+        : true;
+
+    const isSelfTarget = Boolean(
+      (actorId && ((authUserId && actorId === authUserId) || (targetId && actorId === targetId))) ||
+        (actorEmail && effectiveEmail && actorEmail === effectiveEmail)
+    );
+
+    if (!actorIsSuperAdmin) {
+      const requestedMustChange =
+        mustChangePassword !== undefined
+          ? Boolean(mustChangePassword)
+          : must_change_password !== undefined
+          ? Boolean(must_change_password)
+          : undefined;
+      const requestedCanImport =
+        can_import_mortgages !== undefined
+          ? Boolean(can_import_mortgages)
+          : canImportMortgages !== undefined
+          ? Boolean(canImportMortgages)
+          : undefined;
+      const requestedSuspended =
+        isSuspended !== undefined
+          ? Boolean(isSuspended)
+          : is_suspended !== undefined
+          ? Boolean(is_suspended)
+          : undefined;
+      const requestedIsEmployee =
+        isEmployee !== undefined
+          ? Boolean(isEmployee)
+          : is_employee !== undefined
+          ? Boolean(is_employee)
+          : undefined;
+
+      const selfClearingMustChange =
+        isSelfTarget && requestedMustChange === false;
+
+      const attemptedProtectedChange =
+        (isSuperInput !== undefined && isSuperInput !== existingTargetRoleMeta.isSuperAdmin) ||
+        (isBranchInput !== undefined && isBranchInput !== existingTargetRoleMeta.isBranchAdmin) ||
+        (requestedCanImport !== undefined && requestedCanImport !== existingTargetCanImport) ||
+        (requestedSuspended !== undefined && requestedSuspended !== existingTargetIsSuspended) ||
+        (requestedIsEmployee !== undefined && requestedIsEmployee !== existingTargetIsEmployee) ||
+        (requestedMustChange !== undefined &&
+          !selfClearingMustChange &&
+          requestedMustChange !== existingTargetMustChange);
+
+      if (attemptedProtectedChange) {
+        return res.status(403).json({
+          success: false,
+          error: 'Restricted: Only Super Administrators can modify system access flags or account privilege settings.',
+        });
+      }
+    }
+
+    // Resolve canonical station and role (preserve existing values when partial update omits branch or role)
+    const branchMeta =
+      rawBranchId || rawBranchName
+        ? resolveCanonicalBranch(rawBranchId, rawBranchName)
+        : resolveCanonicalBranch(existingDbUser?.branchId, existingDbUser?.branchName);
+
+    const roleMeta = !actorIsSuperAdmin
+      ? existingTargetRoleMeta
+      : rawRoleId || rawRoleTitle
+      ? resolveCanonicalRole(rawRoleId, rawRoleTitle, isSuperInput, effectiveEmail)
+      : resolveCanonicalRole(
+          existingDbUser?.roleId || existingDbUser?.role,
+          existingDbUser?.roleTitle,
+          isSuperInput ?? existingDbUser?.isSuperAdmin,
+          effectiveEmail
+        );
+
+    if (actorIsSuperAdmin && isBranchInput !== undefined && !roleMeta.isSuperAdmin && roleMeta.roleId !== 'role-admin') {
+      roleMeta.isBranchAdmin = isBranchInput;
+    }
+
     const finalFullName = resolvedName || existingProfile?.full_name || existingProfile?.name || existingDbUser?.name || '';
     const finalEmail = effectiveEmail || existingProfile?.email || '';
     const trimmedPassword = password && String(password).trim() ? String(password).trim() : undefined;
-    const finalMustChange =
-      mustChangePassword !== undefined
-        ? Boolean(mustChangePassword)
-        : must_change_password !== undefined
-        ? Boolean(must_change_password)
-        : existingDbUser?.mustChangePassword;
+    const finalMustChange = !actorIsSuperAdmin
+      ? isSelfTarget &&
+        (mustChangePassword === false || must_change_password === false)
+        ? false
+        : existingTargetMustChange
+      : mustChangePassword !== undefined
+      ? Boolean(mustChangePassword)
+      : must_change_password !== undefined
+      ? Boolean(must_change_password)
+      : existingDbUser?.mustChangePassword;
 
-    const finalCanImportMortgages = roleMeta.isSuperAdmin || isExplicitMortgageImportEmail(finalEmail)
+    const finalCanImportMortgages = !actorIsSuperAdmin
+      ? existingTargetCanImport
+      : roleMeta.isSuperAdmin || isExplicitMortgageImportEmail(finalEmail)
       ? true
       : can_import_mortgages !== undefined
       ? Boolean(can_import_mortgages)
@@ -1624,24 +1759,37 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       .split(':::[PW]:')[0]
       .trim();
 
-    const pbUserPayload: Record<string, any> = {
-      role: roleMeta.role,
-      role_id: roleMeta.roleId,
-      role_title: roleMeta.roleTitle,
-      branch_id: branchMeta.id,
-      branch_name: branchMeta.name,
-      branch: branchMeta.name,
-      is_super_admin: roleMeta.isSuperAdmin,
-      is_branch_admin: roleMeta.isBranchAdmin,
-      can_import_mortgages: finalCanImportMortgages,
-    };
+    const pbUserPayload: Record<string, any> = actorIsSuperAdmin
+      ? {
+          role: roleMeta.role,
+          role_id: roleMeta.roleId,
+          role_title: roleMeta.roleTitle,
+          branch_id: branchMeta.id,
+          branch_name: branchMeta.name,
+          branch: branchMeta.name,
+          is_super_admin: roleMeta.isSuperAdmin,
+          is_branch_admin: roleMeta.isBranchAdmin,
+          can_import_mortgages: finalCanImportMortgages,
+        }
+      : {
+          branch_id: branchMeta.id,
+          branch_name: branchMeta.name,
+          branch: branchMeta.name,
+        };
     if (finalFullName) {
       pbUserPayload.full_name = finalFullName;
       pbUserPayload.name = finalFullName;
     }
-    if (finalMustChange !== undefined) pbUserPayload.must_change_password = finalMustChange;
-    if (isSuspended !== undefined || is_suspended !== undefined) {
-      pbUserPayload.is_suspended = Boolean(isSuspended ?? is_suspended);
+    if (actorIsSuperAdmin) {
+      if (finalMustChange !== undefined) pbUserPayload.must_change_password = finalMustChange;
+      if (isSuspended !== undefined || is_suspended !== undefined) {
+        pbUserPayload.is_suspended = Boolean(isSuspended ?? is_suspended);
+      }
+      if (isEmployee !== undefined || is_employee !== undefined) {
+        pbUserPayload.is_employee = Boolean(isEmployee ?? is_employee);
+      }
+    } else if (isSelfTarget && (mustChangePassword === false || must_change_password === false)) {
+      pbUserPayload.must_change_password = false;
     }
     if (advocateRollNo !== undefined || advocate_roll_no !== undefined) {
       pbUserPayload.advocate_roll_no = baseRollForProfile;
@@ -2283,7 +2431,9 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
       if (created.ok) upsertedCount += 1;
     }
 
-    const refreshed = await pbListCollection<any>('employees', bearerToken || undefined, { sort: 'first_name' });
+    const refreshed = (await pbListCollection<any>('employees', bearerToken || undefined)).sort(
+      (a: any, b: any) => String(a?.first_name || '').localeCompare(String(b?.first_name || ''))
+    );
     return res.json({
       success: true,
       source: pbUsers.length > 0 ? 'pocketbase' : 'central_db',

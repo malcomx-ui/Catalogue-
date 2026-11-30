@@ -119,6 +119,23 @@ export const OPTIONAL_MISSING_COLLECTIONS = [
   'mortgages',
 ] as const;
 const knownMissingCollections = new Set<string>(OPTIONAL_MISSING_COLLECTIONS);
+const knownBadSortKeys = new Set<string>();
+const knownBadExpandKeys = new Set<string>();
+
+function sanitizePbQueryOptions<T extends { sort?: string; filter?: string; fields?: string; expand?: string }>(
+  collection: string,
+  options?: T
+): T | undefined {
+  if (!options) return options;
+  const next = { ...options };
+  if (next.sort && knownBadSortKeys.has(`${collection}::${next.sort}`)) {
+    delete next.sort;
+  }
+  if (next.expand && knownBadExpandKeys.has(`${collection}::${next.expand}`)) {
+    delete next.expand;
+  }
+  return next;
+}
 
 export function markCollectionMissing(collection: string): void {
   if (collection) knownMissingCollections.add(collection);
@@ -239,7 +256,8 @@ export async function safePbGetPage<T = any>(
 
   const safePage = Math.max(1, Math.floor(page));
   const safeSize = Math.max(1, Math.min(200, Math.floor(pageSize)));
-  const cacheKey = `pb:page:${collection}:${safePage}:${safeSize}:${options?.sort || ''}:${options?.filter || ''}:${options?.fields || ''}:${options?.expand || ''}`;
+  const sanitizedOptions = sanitizePbQueryOptions(collection, options);
+  const cacheKey = `pb:page:${collection}:${safePage}:${safeSize}:${sanitizedOptions?.sort || ''}:${sanitizedOptions?.filter || ''}:${sanitizedOptions?.fields || ''}:${sanitizedOptions?.expand || ''}`;
 
   try {
     return await cachedPbRequest(
@@ -247,10 +265,10 @@ export async function safePbGetPage<T = any>(
       async () => {
         try {
           const queryOpts: Record<string, any> = { requestKey: null };
-          if (options?.sort) queryOpts.sort = options.sort;
-          if (options?.filter) queryOpts.filter = options.filter;
-          if (options?.fields) queryOpts.fields = options.fields;
-          if (options?.expand) queryOpts.expand = options.expand;
+          if (sanitizedOptions?.sort) queryOpts.sort = sanitizedOptions.sort;
+          if (sanitizedOptions?.filter) queryOpts.filter = sanitizedOptions.filter;
+          if (sanitizedOptions?.fields) queryOpts.fields = sanitizedOptions.fields;
+          if (sanitizedOptions?.expand) queryOpts.expand = sanitizedOptions.expand;
 
           const res = await pb.collection(collection).getList(safePage, safeSize, queryOpts);
           return {
@@ -265,13 +283,18 @@ export async function safePbGetPage<T = any>(
             return { items: [], totalItems: 0, totalPages: 0, error: null, missingCollection: true };
           }
           const status = Number(err?.status ?? err?.response?.code ?? 0);
-          if (status === 400 && (options?.sort || options?.filter || options?.expand)) {
+          if (status === 400 && (sanitizedOptions?.sort || sanitizedOptions?.filter || sanitizedOptions?.expand)) {
+            if (sanitizedOptions?.expand) {
+              knownBadExpandKeys.add(`${collection}::${sanitizedOptions.expand}`);
+            } else if (sanitizedOptions?.sort && !sanitizedOptions?.filter) {
+              knownBadSortKeys.add(`${collection}::${sanitizedOptions.sort}`);
+            }
             try {
               const retryOpts: Record<string, any> = { requestKey: null };
-              if (options?.fields) retryOpts.fields = options.fields;
-              if (options?.expand) {
-                if (options?.sort) retryOpts.sort = options.sort;
-                if (options?.filter) retryOpts.filter = options.filter;
+              if (sanitizedOptions?.fields) retryOpts.fields = sanitizedOptions.fields;
+              if (sanitizedOptions?.expand) {
+                if (sanitizedOptions?.sort) retryOpts.sort = sanitizedOptions.sort;
+                if (sanitizedOptions?.filter) retryOpts.filter = sanitizedOptions.filter;
               }
               const res = await pb.collection(collection).getList(safePage, safeSize, retryOpts);
               return {
@@ -343,19 +366,20 @@ export async function safePbGetFullList<T = any>(
   }
 
   const pageSize = Math.max(1, Math.min(200, Math.floor(options?.pageSize ?? 150)));
+  const sanitizedOptions = sanitizePbQueryOptions(collection, options);
   const cacheKey =
     options?.cacheKey ||
-    `pb:list:${collection}:${pageSize}:${options?.sort || ''}:${options?.filter || ''}:${options?.fields || ''}:${options?.expand || ''}`;
+    `pb:list:${collection}:${pageSize}:${sanitizedOptions?.sort || ''}:${sanitizedOptions?.filter || ''}:${sanitizedOptions?.fields || ''}:${sanitizedOptions?.expand || ''}`;
 
   return cachedPbRequest(
     cacheKey,
     async () => {
       try {
         const records = await fetchAllPagesWithList<T>(collection, {
-          sort: options?.sort,
-          filter: options?.filter,
-          fields: options?.fields,
-          expand: options?.expand,
+          sort: sanitizedOptions?.sort,
+          filter: sanitizedOptions?.filter,
+          fields: sanitizedOptions?.fields,
+          expand: sanitizedOptions?.expand,
           pageSize,
           maxPages: options?.maxPages,
         });
@@ -366,30 +390,34 @@ export async function safePbGetFullList<T = any>(
           return { data: [], error: null, missingCollection: true };
         }
         const status = Number(err?.status ?? err?.response?.code ?? 0);
-        if (status === 400 && (options?.sort || options?.filter || options?.expand)) {
+        if (status === 400 && (sanitizedOptions?.sort || sanitizedOptions?.filter || sanitizedOptions?.expand)) {
           try {
             // If expand was provided, first retry without expand while keeping sort + filter
-            if (options?.expand) {
+            if (sanitizedOptions?.expand) {
+              knownBadExpandKeys.add(`${collection}::${sanitizedOptions.expand}`);
               const records = await fetchAllPagesWithList<T>(collection, {
-                sort: options?.sort,
-                filter: options?.filter,
-                fields: options?.fields,
+                sort: sanitizedOptions?.sort,
+                filter: sanitizedOptions?.filter,
+                fields: sanitizedOptions?.fields,
                 pageSize,
                 maxPages: options?.maxPages,
               });
               return { data: records, error: null };
             }
             // Otherwise try keeping filter without sort if both were supplied
+            if (sanitizedOptions?.sort) {
+              knownBadSortKeys.add(`${collection}::${sanitizedOptions.sort}`);
+            }
             const retryWithoutSort =
-              options?.sort && options?.filter
+              sanitizedOptions?.sort && sanitizedOptions?.filter
                 ? {
-                    filter: options.filter,
-                    fields: options.fields,
+                    filter: sanitizedOptions.filter,
+                    fields: sanitizedOptions.fields,
                     pageSize,
-                    maxPages: options.maxPages,
+                    maxPages: options?.maxPages,
                   }
                 : {
-                    fields: options?.fields,
+                    fields: sanitizedOptions?.fields,
                     pageSize,
                     maxPages: options?.maxPages,
                   };
@@ -401,11 +429,12 @@ export async function safePbGetFullList<T = any>(
               return { data: [], error: null, missingCollection: true };
             }
             // If sort or filter caused 400 after stripping expand, retry without sort first, then bare pagination
-            if (Number(retryErr?.status ?? retryErr?.response?.code ?? 0) === 400 && options?.sort && options?.filter) {
+            if (Number(retryErr?.status ?? retryErr?.response?.code ?? 0) === 400 && sanitizedOptions?.sort && sanitizedOptions?.filter) {
+              knownBadSortKeys.add(`${collection}::${sanitizedOptions.sort}`);
               try {
                 const noSortRecords = await fetchAllPagesWithList<T>(collection, {
-                  filter: options.filter,
-                  fields: options?.fields,
+                  filter: sanitizedOptions.filter,
+                  fields: sanitizedOptions?.fields,
                   pageSize,
                   maxPages: options?.maxPages,
                 });

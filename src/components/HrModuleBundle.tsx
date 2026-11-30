@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import {
   ActiveUser,
   isSuperAdminUser,
+  isAdminFinanceAssistantUser,
   canAccessHrManagement,
   submitLeaveRequest,
   syncFirmUsersToHrModule,
@@ -1049,6 +1050,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const configuredHolidays = systemSettings?.publicHolidays;
   const isAuthorized = !gateForSuperAdmin || canAccessHrManagement(currentUser);
   const isSuperAdmin = isSuperAdminUser(currentUser);
+  const isFinanceAssistant = !isSuperAdmin && isAdminFinanceAssistantUser(currentUser);
 
   const [activeSubTab, setActiveSubTab] = useState<'employees' | 'leaves' | 'policies' | 'birthdays'>('employees');
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
@@ -1148,7 +1150,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           });
           // Automatically sync auth.users / firm profiles into the HR `employees` table on load
           const [syncResult, leaveRes, leaveTypesRes, firmProfiles] = await Promise.all([
-            syncFirmUsersToHrModule({ fallbackUsers: currentAvailableUsers, skipCache: forceRefresh }),
+            syncFirmUsersToHrModule({
+              fallbackUsers: currentAvailableUsers,
+              skipCache: forceRefresh,
+              readOnly: isFinanceAssistant,
+            }),
             safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 200, cacheTtlMs: 45000, skipCache: forceRefresh }),
             loadLeaveTypes({ forceRefresh }),
             fetchConnectedFirmProfiles(currentAvailableUsers, forceRefresh),
@@ -1168,7 +1174,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           if (dbEmployees.length === 0) {
             console.log('[HR Sync Debug] loadHrData() syncResult.employees empty; reading employees directly');
             const empRes = await safePbGetFullList<any>('employees', {
-              sort: 'first_name',
               pageSize: 150,
               skipCache: forceRefresh,
             });
@@ -1177,7 +1182,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               error: empRes.error ? formatPocketBaseError(empRes.error) : null,
             });
             if (!empRes.error && Array.isArray(empRes.data)) {
-              dbEmployees = empRes.data.map((e: any) => {
+              dbEmployees = empRes.data
+                .map((e: any) => {
                 const fallbackNames = splitStaffName(e.full_name || e.name, e.email);
                 const first_name = String(e.first_name || '').trim() || fallbackNames.first_name;
                 const last_name = String(e.last_name || '').trim() || fallbackNames.last_name;
@@ -1195,7 +1201,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   date_of_birth: extractDobFromRecord(e),
                   created_at: e.created_at || e.created,
                 };
-              }) as HrEmployee[];
+              })
+                .sort((a: any, b: any) =>
+                  String(a.first_name || '').localeCompare(String(b.first_name || ''))
+                ) as HrEmployee[];
             }
           }
 
@@ -1278,7 +1287,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       hrFetchInFlightRef.current = run;
       return run;
     },
-    [isAuthorized]
+    [isAuthorized, isFinanceAssistant]
   );
 
   useEffect(() => {
@@ -1401,6 +1410,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   // Employee CRUD handlers
   const openAddEmployee = () => {
+    if (isFinanceAssistant) return;
     setEditingEmployee(null);
     setEmpForm({
       first_name: '',
@@ -1541,6 +1551,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   const handleSaveEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isFinanceAssistant && !editingEmployee) {
+      showCleanMessage('Adding new employee records requires Super Admin authorization.', 'warning');
+      return;
+    }
     if (!empForm.first_name.trim() || !empForm.last_name.trim()) {
       showCleanMessage('First name and last name are required.', 'warning');
       return;
@@ -1580,6 +1594,27 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const normalizedDob = normalizeDobIsoValue(empForm.date_of_birth);
     const dobPersistencePayload = buildDobPersistencePayload(normalizedDob, editingEmployee);
 
+    const effectiveIsEmployee = isFinanceAssistant && editingEmployee
+      ? editingEmployee.is_employee !== undefined
+        ? Boolean(editingEmployee.is_employee)
+        : true
+      : Boolean(empForm.is_employee);
+    const effectiveHasUserAccount = isFinanceAssistant && editingEmployee
+      ? Boolean(editingEmployee.has_user_account)
+      : Boolean(empForm.has_user_account);
+    const effectiveUserId = isFinanceAssistant && editingEmployee
+      ? (editingEmployee.user_id || editingEmployee.linked_profile_id || preservedUserId || null)
+      : preservedUserId;
+    const effectiveL1 = isFinanceAssistant && editingEmployee
+      ? Boolean(editingEmployee.is_level1_approver)
+      : Boolean(empForm.is_level1_approver);
+    const effectiveL2 = isFinanceAssistant && editingEmployee
+      ? Boolean(editingEmployee.is_level2_approver)
+      : Boolean(empForm.is_level2_approver);
+    const effectiveFinal = isFinanceAssistant && editingEmployee
+      ? Boolean(editingEmployee.is_final_approver)
+      : Boolean(empForm.is_final_approver);
+
     const payload: Record<string, any> = {
       full_name: resolvedFullName,
       first_name: trimmedFirst,
@@ -1590,13 +1625,17 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       job_title: empForm.job_title.trim() || null,
       department: empForm.department.trim() || null,
       status: empForm.status || 'Active',
-      is_employee: Boolean(empForm.is_employee),
-      has_user_account: Boolean(empForm.has_user_account),
-      is_system_user: Boolean(empForm.has_user_account),
-      user_id: preservedUserId,
-      is_level1_approver: Boolean(empForm.is_level1_approver),
-      is_level2_approver: Boolean(empForm.is_level2_approver),
-      is_final_approver: Boolean(empForm.is_final_approver),
+      ...(isFinanceAssistant
+        ? {}
+        : {
+            is_employee: effectiveIsEmployee,
+            has_user_account: effectiveHasUserAccount,
+            is_system_user: effectiveHasUserAccount,
+            user_id: effectiveUserId,
+            is_level1_approver: effectiveL1,
+            is_level2_approver: effectiveL2,
+            is_final_approver: effectiveFinal,
+          }),
     };
     const saveEmptyFields = Object.entries(payload)
       .filter(([, v]) => v === undefined || v === null || (typeof v === 'string' && v.trim() === ''))
@@ -1652,7 +1691,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
         // Only update a linked users record if that same birthday field exists and is used there
         const targetUserId = preservedUserId || editingEmployee.user_id;
-        if (targetUserId && isValidPocketBaseId(targetUserId)) {
+        if (!isFinanceAssistant && targetUserId && isValidPocketBaseId(targetUserId)) {
           pb.collection('users')
             .update(targetUserId, dobPersistencePayload)
             .catch(() => {});
@@ -1807,8 +1846,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         : null;
 
       let linkMessage = '';
-      let linkedUserId: string | null = preservedUserId;
-      if (empForm.has_user_account && cleanEmail) {
+      let linkedUserId: string | null = effectiveUserId;
+      if (!isFinanceAssistant && empForm.has_user_account && cleanEmail) {
         const selectedRoleObj = roles.find((r) => r.id === empForm.user_role_id);
         const selectedBranchObj = branches.find((b) => b.id === empForm.user_branch_id);
         const linkRoleMeta = resolveCanonicalRoleMeta(
@@ -1849,7 +1888,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         }
       }
 
-      if (linkedUserId && isValidPocketBaseId(linkedUserId) && nextDobInput !== previousDobInput) {
+      if (!isFinanceAssistant && linkedUserId && isValidPocketBaseId(linkedUserId) && nextDobInput !== previousDobInput) {
         pb.collection('users')
           .update(linkedUserId, dobPersistencePayload)
           .catch(() => {});
@@ -2078,6 +2117,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   };
 
   const handleSyncFromFirmUsers = async () => {
+    if (isFinanceAssistant) return;
     console.log('[HR Sync Debug] "Sync Firm Staff" button clicked', {
       isAuthorized,
       currentUser: currentUser ? { id: currentUser.id, email: currentUser.email, role: currentUser.role } : null,
@@ -2534,7 +2574,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-bold tracking-tight">HR &amp; People Operations</h1>
               <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[4px] bg-[#0070F2] text-white font-semibold">
-                {isSuperAdmin ? 'Super Admin' : 'HR Manager'}
+                {isSuperAdmin ? 'Super Admin' : isFinanceAssistant ? 'Admin & Finance Assistant' : 'HR Manager'}
               </span>
             </div>
             <p className="text-xs text-[#A9B9CA] mt-1">
@@ -2553,24 +2593,28 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 text-[#4DB1FF] ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
-          <button
-            type="button"
-            onClick={handleSyncFromFirmUsers}
-            disabled={syncingStaff}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#24394E] hover:bg-[#2E4863] border border-[#2B3E50] text-xs font-medium text-white transition cursor-pointer disabled:opacity-50"
-            title="Import existing MK Firm user profiles into the HR employees directory"
-          >
-            {syncingStaff ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4DB1FF]" /> : <Download className="w-3.5 h-3.5 text-[#4DB1FF]" />}
-            <span>Sync Firm Staff</span>
-          </button>
-          <button
-            type="button"
-            onClick={openAddEmployee}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Add Employee</span>
-          </button>
+          {!isFinanceAssistant && (
+            <>
+              <button
+                type="button"
+                onClick={handleSyncFromFirmUsers}
+                disabled={syncingStaff}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#24394E] hover:bg-[#2E4863] border border-[#2B3E50] text-xs font-medium text-white transition cursor-pointer disabled:opacity-50"
+                title="Import existing MK Firm user profiles into the HR employees directory"
+              >
+                {syncingStaff ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4DB1FF]" /> : <Download className="w-3.5 h-3.5 text-[#4DB1FF]" />}
+                <span>Sync Firm Staff</span>
+              </button>
+              <button
+                type="button"
+                onClick={openAddEmployee}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Add Employee</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -2782,11 +2826,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                   {employees.length === 0
-                    ? 'Add staff manually or click Sync Firm Staff to import existing MK Advocates user profiles.'
+                    ? isFinanceAssistant
+                      ? 'No employee records are currently available in the HR directory.'
+                      : 'Add staff manually or click Sync Firm Staff to import existing MK Advocates user profiles.'
                     : 'Try clearing your search query or adjusting the department/status filters.'}
                 </p>
               </div>
-              {employees.length === 0 && (
+              {employees.length === 0 && !isFinanceAssistant && (
                 <div className="flex items-center justify-center gap-2 pt-2">
                   <button
                     type="button"
@@ -3120,6 +3166,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               </div>
 
               {/* Employee & System User Linking Flags */}
+              {!isFinanceAssistant && (
               <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-bold text-slate-800 dark:text-slate-200">
@@ -3264,6 +3311,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   );
                 })()}
               </div>
+              )}
 
               {/* Individual Leave Days Setup (Mid-Year Onboarding / Current Year Starting Balance) */}
               {leaveTypes.filter((t) => t.isActive).length > 0 && (

@@ -2010,7 +2010,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ? resolveBranchMeta(updates.branchId || target.branchId, updates.branchName || requestedBranchObj?.name || target.branchName)
       : resolveBranchMeta(target.branchId, target.branchName);
 
-    const hasRoleUpdate = updates.roleId !== undefined || updates.role !== undefined;
+    const actorEffective = getEffectiveUser(currentUser);
+    const actorCanEditSystemFlags = isStrictSuperAdmin(actorEffective);
+    const isSelfTarget = Boolean(
+      (actorEffective?.id && target.id && String(actorEffective.id) === String(target.id)) ||
+        (actorEffective?.email &&
+          target.email &&
+          String(actorEffective.email).toLowerCase() === String(target.email).toLowerCase())
+    );
+
+    const hasRoleUpdate = actorCanEditSystemFlags && (updates.roleId !== undefined || updates.role !== undefined);
     const resolvedRoleId = updates.roleId || (typeof updates.role === 'string' && updates.role.startsWith('role-') ? updates.role : undefined);
     const roleObj = resolvedRoleId ? roles.find((r) => r.id === resolvedRoleId) : undefined;
     const roleMeta = hasRoleUpdate
@@ -2033,21 +2042,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newPassword = updates.password !== undefined && updates.password.trim() !== '' ? updates.password.trim() : target.password;
     const nowIso = new Date().toISOString();
 
-    const nextCanImportMortgages =
-      updates.can_import_mortgages !== undefined || updates.canImportMortgages !== undefined
-        ? Boolean(updates.can_import_mortgages ?? updates.canImportMortgages)
-        : Boolean(target.can_import_mortgages ?? target.canImportMortgages);
+    const nextCanImportMortgages = actorCanEditSystemFlags && (updates.can_import_mortgages !== undefined || updates.canImportMortgages !== undefined)
+      ? Boolean(updates.can_import_mortgages ?? updates.canImportMortgages)
+      : Boolean(target.can_import_mortgages ?? target.canImportMortgages);
 
-    const nextIsEmployee =
-      updates.isEmployee !== undefined || (updates as any).is_employee !== undefined
-        ? Boolean(updates.isEmployee ?? (updates as any).is_employee)
-        : target.isEmployee !== undefined
-        ? Boolean(target.isEmployee)
-        : true;
+    const nextIsEmployee = actorCanEditSystemFlags && (updates.isEmployee !== undefined || (updates as any).is_employee !== undefined)
+      ? Boolean(updates.isEmployee ?? (updates as any).is_employee)
+      : target.isEmployee !== undefined
+      ? Boolean(target.isEmployee)
+      : true;
     const nextEmployeeId =
       updates.employeeId !== undefined || (updates as any).employee_id !== undefined
         ? updates.employeeId ?? (updates as any).employee_id
         : target.employeeId ?? target.employee_id ?? null;
+    const nextMustChangePassword =
+      actorCanEditSystemFlags || (isSelfTarget && updates.mustChangePassword === false)
+        ? (updates.mustChangePassword !== undefined ? updates.mustChangePassword : target.mustChangePassword)
+        : target.mustChangePassword;
 
     const mergedUpdates: Partial<User> & { previousEmail?: string; updatedAt?: string } = {
       ...updates,
@@ -2061,11 +2072,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? (roleMeta.roleId.startsWith('role-custom-')
             ? (updates.roleTitle || roleObj?.name || roleMeta.roleTitle)
             : roleMeta.roleTitle)
-        : resolveRoleDisplayTitle(target.role, updates.roleTitle ?? target.roleTitle, target.roleId),
+        : resolveRoleDisplayTitle(target.role, actorCanEditSystemFlags ? (updates.roleTitle ?? target.roleTitle) : target.roleTitle, target.roleId),
       branchId: branchMeta.id,
       branchName: branchMeta.name,
-      isSuperAdmin: roleMeta ? roleMeta.isSuperAdmin : (updates.isSuperAdmin !== undefined ? Boolean(updates.isSuperAdmin) : Boolean(target.isSuperAdmin)),
-      isBranchAdmin: roleMeta ? roleMeta.isBranchAdmin : (updates.isBranchAdmin !== undefined ? Boolean(updates.isBranchAdmin) : Boolean(target.isBranchAdmin)),
+      isSuperAdmin: actorCanEditSystemFlags
+        ? (roleMeta ? roleMeta.isSuperAdmin : (updates.isSuperAdmin !== undefined ? Boolean(updates.isSuperAdmin) : Boolean(target.isSuperAdmin)))
+        : Boolean(target.isSuperAdmin),
+      isBranchAdmin: actorCanEditSystemFlags
+        ? (roleMeta ? roleMeta.isBranchAdmin : (updates.isBranchAdmin !== undefined ? Boolean(updates.isBranchAdmin) : Boolean(target.isBranchAdmin)))
+        : Boolean(target.isBranchAdmin),
       can_import_mortgages: nextCanImportMortgages,
       canImportMortgages: nextCanImportMortgages,
       isEmployee: nextIsEmployee,
@@ -2076,32 +2091,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_system_user: true,
       employeeId: nextEmployeeId,
       employee_id: nextEmployeeId,
-      isLevel1Approver:
-        updates.isLevel1Approver !== undefined || updates.is_level1_approver !== undefined
-          ? Boolean(updates.isLevel1Approver ?? updates.is_level1_approver)
-          : Boolean(target.isLevel1Approver ?? target.is_level1_approver),
-      is_level1_approver:
-        updates.isLevel1Approver !== undefined || updates.is_level1_approver !== undefined
-          ? Boolean(updates.isLevel1Approver ?? updates.is_level1_approver)
-          : Boolean(target.isLevel1Approver ?? target.is_level1_approver),
-      isLevel2Approver:
-        updates.isLevel2Approver !== undefined || updates.is_level2_approver !== undefined
-          ? Boolean(updates.isLevel2Approver ?? updates.is_level2_approver)
-          : Boolean(target.isLevel2Approver ?? target.is_level2_approver),
-      is_level2_approver:
-        updates.isLevel2Approver !== undefined || updates.is_level2_approver !== undefined
-          ? Boolean(updates.isLevel2Approver ?? updates.is_level2_approver)
-          : Boolean(target.isLevel2Approver ?? target.is_level2_approver),
-      isFinalApprover:
-        updates.isFinalApprover !== undefined || updates.is_final_approver !== undefined
-          ? Boolean(updates.isFinalApprover ?? updates.is_final_approver)
-          : Boolean(target.isFinalApprover ?? target.is_final_approver),
-      is_final_approver:
-        updates.isFinalApprover !== undefined || updates.is_final_approver !== undefined
-          ? Boolean(updates.isFinalApprover ?? updates.is_final_approver)
-          : Boolean(target.isFinalApprover ?? target.is_final_approver),
+      isLevel1Approver: actorCanEditSystemFlags && (updates.isLevel1Approver !== undefined || updates.is_level1_approver !== undefined)
+        ? Boolean(updates.isLevel1Approver ?? updates.is_level1_approver)
+        : Boolean(target.isLevel1Approver ?? target.is_level1_approver),
+      is_level1_approver: actorCanEditSystemFlags && (updates.isLevel1Approver !== undefined || updates.is_level1_approver !== undefined)
+        ? Boolean(updates.isLevel1Approver ?? updates.is_level1_approver)
+        : Boolean(target.isLevel1Approver ?? target.is_level1_approver),
+      isLevel2Approver: actorCanEditSystemFlags && (updates.isLevel2Approver !== undefined || updates.is_level2_approver !== undefined)
+        ? Boolean(updates.isLevel2Approver ?? updates.is_level2_approver)
+        : Boolean(target.isLevel2Approver ?? target.is_level2_approver),
+      is_level2_approver: actorCanEditSystemFlags && (updates.isLevel2Approver !== undefined || updates.is_level2_approver !== undefined)
+        ? Boolean(updates.isLevel2Approver ?? updates.is_level2_approver)
+        : Boolean(target.isLevel2Approver ?? target.is_level2_approver),
+      isFinalApprover: actorCanEditSystemFlags && (updates.isFinalApprover !== undefined || updates.is_final_approver !== undefined)
+        ? Boolean(updates.isFinalApprover ?? updates.is_final_approver)
+        : Boolean(target.isFinalApprover ?? target.is_final_approver),
+      is_final_approver: actorCanEditSystemFlags && (updates.isFinalApprover !== undefined || updates.is_final_approver !== undefined)
+        ? Boolean(updates.isFinalApprover ?? updates.is_final_approver)
+        : Boolean(target.isFinalApprover ?? target.is_final_approver),
       password: updates.password !== undefined && updates.password.trim() !== '' ? updates.password.trim() : undefined,
-      mustChangePassword: updates.mustChangePassword !== undefined ? updates.mustChangePassword : target.mustChangePassword,
+      mustChangePassword: nextMustChangePassword,
+      isSuspended: actorCanEditSystemFlags ? updates.isSuspended : target.isSuspended,
       advocateRollNo: updates.advocateRollNo !== undefined ? updates.advocateRollNo.trim() : target.advocateRollNo,
     };
 

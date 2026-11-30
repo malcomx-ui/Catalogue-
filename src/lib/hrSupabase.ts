@@ -185,8 +185,13 @@ function formatHrJobTitle(role?: string | null, roleTitle?: string | null, roleI
 export async function syncFirmUsersToHrModule(options?: {
   fallbackUsers?: any[];
   skipCache?: boolean;
+  readOnly?: boolean;
 }): Promise<SyncFirmUsersResult> {
   const skipCache = Boolean(options?.skipCache);
+  const authRecord = pb.authStore.record as (ActiveUser & { roleTitle?: string | null }) | null;
+  const readOnly =
+    Boolean(options?.readOnly) ||
+    Boolean(pb.authStore.isValid && authRecord && !isSuperAdminUser(authRecord) && isAdminFinanceAssistantUser(authRecord));
   console.log('[HR Sync Debug] syncFirmUsersToHrModule() started', {
     skipCache,
     fallbackUsersCount: Array.isArray(options?.fallbackUsers) ? options.fallbackUsers.length : 0,
@@ -520,7 +525,9 @@ export async function syncFirmUsersToHrModule(options?: {
       };
 
       const intermediateEmptyFields = inspectEmptyOrBlankFields(row);
-      const willAttemptCreate = Boolean(!existing && !employeesCollectionMissing && email && userIsEmployeeFlag);
+      const willAttemptCreate = Boolean(
+        !readOnly && !existing && !employeesCollectionMissing && email && userIsEmployeeFlag
+      );
 
       console.log('[HR Sync Debug] Step 4b - Intermediate mapping object:', {
         full_name: row.full_name,
@@ -618,7 +625,7 @@ export async function syncFirmUsersToHrModule(options?: {
             firstSyncError = formattedErr;
           }
         }
-      } else if (existing && !employeesCollectionMissing) {
+      } else if (!readOnly && existing && !employeesCollectionMissing) {
         // Idempotently repair/ensure bidirectional link, non-blank full_name, and aligned job_title on existing employee
         const existingJobTitleTrimmed = String(existing.job_title || '').trim();
         const jobTitleNeedsRepair =
@@ -1850,13 +1857,42 @@ export function isHrManagerUser(
 }
 
 /**
+ * Returns true if the signed-in user is an Admin & Finance Assistant
+ * (and NOT a Super Admin / Managing Partner).
+ */
+export function isAdminFinanceAssistantUser(
+  user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
+): boolean {
+  if (!user || isSuperAdminUser(user)) return false;
+
+  const normalizedRole = String(user.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const normalizedRoleId = String(user.roleId || user.role_id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const normalizedTitle = String(user.roleTitle || (user as any).role_title || '')
+    .trim()
+    .toLowerCase();
+
+  return Boolean(
+    normalizedRole === 'admin_finance_assistant' ||
+      normalizedRole === 'finance_assistant' ||
+      normalizedRoleId === 'role_admin_finance_assistant' ||
+      normalizedRoleId === 'admin_finance_assistant' ||
+      (normalizedTitle.includes('admin') &&
+        normalizedTitle.includes('finance') &&
+        normalizedTitle.includes('assistant'))
+  );
+}
+
+/**
  * Returns true if the signed-in user is authorized to access HR Management
- * (Super Admins, Managing Partners, and HR Managers).
+ * (Super Admins, Managing Partners, HR Managers, and Admin & Finance Assistants).
  */
 export function canAccessHrManagement(
   user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
 ): boolean {
-  return isSuperAdminUser(user) || isHrManagerUser(user);
+  return isSuperAdminUser(user) || isHrManagerUser(user) || isAdminFinanceAssistantUser(user);
 }
 
 /**

@@ -1846,6 +1846,7 @@ NOTIFY pgrst, 'reload schema';`;
           user={editTargetUser}
           roles={roles}
           branches={branches}
+          currentUser={currentUser}
           onSave={async (updates) => {
             try {
               const res = await updateUser(editTargetUser.id, updates);

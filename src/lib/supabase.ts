@@ -296,13 +296,84 @@ export function isMissingBranchTriggerError(err: any): boolean {
   );
 }
 
+export const PROTECTED_SYSTEM_ACCESS_FLAGS = [
+  'is_super_admin',
+  'is_branch_admin',
+  'can_import_mortgages',
+  'must_change_password',
+  'is_suspended',
+  'is_employee',
+] as const;
+
+export function stripProtectedSystemFlagsForNonSuperAdmin<T extends Record<string, any>>(
+  payload: T,
+  actor?: Partial<User> | null,
+  options?: { targetId?: string | null; targetEmail?: string | null }
+): T {
+  const effectiveActor = actor ? actor : getEffectiveUser();
+  if (isStrictSuperAdmin(effectiveActor)) {
+    return payload;
+  }
+
+  const sanitized: Record<string, any> = { ...payload };
+  const actorId = String(effectiveActor?.id || '').trim();
+  const actorEmail = String(effectiveActor?.email || '').trim().toLowerCase();
+  const targetId = String(options?.targetId || '').trim();
+  const targetEmail = String(options?.targetEmail || '').trim().toLowerCase();
+  const isSelf = Boolean(
+    (actorId && targetId && actorId === targetId) ||
+      (actorEmail && targetEmail && actorEmail === targetEmail)
+  );
+
+  // Strip privilege escalation and protected system access flags
+  delete sanitized.is_super_admin;
+  delete sanitized.isSuperAdmin;
+  delete sanitized.is_branch_admin;
+  delete sanitized.isBranchAdmin;
+  delete sanitized.can_import_mortgages;
+  delete sanitized.canImportMortgages;
+  delete sanitized.is_suspended;
+  delete sanitized.isSuspended;
+  delete sanitized.suspended_reason;
+  delete sanitized.suspendedReason;
+  delete sanitized.is_employee;
+  delete sanitized.isEmployee;
+  delete sanitized.has_user_account;
+  delete sanitized.hasUserAccount;
+  delete sanitized.is_system_user;
+  delete sanitized.isSystemUser;
+  delete sanitized.role;
+  delete sanitized.role_id;
+  delete sanitized.roleId;
+  delete sanitized.role_title;
+  delete sanitized.roleTitle;
+  delete sanitized.is_level1_approver;
+  delete sanitized.isLevel1Approver;
+  delete sanitized.is_level2_approver;
+  delete sanitized.isLevel2Approver;
+  delete sanitized.is_final_approver;
+  delete sanitized.isFinalApprover;
+
+  // Non-super-admin may only clear must_change_password on their own account
+  if (!(isSelf && sanitized.must_change_password === false && sanitized.mustChangePassword !== true)) {
+    delete sanitized.must_change_password;
+    delete sanitized.mustChangePassword;
+  }
+
+  return sanitized as T;
+}
+
 export async function safeProfilesUpdate(
   payload: Record<string, any>,
   matchCol: 'id' | 'email',
   matchVal: string
 ): Promise<{ data: any[] | null; error: any }> {
   if (!matchVal) return { data: null, error: null };
-  const cleanPayload: Record<string, any> = { ...payload };
+  const cleanPayload: Record<string, any> = stripProtectedSystemFlagsForNonSuperAdmin(
+    { ...payload },
+    undefined,
+    matchCol === 'id' ? { targetId: matchVal } : { targetEmail: matchVal }
+  );
   delete cleanPayload.name;
   delete cleanPayload.password;
   delete cleanPayload.temporaryPassword;
@@ -362,7 +433,11 @@ export async function safeProfilesUpsert(
   row: Record<string, any>
 ): Promise<{ data: any[] | null; error: any }> {
   const email = String(row.email || '').trim().toLowerCase();
-  const cleanPayload: Record<string, any> = { ...row };
+  const cleanPayload: Record<string, any> = stripProtectedSystemFlagsForNonSuperAdmin(
+    { ...row },
+    undefined,
+    { targetId: row.id ? String(row.id) : null, targetEmail: email }
+  );
   delete cleanPayload.previousEmail;
   Object.keys(cleanPayload).forEach((k) => {
     if (cleanPayload[k] === undefined) delete cleanPayload[k];
@@ -1621,7 +1696,7 @@ export const PocketBaseService = {
       // ignore optional employees enrichment
     }
 
-    if (rawPbUsers.length > 0) {
+    if (rawPbUsers.length > 0 && isStrictSuperAdmin(getEffectiveUser())) {
       try {
         const reconciled = await reconcileUserEmployeeLinks(rawPbUsers, empRows);
         empRows = reconciled.employees;
@@ -1849,6 +1924,9 @@ export const PocketBaseService = {
       payload.passwordConfirm = updates.password.trim();
     }
 
+    const currentActor = getEffectiveUser();
+    const actorIsStrictSuperAdmin = isStrictSuperAdmin(currentActor);
+
     try {
       let targetId = isValidPocketBaseId(staffId) ? staffId : '';
       if (!targetId && lookupEmail) {
@@ -1863,12 +1941,17 @@ export const PocketBaseService = {
         return { success: false, profileUpdated: false, error: 'Staff record ID not found in PocketBase.' };
       }
 
+      const protectedPayload = stripProtectedSystemFlagsForNonSuperAdmin(payload, currentActor, {
+        targetId,
+        targetEmail: lookupEmail || cleanEmail,
+      });
+
       let updated: any;
       try {
-        updated = await pb.collection('users').update(targetId, payload);
+        updated = await pb.collection('users').update(targetId, protectedPayload);
       } catch (primaryErr: any) {
         if (hasApproverFlagUpdate && primaryErr?.status === 400) {
-          const corePayload = { ...payload };
+          const corePayload = { ...protectedPayload };
           delete corePayload.is_level1_approver;
           delete corePayload.is_level2_approver;
           delete corePayload.is_final_approver;
@@ -1883,22 +1966,24 @@ export const PocketBaseService = {
 
       const empSyncInput = {
         ...(dobUpdate.present ? { ...updated, ...buildDobPersistencePayload(dobUpdate.value) } : updated),
-        ...(payload.is_level1_approver !== undefined ? { is_level1_approver: payload.is_level1_approver } : {}),
-        ...(payload.is_level2_approver !== undefined ? { is_level2_approver: payload.is_level2_approver } : {}),
-        ...(payload.is_final_approver !== undefined ? { is_final_approver: payload.is_final_approver } : {}),
+        ...(protectedPayload.is_level1_approver !== undefined ? { is_level1_approver: protectedPayload.is_level1_approver } : {}),
+        ...(protectedPayload.is_level2_approver !== undefined ? { is_level2_approver: protectedPayload.is_level2_approver } : {}),
+        ...(protectedPayload.is_final_approver !== undefined ? { is_final_approver: protectedPayload.is_final_approver } : {}),
       };
 
-      const empSync = await ensureEmployeeForUser(
-        empSyncInput,
-        {
-          isEmployee: true,
-          forceNameSync: updates.name !== undefined || (updates as any).full_name !== undefined,
-          forceRoleSync: hasRoleChange || updates.roleTitle !== undefined,
-          forceBranchSync: hasBranchChange,
-          forceStatusSync: updates.isSuspended !== undefined,
-          forceDobSync: dobUpdate.present,
-        }
-      );
+      const empSync = actorIsStrictSuperAdmin
+        ? await ensureEmployeeForUser(
+            empSyncInput,
+            {
+              isEmployee: true,
+              forceNameSync: updates.name !== undefined || (updates as any).full_name !== undefined,
+              forceRoleSync: hasRoleChange || updates.roleTitle !== undefined,
+              forceBranchSync: hasBranchChange,
+              forceStatusSync: updates.isSuspended !== undefined,
+              forceDobSync: dobUpdate.present,
+            }
+          )
+        : { employee: null, employeeId: linkedEmployeeId, created: false, updated: false, error: null };
       if (empSync.employeeId) {
         linkedEmployeeId = empSync.employeeId;
       }
