@@ -127,7 +127,12 @@ const MainLayout: React.FC = () => {
   }, [isAuthenticated, refreshCashRequisitions]);
 
   useEffect(() => {
-    if (!isAuthenticated || (activeTab !== 'cash_requisitions' && activeTab !== 'hr')) return;
+    if (
+      !isAuthenticated ||
+      !['cash_requisitions', 'hr', 'my_workspace', 'legal_team', 'approvals'].includes(activeTab)
+    ) {
+      return;
+    }
     void refreshCashRequisitions();
   }, [isAuthenticated, activeTab, refreshCashRequisitions]);
 
@@ -517,6 +522,7 @@ const MainLayout: React.FC = () => {
             <LegalTeamDashboard
               searchQuery={globalSearchQuery}
               approvals={unifiedApprovalsForStaff}
+              requisitions={cashRequisitions}
               onDecideApproval={handleApprovalDecision}
             />
           ) : (

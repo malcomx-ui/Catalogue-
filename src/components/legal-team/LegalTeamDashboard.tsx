@@ -48,6 +48,7 @@ import {
   StaffMemberWorkspace,
   type WorkspaceStaffProfile,
 } from './StaffMemberWorkspace';
+import type { CashRequisitionItem } from '../../lib/cashRequisitionStore';
 import { caseMatchesStaffMember } from '../../utils/staffCaseMatching';
 import { INITIAL_APPROVAL_ITEMS, type ApprovalWorkflowItem } from '../ErpWorkspaceViews';
 import {
@@ -106,6 +107,8 @@ export interface LegalTeamDashboardProps {
   searchQuery?: string;
   /** Shared firm approval workflow items */
   approvals?: ApprovalWorkflowItem[];
+  /** Live cash requisitions synced with PocketBase */
+  requisitions?: CashRequisitionItem[];
   onDecideApproval?: (id: string, decision: 'Approved' | 'Rejected') => void;
 }
 
@@ -275,6 +278,7 @@ function isBirthdayUpcomingWithin30Days(dob?: string | null): { eligible: boolea
 export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   searchQuery = '',
   approvals = INITIAL_APPROVAL_ITEMS,
+  requisitions,
   onDecideApproval,
 }) => {
   const { availableUsers, cases, branches, currentUser, selectedBranchFilter, systemSettings } = useApp();
@@ -1398,6 +1402,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           onLeaveStatusChange={handleLeaveStatusChange}
           onOpenLeaveReview={(lr) => setReviewingLeaveId(lr.id)}
           approvals={approvals}
+          requisitions={requisitions}
           onDecideApproval={onDecideApproval}
           wishes={wishesByStaff[selectedStaff.id] || []}
           onSendWish={(msg) => handleSendBirthdayWish(selectedStaff, msg)}

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { getEffectiveUser } from '../../lib/supabase';
 import {
+  pb,
   escapePbFilterValue,
   isCollectionKnownMissing,
   isValidPocketBaseId,
@@ -34,7 +35,7 @@ import {
 import { showCleanMessage } from '../../utils/notification';
 import {
   CASH_REQUISITIONS_UPDATED_EVENT,
-  fetchCashRequisitionsFromSupabase,
+  fetchRequisitionsFromPocketBase,
   loadLocalRequisitions,
   type CashRequisitionItem,
 } from '../../lib/cashRequisitionStore';
@@ -215,9 +216,17 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     [matchedUnified, matchedUserRecord, effectiveUser?.id]
   );
 
+  const pbAuthUserId = String((pb?.authStore?.record as any)?.id || '').trim();
   const resolvedUserId = useMemo(
-    () => String(matchedUnified?.userId || effectiveUser?.id || '').trim(),
-    [matchedUnified?.userId, effectiveUser?.id]
+    () =>
+      String(
+        matchedUnified?.userId ||
+          (isValidPocketBaseId(effectiveUser?.id) ? effectiveUser?.id : '') ||
+          (isValidPocketBaseId(pbAuthUserId) ? pbAuthUserId : '') ||
+          effectiveUser?.id ||
+          ''
+      ).trim(),
+    [matchedUnified?.userId, effectiveUser?.id, pbAuthUserId]
   );
 
   const resolvedEmail = useMemo(
@@ -370,16 +379,12 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         if (onRefreshRequisitions) {
           void onRefreshRequisitions();
         } else {
-          const remoteReqs = await fetchCashRequisitionsFromSupabase().catch(() => null);
-          if (remoteReqs && remoteReqs.length > 0) {
-            setFallbackRequisitions((prev) => {
-              const seenIds = new Set(remoteReqs.map((r) => r.id));
-              const seenRefs = new Set(remoteReqs.map((r) => r.referenceCode));
-              const localOnly = prev.filter(
-                (p) => !seenIds.has(p.id) && !seenRefs.has(p.referenceCode)
-              );
-              return [...remoteReqs, ...localOnly];
-            });
+          const remoteReqs = await fetchRequisitionsFromPocketBase({
+            requesterId: userId || empId,
+            requesterEmail: email,
+          }).catch(() => null);
+          if (remoteReqs !== null) {
+            setFallbackRequisitions(remoteReqs);
           } else {
             setFallbackRequisitions(loadLocalRequisitions());
           }

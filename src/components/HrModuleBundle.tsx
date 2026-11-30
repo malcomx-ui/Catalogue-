@@ -2579,6 +2579,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
     return {
       id: selectedEmployee.id,
+      employeeId: selectedEmployee.id,
+      userId:
+        selectedEmployee.user_id ||
+        selectedEmployee.linked_profile_id ||
+        matchedLinkedUser?.id ||
+        undefined,
       name: fullName || 'Firm Staff',
       email: selectedEmployee.email || 'staff@mkadvocates.ug',
       phone: selectedEmployee.phone_number || undefined,
@@ -2632,6 +2638,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           }}
           onOpenLeaveReview={(record) => setReviewingLeaveId(record.id)}
           approvals={INITIAL_APPROVAL_ITEMS}
+          requisitions={requisitions}
           onApplyLeave={(empId) => openNewLeaveModal(empId)}
         />
       ) : (

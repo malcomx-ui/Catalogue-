@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { getEffectiveUser, isUserAdmin } from '../../lib/supabase';
 import {
+  pb,
   isValidPocketBaseId,
   escapePbFilterValue,
   safePbGetPage,
@@ -52,8 +53,11 @@ import {
 } from '../../utils/staffCaseMatching';
 import { getTodayEatDateKey } from '../../utils/upcomingCases';
 import {
+  CASH_REQUISITIONS_UPDATED_EVENT,
+  fetchRequisitionsFromPocketBase,
   formatRequisitionMoney,
   getRequisitionApprovalSummary,
+  loadLocalRequisitions,
   normalizeRequisitionStatus,
   requisitionBelongsToStaff,
   type CashRequisitionItem,
@@ -309,7 +313,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   onLeaveStatusChange,
   onOpenLeaveReview,
   approvals = [],
-  requisitions = [],
+  requisitions: requisitionsProp,
   onDecideApproval,
   wishes = [],
   onSendWish,
@@ -317,6 +321,35 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   onDelegateTask,
 }) => {
   const isPersonalMode = mode === 'personal';
+  const [fallbackRequisitions, setFallbackRequisitions] = useState<CashRequisitionItem[]>(() =>
+    requisitionsProp === undefined ? loadLocalRequisitions() : []
+  );
+
+  useEffect(() => {
+    if (requisitionsProp !== undefined) return undefined;
+    let active = true;
+    void fetchRequisitionsFromPocketBase({
+      requesterId: staff.userId || staff.id,
+      requesterEmail: staff.email,
+    }).then((remote) => {
+      if (!active || remote === null) return;
+      setFallbackRequisitions(remote);
+    });
+    const onReqUpdated = () => {
+      setFallbackRequisitions(loadLocalRequisitions());
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onReqUpdated);
+    }
+    return () => {
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onReqUpdated);
+      }
+    };
+  }, [requisitionsProp, staff.userId, staff.id, staff.email]);
+
+  const requisitions = requisitionsProp !== undefined ? requisitionsProp : fallbackRequisitions;
   const { cases, hearings, setSelectedCase, setActiveTab, navigateToRoute, currentUser, systemSettings } = useApp();
   const configuredHolidays = systemSettings?.publicHolidays;
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
@@ -485,16 +518,31 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   }, [wishes, cloudWishes]);
 
   // 1. Cases & Matters handled by / assigned to this staff member (IDs + name/email + aliases)
+  const pbAuthUserId = isPersonalMode
+    ? String((pb?.authStore?.record as any)?.id || '').trim()
+    : '';
   const staffCaseIdentity = useMemo<StaffCaseIdentity>(
     () => ({
       id: staff.id,
       employeeId: staff.employeeId || (staff.isUuid ? staff.id : undefined),
-      userId: staff.userId,
+      userId: staff.userId || pbAuthUserId || (isPersonalMode ? effectiveUser?.id : undefined),
       name: staff.name,
-      email: staff.email,
+      email: staff.email || (isPersonalMode ? effectiveUser?.email : undefined),
       aliases: staff.aliases,
     }),
-    [staff.id, staff.employeeId, staff.isUuid, staff.userId, staff.name, staff.email, staff.aliases]
+    [
+      staff.id,
+      staff.employeeId,
+      staff.isUuid,
+      staff.userId,
+      staff.name,
+      staff.email,
+      staff.aliases,
+      pbAuthUserId,
+      isPersonalMode,
+      effectiveUser?.id,
+      effectiveUser?.email,
+    ]
   );
 
   const staffCases = useMemo(() => {
@@ -1245,7 +1293,10 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                       ? XCircle
                       : Clock;
 
-                  const l1Done = normalizedStatus === 'Approved';
+                  const l1Done =
+                    normalizedStatus === 'Approved' ||
+                    req.stage === 'Level 1 Approved' ||
+                    req.currentLevel >= 2;
                   const l2Done = normalizedStatus === 'Approved';
                   const l1Denied = normalizedStatus === 'Declined' && summary.stepNumber === 1;
                   const l2Denied = normalizedStatus === 'Declined' && summary.stepNumber === 2;
