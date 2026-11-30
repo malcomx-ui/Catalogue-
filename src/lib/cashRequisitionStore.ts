@@ -149,6 +149,19 @@ export const REQUISITION_STATUS_OPTIONS = [
 
 export type RequisitionStatus = (typeof REQUISITION_STATUS_OPTIONS)[number];
 
+export type RequisitionStatusFilterKey = 'All' | RequisitionStatus;
+
+export const REQUISITION_STATUS_FILTER_TABS: ReadonlyArray<{
+  key: RequisitionStatusFilterKey;
+  label: string;
+}> = [
+  { key: 'All', label: 'All Requests' },
+  { key: 'Pending Approval', label: 'Pending Approval' },
+  { key: 'Approved', label: 'Approved' },
+  { key: 'Declined', label: 'Declined' },
+  { key: 'Canceled', label: 'Withdrawn' },
+];
+
 // Backwards-compatible union for legacy persisted stage strings
 export type RequisitionStage =
   | RequisitionStatus
@@ -370,6 +383,19 @@ export function isActivePendingCommitment(
   item: Pick<CashRequisitionItem, 'status' | 'stage'>
 ): boolean {
   return normalizeRequisitionStatus(item.status || item.stage) === 'Pending Approval';
+}
+
+export function matchesRequisitionStatusFilter(
+  item: Pick<CashRequisitionItem, 'status' | 'stage'>,
+  filterKey: RequisitionStatusFilterKey | string
+): boolean {
+  const clean = String(filterKey || '').trim().toLowerCase();
+  if (!clean || clean === 'all' || clean === 'all requests') return true;
+  const itemStatus = normalizeRequisitionStatus(item.status || item.stage);
+  if (clean === 'withdrawn' || clean === 'canceled' || clean === 'cancelled') {
+    return itemStatus === 'Canceled';
+  }
+  return itemStatus === normalizeRequisitionStatus(filterKey);
 }
 
 export function computeRequisitionCommitments(items: CashRequisitionItem[]): {

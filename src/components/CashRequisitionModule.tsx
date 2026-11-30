@@ -18,7 +18,8 @@ import {
 } from 'lucide-react';
 import MkERequisitionForm from './requisition/MkERequisitionForm';
 import {
-  REQUISITION_STATUS_OPTIONS,
+  REQUISITION_STATUS_FILTER_TABS,
+  type RequisitionStatusFilterKey,
   type ApproverDirectoryCandidate,
   type RequisitionStatus,
   type RequisitionStage,
@@ -32,6 +33,7 @@ import {
   loadLocalNotifications,
   saveLocalNotifications,
   formatRequisitionMoney,
+  matchesRequisitionStatusFilter,
   normalizeRequisitionStatus,
   computeRequisitionCommitments,
   applyRequisitionDecision,
@@ -80,10 +82,7 @@ export interface CashRequisitionModuleProps {
   onMarkNotificationRead?: (id: string) => void;
 }
 
-const STATUS_FILTERS: Array<'All' | RequisitionStatus> = [
-  'All',
-  ...REQUISITION_STATUS_OPTIONS,
-];
+const STATUS_FILTERS = REQUISITION_STATUS_FILTER_TABS;
 
 export default function CashRequisitionModule({
   currentUserName,
@@ -117,7 +116,7 @@ export default function CashRequisitionModule({
   const requisitions = isControlled ? externalRequisitions! : localRequisitions;
   const notifications = externalNotifications ?? localNotifications;
 
-  const [filterStatus, setFilterStatus] = useState<'All' | RequisitionStatus>('All');
+  const [filterStatus, setFilterStatus] = useState<RequisitionStatusFilterKey>('All');
   const [localSearch, setLocalSearch] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -165,7 +164,7 @@ export default function CashRequisitionModule({
   const filteredRequisitions = useMemo(() => {
     return requisitions.filter((item) => {
       const normalized = normalizeRequisitionStatus(item.status || item.stage);
-      if (filterStatus !== 'All' && normalized !== filterStatus) return false;
+      if (!matchesRequisitionStatusFilter(item, filterStatus)) return false;
       if (!combinedSearch) return true;
       const haystack = [
         item.referenceCode,
@@ -507,7 +506,9 @@ export default function CashRequisitionModule({
           </div>
         </div>
         <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5">
-          <div className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">Canceled</div>
+          <div className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">
+            Withdrawn / Canceled
+          </div>
           <div className="mt-1 text-xl font-bold text-[#556B82] dark:text-[#A9B7C6] tabular-nums">
             {commitments.counts.Canceled}
           </div>
@@ -531,27 +532,32 @@ export default function CashRequisitionModule({
         </div>
 
         <div className="xl:col-span-7 space-y-3.5">
-          {/* Filters & Search */}
-          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {STATUS_FILTERS.map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    onClick={() => setFilterStatus(tab)}
-                    className={`px-2.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer ${
-                      filterStatus === tab
-                        ? 'bg-[#0070F2] text-white'
-                        : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
-                    }`}
-                  >
-                    {tab} ({commitments.counts[tab]})
-                  </button>
-                ))}
+          {/* Status Sub-Tabs & Search (aligned with Leave Requests layout) */}
+          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl p-3.5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="eRequisition status filters">
+                {STATUS_FILTERS.map((tab) => {
+                  const isActive = filterStatus === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setFilterStatus(tab.key)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+                        isActive
+                          ? 'bg-[#0070F2] text-white'
+                          : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40 hover:text-[#1D2D3E] dark:hover:text-white'
+                      }`}
+                    >
+                      {tab.label} ({commitments.counts[tab.key]})
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="relative w-full sm:w-56">
+              <div className="relative w-full sm:w-56 shrink-0">
                 <Search className="w-3.5 h-3.5 text-[#556B82] absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -566,10 +572,17 @@ export default function CashRequisitionModule({
 
           {/* Requisition Cards */}
           {filteredRequisitions.length === 0 ? (
-            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-8 text-center">
+            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl p-8 text-center">
               <Banknote className="w-8 h-8 text-[#98A6B5] mx-auto mb-2" />
               <p className="text-sm font-semibold text-[#1D2D3E] dark:text-white">
                 No requisitions found
+              </p>
+              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">
+                {filterStatus === 'All'
+                  ? 'Submit an MK eRequisition form to request activity funds.'
+                  : `No requisitions match the ${
+                      STATUS_FILTERS.find((t) => t.key === filterStatus)?.label || filterStatus
+                    } filter.`}
               </p>
             </div>
           ) : (
