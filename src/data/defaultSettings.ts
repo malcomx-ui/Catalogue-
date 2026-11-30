@@ -1,5 +1,6 @@
-import { NotificationRulesConfig, SystemSettings } from '../types';
+import { NotificationRulesConfig, RequisitionFormSettingsConfig, SystemSettings } from '../types';
 import { DEFAULT_UGANDA_HOLIDAYS } from '../utils/ugandaHolidays';
+import { DEFAULT_REQUISITION_STANDARD_ITEMS } from '../lib/cashRequisitionStore';
 
 export const DEFAULT_NOTIFICATION_RULES: NotificationRulesConfig = {
   persistentUnreadPopup: true,
@@ -11,6 +12,12 @@ export const DEFAULT_NOTIFICATION_RULES: NotificationRulesConfig = {
   branchScopedAlerts: true,
   excludePastHearings: true,
   markReadOnOpen: true,
+};
+
+export const DEFAULT_REQUISITION_SETTINGS: RequisitionFormSettingsConfig = {
+  standardItems: [...DEFAULT_REQUISITION_STANDARD_ITEMS],
+  requireDeclineReason: true,
+  excludeDeclinedAndCanceledFromPending: true,
 };
 
 export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
@@ -197,4 +204,5 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   ],
   publicHolidays: DEFAULT_UGANDA_HOLIDAYS,
   notificationRules: DEFAULT_NOTIFICATION_RULES,
+  requisitionSettings: DEFAULT_REQUISITION_SETTINGS,
 };

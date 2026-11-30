@@ -18,21 +18,126 @@ export const FEE_NOTE_STATUS_OPTIONS = [
 
 export type FeeNoteStatus = (typeof FEE_NOTE_STATUS_OPTIONS)[number];
 
-export const REQUISITION_STANDARD_ITEMS = [
-  'Court Filing Fees',
-  'Transport & Fuel',
-  'Registry & Search Fees',
-  'Process Service',
-  'Per Diem & Facilitation',
-  'Printing & Photocopying',
-  'Commissioning & Certification',
-  'Courier & Postage',
-  'Accommodation & Meals',
-  'Professional & Expert Fees',
-  'Other',
+export const DEFAULT_REQUISITION_STANDARD_ITEMS = [
+  'Transport',
+  'Sundry for Mortgage',
+  'Registration Fees',
+  'Bank Charges',
+  'Stamp Duty',
 ] as const;
 
-export type RequisitionStandardItem = (typeof REQUISITION_STANDARD_ITEMS)[number];
+export const REQUISITION_STANDARD_ITEMS = DEFAULT_REQUISITION_STANDARD_ITEMS;
+
+export type RequisitionStandardItem = (typeof DEFAULT_REQUISITION_STANDARD_ITEMS)[number];
+
+export const REQUISITION_SETTINGS_UPDATED_EVENT = 'mk_requisition_settings_updated';
+
+export function sanitizeRequisitionStandardItems(items: unknown): string[] {
+  if (!Array.isArray(items)) {
+    return [...DEFAULT_REQUISITION_STANDARD_ITEMS];
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of items) {
+    const label = String(raw ?? '').trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(label);
+  }
+  return cleaned.length > 0 ? cleaned : [...DEFAULT_REQUISITION_STANDARD_ITEMS];
+}
+
+let configuredRequisitionStandardItems: string[] = [...DEFAULT_REQUISITION_STANDARD_ITEMS];
+
+export function getConfiguredRequisitionStandardItems(): string[] {
+  return [...configuredRequisitionStandardItems];
+}
+
+export function setConfiguredRequisitionStandardItems(items: unknown): string[] {
+  const next = sanitizeRequisitionStandardItems(items);
+  configuredRequisitionStandardItems = next;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(REQUISITION_SETTINGS_UPDATED_EVENT, {
+        detail: { standardItems: next },
+      })
+    );
+  }
+  return [...next];
+}
+
+export async function fetchRequisitionSettingsFromPocketBase(): Promise<{
+  standardItems: string[];
+  requireDeclineReason: boolean;
+  excludeDeclinedAndCanceledFromPending: boolean;
+} | null> {
+  if (!isPocketBaseConfigured) return null;
+  try {
+    const res = await safePbGetFullList<any>('requisition_settings', {
+      pageSize: 10,
+      skipCache: true,
+    });
+    if (res.missingCollection || res.error || !Array.isArray(res.data) || res.data.length === 0) {
+      return null;
+    }
+    const record = res.data[0];
+    let rawItems = record?.standard_items ?? record?.standardItems;
+    if (typeof rawItems === 'string') {
+      try {
+        rawItems = JSON.parse(rawItems);
+      } catch {
+        rawItems = null;
+      }
+    }
+    return {
+      standardItems: sanitizeRequisitionStandardItems(rawItems),
+      requireDeclineReason: record?.require_decline_reason !== false,
+      excludeDeclinedAndCanceledFromPending:
+        record?.exclude_declined_canceled_pending !== false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveRequisitionSettingsToPocketBase(settings: {
+  standardItems: string[];
+  requireDeclineReason?: boolean;
+  excludeDeclinedAndCanceledFromPending?: boolean;
+}): Promise<boolean> {
+  if (!isPocketBaseConfigured || !pb.authStore.token) return false;
+  try {
+    const cleanItems = sanitizeRequisitionStandardItems(settings.standardItems);
+    const listRes = await safePbGetFullList<any>('requisition_settings', {
+      pageSize: 10,
+      skipCache: true,
+    });
+    if (listRes.missingCollection || listRes.error) {
+      return false;
+    }
+    const payload = {
+      setting_key: 'mk_erequisition',
+      standard_items: cleanItems,
+      require_decline_reason: settings.requireDeclineReason !== false,
+      exclude_declined_canceled_pending:
+        settings.excludeDeclinedAndCanceledFromPending !== false,
+    };
+    const existing = Array.isArray(listRes.data) ? listRes.data[0] : null;
+    if (existing?.id && isValidPocketBaseId(existing.id)) {
+      await pb.collection('requisition_settings').update(existing.id, payload, {
+        requestKey: null,
+      });
+    } else {
+      await pb.collection('requisition_settings').create(payload, { requestKey: null });
+    }
+    invalidatePbCache('requisition_settings');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const REQUISITION_STATUS_OPTIONS = [
   'Pending Approval',

@@ -58,6 +58,7 @@ export interface CashRequisitionModuleProps {
   activeBranchId?: string;
   activeBranch?: string;
   directoryUsers?: ApproverDirectoryCandidate[];
+  standardItems?: string[];
   isApprover?: boolean;
   searchQuery?: string;
   compactHeader?: boolean;
@@ -92,6 +93,7 @@ export default function CashRequisitionModule({
   activeBranchId,
   activeBranch = 'Kampala Central (Head Office)',
   directoryUsers,
+  standardItems,
   isApprover = true,
   searchQuery = '',
   compactHeader = false,
@@ -523,6 +525,7 @@ export default function CashRequisitionModule({
             branchId={activeBranchId}
             branch={activeBranch}
             directoryUsers={directoryUsers}
+            standardItems={standardItems}
             onSubmit={handleFormSubmit}
           />
         </div>

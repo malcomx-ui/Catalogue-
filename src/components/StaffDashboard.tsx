@@ -2278,6 +2278,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     branchId={effectiveUser?.branchId || (effectiveUser as any)?.branch_id || undefined}
                     branch={activeBranchLabel}
                     directoryUsers={availableUsers}
+                    standardItems={systemSettings?.requisitionSettings?.standardItems}
                     onSubmit={handleSubmitRequisition}
                     onCancel={() => setActiveModal(null)}
                   />

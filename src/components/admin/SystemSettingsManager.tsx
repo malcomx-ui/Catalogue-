@@ -8,7 +8,11 @@ import {
   NotificationRulesConfig,
 } from '../../types';
 import { DEFAULT_UGANDA_HOLIDAYS } from '../../utils/ugandaHolidays';
-import { DEFAULT_NOTIFICATION_RULES } from '../../data/defaultSettings';
+import { DEFAULT_NOTIFICATION_RULES, DEFAULT_REQUISITION_SETTINGS } from '../../data/defaultSettings';
+import {
+  DEFAULT_REQUISITION_STANDARD_ITEMS,
+  sanitizeRequisitionStandardItems,
+} from '../../lib/cashRequisitionStore';
 import {
   Sliders,
   CheckCircle2,
@@ -37,6 +41,9 @@ import {
   CalendarDays,
   Repeat,
   Bell,
+  Banknote,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 
 import { isUserAdmin } from '../../lib/supabase';
@@ -45,11 +52,15 @@ export const SystemSettingsManager: React.FC = () => {
   const { systemSettings, updateSystemSettings, currentUser, userPermissions, setActiveTab: setMainTab } = useApp();
   const isSuperAdmin = isUserAdmin(currentUser) || userPermissions.canManageSettings;
 
-  const [activeTab, setActiveTab] = useState<'intake' | 'features' | 'courts' | 'practice' | 'holidays' | 'notifications' | 'firm'>('intake');
+  const [activeTab, setActiveTab] = useState<'intake' | 'features' | 'courts' | 'practice' | 'holidays' | 'requisitions' | 'notifications' | 'firm'>('intake');
   const [formData, setFormData] = useState(systemSettings);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [newCourt, setNewCourt] = useState('');
   const [newPracticeArea, setNewPracticeArea] = useState('');
+  const [newStandardItem, setNewStandardItem] = useState('');
+  const [standardItemError, setStandardItemError] = useState<string | null>(null);
+  const [editingStandardItemIdx, setEditingStandardItemIdx] = useState<number | null>(null);
+  const [editingStandardItemValue, setEditingStandardItemValue] = useState('');
 
   // Public Holidays configuration state
   const [holidayCategoryFilter, setHolidayCategoryFilter] = useState<'All' | PublicHolidayConfig['category']>('All');
@@ -293,6 +304,93 @@ export const SystemSettingsManager: React.FC = () => {
     setHolidayError(null);
   };
 
+  // Requisition Form Settings & Rules handlers (Super Admin)
+  const configuredStandardItems: string[] = sanitizeRequisitionStandardItems(
+    formData.requisitionSettings?.standardItems
+  );
+
+  const updateStandardItemsList = (nextItems: string[]) => {
+    setFormData((prev) => ({
+      ...prev,
+      requisitionSettings: {
+        ...DEFAULT_REQUISITION_SETTINGS,
+        ...(prev.requisitionSettings || {}),
+        standardItems: nextItems,
+      },
+    }));
+  };
+
+  const handleAddStandardItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newStandardItem.trim();
+    if (!clean) {
+      setStandardItemError('Enter a Standard item name before adding.');
+      return;
+    }
+    const exists = configuredStandardItems.some(
+      (item) => item.trim().toLowerCase() === clean.toLowerCase()
+    );
+    if (exists) {
+      setStandardItemError(`"${clean}" is already in Standard items.`);
+      return;
+    }
+    updateStandardItemsList([...configuredStandardItems, clean]);
+    setNewStandardItem('');
+    setStandardItemError(null);
+  };
+
+  const handleRemoveStandardItem = (indexToRemove: number) => {
+    if (configuredStandardItems.length <= 1) {
+      setStandardItemError('At least one Standard item option must remain configured.');
+      return;
+    }
+    const next = configuredStandardItems.filter((_, idx) => idx !== indexToRemove);
+    updateStandardItemsList(next);
+    if (editingStandardItemIdx === indexToRemove) {
+      setEditingStandardItemIdx(null);
+      setEditingStandardItemValue('');
+    }
+    setStandardItemError(null);
+  };
+
+  const handleMoveStandardItem = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= configuredStandardItems.length) return;
+    const next = [...configuredStandardItems];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    updateStandardItemsList(next);
+    setEditingStandardItemIdx(null);
+    setStandardItemError(null);
+  };
+
+  const handleSaveEditStandardItem = (index: number) => {
+    const clean = editingStandardItemValue.trim();
+    if (!clean) {
+      setStandardItemError('Standard item name cannot be empty.');
+      return;
+    }
+    const duplicate = configuredStandardItems.some(
+      (item, idx) => idx !== index && item.trim().toLowerCase() === clean.toLowerCase()
+    );
+    if (duplicate) {
+      setStandardItemError(`"${clean}" is already in Standard items.`);
+      return;
+    }
+    const next = configuredStandardItems.map((item, idx) => (idx === index ? clean : item));
+    updateStandardItemsList(next);
+    setEditingStandardItemIdx(null);
+    setEditingStandardItemValue('');
+    setStandardItemError(null);
+  };
+
+  const handleResetDefaultStandardItems = () => {
+    updateStandardItemsList([...DEFAULT_REQUISITION_STANDARD_ITEMS]);
+    setEditingStandardItemIdx(null);
+    setEditingStandardItemValue('');
+    setStandardItemError(null);
+  };
+
   // Presets
   const applyPreset = (preset: 'minimal' | 'standard' | 'strict') => {
     setFormData((prev) => {
@@ -444,6 +542,18 @@ export const SystemSettingsManager: React.FC = () => {
         >
           <CalendarDays className="w-3.5 h-3.5" />
           <span>Public Holidays ({configuredHolidays.length})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('requisitions')}
+          className={`px-3.5 py-2 rounded-md font-semibold transition-colors flex items-center gap-2 whitespace-nowrap tabular-nums cursor-pointer ${
+            activeTab === 'requisitions'
+              ? 'bg-[#0070F2] text-white'
+              : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
+          }`}
+        >
+          <Banknote className="w-3.5 h-3.5" />
+          <span>Requisition Settings &amp; Rules ({configuredStandardItems.length})</span>
         </button>
 
         <button
@@ -1749,6 +1859,255 @@ export const SystemSettingsManager: React.FC = () => {
           </div>
         );
       })()}
+
+      {/* TAB: REQUISITION FORM SETTINGS & RULES */}
+      {activeTab === 'requisitions' && (
+        <div className="space-y-5 text-xs">
+          <div className="bg-[#1B2A38] text-white rounded-lg p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 border border-[#2B3E50]">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Banknote className="w-4 h-4 text-[#4DB1FF]" />
+                <h4 className="font-display text-sm font-bold tracking-tight">
+                  MK eRequisition Form Settings &amp; Rules
+                </h4>
+              </div>
+              <p className="text-xs text-[#A9B9CA] max-w-2xl leading-relaxed">
+                Manage the shared <strong>Standard items</strong> dropdown options for MK eRequisition across desktop and mobile. Default options match the Lark Suite Form Design; save changes to deploy updates immediately.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleResetDefaultStandardItems}
+                className="px-3 py-2 rounded-md bg-[#24394E] hover:bg-[#2E4863] border border-[#2B3E50] text-xs font-semibold text-white inline-flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-[#4DB1FF]" />
+                <span>Reset Lark Suite Defaults</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSave}
+                className="px-3.5 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-xs font-semibold text-white inline-flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save Settings</span>
+              </button>
+            </div>
+          </div>
+
+          {standardItemError && (
+            <div className="p-3 rounded-lg bg-[#FFEFEF] dark:bg-[#AA0808]/20 border border-[#F7B9B9] dark:border-[#AA0808]/40 text-[#AA0808] dark:text-[#FF7A7A] text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{standardItemError}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Standard Items List Configuration */}
+            <div className="lg:col-span-7 bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+              <div className="p-4 sm:p-5 border-b border-[#E5E8EC] dark:border-[#2E3742] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h5 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
+                    Standard items Dropdown Options
+                  </h5>
+                  <span className="px-2 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] font-semibold text-[11px] tabular-nums">
+                    {configuredStandardItems.length} option{configuredStandardItems.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+
+                <form onSubmit={handleAddStandardItem} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="text"
+                    value={newStandardItem}
+                    onChange={(e) => {
+                      setNewStandardItem(e.target.value);
+                      if (standardItemError) setStandardItemError(null);
+                    }}
+                    placeholder="Add new Standard item option"
+                    className="flex-1 px-3 py-2 text-xs border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] text-[#1D2D3E] dark:text-[#EAECEE] rounded-md focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3.5 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold transition-colors shrink-0 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Option</span>
+                  </button>
+                </form>
+              </div>
+
+              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                {configuredStandardItems.map((item, idx) => {
+                  const isEditing = editingStandardItemIdx === idx;
+                  const isDefault = (DEFAULT_REQUISITION_STANDARD_ITEMS as readonly string[]).includes(item);
+
+                  return (
+                    <div
+                      key={`${item}-${idx}`}
+                      className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#F8FAFC] dark:hover:bg-[#171C22]/60 transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <span className="w-6 h-6 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/15 text-[#0070F2] dark:text-[#4DB1FF] font-mono tabular-nums text-[11px] flex items-center justify-center font-bold shrink-0">
+                          {idx + 1}
+                        </span>
+
+                        {isEditing ? (
+                          <div className="flex items-center gap-2 flex-1 min-w-0">
+                            <input
+                              type="text"
+                              value={editingStandardItemValue}
+                              onChange={(e) => setEditingStandardItemValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleSaveEditStandardItem(idx);
+                                } else if (e.key === 'Escape') {
+                                  setEditingStandardItemIdx(null);
+                                  setEditingStandardItemValue('');
+                                }
+                              }}
+                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-[#0070F2] bg-white dark:bg-[#171C22] text-[#1D2D3E] dark:text-[#EAECEE] rounded-md focus:outline-none"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveEditStandardItem(idx)}
+                              className="px-2.5 py-1.5 rounded bg-[#188918] hover:bg-[#136E13] text-white font-semibold cursor-pointer shrink-0"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingStandardItemIdx(null);
+                                setEditingStandardItemValue('');
+                              }}
+                              className="px-2 py-1.5 rounded border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#A9B7C6] font-semibold cursor-pointer shrink-0"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                              {item}
+                            </span>
+                            {isDefault && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#F1F4F9] dark:bg-[#242C35] text-[#556B82] dark:text-[#8A9DB2] text-[10px] font-medium shrink-0">
+                                Default
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {!isEditing && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleMoveStandardItem(idx, -1)}
+                            disabled={idx === 0}
+                            className="p-1 text-[#556B82] hover:text-[#0070F2] disabled:opacity-30 rounded cursor-pointer disabled:cursor-not-allowed"
+                            title="Move up"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMoveStandardItem(idx, 1)}
+                            disabled={idx === configuredStandardItems.length - 1}
+                            className="p-1 text-[#556B82] hover:text-[#0070F2] disabled:opacity-30 rounded cursor-pointer disabled:cursor-not-allowed"
+                            title="Move down"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingStandardItemIdx(idx);
+                              setEditingStandardItemValue(item);
+                              setStandardItemError(null);
+                            }}
+                            className="p-1 text-[#556B82] hover:text-[#0070F2] rounded cursor-pointer"
+                            title="Rename option"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveStandardItem(idx)}
+                            disabled={configuredStandardItems.length <= 1}
+                            className="p-1 text-[#556B82] hover:text-[#AA0808] disabled:opacity-30 rounded cursor-pointer disabled:cursor-not-allowed"
+                            title="Remove option"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Active Requisition Form Rules */}
+            <div className="lg:col-span-5 bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 space-y-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+              <div>
+                <h5 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
+                  Enforced Form &amp; Approval Rules
+                </h5>
+                <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+                  Applied consistently on PocketBase (<code className="font-mono">requisitions</code>), desktop, and mobile.
+                </p>
+              </div>
+
+              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                <div className="py-3 flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                      Require Non-Empty Decline Reason
+                    </p>
+                    <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+                      Approvers must enter a reason before marking a requisition Declined.
+                    </p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-[#EBF8EE] dark:bg-emerald-950/60 text-[#188918] dark:text-emerald-300 text-[10px] font-semibold shrink-0">
+                    Enforced
+                  </span>
+                </div>
+
+                <div className="py-3 flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                      Exclude Declined &amp; Canceled from Pending Commitments
+                    </p>
+                    <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+                      Only Pending Approval requisitions count toward active pending commitment totals and badges.
+                    </p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-[#EBF8EE] dark:bg-emerald-950/60 text-[#188918] dark:text-emerald-300 text-[10px] font-semibold shrink-0">
+                    Enforced
+                  </span>
+                </div>
+
+                <div className="py-3 flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                      Auto-Calculated Total Amount (UGX)
+                    </p>
+                    <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+                      Real-time sum of repeatable Budget details rows with Copy cloning and guarded Delete on the last row.
+                    </p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-[#EBF8EE] dark:bg-emerald-950/60 text-[#188918] dark:text-emerald-300 text-[10px] font-semibold shrink-0">
+                    Enforced
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {activeTab === 'firm' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 shadow-xs hover:shadow-md transition-shadow space-y-4 text-xs">

@@ -858,6 +858,12 @@ export interface NotificationRulesConfig {
   markReadOnOpen: boolean;
 }
 
+export interface RequisitionFormSettingsConfig {
+  standardItems: string[];
+  requireDeclineReason: boolean;
+  excludeDeclinedAndCanceledFromPending: boolean;
+}
+
 export interface SystemSettings {
   version: string;
   lastUpdated: string;
@@ -870,6 +876,7 @@ export interface SystemSettings {
   practiceAreas: string[];
   publicHolidays: PublicHolidayConfig[];
   notificationRules: NotificationRulesConfig;
+  requisitionSettings?: RequisitionFormSettingsConfig;
 }
 
 export interface AuditLog {

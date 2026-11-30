@@ -85,6 +85,7 @@ const MainLayout: React.FC = () => {
     setIsNewCaseModalOpen,
     currentUser,
     availableUsers,
+    systemSettings,
   } = useApp();
 
   const [isFirstLoginModalOpen, setIsFirstLoginModalOpen] = useState(false);
@@ -529,6 +530,7 @@ const MainLayout: React.FC = () => {
               activeBranchId={effectiveUser?.branchId || undefined}
               activeBranch={effectiveBranchName}
               directoryUsers={availableUsers}
+              standardItems={systemSettings?.requisitionSettings?.standardItems}
               isApprover={isCashApprover}
               searchQuery={globalSearchQuery}
               requisitions={cashRequisitions}

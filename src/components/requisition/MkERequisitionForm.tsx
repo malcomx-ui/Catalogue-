@@ -14,7 +14,7 @@ import { pb } from '../../lib/pocketbase';
 import { resolveCanonicalBranchMeta } from '../../lib/branchRegistry';
 import {
   FEE_NOTE_STATUS_OPTIONS,
-  REQUISITION_STANDARD_ITEMS,
+  REQUISITION_SETTINGS_UPDATED_EVENT,
   type ApproverDirectoryCandidate,
   type CreateCashRequisitionInput,
   type FeeNoteStatus,
@@ -27,6 +27,8 @@ import {
   formatRequisitionMoney,
   resolveRequisitionApprovalPath,
   fetchPocketBaseUsersForApproval,
+  getConfiguredRequisitionStandardItems,
+  sanitizeRequisitionStandardItems,
 } from '../../lib/cashRequisitionStore';
 
 export interface MkERequisitionFormProps {
@@ -37,6 +39,7 @@ export interface MkERequisitionFormProps {
   branchId?: string;
   branch: string;
   directoryUsers?: ApproverDirectoryCandidate[];
+  standardItems?: string[];
   onSubmit: (input: CreateCashRequisitionInput) => Promise<boolean> | boolean;
   onCancel?: () => void;
   submitLabel?: string;
@@ -68,6 +71,7 @@ export default function MkERequisitionForm({
   branchId,
   branch,
   directoryUsers,
+  standardItems,
   onSubmit,
   onCancel,
   submitLabel = 'Submit',
@@ -83,6 +87,28 @@ export default function MkERequisitionForm({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pbUsers, setPbUsers] = useState<ApproverDirectoryCandidate[]>(directoryUsers || []);
+  const [sharedStandardItems, setSharedStandardItems] = useState<string[]>(() =>
+    getConfiguredRequisitionStandardItems()
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleSettingsUpdate = () => {
+      setSharedStandardItems(getConfiguredRequisitionStandardItems());
+    };
+    window.addEventListener(REQUISITION_SETTINGS_UPDATED_EVENT, handleSettingsUpdate);
+    return () => {
+      window.removeEventListener(REQUISITION_SETTINGS_UPDATED_EVENT, handleSettingsUpdate);
+    };
+  }, []);
+
+  const activeStandardItems = useMemo(
+    () =>
+      Array.isArray(standardItems) && standardItems.length > 0
+        ? sanitizeRequisitionStandardItems(standardItems)
+        : sharedStandardItems,
+    [standardItems, sharedStandardItems]
+  );
 
   // Load PocketBase `users` records for live Approval Process routing
   useEffect(() => {
@@ -463,7 +489,7 @@ export default function MkERequisitionForm({
                           className={`${inputBaseClass} border-[#D0D7DE] dark:border-[#394553]`}
                         >
                           <option value="">Please select</option>
-                          {REQUISITION_STANDARD_ITEMS.map((item) => (
+                          {activeStandardItems.map((item) => (
                             <option key={item} value={item}>
                               {item}
                             </option>

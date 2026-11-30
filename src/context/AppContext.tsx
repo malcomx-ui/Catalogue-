@@ -27,8 +27,14 @@ import {
   INITIAL_SYNC_LOGS,
   DEFAULT_ROLES,
 } from '../data/initialData';
-import { DEFAULT_SYSTEM_SETTINGS } from '../data/defaultSettings';
+import { DEFAULT_SYSTEM_SETTINGS, DEFAULT_REQUISITION_SETTINGS } from '../data/defaultSettings';
 import { DEFAULT_UGANDA_HOLIDAYS, setConfiguredPublicHolidays } from '../utils/ugandaHolidays';
+import {
+  sanitizeRequisitionStandardItems,
+  setConfiguredRequisitionStandardItems,
+  fetchRequisitionSettingsFromPocketBase,
+  saveRequisitionSettingsToPocketBase,
+} from '../lib/cashRequisitionStore';
 import { cleanCaseNumber } from '../utils/caseNumber';
 import { recordCurrentUserSession } from '../services/sessionService';
 import {
@@ -520,6 +526,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...DEFAULT_SYSTEM_SETTINGS.notificationRules,
               ...(parsed.notificationRules || {}),
             },
+            requisitionSettings: {
+              ...DEFAULT_REQUISITION_SETTINGS,
+              ...(parsed.requisitionSettings || {}),
+              standardItems: sanitizeRequisitionStandardItems(
+                parsed.requisitionSettings?.standardItems
+              ),
+            },
           };
         }
       }
@@ -531,6 +544,76 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     setConfiguredPublicHolidays(systemSettings.publicHolidays);
   }, [systemSettings.publicHolidays]);
+
+  // Keep shared MK eRequisition Standard items synchronized across desktop & mobile
+  useEffect(() => {
+    setConfiguredRequisitionStandardItems(
+      systemSettings.requisitionSettings?.standardItems ?? DEFAULT_REQUISITION_SETTINGS.standardItems
+    );
+  }, [systemSettings.requisitionSettings]);
+
+  // Hydrate shared requisition form settings from server / PocketBase so desktop & mobile stay identical
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const pbReqSettings = await fetchRequisitionSettingsFromPocketBase();
+        if (active && pbReqSettings) {
+          setSystemSettings((prev) => {
+            const next: SystemSettings = {
+              ...prev,
+              requisitionSettings: {
+                ...DEFAULT_REQUISITION_SETTINGS,
+                ...(prev.requisitionSettings || {}),
+                ...pbReqSettings,
+                standardItems: sanitizeRequisitionStandardItems(pbReqSettings.standardItems),
+              },
+            };
+            try {
+              localStorage.setItem('mk_advocates_system_settings_v2', JSON.stringify(next));
+            } catch {}
+            return next;
+          });
+          return;
+        }
+      } catch {
+        // Fallback to central server /api/database
+      }
+
+      try {
+        const res = await fetch('/api/database');
+        if (!res.ok) return;
+        const json = await res.json();
+        const remoteSettings = json?.data?.systemSettings;
+        if (!active || !remoteSettings || typeof remoteSettings !== 'object') return;
+        const remoteReq = remoteSettings.requisitionSettings;
+        if (remoteReq && Array.isArray(remoteReq.standardItems) && remoteReq.standardItems.length > 0) {
+          setSystemSettings((prev) => {
+            const prevTime = prev.lastUpdated ? new Date(prev.lastUpdated).getTime() : 0;
+            const remoteTime = remoteSettings.lastUpdated ? new Date(remoteSettings.lastUpdated).getTime() : 0;
+            if (remoteTime < prevTime) return prev;
+            const next: SystemSettings = {
+              ...prev,
+              requisitionSettings: {
+                ...DEFAULT_REQUISITION_SETTINGS,
+                ...remoteReq,
+                standardItems: sanitizeRequisitionStandardItems(remoteReq.standardItems),
+              },
+            };
+            try {
+              localStorage.setItem('mk_advocates_system_settings_v2', JSON.stringify(next));
+            } catch {}
+            return next;
+          });
+        }
+      } catch {
+        // offline mode / local storage cache active
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('all');
   const [selectedLawyerFilter, setSelectedLawyerFilterState] = useState<string>('all');
@@ -1576,6 +1659,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         localStorage.setItem('mk_advocates_system_settings_v2', JSON.stringify(next));
       } catch (e) {}
       setConfiguredPublicHolidays(next.publicHolidays);
+      if (next.requisitionSettings) {
+        const cleanReqSettings = {
+          ...DEFAULT_REQUISITION_SETTINGS,
+          ...next.requisitionSettings,
+          standardItems: sanitizeRequisitionStandardItems(next.requisitionSettings.standardItems),
+        };
+        next.requisitionSettings = cleanReqSettings;
+        setConfiguredRequisitionStandardItems(cleanReqSettings.standardItems);
+        void saveRequisitionSettingsToPocketBase(cleanReqSettings);
+      }
 
       // Immediately push to backend so changes reflect on all machines
       fetch('/api/database', {
