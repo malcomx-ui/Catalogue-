@@ -472,6 +472,8 @@ export function validateERequisitionInput(params: {
 
 export interface ApproverDirectoryCandidate {
   id?: string;
+  userId?: string | null;
+  user_id?: string | null;
   name?: string;
   full_name?: string;
   email?: string;
@@ -501,7 +503,7 @@ export function resolveRequisitionApprovalPath(params: {
 
   const normalizedUsers = (params.users || [])
     .map((u) => {
-      const id = String(u?.id || '').trim();
+      const id = String(u?.userId || u?.user_id || u?.id || '').trim();
       const name = String(u?.name || u?.full_name || '').trim();
       const email = String(u?.email || '').trim().toLowerCase();
       const role = String(u?.role || '').trim().toLowerCase();
@@ -1094,7 +1096,23 @@ export async function createRequisitionInPocketBase(
     } catch (expandErr: any) {
       const status = Number(expandErr?.status ?? expandErr?.response?.code ?? 0);
       if (status === 400) {
-        record = await pb.collection('requisitions').create(pbPayload, { requestKey: null });
+        try {
+          record = await pb.collection('requisitions').create(pbPayload, { requestKey: null });
+        } catch (retryErr: any) {
+          const retryStatus = Number(retryErr?.status ?? retryErr?.response?.code ?? 0);
+          const errFields = retryErr?.response?.data || retryErr?.data || {};
+          if (
+            retryStatus === 400 &&
+            (errFields?.approver !== undefined || errFields?.requester !== undefined)
+          ) {
+            const safePayload = { ...pbPayload };
+            if (errFields?.approver !== undefined) delete safePayload.approver;
+            if (errFields?.requester !== undefined) delete safePayload.requester;
+            record = await pb.collection('requisitions').create(safePayload, { requestKey: null });
+          } else {
+            throw retryErr;
+          }
+        }
       } else {
         throw expandErr;
       }
@@ -1194,7 +1212,23 @@ export async function updateRequisitionStatusInPocketBase(
     } catch (expandErr: any) {
       const status = Number(expandErr?.status ?? expandErr?.response?.code ?? 0);
       if (status === 400) {
-        record = await pb.collection('requisitions').update(req.id, payload, { requestKey: null });
+        try {
+          record = await pb.collection('requisitions').update(req.id, payload, { requestKey: null });
+        } catch (retryErr: any) {
+          const retryStatus = Number(retryErr?.status ?? retryErr?.response?.code ?? 0);
+          const errFields = retryErr?.response?.data || retryErr?.data || {};
+          if (
+            retryStatus === 400 &&
+            (errFields?.approver !== undefined || errFields?.decided_by !== undefined)
+          ) {
+            const safePayload = { ...payload };
+            if (errFields?.approver !== undefined) delete safePayload.approver;
+            if (errFields?.decided_by !== undefined) delete safePayload.decided_by;
+            record = await pb.collection('requisitions').update(req.id, safePayload, { requestKey: null });
+          } else {
+            throw retryErr;
+          }
+        }
       } else {
         throw expandErr;
       }
