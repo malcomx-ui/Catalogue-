@@ -5,11 +5,20 @@ import {
   isAdminFinanceAssistantUser,
   canDeleteStaffOrEmployee,
   canAccessHrManagement,
+  canApproveCashRequisitions,
   submitLeaveRequest,
   syncFirmUsersToHrModule,
   getStaffLeaveBalances,
   type StaffLeaveBalance,
 } from '../lib/hrSupabase';
+import CashRequisitionModule from './CashRequisitionModule';
+import {
+  type ApprovalActionType,
+  type CashRequisitionItem,
+  type CreateCashRequisitionInput,
+  type RequisitionNotification,
+  normalizeRequisitionStatus,
+} from '../lib/cashRequisitionStore';
 import {
   pb,
   isValidPocketBaseId,
@@ -116,6 +125,7 @@ import {
   AlertCircle,
   Link2,
   Settings2,
+  Banknote,
 } from 'lucide-react';
 
 // ============================================================================
@@ -1041,11 +1051,34 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
 export interface HrModuleEntryProps {
   currentUser?: ActiveUser | null;
   gateForSuperAdmin?: boolean;
+  requisitions?: CashRequisitionItem[];
+  requisitionNotifications?: RequisitionNotification[];
+  onRefreshRequisitions?: () => Promise<void> | void;
+  onCreateRequisition?: (
+    input: CreateCashRequisitionInput
+  ) => Promise<CashRequisitionItem | null> | CashRequisitionItem | null;
+  onDecideRequisition?: (
+    req: CashRequisitionItem,
+    action: ApprovalActionType,
+    reason: string
+  ) =>
+    | Promise<{ updated: CashRequisitionItem; notification: RequisitionNotification } | null>
+    | { updated: CashRequisitionItem; notification: RequisitionNotification }
+    | null;
+  onMarkAllRequisitionNotificationsRead?: () => void;
+  onMarkRequisitionNotificationRead?: (id: string) => void;
 }
 
 export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   currentUser,
   gateForSuperAdmin = true,
+  requisitions,
+  requisitionNotifications,
+  onRefreshRequisitions,
+  onCreateRequisition,
+  onDecideRequisition,
+  onMarkAllRequisitionNotificationsRead,
+  onMarkRequisitionNotificationRead,
 }) => {
   const { availableUsers, branches, roles, systemSettings, refreshStaffFromSupabase } = useApp();
   const configuredHolidays = systemSettings?.publicHolidays;
@@ -1053,8 +1086,18 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const isSuperAdmin = isSuperAdminUser(currentUser);
   const canDeleteEmployees = canDeleteStaffOrEmployee(currentUser);
   const isFinanceAssistant = !isSuperAdmin && isAdminFinanceAssistantUser(currentUser);
+  const canApproveRequisitions = canApproveCashRequisitions(currentUser);
+  const pendingRequisitionsCount = useMemo(
+    () =>
+      (requisitions || []).filter(
+        (r) => normalizeRequisitionStatus(r.status || r.stage) === 'Pending Approval'
+      ).length,
+    [requisitions]
+  );
 
-  const [activeSubTab, setActiveSubTab] = useState<'employees' | 'leaves' | 'policies' | 'birthdays'>('employees');
+  const [activeSubTab, setActiveSubTab] = useState<
+    'employees' | 'leaves' | 'policies' | 'birthdays' | 'erequisition'
+  >('employees');
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<HrEmployee[]>(() => {
     const cached = readCachedUnifiedDirectory();
@@ -2771,6 +2814,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           <Cake className="w-4 h-4" />
           <span>Birthdays &amp; Wishes</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('erequisition')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition cursor-pointer ${
+            activeSubTab === 'erequisition'
+              ? 'bg-[#0070F2] text-white'
+              : 'bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
+          }`}
+        >
+          <Banknote className="w-4 h-4" />
+          <span>eRequisition</span>
+          {pendingRequisitionsCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold bg-[#FFF4E5] text-[#C35500] tabular-nums">
+              {pendingRequisitionsCount}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* TAB 1: EMPLOYEE DIRECTORY */}
@@ -3038,6 +3099,37 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       {/* TAB 3: BIRTHDAYS & WISHES */}
       {activeSubTab === 'birthdays' && (
         <BirthdayWidget currentUserId={currentUser?.id || ''} />
+      )}
+
+      {/* TAB 4: eREQUISITION */}
+      {activeSubTab === 'erequisition' && (
+        <CashRequisitionModule
+          currentUserName={
+            currentUser?.name ||
+            String(currentUser?.email || '').split('@')[0] ||
+            'Firm Staff'
+          }
+          currentUserRole={resolveRoleDisplayTitle(
+            currentUser?.role,
+            (currentUser as any)?.roleTitle,
+            currentUser?.roleId || currentUser?.role_id
+          )}
+          currentUserId={currentUser?.id || currentUser?.employeeId || undefined}
+          currentUserEmail={currentUser?.email || undefined}
+          activeBranchId={currentUser?.branchId || undefined}
+          activeBranch={currentUser?.branchName || 'Kampala Central (Head Office)'}
+          directoryUsers={availableUsers}
+          standardItems={systemSettings?.requisitionSettings?.standardItems}
+          isApprover={canApproveRequisitions}
+          compactHeader={true}
+          requisitions={requisitions}
+          notifications={requisitionNotifications}
+          onRefreshRequisitions={onRefreshRequisitions}
+          onCreateRequisition={onCreateRequisition}
+          onApplyDecision={onDecideRequisition}
+          onMarkAllNotificationsRead={onMarkAllRequisitionNotificationsRead}
+          onMarkNotificationRead={onMarkRequisitionNotificationRead}
+        />
       )}
       </>
       )}

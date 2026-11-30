@@ -127,7 +127,7 @@ const MainLayout: React.FC = () => {
   }, [isAuthenticated, refreshCashRequisitions]);
 
   useEffect(() => {
-    if (!isAuthenticated || activeTab !== 'cash_requisitions') return;
+    if (!isAuthenticated || (activeTab !== 'cash_requisitions' && activeTab !== 'hr')) return;
     void refreshCashRequisitions();
   }, [isAuthenticated, activeTab, refreshCashRequisitions]);
 
@@ -566,7 +566,16 @@ const MainLayout: React.FC = () => {
         {activeTab === 'analytics' && (isPartnerOrSuperadmin ? <LitigationAnalytics /> : renderStaffDashboard())}
         {activeTab === 'hr' &&
           (canOpenHr ? (
-            <LockedHrModule currentUser={effectiveUser} />
+            <LockedHrModule
+              currentUser={effectiveUser}
+              requisitions={cashRequisitions}
+              requisitionNotifications={cashNotifications}
+              onRefreshRequisitions={refreshCashRequisitions}
+              onCreateRequisition={handleCreateCashRequisition}
+              onDecideRequisition={handleDecideCashRequisition}
+              onMarkAllRequisitionNotificationsRead={handleMarkAllCashNotificationsRead}
+              onMarkRequisitionNotificationRead={handleMarkCashNotificationRead}
+            />
           ) : (
             renderStaffDashboard()
           ))}
