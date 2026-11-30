@@ -37,6 +37,8 @@ import {
   CASH_REQUISITIONS_UPDATED_EVENT,
   fetchRequisitionsFromPocketBase,
   loadLocalRequisitions,
+  saveLocalRequisitions,
+  updateRequisitionStatusInPocketBase,
   type CashRequisitionItem,
 } from '../../lib/cashRequisitionStore';
 import type { ApprovalWorkflowItem } from '../ErpWorkspaceViews';
@@ -62,10 +64,18 @@ const TASKS_STORAGE_KEY = 'mk_staff_dashboard_tasks_v1';
 const LOCAL_LEAVES_STORAGE_KEY = 'mk_staff_leave_requests_v1';
 const LEGACY_DEMO_TASK_IDS = new Set(['tsk-1', 'tsk-2', 'tsk-3', 'tsk-4', 'tsk-5']);
 
+export interface RequisitionRefreshIdentity {
+  requesterId?: string;
+  requesterIds?: Array<string | null | undefined>;
+  requesterEmail?: string;
+  requesterName?: string;
+}
+
 export interface MyWorkspaceViewProps {
   approvals?: ApprovalWorkflowItem[];
   requisitions?: CashRequisitionItem[];
-  onRefreshRequisitions?: () => Promise<void> | void;
+  onRefreshRequisitions?: (identity?: RequisitionRefreshIdentity) => Promise<void> | void;
+  onWithdrawRequisition?: (req: CashRequisitionItem, reason: string) => Promise<unknown> | unknown;
 }
 
 function getNextTaskStatus(
@@ -144,6 +154,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   approvals = [],
   requisitions: controlledRequisitions,
   onRefreshRequisitions,
+  onWithdrawRequisition,
 }) => {
   const { currentUser, availableUsers, systemSettings, setActiveTab } = useApp();
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
@@ -291,11 +302,13 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
             effectiveUser?.id ||
             ''
         ).trim();
-        const userId = String(foundUnified?.userId || effectiveUser?.id || '').trim();
-        const email = String(foundUnified?.email || effectiveUser?.email || '').trim().toLowerCase();
+        const userId = String(foundUnified?.userId || effectiveUser?.id || pbAuthUserId || '').trim();
+        const email = String(foundUnified?.email || effectiveUser?.email || pbAuthUserEmail || '')
+          .trim()
+          .toLowerCase();
 
         const idCandidates = Array.from(
-          new Set([empId, userId].filter((id) => id && isValidPocketBaseId(id)))
+          new Set([empId, userId, pbAuthUserId].filter((id) => id && isValidPocketBaseId(id)))
         );
 
         const leaveFilter =
@@ -388,15 +401,16 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         setPersonalLeaves(combined);
 
         // Keep requisitions synced with PocketBase & shared module state
+        const refreshIdentity: RequisitionRefreshIdentity = {
+          requesterId: userId || empId || pbAuthUserId,
+          requesterIds: [userId, empId, pbAuthUserId, effectiveUser?.id],
+          requesterEmail: email || pbAuthUserEmail,
+          requesterName: foundUnified?.fullName || effectiveUser?.name || pbAuthUserName,
+        };
         if (onRefreshRequisitions) {
-          void onRefreshRequisitions();
+          void onRefreshRequisitions(refreshIdentity);
         } else {
-          const remoteReqs = await fetchRequisitionsFromPocketBase({
-            requesterId: userId || empId || pbAuthUserId,
-            requesterIds: [userId, empId, pbAuthUserId, effectiveUser?.id],
-            requesterEmail: email || pbAuthUserEmail,
-            requesterName: foundUnified?.fullName || effectiveUser?.name || pbAuthUserName,
-          }).catch(() => null);
+          const remoteReqs = await fetchRequisitionsFromPocketBase(refreshIdentity).catch(() => null);
           if (remoteReqs !== null) {
             setFallbackRequisitions(remoteReqs);
           } else {
@@ -407,7 +421,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         // Keep cached/local state on transient failure
       }
     },
-    [effectiveUser, configuredHolidays, onRefreshRequisitions]
+    [effectiveUser, configuredHolidays, onRefreshRequisitions, pbAuthUserId, pbAuthUserEmail, pbAuthUserName]
   );
 
   useEffect(() => {
@@ -710,6 +724,40 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     }
   };
 
+  const handleWithdrawPersonalRequisition = useCallback(
+    async (req: CashRequisitionItem, reason: string) => {
+      if (onWithdrawRequisition) {
+        return onWithdrawRequisition(req, reason);
+      }
+      const pbRes = await updateRequisitionStatusInPocketBase(
+        req,
+        'Canceled',
+        reason || 'Withdrawn by requester.',
+        resolvedName,
+        staffProfile.roleTitle
+      );
+      if (!pbRes.ok || !pbRes.requisition) {
+        showCleanMessage(
+          pbRes.error || `Unable to withdraw ${req.referenceCode}.`,
+          'warning'
+        );
+        return null;
+      }
+      setFallbackRequisitions((prev) => {
+        const next = prev.map((item) => (item.id === req.id ? pbRes.requisition! : item));
+        saveLocalRequisitions(next);
+        return next;
+      });
+      showCleanMessage(`${req.referenceCode} withdrawn.`, 'warning');
+      return pbRes.requisition;
+    },
+    [onWithdrawRequisition, resolvedName, staffProfile.roleTitle]
+  );
+
+  const handleManualRequisitionRefresh = useCallback(() => {
+    return hydratePersonalData(true);
+  }, [hydratePersonalData]);
+
   return (
     <>
       <StaffMemberWorkspace
@@ -721,6 +769,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         leaveRequests={personalLeaves}
         approvals={approvals}
         requisitions={activeRequisitions}
+        onRefreshRequisitions={handleManualRequisitionRefresh}
+        onWithdrawRequisition={handleWithdrawPersonalRequisition}
         onApplyLeave={handleOpenLeaveModal}
       />
 

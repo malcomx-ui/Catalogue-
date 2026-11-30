@@ -59,11 +59,16 @@ import {
   formatRequisitionMoney,
   getRequisitionApprovalSummary,
   loadLocalRequisitions,
+  matchesRequisitionStatusFilter,
   normalizeRequisitionStatus,
   requisitionBelongsToStaff,
+  REQUISITION_STATUS_FILTER_TABS,
+  saveLocalRequisitions,
+  updateRequisitionStatusInPocketBase,
   type CashRequisitionItem,
   type RequisitionStaffIdentity,
   type RequisitionStatus,
+  type RequisitionStatusFilterKey,
 } from '../../lib/cashRequisitionStore';
 import {
   buildHrisLeaveStatusMessage,
@@ -83,6 +88,7 @@ import { LeaveReviewModal } from '../leave/LeaveReviewModal';
 import {
   AlertTriangle,
   ArrowLeft,
+  Ban,
   Banknote,
   Briefcase,
   Building2,
@@ -103,6 +109,7 @@ import {
   Paperclip,
   Phone,
   Plus,
+  RefreshCw,
   Send,
   ShieldCheck,
   SlidersHorizontal,
@@ -206,6 +213,8 @@ export interface StaffMemberWorkspaceProps {
   onOpenLeaveReview?: (record: WorkspaceLeaveItem) => void;
   approvals?: ApprovalWorkflowItem[];
   requisitions?: CashRequisitionItem[];
+  onRefreshRequisitions?: () => Promise<void> | void;
+  onWithdrawRequisition?: (req: CashRequisitionItem, reason: string) => Promise<unknown> | unknown;
   onDecideApproval?: (id: string, decision: 'Approved' | 'Rejected') => void;
   wishes?: WorkspaceWishItem[];
   onSendWish?: (message: string) => Promise<void> | void;
@@ -316,6 +325,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   onOpenLeaveReview,
   approvals = [],
   requisitions: requisitionsProp,
+  onRefreshRequisitions,
+  onWithdrawRequisition,
   onDecideApproval,
   wishes = [],
   onSendWish,
@@ -414,6 +425,15 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   const [withdrawingLeaveId, setWithdrawingLeaveId] = useState<string | null>(null);
   const [withdrawReasonDraft, setWithdrawReasonDraft] = useState('');
   const [submittingWithdrawId, setSubmittingWithdrawId] = useState<string | null>(null);
+  const [requisitionStatusFilter, setRequisitionStatusFilter] =
+    useState<RequisitionStatusFilterKey>('All');
+  const [withdrawingReqTarget, setWithdrawingReqTarget] = useState<{
+    id: string;
+    section: 'status' | 'approved';
+  } | null>(null);
+  const [withdrawReqReasonDraft, setWithdrawReqReasonDraft] = useState('');
+  const [submittingWithdrawReqId, setSubmittingWithdrawReqId] = useState<string | null>(null);
+  const [refreshingReqs, setRefreshingReqs] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -708,15 +728,20 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
 
   // 2. Staff-specific Leave Requests & Workflow Approvals
   const staffLeaves = useMemo(() => {
-    const idLower = staff.id.toLowerCase();
+    const idCandidates = new Set(
+      [staff.id, staff.employeeId, staff.userId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
     const emailLower = normalizeToken(staff.email);
     return leaveRequests.filter((lr) => {
-      if (lr.employee_id && lr.employee_id.toLowerCase() === idLower) return true;
+      const lrEmp = String(lr.employee_id || '').trim().toLowerCase();
+      if (lrEmp && idCandidates.has(lrEmp)) return true;
       if (emailLower && normalizeToken(lr.employeeEmail) === emailLower) return true;
       if (matchesPerson(lr.employeeName, staff.name, staff.email)) return true;
       return false;
     });
-  }, [leaveRequests, staff.id, staff.name, staff.email]);
+  }, [leaveRequests, staff.id, staff.employeeId, staff.userId, staff.name, staff.email]);
 
   const staffWorkflowApprovals = useMemo(() => {
     return approvals.filter((a) => matchesPerson(a.requester, staff.name, staff.email));
@@ -890,8 +915,83 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       denied: commitments.counts['Declined'],
       withdrawn: commitments.counts['Canceled'],
       pendingCommitmentUgx: commitments.pendingCommitmentUgx,
+      approvedUgx: commitments.approvedUgx,
     };
   }, [staffRequisitions]);
+
+  const filteredStaffRequisitions = useMemo(
+    () =>
+      staffRequisitions.filter((req) =>
+        matchesRequisitionStatusFilter(req, requisitionStatusFilter)
+      ),
+    [staffRequisitions, requisitionStatusFilter]
+  );
+
+  const approvedStaffRequisitions = useMemo(
+    () =>
+      staffRequisitions.filter(
+        (req) => normalizeRequisitionStatus(req.status || req.stage) === 'Approved'
+      ),
+    [staffRequisitions]
+  );
+
+  const handleManualRequisitionsRefresh = async () => {
+    if (refreshingReqs) return;
+    setRefreshingReqs(true);
+    try {
+      if (onRefreshRequisitions) {
+        await onRefreshRequisitions();
+      } else {
+        const remote = await fetchRequisitionsFromPocketBase({
+          requesterId: staff.userId || staff.id,
+          requesterIds: [staff.userId, staff.id, staff.employeeId, pbAuthUserId],
+          requesterEmail: staff.email || pbAuthUserEmail,
+          requesterName: staff.name || pbAuthUserName,
+        });
+        if (remote !== null) {
+          setFallbackRequisitions(remote);
+        }
+      }
+    } finally {
+      setRefreshingReqs(false);
+    }
+  };
+
+  const handleConfirmWithdrawRequisition = async (req: CashRequisitionItem) => {
+    const reason = withdrawReqReasonDraft.trim() || 'Withdrawn by requester.';
+    setSubmittingWithdrawReqId(req.id);
+    try {
+      if (onWithdrawRequisition) {
+        const result = await onWithdrawRequisition(req, reason);
+        if (result === null || result === false) return;
+      } else {
+        const pbRes = await updateRequisitionStatusInPocketBase(
+          req,
+          'Canceled',
+          reason,
+          staff.name,
+          staff.roleTitle
+        );
+        if (!pbRes.ok || !pbRes.requisition) {
+          showCleanMessage(
+            pbRes.error || `Unable to withdraw ${req.referenceCode}.`,
+            'warning'
+          );
+          return;
+        }
+        setFallbackRequisitions((prev) => {
+          const next = prev.map((item) => (item.id === req.id ? pbRes.requisition! : item));
+          saveLocalRequisitions(next);
+          return next;
+        });
+        showCleanMessage(`${req.referenceCode} withdrawn.`, 'warning');
+      }
+      setWithdrawingReqTarget(null);
+      setWithdrawReqReasonDraft('');
+    } finally {
+      setSubmittingWithdrawReqId(null);
+    }
+  };
 
   // Ordered cases for personal view: active matters first (soonest hearing / most recent), then concluded
   const prioritizedStaffCases = useMemo(
@@ -1262,59 +1362,118 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           {/* 1. PERSONAL REQUISITION STATUS */}
           <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-            <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Banknote className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                    Requisition Status
-                  </h2>
-                  <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                    {requisitionCounts.total === 0
-                      ? '0 requisitions submitted'
-                      : `${requisitionCounts.inProgress} pending · ${requisitionCounts.approved} approved${
-                          requisitionCounts.denied > 0 ? ` · ${requisitionCounts.denied} declined` : ''
-                        }${
-                          requisitionCounts.withdrawn > 0
-                            ? ` · ${requisitionCounts.withdrawn} withdrawn`
-                            : ''
-                        }${
-                          requisitionCounts.pendingCommitmentUgx > 0
-                            ? ` · Pending ${formatRequisitionMoney(
-                                requisitionCounts.pendingCommitmentUgx,
-                                'UGX'
-                              )}`
-                            : ''
-                        }`}
-                  </p>
+            <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Banknote className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                      Requisition Status
+                    </h2>
+                    <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                      {requisitionCounts.total === 0
+                        ? '0 requisitions submitted'
+                        : `${requisitionCounts.inProgress} pending · ${requisitionCounts.approved} approved${
+                            requisitionCounts.denied > 0 ? ` · ${requisitionCounts.denied} declined` : ''
+                          }${
+                            requisitionCounts.withdrawn > 0
+                              ? ` · ${requisitionCounts.withdrawn} withdrawn`
+                              : ''
+                          }${
+                            requisitionCounts.pendingCommitmentUgx > 0
+                              ? ` · Pending ${formatRequisitionMoney(
+                                  requisitionCounts.pendingCommitmentUgx,
+                                  'UGX'
+                                )}`
+                              : ''
+                          }`}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                  {requisitionCounts.inProgress > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border border-[#FAD6A5] dark:border-amber-800/60 tabular-nums">
+                      <Clock className="w-3 h-3 shrink-0" />
+                      {requisitionCounts.inProgress} Pending
+                    </span>
+                  )}
+                  {requisitionCounts.approved > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border border-[#B7E4C0] dark:border-emerald-800/60 tabular-nums">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      {requisitionCounts.approved} Approved
+                    </span>
+                  )}
+                  {requisitionCounts.denied > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border border-[#F7B9B9] dark:border-rose-800/60 tabular-nums">
+                      <XCircle className="w-3 h-3 shrink-0" />
+                      {requisitionCounts.denied} Declined
+                    </span>
+                  )}
+                  {requisitionCounts.withdrawn > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#F1F3F5] dark:bg-[#242C35] text-[#556B82] dark:text-[#A9B7C6] border border-[#D9DFE6] dark:border-[#394553] tabular-nums">
+                      <Ban className="w-3 h-3 shrink-0" />
+                      {requisitionCounts.withdrawn} Withdrawn
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleManualRequisitionsRefresh()}
+                    disabled={refreshingReqs}
+                    title="Sync requisitions from PocketBase"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#556B82] dark:text-[#A9B7C6] cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${refreshingReqs ? 'animate-spin' : ''}`} />
+                    <span>Sync</span>
+                  </button>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-                {requisitionCounts.inProgress > 0 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border border-[#FAD6A5] dark:border-amber-800/60 tabular-nums">
-                    <Clock className="w-3 h-3 shrink-0" />
-                    {requisitionCounts.inProgress} Pending
-                  </span>
-                )}
-                {requisitionCounts.approved > 0 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border border-[#B7E4C0] dark:border-emerald-800/60 tabular-nums">
-                    <CheckCircle2 className="w-3 h-3 shrink-0" />
-                    {requisitionCounts.approved} Approved
-                  </span>
-                )}
-                {requisitionCounts.denied > 0 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border border-[#F7B9B9] dark:border-rose-800/60 tabular-nums">
-                    <XCircle className="w-3 h-3 shrink-0" />
-                    {requisitionCounts.denied} Declined
-                  </span>
-                )}
-                {requisitionCounts.withdrawn > 0 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#F1F3F5] dark:bg-[#242C35] text-[#556B82] dark:text-[#A9B7C6] border border-[#D9DFE6] dark:border-[#394553] tabular-nums">
-                    <XCircle className="w-3 h-3 shrink-0" />
-                    {requisitionCounts.withdrawn} Withdrawn
-                  </span>
-                )}
+              {/* Status Filter Sub-Tabs */}
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="tablist"
+                aria-label="Filter personal requisitions by status"
+              >
+                {REQUISITION_STATUS_FILTER_TABS.map((tab) => {
+                  const tabCount =
+                    tab.key === 'All'
+                      ? requisitionCounts.total
+                      : tab.key === 'Pending Approval'
+                      ? requisitionCounts.inProgress
+                      : tab.key === 'Approved'
+                      ? requisitionCounts.approved
+                      : tab.key === 'Declined'
+                      ? requisitionCounts.denied
+                      : requisitionCounts.withdrawn;
+                  const tabLabel = tab.key === 'Declined' ? 'Declined / Rejected' : tab.label;
+                  const active = requisitionStatusFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setRequisitionStatusFilter(tab.key)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition cursor-pointer ${
+                        active
+                          ? 'bg-[#0070F2] text-white border-[#0070F2]'
+                          : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#A9B7C6] border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/50'
+                      }`}
+                    >
+                      <span>{tabLabel}</span>
+                      <span
+                        className={`px-1.5 py-0.2 rounded text-[10px] tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE]'
+                        }`}
+                      >
+                        {tabCount}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -1328,9 +1487,23 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   Cash requisitions you submit appear here with their live approval level, status, and reviewer notes.
                 </p>
               </div>
+            ) : filteredStaffRequisitions.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <Banknote className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
+                <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                  No requisitions match this status filter
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setRequisitionStatusFilter('All')}
+                  className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer"
+                >
+                  Show all requests ({staffRequisitions.length})
+                </button>
+              </div>
             ) : (
-              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[440px] overflow-y-auto">
-                {staffRequisitions.map((req) => {
+              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[520px] overflow-y-auto">
+                {filteredStaffRequisitions.map((req) => {
                   const summary = getRequisitionApprovalSummary(req);
                   const normalizedStatus = normalizeRequisitionStatus(req.status || req.stage);
 
@@ -1346,8 +1519,10 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   const StatusIcon =
                     normalizedStatus === 'Approved'
                       ? CheckCircle2
-                      : normalizedStatus === 'Declined' || normalizedStatus === 'Canceled'
+                      : normalizedStatus === 'Declined'
                       ? XCircle
+                      : normalizedStatus === 'Canceled'
+                      ? Ban
                       : Clock;
 
                   const l1Done =
@@ -1357,6 +1532,18 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   const l2Done = normalizedStatus === 'Approved';
                   const l1Denied = normalizedStatus === 'Declined' && summary.stepNumber === 1;
                   const l2Denied = normalizedStatus === 'Declined' && summary.stepNumber === 2;
+                  const canWithdrawThis =
+                    normalizedStatus === 'Pending Approval' || normalizedStatus === 'Approved';
+                  const isWithdrawingThis =
+                    withdrawingReqTarget?.id === req.id &&
+                    withdrawingReqTarget.section === 'status';
+                  const standardTags = Array.from(
+                    new Set(
+                      (req.budgetDetails || [])
+                        .map((row) => String(row.standardItems || '').trim())
+                        .filter(Boolean)
+                    )
+                  );
 
                   return (
                     <div key={req.id} className="px-5 py-3.5 space-y-2.5">
@@ -1370,7 +1557,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                               ·
                             </span>
                             <span className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
-                              {formatRequisitionMoney(req.amount, req.currency)}
+                              {formatRequisitionMoney(req.totalAmount || req.amount, req.currency)}
                             </span>
                             {req.caseRef && (
                               <>
@@ -1384,20 +1571,53 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                             )}
                           </div>
                           <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug line-clamp-2">
-                            {req.purpose}
+                            {req.activityName || req.purpose}
                           </p>
                           <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                             Submitted {req.createdAt}
-                            {req.branch ? ` · ${req.branch}` : ''}
+                            {req.dateRequired ? ` · Date required: ${req.dateRequired}` : ''}
+                            {req.branchName || req.branch ? ` · ${req.branchName || req.branch}` : ''}
                           </p>
+                          {standardTags.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              {standardTags.map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[10px] font-medium text-[#556B82] dark:text-[#A9B7C6]"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold whitespace-nowrap shrink-0 ${statusBadgeStyle}`}
-                        >
-                          <StatusIcon className="w-3 h-3 shrink-0" />
-                          <span>{normalizedStatus === 'Canceled' ? 'Withdrawn' : summary.statusLabel}</span>
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {canWithdrawThis && !isWithdrawingThis && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWithdrawingReqTarget({ id: req.id, section: 'status' });
+                                setWithdrawReqReasonDraft('');
+                              }}
+                              className="px-2 py-1 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#FFF2F2] hover:border-[#F7C4C4] hover:text-[#AA0808] dark:hover:bg-rose-950/30 dark:hover:text-rose-300 text-[#556B82] dark:text-slate-300 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                            >
+                              Withdraw
+                            </button>
+                          )}
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold whitespace-nowrap ${statusBadgeStyle}`}
+                          >
+                            <StatusIcon className="w-3 h-3 shrink-0" />
+                            <span>
+                              {normalizedStatus === 'Canceled'
+                                ? 'Withdrawn'
+                                : normalizedStatus === 'Declined'
+                                ? 'Declined'
+                                : summary.statusLabel}
+                            </span>
+                          </span>
+                        </div>
                       </div>
 
                       {/* Current Approval Level / Stage */}
@@ -1436,12 +1656,14 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                         </div>
                       </div>
 
-                      {/* Approver Reason / Comment / Note (when provided) */}
+                      {/* Reviewer Notes / Decline or Withdrawal Reason */}
                       {summary.latestApproverNote && (
                         <div
                           className={`px-3 py-2 rounded-md border flex items-start gap-2 text-[11px] leading-relaxed ${
                             summary.isDenied
                               ? 'bg-[#FFEFEF]/60 dark:bg-rose-950/25 border-[#F7B9B9] dark:border-rose-900/60 text-[#7A0909] dark:text-rose-200'
+                              : normalizedStatus === 'Canceled'
+                              ? 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#A9B7C6]'
                               : 'bg-[#F5F9FF] dark:bg-[#17212E] border-[#D9E6F7] dark:border-[#263B54] text-[#1D2D3E] dark:text-[#D5DCE3]'
                           }`}
                         >
@@ -1451,6 +1673,45 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                               {summary.latestApproverNote.actorName} · {summary.latestApproverNote.levelLabel}
                             </p>
                             <p className="line-clamp-2">{summary.latestApproverNote.reason}</p>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Inline Withdraw Confirmation (allowed at Pending, Level 1 Approved, or Approved) */}
+                      {isWithdrawingThis && (
+                        <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
+                          <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
+                            Withdraw {req.referenceCode}? It will move to Withdrawn and be excluded from active pending commitments.
+                          </p>
+                          <input
+                            type="text"
+                            value={withdrawReqReasonDraft}
+                            onChange={(e) => setWithdrawReqReasonDraft(e.target.value)}
+                            placeholder="Optional reason for withdrawing..."
+                            className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={submittingWithdrawReqId === req.id}
+                              onClick={() => {
+                                setWithdrawingReqTarget(null);
+                                setWithdrawReqReasonDraft('');
+                              }}
+                              className="h-7 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-[11px] font-semibold text-[#556B82] dark:text-slate-300 cursor-pointer"
+                            >
+                              Keep Request
+                            </button>
+                            <button
+                              type="button"
+                              disabled={submittingWithdrawReqId === req.id}
+                              onClick={() => void handleConfirmWithdrawRequisition(req)}
+                              className="h-7 px-3 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              {submittingWithdrawReqId === req.id
+                                ? 'Withdrawing...'
+                                : 'Confirm Withdraw'}
+                            </button>
                           </div>
                         </div>
                       )}
@@ -1624,6 +1885,173 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             )}
           </section>
         </div>
+
+        {/* APPROVED REQUISITIONS MODULE (Synced from Approvals & eRequisition) */}
+        <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+          <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                  Approved Requisitions
+                </h2>
+                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                  {approvedStaffRequisitions.length} approved · Total{' '}
+                  {formatRequisitionMoney(requisitionCounts.approvedUgx, 'UGX')}
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-[#EBF8EE] dark:bg-emerald-950/50 border border-[#B7E4C0] dark:border-emerald-800/60 text-[11px] font-semibold text-[#188918] dark:text-emerald-300">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Synced with eRequisition Approvals</span>
+            </span>
+          </div>
+
+          {approvedStaffRequisitions.length === 0 ? (
+            <div className="p-6 text-center space-y-1.5">
+              <CheckCircle2 className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
+              <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                No approved requisitions yet
+              </p>
+              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                Requisitions approved by Admin &amp; Finance Assistant or Management appear here with budget details and reviewer notes.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+              {approvedStaffRequisitions.map((req) => {
+                const summary = getRequisitionApprovalSummary(req);
+                const isWithdrawingThis =
+                  withdrawingReqTarget?.id === req.id &&
+                  withdrawingReqTarget.section === 'approved';
+                return (
+                  <div key={`approved-${req.id}`} className="px-5 py-4 space-y-2.5">
+                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                          <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                            {req.referenceCode}
+                          </span>
+                          <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                            ·
+                          </span>
+                          <span className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                            {formatRequisitionMoney(req.totalAmount || req.amount, req.currency)}
+                          </span>
+                          {req.dateRequired && (
+                            <>
+                              <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                                ·
+                              </span>
+                              <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                                Required: {req.dateRequired}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                          {req.activityName || req.purpose}
+                        </p>
+                        <p className="text-[11px] text-[#188918] dark:text-emerald-400 font-medium">
+                          {summary.stageSummary}
+                          {summary.lastTimestamp ? ` · ${summary.lastTimestamp}` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!isWithdrawingThis && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWithdrawingReqTarget({ id: req.id, section: 'approved' });
+                              setWithdrawReqReasonDraft('');
+                            }}
+                            className="px-2.5 py-1 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#FFF2F2] hover:border-[#F7C4C4] hover:text-[#AA0808] dark:hover:bg-rose-950/30 dark:hover:text-rose-300 text-[#556B82] dark:text-slate-300 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                          >
+                            Withdraw
+                          </button>
+                        )}
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#EBF8EE] dark:bg-emerald-950/50 border border-[#B7E4C0] dark:border-emerald-800/60 text-xs font-semibold text-[#188918] dark:text-emerald-300 whitespace-nowrap">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Approved</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    {Array.isArray(req.budgetDetails) && req.budgetDetails.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {req.budgetDetails.map((row) => (
+                          <span
+                            key={row.id}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3]"
+                          >
+                            <span className="font-medium">{row.standardItems || row.content || 'Item'}</span>
+                            {row.content && row.standardItems && row.content !== row.standardItems ? (
+                              <span className="text-[#556B82] dark:text-[#8A9DB2]">· {row.content}</span>
+                            ) : null}
+                            <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
+                              {formatRequisitionMoney(row.amount, req.currency)}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {summary.latestApproverNote && (
+                      <div className="px-3 py-2 rounded-md bg-[#F5F9FF] dark:bg-[#17212E] border border-[#D9E6F7] dark:border-[#263B54] flex items-start gap-2 text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3]">
+                        <MessageSquareQuote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[#556B82] dark:text-[#8A9DB2]">
+                            {summary.latestApproverNote.actorName}:{' '}
+                          </span>
+                          <span>{summary.latestApproverNote.reason}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {isWithdrawingThis && (
+                      <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
+                        <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
+                          Withdraw approved requisition {req.referenceCode}?
+                        </p>
+                        <input
+                          type="text"
+                          value={withdrawReqReasonDraft}
+                          onChange={(e) => setWithdrawReqReasonDraft(e.target.value)}
+                          placeholder="Optional reason for withdrawing..."
+                          className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={submittingWithdrawReqId === req.id}
+                            onClick={() => {
+                              setWithdrawingReqTarget(null);
+                              setWithdrawReqReasonDraft('');
+                            }}
+                            className="h-7 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-[11px] font-semibold text-[#556B82] dark:text-slate-300 cursor-pointer"
+                          >
+                            Keep Request
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submittingWithdrawReqId === req.id}
+                            onClick={() => void handleConfirmWithdrawRequisition(req)}
+                            className="h-7 px-3 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {submittingWithdrawReqId === req.id
+                              ? 'Withdrawing...'
+                              : 'Confirm Withdraw'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
         {/* PERSONAL LEAVE STATUS, REMAINING DAYS & PER-LEAVE-TYPE ENTITLEMENTS */}
         <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 sm:p-6 space-y-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">

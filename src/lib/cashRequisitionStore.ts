@@ -1274,15 +1274,28 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
       'Staff'
   ).trim();
 
+  const parsedLogs = parseLogsField(raw?.logs ?? notesMeta?.logs);
+  const latestDecisionLog = [...parsedLogs]
+    .reverse()
+    .find((entry) => entry?.action === 'Approved' || entry?.action === 'Declined');
+
   const assignedApproverId =
     extractPbRelationId(
-      raw?.approver ??
-        raw?.approved_by ??
+      raw?.approved_by ??
+        raw?.approver ??
         raw?.assigned_approver_id ??
         raw?.assignedApproverId ??
         notesMeta?.assignedApproverId ??
         expandedApprover?.id
     ) || '';
+  const cachedApprover = assignedApproverId
+    ? unifiedDir.find(
+        (m) =>
+          String(m.userId || '').trim() === assignedApproverId ||
+          String(m.id || '').trim() === assignedApproverId ||
+          String(m.employeeId || '').trim() === assignedApproverId
+      )
+    : undefined;
   const assignedApproverName = String(
     raw?.approver_name ??
       raw?.assigned_approver_name ??
@@ -1291,6 +1304,9 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
       expandedApprover?.name ??
       expandedApprover?.full_name ??
       expandedApprover?.email ??
+      cachedApprover?.fullName ??
+      cachedApprover?.email ??
+      latestDecisionLog?.actorName ??
       'Managing Partner'
   ).trim();
   const assignedApproverRole = String(
@@ -1300,6 +1316,9 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
       notesMeta?.assignedApproverRole ??
       expandedApprover?.role_title ??
       expandedApprover?.role ??
+      cachedApprover?.roleTitle ??
+      cachedApprover?.role ??
+      latestDecisionLog?.actorRole ??
       ''
   ).trim();
 
@@ -1367,7 +1386,6 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
       ''
   ).trim();
 
-  const parsedLogs = parseLogsField(raw?.logs ?? notesMeta?.logs);
   const rawLevel = Number(
     raw?.current_level ??
       raw?.currentLevel ??
@@ -1583,9 +1601,10 @@ export function applyRequisitionDecision(
       ? 'Declined'
       : normalizeRequisitionStatus(req.status || req.stage);
 
+  const logLevel: 1 | 2 = req.currentLevel >= 2 ? 2 : 1;
   const newLog: ApprovalLogEntry = {
     id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-    level: 1,
+    level: logLevel,
     action: nextStatus === 'Pending Approval' ? 'Reviewed' : nextStatus,
     actorName,
     actorRole,
@@ -1594,7 +1613,7 @@ export function applyRequisitionDecision(
       (nextStatus === 'Approved'
         ? 'Approved'
         : nextStatus === 'Canceled'
-        ? 'Canceled'
+        ? 'Withdrawn by requester.'
         : ''),
     timestamp,
   };
@@ -1603,11 +1622,20 @@ export function applyRequisitionDecision(
     ...req,
     stage: nextStatus,
     status: nextStatus,
-    currentLevel: nextStatus === 'Approved' ? 3 : 1,
+    currentLevel: nextStatus === 'Approved' ? 3 : req.currentLevel === 2 ? 2 : 1,
     updatedAt: now.toISOString(),
+    assignedApproverName:
+      nextStatus === 'Approved' || nextStatus === 'Declined'
+        ? actorName || req.assignedApproverName
+        : req.assignedApproverName,
+    assignedApproverRole:
+      nextStatus === 'Approved' || nextStatus === 'Declined'
+        ? actorRole || req.assignedApproverRole
+        : req.assignedApproverRole,
     approverNote: cleanReason || req.approverNote,
     declineReason: nextStatus === 'Declined' ? cleanReason : req.declineReason,
-    cancelReason: nextStatus === 'Canceled' ? cleanReason || 'Canceled' : req.cancelReason,
+    cancelReason:
+      nextStatus === 'Canceled' ? cleanReason || 'Withdrawn by requester.' : req.cancelReason,
     logs: [...(req.logs || []), newLog],
   };
 
@@ -1884,6 +1912,12 @@ export async function fetchRequisitionsFromPocketBase(options?: {
         scopedAttempts.push({ filter: `requested_by_name="${safeName}"` });
       }
 
+      if (authEmail) {
+        const safeEmail = authEmail.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        scopedAttempts.push({ sort: '-created', filter: `notes~"${safeEmail}"` });
+        scopedAttempts.push({ filter: `notes~"${safeEmail}"` });
+      }
+
       for (const attempt of scopedAttempts) {
         const res = await tryPbRequisitionsQuery(attempt);
         if (res.missingCollection) return null;
@@ -1892,7 +1926,6 @@ export async function fetchRequisitionsFromPocketBase(options?: {
           res.items.forEach((item) => {
             if (item?.id) byId.set(String(item.id), item);
           });
-          if (byId.size > 0) break;
         }
       }
 
@@ -2236,10 +2269,17 @@ export async function updateRequisitionStatusInPocketBase(
   }
 
   const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
-  if (currentStatus !== 'Pending Approval') {
+  if (action === 'Canceled') {
+    if (currentStatus === 'Canceled') {
+      return {
+        ok: false,
+        error: 'This requisition has already been withdrawn.',
+      };
+    }
+  } else if (currentStatus !== 'Pending Approval') {
     return {
       ok: false,
-      error: `Only Pending Approval requisitions can be updated (current status: ${currentStatus}).`,
+      error: `Only Pending Approval requisitions can be ${action.toLowerCase()} (current status: ${currentStatus}).`,
     };
   }
 
@@ -2251,13 +2291,16 @@ export async function updateRequisitionStatusInPocketBase(
   ).padStart(2, '0')}`;
 
   const authRecord = pb.authStore.record as Record<string, any> | null;
+  const logLevel: 1 | 2 = req.currentLevel >= 2 ? 2 : 1;
   const newLog: ApprovalLogEntry = {
     id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-    level: 1,
+    level: logLevel,
     action,
     actorName,
     actorRole,
-    reason: cleanReason || (action === 'Approved' ? 'Approved' : 'Canceled'),
+    reason:
+      cleanReason ||
+      (action === 'Approved' ? 'Approved' : 'Withdrawn by requester.'),
     timestamp,
   };
   const updatedLogs = [...(req.logs || []), newLog];
@@ -2271,6 +2314,14 @@ export async function updateRequisitionStatusInPocketBase(
   let statusIndex = 0;
   let useExpand = true;
 
+  const isDecisionByApprover = action === 'Approved' || action === 'Declined';
+  const nextApproverName = isDecisionByApprover
+    ? actorName || req.assignedApproverName
+    : req.assignedApproverName;
+  const nextApproverRole = isDecisionByApprover
+    ? actorRole || req.assignedApproverRole
+    : req.assignedApproverRole;
+
   const updatedNotesMeta = serializeRequisitionNotesMeta({
     activityName: req.activityName,
     activityInfo: req.activityInfo,
@@ -2281,13 +2332,17 @@ export async function updateRequisitionStatusInPocketBase(
     requesterEmail: req.requesterEmail,
     requesterName: req.requesterName,
     requesterRole: req.requesterRole,
-    assignedApproverId: req.assignedApproverId,
-    assignedApproverName: actorName || req.assignedApproverName,
-    assignedApproverRole: actorRole || req.assignedApproverRole,
+    assignedApproverId:
+      isDecisionByApprover && authRecord?.id && isValidPocketBaseId(authRecord.id)
+        ? authRecord.id
+        : req.assignedApproverId,
+    assignedApproverName: nextApproverName,
+    assignedApproverRole: nextApproverRole,
     approverNote: cleanReason || req.approverNote,
     declineReason: action === 'Declined' ? cleanReason : req.declineReason,
-    cancelReason: action === 'Canceled' ? cleanReason || 'Canceled' : req.cancelReason,
-    currentLevel: action === 'Approved' ? 3 : 1,
+    cancelReason:
+      action === 'Canceled' ? cleanReason || 'Withdrawn by requester.' : req.cancelReason,
+    currentLevel: action === 'Approved' ? 3 : req.currentLevel === 2 ? 2 : 1,
     stage: action,
     logs: updatedLogs,
   });
@@ -2305,11 +2360,11 @@ export async function updateRequisitionStatusInPocketBase(
     workingPayload.decline_reason = cleanReason;
   }
   if (action === 'Canceled') {
-    workingPayload.cancel_reason = cleanReason || 'Canceled';
+    workingPayload.cancel_reason = cleanReason || 'Withdrawn by requester.';
   }
   if (authRecord?.id && isValidPocketBaseId(authRecord.id)) {
     workingPayload.decided_by = authRecord.id;
-    if (action === 'Approved' || action === 'Declined') {
+    if (isDecisionByApprover) {
       workingPayload.approved_by = authRecord.id;
       workingPayload.approver = authRecord.id;
       workingPayload.approver_name = actorName;
@@ -2581,30 +2636,43 @@ export function getRequisitionApprovalSummary(
     : null;
 
   if (status === 'Approved') {
+    const approvedByName =
+      latestLog?.actorName ||
+      (req.assignedApproverName && req.assignedApproverName !== 'Managing Partner'
+        ? req.assignedApproverName
+        : '');
+    const approvedByRole = latestLog?.actorRole || req.assignedApproverRole;
     return {
       stepNumber: 2,
       totalSteps: 2,
       levelLabel: 'Approved',
       statusLabel: 'Approved',
-      stageSummary: 'Approved',
+      stageSummary: approvedByName
+        ? `Approved by ${approvedByName}${approvedByRole ? ` (${approvedByRole})` : ''}`
+        : 'Approved',
       nextActionLabel: 'Approved',
       isComplete: true,
       isDenied: false,
       latestApproverNote,
-      lastActorName: latestLog?.actorName || req.assignedApproverName,
-      lastActorRole: latestLog?.actorRole || req.assignedApproverRole,
+      lastActorName: approvedByName || req.assignedApproverName,
+      lastActorRole: approvedByRole,
       lastTimestamp: latestLog?.timestamp,
       lastReason: latestLog?.reason || req.approverNote,
     };
   }
 
   if (status === 'Declined') {
+    const declinedByName =
+      latestLog?.actorName ||
+      (req.assignedApproverName && req.assignedApproverName !== 'Managing Partner'
+        ? req.assignedApproverName
+        : '');
     return {
       stepNumber: req.currentLevel === 2 ? 2 : 1,
       totalSteps: 2,
       levelLabel: 'Declined',
       statusLabel: 'Declined',
-      stageSummary: 'Declined',
+      stageSummary: declinedByName ? `Declined by ${declinedByName}` : 'Declined',
       nextActionLabel: 'Declined',
       isComplete: false,
       isDenied: true,
@@ -2618,12 +2686,14 @@ export function getRequisitionApprovalSummary(
 
   if (status === 'Canceled') {
     return {
-      stepNumber: 1,
+      stepNumber: req.currentLevel >= 2 ? 2 : 1,
       totalSteps: 2,
-      levelLabel: 'Canceled',
+      levelLabel: 'Withdrawn',
       statusLabel: 'Canceled',
-      stageSummary: 'Canceled',
-      nextActionLabel: 'Canceled',
+      stageSummary: latestLog?.actorName
+        ? `Withdrawn by ${latestLog.actorName}`
+        : 'Withdrawn',
+      nextActionLabel: 'Withdrawn',
       isComplete: false,
       isDenied: false,
       latestApproverNote,

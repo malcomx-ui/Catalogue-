@@ -114,25 +114,45 @@ const MainLayout: React.FC = () => {
     saveLocalNotifications(cashNotifications);
   }, [cashNotifications]);
 
-  const refreshCashRequisitions = useCallback(async () => {
-    const effUser = getEffectiveUser(currentUser);
-    const pbRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
-    const pbAuthId = String(pbRecord?.id || '').trim();
-    const remote = await fetchRequisitionsFromPocketBase({
-      requesterId: effUser?.id || (effUser as any)?.employeeId || pbAuthId || undefined,
-      requesterIds: [
-        effUser?.id,
-        (effUser as any)?.employeeId,
-        (effUser as any)?.userId,
-        pbAuthId,
-      ],
-      requesterEmail: effUser?.email || pbRecord?.email || undefined,
-      requesterName: effUser?.name || pbRecord?.name || pbRecord?.full_name || undefined,
-    });
-    if (remote !== null) {
-      setCashRequisitions(remote);
-    }
-  }, [currentUser]);
+  const refreshCashRequisitions = useCallback(
+    async (identityOverride?: {
+      requesterId?: string;
+      requesterIds?: Array<string | null | undefined>;
+      requesterEmail?: string;
+      requesterName?: string;
+    }) => {
+      const effUser = getEffectiveUser(currentUser);
+      const pbRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+      const pbAuthId = String(pbRecord?.id || '').trim();
+      const remote = await fetchRequisitionsFromPocketBase({
+        requesterId:
+          identityOverride?.requesterId ||
+          effUser?.id ||
+          (effUser as any)?.employeeId ||
+          pbAuthId ||
+          undefined,
+        requesterIds: [
+          ...(Array.isArray(identityOverride?.requesterIds) ? identityOverride.requesterIds : []),
+          effUser?.id,
+          (effUser as any)?.employeeId,
+          (effUser as any)?.userId,
+          pbAuthId,
+        ],
+        requesterEmail:
+          identityOverride?.requesterEmail || effUser?.email || pbRecord?.email || undefined,
+        requesterName:
+          identityOverride?.requesterName ||
+          effUser?.name ||
+          pbRecord?.name ||
+          pbRecord?.full_name ||
+          undefined,
+      });
+      if (remote !== null) {
+        setCashRequisitions(remote);
+      }
+    },
+    [currentUser]
+  );
 
   // Optional non-blocking sync with shared PocketBase client once authenticated
   useEffect(() => {
@@ -429,7 +449,9 @@ const MainLayout: React.FC = () => {
       );
       setCashNotifications((prev) => [notification, ...prev]);
       showCleanMessage(
-        `${req.referenceCode} marked as ${normalizedAction}.`,
+        normalizedAction === 'Canceled'
+          ? `${req.referenceCode} withdrawn.`
+          : `${req.referenceCode} marked as ${normalizedAction}.`,
         normalizedAction === 'Approved' ? 'success' : 'warning'
       );
       return { updated, notification };
@@ -519,6 +541,9 @@ const MainLayout: React.FC = () => {
             approvals={unifiedApprovalsForStaff}
             requisitions={cashRequisitions}
             onRefreshRequisitions={refreshCashRequisitions}
+            onWithdrawRequisition={(req, reason) =>
+              handleDecideCashRequisition(req, 'Canceled', reason || 'Withdrawn by requester.')
+            }
           />
         )}
         {activeTab === 'catalogue' && <CaseList />}

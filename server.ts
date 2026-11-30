@@ -3547,10 +3547,10 @@ app.post('/api/requisitions/:id/cancel', (req: Request, res: Response) => {
 
     const current = existing[idx];
     const currentStatus = normalizeServerRequisitionStatus(current.status || current.stage);
-    if (currentStatus !== 'Pending Approval') {
+    if (currentStatus === 'Canceled') {
       return res.status(400).json({
         success: false,
-        error: `Only Pending Approval requisitions can be canceled (current status: ${currentStatus}).`,
+        error: 'This requisition has already been withdrawn.',
       });
     }
 
@@ -3564,7 +3564,7 @@ app.post('/api/requisitions/:id/cancel', (req: Request, res: Response) => {
       if (!sameEmail && !sameId) {
         return res.status(403).json({
           success: false,
-          error: 'Only the requester or an approver can cancel this requisition.',
+          error: 'Only the requester or an approver can withdraw this requisition.',
         });
       }
     }
@@ -3578,11 +3578,11 @@ app.post('/api/requisitions/:id/cancel', (req: Request, res: Response) => {
 
     const logEntry = {
       id: `log-${Date.now()}-${randomUUID().slice(0, 6)}`,
-      level: 1,
+      level: Number(current.currentLevel) >= 2 ? 2 : 1,
       action: 'Canceled',
       actorName: String(body.actorName || current.requesterName || 'Requester').trim().slice(0, 140),
       actorRole: String(body.actorRole || current.requesterRole || 'Staff').trim().slice(0, 140),
-      reason: reason || 'Canceled by requester.',
+      reason: reason || 'Withdrawn by requester.',
       timestamp,
     };
 
@@ -3590,7 +3590,7 @@ app.post('/api/requisitions/:id/cancel', (req: Request, res: Response) => {
       ...current,
       status: 'Canceled',
       stage: 'Canceled',
-      cancelReason: reason || 'Canceled by requester.',
+      cancelReason: reason || 'Withdrawn by requester.',
       updatedAt: now.toISOString(),
       logs: [...(Array.isArray(current.logs) ? current.logs : []), logEntry],
     };
