@@ -216,7 +216,11 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     [matchedUnified, matchedUserRecord, effectiveUser?.id]
   );
 
-  const pbAuthUserId = String((pb?.authStore?.record as any)?.id || '').trim();
+  const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+  const pbAuthUserId = String(pbAuthRecord?.id || '').trim();
+  const pbAuthUserEmail = String(pbAuthRecord?.email || '').trim().toLowerCase();
+  const pbAuthUserName = String(pbAuthRecord?.name || pbAuthRecord?.full_name || '').trim();
+
   const resolvedUserId = useMemo(
     () =>
       String(
@@ -230,8 +234,15 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   );
 
   const resolvedEmail = useMemo(
-    () => String(matchedUnified?.email || matchedUserRecord?.email || effectiveUser?.email || '').trim(),
-    [matchedUnified?.email, matchedUserRecord?.email, effectiveUser?.email]
+    () =>
+      String(
+        matchedUnified?.email ||
+          matchedUserRecord?.email ||
+          effectiveUser?.email ||
+          pbAuthUserEmail ||
+          ''
+      ).trim(),
+    [matchedUnified?.email, matchedUserRecord?.email, effectiveUser?.email, pbAuthUserEmail]
   );
 
   const resolvedName = useMemo(
@@ -240,9 +251,10 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         matchedUnified?.fullName ||
           matchedUserRecord?.name ||
           effectiveUser?.name ||
+          pbAuthUserName ||
           'Staff Member'
       ).trim(),
-    [matchedUnified?.fullName, matchedUserRecord?.name, effectiveUser?.name]
+    [matchedUnified?.fullName, matchedUserRecord?.name, effectiveUser?.name, pbAuthUserName]
   );
 
   const resolvedBranchName = useMemo(
@@ -380,8 +392,10 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
           void onRefreshRequisitions();
         } else {
           const remoteReqs = await fetchRequisitionsFromPocketBase({
-            requesterId: userId || empId,
-            requesterEmail: email,
+            requesterId: userId || empId || pbAuthUserId,
+            requesterIds: [userId, empId, pbAuthUserId, effectiveUser?.id],
+            requesterEmail: email || pbAuthUserEmail,
+            requesterName: foundUnified?.fullName || effectiveUser?.name || pbAuthUserName,
           }).catch(() => null);
           if (remoteReqs !== null) {
             setFallbackRequisitions(remoteReqs);
@@ -516,6 +530,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
           effectiveUser?.name,
           (effectiveUser as any)?.full_name,
           currentUser?.name,
+          pbAuthUserName,
         ]
           .map((v) => String(v || '').trim())
           .filter((v) => Boolean(v) && v !== resolvedName)

@@ -57,6 +57,7 @@ import { LegalTeamDashboard } from './components/legal-team/LegalTeamDashboard';
 import { FirstLoginPasswordModal } from './components/auth/FirstLoginPasswordModal';
 import { NotificationToast } from './components/common/NotificationToast';
 import { isUserAdmin, getEffectiveUser } from './lib/supabase';
+import { pb } from './lib/pocketbase';
 import { resolveRoleDisplayTitle } from './types';
 import {
   isSuperAdminUser,
@@ -114,11 +115,24 @@ const MainLayout: React.FC = () => {
   }, [cashNotifications]);
 
   const refreshCashRequisitions = useCallback(async () => {
-    const remote = await fetchRequisitionsFromPocketBase();
+    const effUser = getEffectiveUser(currentUser);
+    const pbRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+    const pbAuthId = String(pbRecord?.id || '').trim();
+    const remote = await fetchRequisitionsFromPocketBase({
+      requesterId: effUser?.id || (effUser as any)?.employeeId || pbAuthId || undefined,
+      requesterIds: [
+        effUser?.id,
+        (effUser as any)?.employeeId,
+        (effUser as any)?.userId,
+        pbAuthId,
+      ],
+      requesterEmail: effUser?.email || pbRecord?.email || undefined,
+      requesterName: effUser?.name || pbRecord?.name || pbRecord?.full_name || undefined,
+    });
     if (remote !== null) {
       setCashRequisitions(remote);
     }
-  }, []);
+  }, [currentUser]);
 
   // Optional non-blocking sync with shared PocketBase client once authenticated
   useEffect(() => {
@@ -350,7 +364,7 @@ const MainLayout: React.FC = () => {
       }
 
       const created = pbRes.requisition;
-      setCashRequisitions((prev) => [created, ...prev]);
+      setCashRequisitions((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
       showCleanMessage(
         `MK eRequisition ${created.referenceCode} submitted (${formatRequisitionMoney(
           created.totalAmount,

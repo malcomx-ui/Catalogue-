@@ -1029,92 +1029,265 @@ function parseLogsField(raw: any): ApprovalLogEntry[] {
   return [];
 }
 
+function extractPbRelationId(raw: any): string {
+  if (!raw) return '';
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      const id = extractPbRelationId(entry);
+      if (id) return id;
+    }
+    return '';
+  }
+  if (typeof raw === 'object') {
+    return String(raw?.id ?? raw?.userId ?? raw?.user_id ?? raw?.employeeId ?? raw?.employee_id ?? '').trim();
+  }
+  return String(raw).trim();
+}
+
+function extractExpandedRecord(raw: any): Record<string, any> | null {
+  if (!raw) return null;
+  if (Array.isArray(raw)) {
+    return raw.find((item) => item && typeof item === 'object') || null;
+  }
+  return typeof raw === 'object' ? raw : null;
+}
+
+interface RequisitionNotesMeta {
+  mkMeta?: number;
+  activityName?: string;
+  activityInfo?: string;
+  feeNoteStatus?: string;
+  dateRequired?: string;
+  budgetDetails?: RequisitionBudgetRow[];
+  requesterId?: string;
+  requesterEmail?: string;
+  requesterName?: string;
+  requesterRole?: string;
+  assignedApproverId?: string;
+  assignedApproverName?: string;
+  assignedApproverRole?: string;
+  approverNote?: string;
+  declineReason?: string;
+  cancelReason?: string;
+  currentLevel?: 1 | 2 | 3;
+  stage?: string;
+  logs?: ApprovalLogEntry[];
+}
+
+function parseRequisitionNotesMeta(rawNotes: any): {
+  meta: RequisitionNotesMeta | null;
+  plainText: string;
+} {
+  if (!rawNotes) return { meta: null, plainText: '' };
+  if (typeof rawNotes === 'object' && !Array.isArray(rawNotes)) {
+    return { meta: rawNotes as RequisitionNotesMeta, plainText: '' };
+  }
+  const text = String(rawNotes).trim();
+  if (!text) return { meta: null, plainText: '' };
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { meta: parsed as RequisitionNotesMeta, plainText: '' };
+      }
+    } catch {
+      // Treat as plain text note below
+    }
+  }
+  return { meta: null, plainText: text };
+}
+
+function serializeRequisitionNotesMeta(input: {
+  activityName?: string;
+  activityInfo?: string;
+  feeNoteStatus?: string;
+  dateRequired?: string;
+  budgetDetails?: RequisitionBudgetRow[];
+  requesterId?: string;
+  requesterEmail?: string;
+  requesterName?: string;
+  requesterRole?: string;
+  assignedApproverId?: string;
+  assignedApproverName?: string;
+  assignedApproverRole?: string;
+  approverNote?: string;
+  declineReason?: string;
+  cancelReason?: string;
+  currentLevel?: 1 | 2 | 3;
+  stage?: string;
+  logs?: ApprovalLogEntry[];
+}): string {
+  const payload: RequisitionNotesMeta = {
+    mkMeta: 1,
+    ...(input.activityName ? { activityName: input.activityName } : {}),
+    ...(input.activityInfo ? { activityInfo: input.activityInfo.slice(0, 600) } : {}),
+    ...(input.feeNoteStatus ? { feeNoteStatus: input.feeNoteStatus } : {}),
+    ...(input.dateRequired ? { dateRequired: input.dateRequired } : {}),
+    ...(Array.isArray(input.budgetDetails) && input.budgetDetails.length > 0
+      ? { budgetDetails: input.budgetDetails }
+      : {}),
+    ...(input.requesterId ? { requesterId: input.requesterId } : {}),
+    ...(input.requesterEmail ? { requesterEmail: input.requesterEmail.toLowerCase() } : {}),
+    ...(input.requesterName ? { requesterName: input.requesterName } : {}),
+    ...(input.requesterRole ? { requesterRole: input.requesterRole } : {}),
+    ...(input.assignedApproverId ? { assignedApproverId: input.assignedApproverId } : {}),
+    ...(input.assignedApproverName ? { assignedApproverName: input.assignedApproverName } : {}),
+    ...(input.assignedApproverRole ? { assignedApproverRole: input.assignedApproverRole } : {}),
+    ...(input.approverNote ? { approverNote: input.approverNote } : {}),
+    ...(input.declineReason ? { declineReason: input.declineReason } : {}),
+    ...(input.cancelReason ? { cancelReason: input.cancelReason } : {}),
+    ...(input.currentLevel ? { currentLevel: input.currentLevel } : {}),
+    ...(input.stage ? { stage: input.stage } : {}),
+    ...(Array.isArray(input.logs) && input.logs.length > 0 ? { logs: input.logs.slice(-12) } : {}),
+  };
+  return JSON.stringify(payload);
+}
+
 export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
-  const expandedRequester = raw?.expand?.requester;
-  const expandedApprover = raw?.expand?.approver;
+  const expandedRequester = extractExpandedRecord(
+    raw?.expand?.requested_by_id ?? raw?.expand?.requester
+  );
+  const expandedApprover = extractExpandedRecord(
+    raw?.expand?.approved_by ?? raw?.expand?.approver
+  );
+  const { meta: notesMeta, plainText: plainNotesText } = parseRequisitionNotesMeta(raw?.notes);
 
   const activityName = String(
-    raw?.activity_name ?? raw?.activityName ?? raw?.purpose ?? 'Activity Requisition'
+    raw?.activity_name ??
+      raw?.activityName ??
+      notesMeta?.activityName ??
+      raw?.purpose ??
+      'Activity Requisition'
   ).trim();
-  const activityInfo = String(raw?.activity_info ?? raw?.activityInfo ?? '').trim();
+  const status = normalizeRequisitionStatus(raw?.status ?? raw?.stage ?? notesMeta?.stage);
+  const activityInfo = String(
+    raw?.activity_info ??
+      raw?.activityInfo ??
+      notesMeta?.activityInfo ??
+      (status === 'Pending Approval' && plainNotesText ? plainNotesText : '')
+  ).trim();
   const purpose = String(raw?.purpose ?? activityName).trim() || activityName;
 
   const rawRows = parseBudgetDetailsField(
-    raw?.budget_details ?? raw?.budgetDetails,
+    raw?.budget_details ?? raw?.budgetDetails ?? notesMeta?.budgetDetails,
     activityName,
     parseUgxAmount(raw?.total_amount ?? raw?.totalAmount ?? raw?.amount)
   );
+  if (rawRows.length === 1 && !rawRows[0].standardItems && raw?.category) {
+    rawRows[0].standardItems = String(raw.category).trim();
+  }
   const computedTotal = computeBudgetRowsTotal(rawRows);
   const persistedTotal = parseUgxAmount(raw?.total_amount ?? raw?.totalAmount ?? raw?.amount);
   const totalAmount = persistedTotal > 0 ? persistedTotal : computedTotal;
 
-  const status = normalizeRequisitionStatus(raw?.status ?? raw?.stage);
   const branchMeta = resolveCanonicalBranchMeta(
     raw?.branch_id ?? raw?.branchId ?? expandedRequester?.branch_id,
     raw?.branch_name ?? raw?.branchName ?? raw?.branch ?? expandedRequester?.branch_name
   );
 
-  const requesterId = String(
-    raw?.requester ??
-      raw?.requester_id ??
-      raw?.requesterId ??
-      raw?.user ??
-      raw?.user_id ??
-      raw?.employee ??
-      raw?.employee_id ??
-      raw?.submitted_by ??
-      expandedRequester?.id ??
+  const requesterId =
+    extractPbRelationId(
+      raw?.requested_by_id ??
+        raw?.requestedById ??
+        raw?.requester ??
+        raw?.requester_id ??
+        raw?.requesterId ??
+        raw?.user ??
+        raw?.user_id ??
+        raw?.employee ??
+        raw?.employee_id ??
+        raw?.submitted_by ??
+        notesMeta?.requesterId ??
+        expandedRequester?.id
+    ) || '';
+
+  const rawRequesterEmail = String(
+    raw?.requester_email ??
+      raw?.requesterEmail ??
+      raw?.requested_by_email ??
+      raw?.email ??
+      raw?.user_email ??
+      notesMeta?.requesterEmail ??
+      expandedRequester?.email ??
       ''
-  ).trim();
+  )
+    .trim()
+    .toLowerCase();
 
-  const cachedStaff = requesterId
-    ? (readCachedUnifiedDirectory() || []).find(
-        (m) =>
-          String(m.userId || '').trim() === requesterId ||
-          String(m.id || '').trim() === requesterId ||
-          String(m.employeeId || '').trim() === requesterId
-      )
-    : undefined;
-
-  const requesterName = String(
-    raw?.requester_name ??
+  const rawRequesterNameCandidate = String(
+    raw?.requested_by_name ??
+      raw?.requestedByName ??
+      raw?.requester_name ??
       raw?.requesterName ??
       raw?.submitted_by_name ??
       raw?.staff_name ??
+      notesMeta?.requesterName ??
       expandedRequester?.name ??
       expandedRequester?.full_name ??
-      cachedStaff?.fullName ??
-      expandedRequester?.email ??
-      cachedStaff?.email ??
+      ''
+  ).trim();
+
+  const unifiedDir = readCachedUnifiedDirectory() || [];
+  const cachedStaff = unifiedDir.find((m) => {
+    if (
+      requesterId &&
+      (String(m.userId || '').trim() === requesterId ||
+        String(m.id || '').trim() === requesterId ||
+        String(m.employeeId || '').trim() === requesterId)
+    ) {
+      return true;
+    }
+    if (rawRequesterEmail && String(m.email || '').trim().toLowerCase() === rawRequesterEmail) {
+      return true;
+    }
+    if (
+      rawRequesterNameCandidate &&
+      rawRequesterNameCandidate.toLowerCase() !== 'firm staff' &&
+      String(m.fullName || '').trim().toLowerCase() === rawRequesterNameCandidate.toLowerCase()
+    ) {
+      return true;
+    }
+    return false;
+  });
+
+  const resolvedRequesterId =
+    requesterId ||
+    String(cachedStaff?.userId || cachedStaff?.id || cachedStaff?.employeeId || '').trim();
+
+  const requesterName = String(
+    rawRequesterNameCandidate ||
+      cachedStaff?.fullName ||
+      rawRequesterEmail ||
+      cachedStaff?.email ||
       'Firm Staff'
   ).trim();
-  const requesterEmail = String(
-    raw?.requester_email ??
-      raw?.requesterEmail ??
-      raw?.email ??
-      raw?.user_email ??
-      expandedRequester?.email ??
-      cachedStaff?.email ??
-      ''
-  )
+  const requesterEmail = String(rawRequesterEmail || cachedStaff?.email || '')
     .trim()
     .toLowerCase();
   const requesterRole = String(
     raw?.requester_role ??
       raw?.requesterRole ??
+      notesMeta?.requesterRole ??
       expandedRequester?.role_title ??
       expandedRequester?.role ??
       cachedStaff?.roleTitle ??
       'Staff'
   ).trim();
 
-  const assignedApproverId = String(
-    raw?.approver ?? raw?.assigned_approver_id ?? raw?.assignedApproverId ?? expandedApprover?.id ?? ''
-  ).trim();
+  const assignedApproverId =
+    extractPbRelationId(
+      raw?.approver ??
+        raw?.approved_by ??
+        raw?.assigned_approver_id ??
+        raw?.assignedApproverId ??
+        notesMeta?.assignedApproverId ??
+        expandedApprover?.id
+    ) || '';
   const assignedApproverName = String(
     raw?.approver_name ??
       raw?.assigned_approver_name ??
       raw?.assignedApproverName ??
+      notesMeta?.assignedApproverName ??
       expandedApprover?.name ??
       expandedApprover?.full_name ??
       expandedApprover?.email ??
@@ -1124,12 +1297,15 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     raw?.approver_role ??
       raw?.assigned_approver_role ??
       raw?.assignedApproverRole ??
+      notesMeta?.assignedApproverRole ??
       expandedApprover?.role_title ??
       expandedApprover?.role ??
       ''
   ).trim();
 
-  const rawDateRequired = String(raw?.date_required ?? raw?.dateRequired ?? '').trim();
+  const rawDateRequired = String(
+    raw?.date_required ?? raw?.dateRequired ?? notesMeta?.dateRequired ?? ''
+  ).trim();
   const cleanDateRequired = rawDateRequired ? rawDateRequired.slice(0, 10) : '';
 
   const rawCreated = String(raw?.created ?? raw?.createdAt ?? raw?.created_at ?? '').trim();
@@ -1148,6 +1324,7 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
   const declineReason = String(
     raw?.decline_reason ??
       raw?.declineReason ??
+      notesMeta?.declineReason ??
       (status === 'Declined'
         ? raw?.approver_comment ??
           raw?.decision_comment ??
@@ -1157,14 +1334,20 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
           raw?.reviewerNotes ??
           raw?.remarks ??
           raw?.reason ??
-          ''
+          notesMeta?.approverNote ??
+          plainNotesText
         : '')
   ).trim();
   const cancelReason = String(
     raw?.cancel_reason ??
       raw?.cancelReason ??
+      notesMeta?.cancelReason ??
       (status === 'Canceled'
-        ? raw?.approver_comment ?? raw?.decision_comment ?? raw?.reason ?? ''
+        ? raw?.approver_comment ??
+          raw?.decision_comment ??
+          raw?.reason ??
+          notesMeta?.approverNote ??
+          plainNotesText
         : '')
   ).trim();
   const approverNote = String(
@@ -1177,14 +1360,23 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
       raw?.review_note ??
       raw?.remarks ??
       raw?.comment ??
+      notesMeta?.approverNote ??
+      (status === 'Approved' ? plainNotesText : '') ??
       declineReason ??
+      cancelReason ??
       ''
   ).trim();
 
+  const parsedLogs = parseLogsField(raw?.logs ?? notesMeta?.logs);
   const rawLevel = Number(
-    raw?.current_level ?? raw?.currentLevel ?? raw?.approval_level ?? raw?.level ?? 0
+    raw?.current_level ??
+      raw?.currentLevel ??
+      raw?.approval_level ??
+      raw?.level ??
+      notesMeta?.currentLevel ??
+      0
   );
-  const rawStageText = String(raw?.stage || '').trim();
+  const rawStageText = String(raw?.stage ?? notesMeta?.stage ?? '').trim();
   const resolvedStage: RequisitionStage =
     status === 'Pending Approval' &&
     (rawStageText.toLowerCase() === 'level 1 approved' || rawLevel === 2)
@@ -1197,7 +1389,7 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     id: String(raw?.id || `req-${Date.now()}`),
     referenceCode: refCode,
     requisitionNo: refCode,
-    requesterId: requesterId || undefined,
+    requesterId: resolvedRequesterId || undefined,
     requesterEmail: requesterEmail || undefined,
     requesterName,
     requesterRole,
@@ -1207,7 +1399,9 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     caseRef: raw?.case_ref || raw?.caseRef || undefined,
     activityName,
     activityInfo,
-    feeNoteStatus: String(raw?.fee_note_status ?? raw?.feeNoteStatus ?? '').trim(),
+    feeNoteStatus: String(
+      raw?.fee_note_status ?? raw?.feeNoteStatus ?? notesMeta?.feeNoteStatus ?? ''
+    ).trim(),
     budgetDetails: rawRows,
     dateRequired: cleanDateRequired,
     totalAmount,
@@ -1225,7 +1419,7 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     assignedApproverId: assignedApproverId || undefined,
     assignedApproverName: assignedApproverName || undefined,
     assignedApproverRole: assignedApproverRole || undefined,
-    logs: parseLogsField(raw?.logs),
+    logs: parsedLogs,
   };
 }
 
@@ -1491,6 +1685,11 @@ function extractPbErrorFields(err: any): Record<string, any> {
 }
 
 const OPTIONAL_STRIPPABLE_CREATE_FIELDS = [
+  'requested_by_id',
+  'requested_by_name',
+  'approved_by',
+  'category',
+  'notes',
   'approver',
   'requester',
   'requester_id',
@@ -1511,6 +1710,8 @@ const OPTIONAL_STRIPPABLE_CREATE_FIELDS = [
 ] as const;
 
 const OPTIONAL_STRIPPABLE_DECISION_FIELDS = [
+  'approved_by',
+  'notes',
   'approver',
   'decided_by',
   'approver_comment',
@@ -1523,58 +1724,212 @@ const OPTIONAL_STRIPPABLE_DECISION_FIELDS = [
   'approver_role',
 ] as const;
 
+export function mergeRequisitionListsWithLocalCache(
+  remoteItems: CashRequisitionItem[],
+  localItems: CashRequisitionItem[]
+): CashRequisitionItem[] {
+  if (!Array.isArray(localItems) || localItems.length === 0) return remoteItems;
+  const byId = new Map<string, CashRequisitionItem>();
+  const byRef = new Map<string, CashRequisitionItem>();
+  for (const local of localItems) {
+    if (local?.id) byId.set(String(local.id).trim(), local);
+    const ref = String(local?.requisitionNo || local?.referenceCode || '').trim().toUpperCase();
+    if (ref) byRef.set(ref, local);
+  }
+
+  return remoteItems.map((remote) => {
+    const ref = String(remote.requisitionNo || remote.referenceCode || '').trim().toUpperCase();
+    const local = byId.get(String(remote.id).trim()) || (ref ? byRef.get(ref) : undefined);
+    if (!local) return remote;
+
+    const remoteHasGenericBudget =
+      remote.budgetDetails.length === 1 &&
+      !remote.budgetDetails[0].standardItems &&
+      local.budgetDetails.length > 0 &&
+      (local.budgetDetails.length > 1 || Boolean(local.budgetDetails[0]?.standardItems));
+
+    return {
+      ...remote,
+      requesterId: remote.requesterId || local.requesterId,
+      requesterEmail: remote.requesterEmail || local.requesterEmail,
+      requesterName:
+        remote.requesterName && remote.requesterName !== 'Firm Staff'
+          ? remote.requesterName
+          : local.requesterName || remote.requesterName,
+      requesterRole:
+        remote.requesterRole && remote.requesterRole !== 'Staff'
+          ? remote.requesterRole
+          : local.requesterRole || remote.requesterRole,
+      activityName: remote.activityName || local.activityName,
+      activityInfo: remote.activityInfo || local.activityInfo,
+      feeNoteStatus: remote.feeNoteStatus || local.feeNoteStatus,
+      dateRequired: remote.dateRequired || local.dateRequired,
+      budgetDetails: remoteHasGenericBudget ? local.budgetDetails : remote.budgetDetails,
+      assignedApproverId: remote.assignedApproverId || local.assignedApproverId,
+      assignedApproverName:
+        remote.assignedApproverName && remote.assignedApproverName !== 'Managing Partner'
+          ? remote.assignedApproverName
+          : local.assignedApproverName || remote.assignedApproverName,
+      assignedApproverRole: remote.assignedApproverRole || local.assignedApproverRole,
+      approverNote: remote.approverNote || local.approverNote,
+      declineReason: remote.declineReason || local.declineReason,
+      cancelReason: remote.cancelReason || local.cancelReason,
+      logs: remote.logs.length > 0 ? remote.logs : local.logs,
+    };
+  });
+}
+
+async function tryPbRequisitionsQuery(params: {
+  sort?: string;
+  expand?: string;
+  filter?: string;
+}): Promise<{ ok: boolean; items: any[]; missingCollection?: boolean; status?: number }> {
+  const collected: any[] = [];
+  let page = 1;
+  while (page <= 10) {
+    try {
+      const queryParams: Record<string, any> = { requestKey: null };
+      if (params.sort) queryParams.sort = params.sort;
+      if (params.expand) queryParams.expand = params.expand;
+      if (params.filter) queryParams.filter = params.filter;
+
+      const res = await pb.collection('requisitions').getList(page, 200, queryParams);
+      const items = Array.isArray(res?.items) ? res.items : [];
+      collected.push(...items);
+      if (page >= (res?.totalPages || 1) || items.length < 200) {
+        return { ok: true, items: collected };
+      }
+      page += 1;
+    } catch (err: any) {
+      const status = Number(err?.status ?? err?.response?.code ?? 0);
+      const msg = String(err?.message || err?.response?.message || '').toLowerCase();
+      if (status === 404 || msg.includes('missing collection context')) {
+        return { ok: false, items: [], missingCollection: true, status };
+      }
+      return { ok: false, items: collected, status };
+    }
+  }
+  return { ok: true, items: collected };
+}
+
 export async function fetchRequisitionsFromPocketBase(options?: {
   requesterId?: string;
+  requesterIds?: Array<string | null | undefined>;
   requesterEmail?: string;
+  requesterName?: string;
 }): Promise<CashRequisitionItem[] | null> {
-  if (!isPocketBaseConfigured) return null;
+  if (!isPocketBaseConfigured || !pb.authStore.token) return null;
   try {
-    const queryAttempts: Array<{ sort?: string; expand?: string; filter?: string }> = [
-      { sort: '-created', expand: 'requester,approver' },
-      { sort: '-created', expand: 'requester' },
+    const authRecord = pb.authStore.record as Record<string, any> | null;
+    const candidateIds = Array.from(
+      new Set(
+        [
+          options?.requesterId,
+          ...(Array.isArray(options?.requesterIds) ? options.requesterIds : []),
+          authRecord?.id,
+          authRecord?.employee_id,
+          authRecord?.employeeId,
+        ]
+          .map((id) => String(id || '').trim())
+          .filter((id) => Boolean(id) && isValidPocketBaseId(id))
+      )
+    );
+    const authEmail = String(options?.requesterEmail || authRecord?.email || '')
+      .trim()
+      .toLowerCase();
+    const authName = String(options?.requesterName || authRecord?.name || authRecord?.full_name || '').trim();
+
+    const byId = new Map<string, any>();
+    let anyQuerySucceeded = false;
+
+    const unfilteredAttempts: Array<{ sort?: string; expand?: string }> = [
+      { sort: '-created', expand: 'requested_by_id,approved_by' },
       { sort: '-created' },
       {},
     ];
 
-    const authRecord = pb.authStore.record as Record<string, any> | null;
-    const authId = String(options?.requesterId || authRecord?.id || '').trim();
-    const authEmail = String(options?.requesterEmail || authRecord?.email || '')
-      .trim()
-      .toLowerCase();
-
-    if (authId && isValidPocketBaseId(authId)) {
-      const safeId = authId.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      queryAttempts.push({ sort: '-created', filter: `requester="${safeId}"` });
-      queryAttempts.push({ filter: `requester="${safeId}"` });
-      queryAttempts.push({ filter: `requester_id="${safeId}"` });
-    }
-    if (authEmail) {
-      const safeEmail = authEmail.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      queryAttempts.push({ filter: `requester_email="${safeEmail}"` });
-    }
-
-    let resolvedData: any[] | null = null;
-    for (const attempt of queryAttempts) {
-      const res = await safePbGetFullList<any>('requisitions', {
-        ...attempt,
-        pageSize: 150,
-        skipCache: true,
-      });
-      if (res.missingCollection) {
-        return null;
-      }
-      if (!res.error) {
-        resolvedData = res.data || [];
+    for (const attempt of unfilteredAttempts) {
+      const res = await tryPbRequisitionsQuery(attempt);
+      if (res.missingCollection) return null;
+      if (res.ok) {
+        anyQuerySucceeded = true;
+        res.items.forEach((item) => {
+          if (item?.id) byId.set(String(item.id), item);
+        });
         break;
       }
     }
 
-    if (resolvedData === null) {
+    // Also run requester-scoped queries when unfiltered returned empty or errored,
+    // using the actual PocketBase `requisitions` fields (`requested_by_id`, `requested_by_name`).
+    if (byId.size === 0 && (candidateIds.length > 0 || authEmail || authName)) {
+      const scopedAttempts: Array<{ sort?: string; filter: string }> = [];
+
+      if (candidateIds.length > 0) {
+        const idOrExpr = candidateIds
+          .map((id) => `requested_by_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+          .join(' || ');
+        scopedAttempts.push({ sort: '-created', filter: idOrExpr });
+        scopedAttempts.push({ filter: idOrExpr });
+      }
+
+      if (
+        authName &&
+        !['firm staff', 'staff member', 'staff', 'user', 'authorised staff'].includes(
+          authName.toLowerCase()
+        )
+      ) {
+        const safeName = authName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        scopedAttempts.push({ sort: '-created', filter: `requested_by_name="${safeName}"` });
+        scopedAttempts.push({ filter: `requested_by_name="${safeName}"` });
+      }
+
+      for (const attempt of scopedAttempts) {
+        const res = await tryPbRequisitionsQuery(attempt);
+        if (res.missingCollection) return null;
+        if (res.ok) {
+          anyQuerySucceeded = true;
+          res.items.forEach((item) => {
+            if (item?.id) byId.set(String(item.id), item);
+          });
+          if (byId.size > 0) break;
+        }
+      }
+
+      // Legacy fallback only if real schema scoped queries still found nothing
+      if (byId.size === 0) {
+        const legacyAttempts: Array<{ filter: string }> = [];
+        for (const id of candidateIds) {
+          const safeId = id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          legacyAttempts.push({ filter: `requester="${safeId}"` });
+          legacyAttempts.push({ filter: `requester_id="${safeId}"` });
+        }
+        if (authEmail) {
+          const safeEmail = authEmail.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          legacyAttempts.push({ filter: `requester_email="${safeEmail}"` });
+        }
+        for (const attempt of legacyAttempts) {
+          const res = await tryPbRequisitionsQuery(attempt);
+          if (res.missingCollection) return null;
+          if (res.ok) {
+            anyQuerySucceeded = true;
+            res.items.forEach((item) => {
+              if (item?.id) byId.set(String(item.id), item);
+            });
+            if (byId.size > 0) break;
+          }
+        }
+      }
+    }
+
+    if (!anyQuerySucceeded) {
       return null;
     }
 
-    resolvedData.forEach(rememberPbStatusFromRecord);
-    return resolvedData.map(normalizeRequisitionItem);
+    const rawRecords = Array.from(byId.values());
+    rawRecords.forEach(rememberPbStatusFromRecord);
+    const normalized = rawRecords.map(normalizeRequisitionItem);
+    return mergeRequisitionListsWithLocalCache(normalized, loadLocalRequisitions());
   } catch {
     return null;
   }
@@ -1645,8 +2000,13 @@ export async function createRequisitionInPocketBase(
   let useExpand = true;
 
   const resolvedRequesterName =
-    String(input.requesterName || authRecord?.name || effUser?.name || 'Firm Staff').trim() ||
-    'Firm Staff';
+    String(
+      input.requesterName ||
+        authRecord?.name ||
+        authRecord?.full_name ||
+        effUser?.name ||
+        'Firm Staff'
+    ).trim() || 'Firm Staff';
   const resolvedRequesterEmail = String(
     input.requesterEmail || authRecord?.email || effUser?.email || ''
   )
@@ -1655,6 +2015,32 @@ export async function createRequisitionInPocketBase(
   const resolvedRequesterRole =
     String(input.requesterRole || authRecord?.role_title || effUser?.roleTitle || 'Staff').trim() ||
     'Staff';
+
+  const categorySummary = Array.from(
+    new Set(rows.map((r) => r.standardItems).filter(Boolean))
+  ).join(', ') || 'General';
+
+  const serializedNotes = serializeRequisitionNotesMeta({
+    activityName: cleanActivityName || cleanPurpose,
+    activityInfo: cleanActivityInfo,
+    feeNoteStatus: input.feeNoteStatus,
+    dateRequired: cleanDateRequired,
+    budgetDetails: rows.map((r) => ({
+      id: r.id,
+      content: r.content,
+      standardItems: r.standardItems,
+      amount: r.amount,
+    })),
+    requesterId: requesterPbId || input.requesterId,
+    requesterEmail: resolvedRequesterEmail,
+    requesterName: resolvedRequesterName,
+    requesterRole: resolvedRequesterRole,
+    assignedApproverId: input.assignedApproverId,
+    assignedApproverName: input.assignedApproverName,
+    assignedApproverRole: input.assignedApproverRole,
+    currentLevel: 1,
+    stage: 'Pending Approval',
+  });
 
   const workingPayload: Record<string, any> = {
     requisition_no: initialRequisitionNo,
@@ -1672,16 +2058,21 @@ export async function createRequisitionInPocketBase(
     branch_id: branchMeta.id,
     branch_name: branchMeta.name,
     branch: branchMeta.name,
+    category: categorySummary,
+    notes: serializedNotes,
+    requested_by_name: resolvedRequesterName,
     requester_name: resolvedRequesterName,
     requester_email: resolvedRequesterEmail,
     requester_role: resolvedRequesterRole,
   };
 
   if (requesterPbId) {
+    workingPayload.requested_by_id = requesterPbId;
     workingPayload.requester = requesterPbId;
     workingPayload.requester_id = requesterPbId;
   }
   if (input.assignedApproverId && isValidPocketBaseId(input.assignedApproverId)) {
+    workingPayload.approved_by = input.assignedApproverId;
     workingPayload.approver = input.assignedApproverId;
   }
   if (input.assignedApproverName) {
@@ -1701,12 +2092,12 @@ export async function createRequisitionInPocketBase(
   try {
     let record: any = null;
     let lastErr: any = null;
-    const maxAttempts = orderedStatusCandidates.length + 12;
+    const maxAttempts = orderedStatusCandidates.length + 14;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
         record = await pb.collection('requisitions').create(workingPayload, {
-          ...(useExpand ? { expand: 'requester,approver' } : {}),
+          ...(useExpand ? { expand: 'requested_by_id,approved_by' } : {}),
           requestKey: null,
         });
         break;
@@ -1783,6 +2174,21 @@ export async function createRequisitionInPocketBase(
         normalized.requesterRole && normalized.requesterRole !== 'Staff'
           ? normalized.requesterRole
           : resolvedRequesterRole,
+      activityName: normalized.activityName || cleanActivityName || cleanPurpose,
+      activityInfo: normalized.activityInfo || cleanActivityInfo,
+      feeNoteStatus: normalized.feeNoteStatus || input.feeNoteStatus,
+      dateRequired: normalized.dateRequired || cleanDateRequired,
+      budgetDetails:
+        normalized.budgetDetails.length === 1 &&
+        !normalized.budgetDetails[0].standardItems &&
+        rows.length > 0
+          ? rows.map((r) => ({
+              id: r.id,
+              content: r.content,
+              standardItems: r.standardItems,
+              amount: r.amount,
+            }))
+          : normalized.budgetDetails,
       assignedApproverId:
         normalized.assignedApproverId || input.assignedApproverId || undefined,
       assignedApproverName:
@@ -1854,6 +2260,7 @@ export async function updateRequisitionStatusInPocketBase(
     reason: cleanReason || (action === 'Approved' ? 'Approved' : 'Canceled'),
     timestamp,
   };
+  const updatedLogs = [...(req.logs || []), newLog];
 
   const baseCandidates = PB_DECISION_STATUS_CANDIDATES[action];
   const cachedActionStatus = resolvedPbDecisionStatus[action];
@@ -1864,12 +2271,34 @@ export async function updateRequisitionStatusInPocketBase(
   let statusIndex = 0;
   let useExpand = true;
 
+  const updatedNotesMeta = serializeRequisitionNotesMeta({
+    activityName: req.activityName,
+    activityInfo: req.activityInfo,
+    feeNoteStatus: req.feeNoteStatus,
+    dateRequired: req.dateRequired,
+    budgetDetails: req.budgetDetails,
+    requesterId: req.requesterId,
+    requesterEmail: req.requesterEmail,
+    requesterName: req.requesterName,
+    requesterRole: req.requesterRole,
+    assignedApproverId: req.assignedApproverId,
+    assignedApproverName: actorName || req.assignedApproverName,
+    assignedApproverRole: actorRole || req.assignedApproverRole,
+    approverNote: cleanReason || req.approverNote,
+    declineReason: action === 'Declined' ? cleanReason : req.declineReason,
+    cancelReason: action === 'Canceled' ? cleanReason || 'Canceled' : req.cancelReason,
+    currentLevel: action === 'Approved' ? 3 : 1,
+    stage: action,
+    logs: updatedLogs,
+  });
+
   const workingPayload: Record<string, any> = {
     status: orderedDecisionCandidates[0],
+    notes: updatedNotesMeta,
     approver_comment: cleanReason,
     decision_comment: cleanReason,
     decided_at: now.toISOString(),
-    logs: [...(req.logs || []), newLog],
+    logs: updatedLogs,
   };
 
   if (action === 'Declined') {
@@ -1881,6 +2310,7 @@ export async function updateRequisitionStatusInPocketBase(
   if (authRecord?.id && isValidPocketBaseId(authRecord.id)) {
     workingPayload.decided_by = authRecord.id;
     if (action === 'Approved' || action === 'Declined') {
+      workingPayload.approved_by = authRecord.id;
       workingPayload.approver = authRecord.id;
       workingPayload.approver_name = actorName;
       workingPayload.approver_role = actorRole;
@@ -1890,12 +2320,12 @@ export async function updateRequisitionStatusInPocketBase(
   try {
     let record: any = null;
     let lastErr: any = null;
-    const maxAttempts = orderedDecisionCandidates.length + 6;
+    const maxAttempts = orderedDecisionCandidates.length + 8;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
         record = await pb.collection('requisitions').update(req.id, workingPayload, {
-          ...(useExpand ? { expand: 'requester,approver' } : {}),
+          ...(useExpand ? { expand: 'requested_by_id,approved_by' } : {}),
           requestKey: null,
         });
         break;
@@ -1944,7 +2374,41 @@ export async function updateRequisitionStatusInPocketBase(
     }
 
     invalidatePbCache('pb:');
-    return { ok: true, requisition: normalizeRequisitionItem(record) };
+    const normalized = normalizeRequisitionItem(record);
+    const merged: CashRequisitionItem = {
+      ...normalized,
+      requesterId: normalized.requesterId || req.requesterId,
+      requesterEmail: normalized.requesterEmail || req.requesterEmail,
+      requesterName:
+        normalized.requesterName && normalized.requesterName !== 'Firm Staff'
+          ? normalized.requesterName
+          : req.requesterName,
+      requesterRole:
+        normalized.requesterRole && normalized.requesterRole !== 'Staff'
+          ? normalized.requesterRole
+          : req.requesterRole,
+      activityName: normalized.activityName || req.activityName,
+      activityInfo: normalized.activityInfo || req.activityInfo,
+      feeNoteStatus: normalized.feeNoteStatus || req.feeNoteStatus,
+      dateRequired: normalized.dateRequired || req.dateRequired,
+      budgetDetails:
+        normalized.budgetDetails.length === 1 &&
+        !normalized.budgetDetails[0].standardItems &&
+        req.budgetDetails.length > 0
+          ? req.budgetDetails
+          : normalized.budgetDetails,
+      approverNote: normalized.approverNote || cleanReason || req.approverNote,
+      declineReason:
+        action === 'Declined'
+          ? normalized.declineReason || cleanReason
+          : normalized.declineReason || req.declineReason,
+      cancelReason:
+        action === 'Canceled'
+          ? normalized.cancelReason || cleanReason || 'Canceled'
+          : normalized.cancelReason || req.cancelReason,
+      logs: normalized.logs.length > 0 ? normalized.logs : updatedLogs,
+    };
+    return { ok: true, requisition: merged };
   } catch (err: any) {
     return {
       ok: false,
@@ -2000,7 +2464,9 @@ export interface RequisitionStaffIdentity {
   id?: string | null;
   employeeId?: string | null;
   userId?: string | null;
+  ids?: Array<string | null | undefined>;
   email?: string | null;
+  emails?: Array<string | null | undefined>;
   name?: string | null;
   aliases?: Array<string | null | undefined>;
 }
@@ -2010,26 +2476,36 @@ export function requisitionBelongsToStaff(
   staff: RequisitionStaffIdentity
 ): boolean {
   const reqId = String(req.requesterId || '').trim().toLowerCase();
-  const staffIdCandidates = [staff.id, staff.employeeId, staff.userId]
+  const staffIdCandidates = [
+    staff.id,
+    staff.employeeId,
+    staff.userId,
+    ...(Array.isArray(staff.ids) ? staff.ids : []),
+  ]
     .map((v) => String(v || '').trim().toLowerCase())
-    .filter(Boolean);
+    .filter((v) => Boolean(v) && v !== 'me' && v !== 'current-staff');
 
   if (reqId && staffIdCandidates.includes(reqId)) {
     return true;
   }
 
   const reqEmail = String(req.requesterEmail || '').trim().toLowerCase();
-  const staffEmail = String(staff.email || '').trim().toLowerCase();
-  if (reqEmail && staffEmail && reqEmail === staffEmail) {
+  const staffEmailCandidates = [
+    staff.email,
+    ...(Array.isArray(staff.emails) ? staff.emails : []),
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (reqEmail && staffEmailCandidates.includes(reqEmail)) {
     return true;
   }
 
   const reqName = normalizeIdentityToken(req.requesterName);
-  if (!reqName || reqName === 'firm staff') return false;
+  if (!reqName || reqName === 'firm staff' || reqName === 'staff member') return false;
 
   const staffNameCandidates = [staff.name, ...(Array.isArray(staff.aliases) ? staff.aliases : [])]
     .map((n) => normalizeIdentityToken(n))
-    .filter(Boolean);
+    .filter((n) => Boolean(n) && n !== 'firm staff' && n !== 'staff member');
 
   for (const staffName of staffNameCandidates) {
     if (reqName === staffName) return true;

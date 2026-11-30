@@ -54,6 +54,7 @@ import {
 import { getTodayEatDateKey } from '../../utils/upcomingCases';
 import {
   CASH_REQUISITIONS_UPDATED_EVENT,
+  computeRequisitionCommitments,
   fetchRequisitionsFromPocketBase,
   formatRequisitionMoney,
   getRequisitionApprovalSummary,
@@ -61,6 +62,7 @@ import {
   normalizeRequisitionStatus,
   requisitionBelongsToStaff,
   type CashRequisitionItem,
+  type RequisitionStaffIdentity,
   type RequisitionStatus,
 } from '../../lib/cashRequisitionStore';
 import {
@@ -330,7 +332,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     let active = true;
     void fetchRequisitionsFromPocketBase({
       requesterId: staff.userId || staff.id,
+      requesterIds: [staff.userId, staff.id, staff.employeeId],
       requesterEmail: staff.email,
+      requesterName: staff.name,
     }).then((remote) => {
       if (!active || remote === null) return;
       setFallbackRequisitions(remote);
@@ -347,7 +351,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         window.removeEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onReqUpdated);
       }
     };
-  }, [requisitionsProp, staff.userId, staff.id, staff.email]);
+  }, [requisitionsProp, staff.userId, staff.id, staff.employeeId, staff.email, staff.name]);
 
   const requisitions = requisitionsProp !== undefined ? requisitionsProp : fallbackRequisitions;
   const { cases, hearings, setSelectedCase, setActiveTab, navigateToRoute, currentUser, systemSettings } = useApp();
@@ -518,16 +522,19 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   }, [wishes, cloudWishes]);
 
   // 1. Cases & Matters handled by / assigned to this staff member (IDs + name/email + aliases)
-  const pbAuthUserId = isPersonalMode
-    ? String((pb?.authStore?.record as any)?.id || '').trim()
-    : '';
+  const pbAuthRecord = isPersonalMode
+    ? ((pb?.authStore?.record as Record<string, any> | null) ?? null)
+    : null;
+  const pbAuthUserId = String(pbAuthRecord?.id || '').trim();
+  const pbAuthUserEmail = String(pbAuthRecord?.email || '').trim().toLowerCase();
+  const pbAuthUserName = String(pbAuthRecord?.name || pbAuthRecord?.full_name || '').trim();
   const staffCaseIdentity = useMemo<StaffCaseIdentity>(
     () => ({
       id: staff.id,
       employeeId: staff.employeeId || (staff.isUuid ? staff.id : undefined),
       userId: staff.userId || pbAuthUserId || (isPersonalMode ? effectiveUser?.id : undefined),
       name: staff.name,
-      email: staff.email || (isPersonalMode ? effectiveUser?.email : undefined),
+      email: staff.email || (isPersonalMode ? effectiveUser?.email || pbAuthUserEmail : undefined),
       aliases: staff.aliases,
     }),
     [
@@ -539,9 +546,48 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       staff.email,
       staff.aliases,
       pbAuthUserId,
+      pbAuthUserEmail,
       isPersonalMode,
       effectiveUser?.id,
       effectiveUser?.email,
+    ]
+  );
+
+  const requisitionStaffIdentity = useMemo<RequisitionStaffIdentity>(
+    () => ({
+      ...staffCaseIdentity,
+      ids: [
+        staff.id,
+        staff.employeeId,
+        staff.userId,
+        pbAuthUserId,
+        isPersonalMode ? effectiveUser?.id : undefined,
+        isPersonalMode ? (effectiveUser as any)?.employeeId : undefined,
+        isPersonalMode ? (effectiveUser as any)?.employee_id : undefined,
+      ],
+      emails: [
+        staff.email,
+        isPersonalMode ? effectiveUser?.email : undefined,
+        pbAuthUserEmail,
+      ],
+      aliases: [
+        ...(Array.isArray(staff.aliases) ? staff.aliases : []),
+        isPersonalMode ? effectiveUser?.name : undefined,
+        pbAuthUserName,
+      ],
+    }),
+    [
+      staffCaseIdentity,
+      staff.id,
+      staff.employeeId,
+      staff.userId,
+      staff.email,
+      staff.aliases,
+      pbAuthUserId,
+      pbAuthUserEmail,
+      pbAuthUserName,
+      isPersonalMode,
+      effectiveUser,
     ]
   );
 
@@ -825,7 +871,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       Canceled: 3,
     };
     return requisitions
-      .filter((req) => requisitionBelongsToStaff(req, staffCaseIdentity))
+      .filter((req) => requisitionBelongsToStaff(req, requisitionStaffIdentity))
       .sort((a, b) => {
         const orderDiff =
           (statusOrder[normalizeRequisitionStatus(a.status || a.stage)] ?? 9) -
@@ -833,23 +879,17 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         if (orderDiff !== 0) return orderDiff;
         return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
       });
-  }, [requisitions, staffCaseIdentity]);
+  }, [requisitions, requisitionStaffIdentity]);
 
   const requisitionCounts = useMemo(() => {
-    let inProgress = 0;
-    let approved = 0;
-    let denied = 0;
-    staffRequisitions.forEach((req) => {
-      const normalized = normalizeRequisitionStatus(req.status || req.stage);
-      if (normalized === 'Approved') approved += 1;
-      else if (normalized === 'Declined') denied += 1;
-      else if (normalized === 'Pending Approval') inProgress += 1;
-    });
+    const commitments = computeRequisitionCommitments(staffRequisitions);
     return {
       total: staffRequisitions.length,
-      inProgress,
-      approved,
-      denied,
+      inProgress: commitments.counts['Pending Approval'],
+      approved: commitments.counts['Approved'],
+      denied: commitments.counts['Declined'],
+      withdrawn: commitments.counts['Canceled'],
+      pendingCommitmentUgx: commitments.pendingCommitmentUgx,
     };
   }, [staffRequisitions]);
 
@@ -1232,8 +1272,19 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
                     {requisitionCounts.total === 0
                       ? '0 requisitions submitted'
-                      : `${requisitionCounts.inProgress} in progress · ${requisitionCounts.approved} approved${
-                          requisitionCounts.denied > 0 ? ` · ${requisitionCounts.denied} denied` : ''
+                      : `${requisitionCounts.inProgress} pending · ${requisitionCounts.approved} approved${
+                          requisitionCounts.denied > 0 ? ` · ${requisitionCounts.denied} declined` : ''
+                        }${
+                          requisitionCounts.withdrawn > 0
+                            ? ` · ${requisitionCounts.withdrawn} withdrawn`
+                            : ''
+                        }${
+                          requisitionCounts.pendingCommitmentUgx > 0
+                            ? ` · Pending ${formatRequisitionMoney(
+                                requisitionCounts.pendingCommitmentUgx,
+                                'UGX'
+                              )}`
+                            : ''
                         }`}
                   </p>
                 </div>
@@ -1243,7 +1294,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 {requisitionCounts.inProgress > 0 && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border border-[#FAD6A5] dark:border-amber-800/60 tabular-nums">
                     <Clock className="w-3 h-3 shrink-0" />
-                    {requisitionCounts.inProgress} In Progress
+                    {requisitionCounts.inProgress} Pending
                   </span>
                 )}
                 {requisitionCounts.approved > 0 && (
@@ -1255,7 +1306,13 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 {requisitionCounts.denied > 0 && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border border-[#F7B9B9] dark:border-rose-800/60 tabular-nums">
                     <XCircle className="w-3 h-3 shrink-0" />
-                    {requisitionCounts.denied} Denied
+                    {requisitionCounts.denied} Declined
+                  </span>
+                )}
+                {requisitionCounts.withdrawn > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#F1F3F5] dark:bg-[#242C35] text-[#556B82] dark:text-[#A9B7C6] border border-[#D9DFE6] dark:border-[#394553] tabular-nums">
+                    <XCircle className="w-3 h-3 shrink-0" />
+                    {requisitionCounts.withdrawn} Withdrawn
                   </span>
                 )}
               </div>
@@ -1339,7 +1396,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold whitespace-nowrap shrink-0 ${statusBadgeStyle}`}
                         >
                           <StatusIcon className="w-3 h-3 shrink-0" />
-                          <span>{summary.statusLabel}</span>
+                          <span>{normalizedStatus === 'Canceled' ? 'Withdrawn' : summary.statusLabel}</span>
                         </span>
                       </div>
 
