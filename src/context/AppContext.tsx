@@ -240,7 +240,7 @@ interface AppContextType {
   addUser: (userData: Partial<User>) => Promise<{ success: boolean; error?: string; warning?: string; supabaseSynced?: boolean; user?: User }>;
   updateUser: (userId: string, updates: Partial<User>) => Promise<{ success: boolean; error?: string; warning?: string }>;
   handleSaveStaff: (userId: string, newName: string, newRole: string, newBranchId?: string, options?: any) => Promise<{ success: boolean; error?: string }>;
-  updateUserPassword: (userId: string, newPass: string) => Promise<{ success: boolean; error?: string }>;
+  updateUserPassword: (userId: string, newPass: string, oldPassword?: string) => Promise<{ success: boolean; error?: string }>;
   toggleSuspendUser: (userId: string, reason?: string) => Promise<void>;
   deleteUser: (userId: string) => Promise<boolean>;
   refreshStaffFromSupabase: (forceRefresh?: boolean) => Promise<void>;
@@ -1072,12 +1072,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cleanEmail = identifier.trim().toLowerCase();
     const cleanPass = pass.trim();
 
-    if (!cleanEmail || !cleanPass) {
+    if (!cleanEmail || !pass) {
       return { success: false, error: 'Please enter both your email address and password.' };
     }
 
     try {
-      const authData = await pb.collection('users').authWithPassword(cleanEmail, cleanPass);
+      pb.authStore.clear();
+      let authData: any;
+      try {
+        authData = await pb.collection('users').authWithPassword(cleanEmail, pass);
+      } catch (rawErr: any) {
+        if (cleanPass && cleanPass !== pass) {
+          authData = await pb.collection('users').authWithPassword(cleanEmail, cleanPass);
+        } else {
+          throw rawErr;
+        }
+      }
       const record: any = authData?.record;
 
       if (!record) {
@@ -2033,7 +2043,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: 'Permission denied: Super Admin authorization required.' };
     }
 
-    const target = availableUsers.find((u) => u.id === userId);
+    const cleanRequestedEmail = updates.email ? updates.email.trim().toLowerCase() : '';
+    const target =
+      availableUsers.find(
+        (u) =>
+          u.id === userId ||
+          u.userId === userId ||
+          u.user_id === userId ||
+          u.employeeId === userId ||
+          u.employee_id === userId ||
+          (cleanRequestedEmail && u.email && u.email.trim().toLowerCase() === cleanRequestedEmail)
+      ) ||
+      (currentUser.id === userId ? currentUser : undefined);
     if (!target) {
       return { success: false, error: 'Staff account not found.' };
     }
@@ -2156,6 +2177,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? Boolean(updates.isFinalApprover ?? updates.is_final_approver)
         : Boolean(target.isFinalApprover ?? target.is_final_approver),
       password: updates.password !== undefined && updates.password.trim() !== '' ? updates.password.trim() : undefined,
+      ...((updates as any).oldPassword ? { oldPassword: String((updates as any).oldPassword).trim() } : {}),
       mustChangePassword: nextMustChangePassword,
       isSuspended: actorCanEditSystemFlags ? updates.isSuspended : target.isSuspended,
       advocateRollNo: updates.advocateRollNo !== undefined ? updates.advocateRollNo.trim() : target.advocateRollNo,
@@ -2364,23 +2386,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // User password change (e.g., during mandatory first-time login or profile update)
-  const updateUserPassword = async (userId: string, newPass: string): Promise<{ success: boolean; error?: string }> => {
-    if (!newPass || newPass.trim().length < 6) {
-      return { success: false, error: 'Password must be at least 6 characters long.' };
+  const updateUserPassword = async (
+    userId: string,
+    newPass: string,
+    oldPassword?: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const cleanPass = String(newPass || '').trim();
+    if (!cleanPass || cleanPass.length < 8) {
+      return { success: false, error: 'Password must be at least 8 characters long.' };
     }
 
-    const target = availableUsers.find((u) => u.id === userId) || (currentUser.id === userId ? currentUser : undefined);
+    const target =
+      availableUsers.find((u) => u.id === userId || u.userId === userId) ||
+      (currentUser.id === userId || pb.authStore.record?.id === userId ? currentUser : undefined);
+    const targetEmail = String(target?.email || pb.authStore.record?.email || '').trim().toLowerCase();
+
+    const updateRes = await SupabaseService.updateStaff(userId, {
+      previousEmail: targetEmail || undefined,
+      password: cleanPass,
+      ...(oldPassword ? ({ oldPassword: oldPassword.trim() } as any) : {}),
+      mustChangePassword: false,
+    });
+
+    if (!updateRes.success) {
+      return {
+        success: false,
+        error: updateRes.error || 'Failed to update password in PocketBase.',
+      };
+    }
 
     setAvailableUsers((prev) => {
       const next = prev.map((u) => {
-        if (u.id === userId) {
+        if (u.id === userId || (targetEmail && u.email?.toLowerCase() === targetEmail)) {
           const updated: User = {
             ...u,
-            password: newPass.trim(),
             mustChangePassword: false,
             temporaryPassword: undefined,
           };
-          if (currentUser.id === userId) {
+          if (currentUser.id === u.id || (targetEmail && currentUser.email?.toLowerCase() === targetEmail)) {
             setCurrentUser(updated);
             cacheUserProfile(updated);
           }
@@ -2394,15 +2437,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return next;
     });
 
-    try {
-      await SupabaseService.updateStaff(userId, {
-        email: target?.email,
-        password: newPass.trim(),
-        mustChangePassword: false,
-      });
-      await refreshStaffFromSupabase();
-    } catch (e) {}
-
+    await refreshStaffFromSupabase(true);
     return { success: true };
   };
 

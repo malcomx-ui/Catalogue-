@@ -145,7 +145,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
 
         try {
           if (typeof window !== 'undefined' && window.history && window.history.pushState) {
-            window.history.pushState(null, '', '/dashboard');
+            const curPath = window.location.pathname.replace(/\/+$/, '');
+            if (curPath !== '/my-workspace') {
+              window.history.pushState(null, '', '/dashboard');
+            }
           }
         } catch {
           // ignore history errors

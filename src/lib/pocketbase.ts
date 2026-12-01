@@ -134,10 +134,14 @@ export function formatPocketBaseError(err: any, fallback = 'Request failed'): st
   const dataErrors = err?.response?.data;
 
   if (status === 400 && rawMsg.toLowerCase().includes('failed to authenticate')) {
-    return 'Invalid email or password. Please verify your credentials and try again.';
+    return 'Invalid email or password. Please verify your credentials (and confirm the account is verified in PocketBase) and try again.';
   }
 
   if (dataErrors && typeof dataErrors === 'object') {
+    if (dataErrors.oldPassword) {
+      const detailMsg = dataErrors.oldPassword?.message || 'Missing or incorrect current password.';
+      return `Current password required by PocketBase (oldPassword: ${detailMsg}). To reset another user's password directly as Super Admin, configure POCKETBASE_ADMIN_EMAIL and POCKETBASE_ADMIN_PASSWORD on the server.`;
+    }
     const fieldMessages = Object.entries(dataErrors)
       .map(([field, detail]: [string, any]) => {
         const msg = detail?.message || String(detail || '');
@@ -668,6 +672,14 @@ export async function writePocketBaseUserRecord(
 
     const dataErrors = primaryErr?.response?.data || {};
     const hasRoleValidationError = Boolean(dataErrors?.role);
+    const hasPasswordOrAuthFieldError = Boolean(
+      dataErrors?.oldPassword || dataErrors?.password || dataErrors?.passwordConfirm || dataErrors?.email
+    );
+    // Do not mask password/oldPassword/email errors behind role/optional-field retries
+    if (hasPasswordOrAuthFieldError && !hasRoleValidationError) {
+      throw primaryErr;
+    }
+
     const isFinanceAssistantRequest =
       String(payload?.role || '').trim().toLowerCase() === 'finance_assistant' ||
       String(payload?.role_id || '').trim().toLowerCase() === 'role-finance-assistant' ||

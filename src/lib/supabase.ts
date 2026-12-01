@@ -418,11 +418,16 @@ export async function ensureAuthUserProfileBranch(
     if (!pb.authStore.isValid || !authUser?.id) return false;
 
     const cached = getCachedUserProfile();
-    const email = String(authUser.email || cached?.email || '').trim().toLowerCase();
     const branchMeta = resolveBranchMeta(
       preferredBranchId || authUser.branch_id || cached?.branchId || 'kla-hq',
       preferredBranchName || authUser.branch_name || authUser.branch || cached?.branchName
     );
+
+    const existingBranchId = String(authUser.branch_id || '').trim();
+    const existingBranchName = String(authUser.branch_name || authUser.branch || '').trim();
+    if (existingBranchId === branchMeta.id && existingBranchName === branchMeta.name) {
+      return true;
+    }
 
     const updated = await pb.collection('users').update(authUser.id, {
       branch_id: branchMeta.id,
@@ -2606,7 +2611,8 @@ export const PocketBaseService = {
       payload.name = safeName;
       payload.full_name = safeName;
     }
-    if (cleanEmail) {
+    const emailChanged = Boolean(cleanEmail && prevEmail && cleanEmail !== prevEmail);
+    if (emailChanged) {
       payload.email = cleanEmail;
       payload.emailVisibility = true;
     }
@@ -2671,13 +2677,65 @@ export const PocketBaseService = {
     if (explicitEmployeeId !== undefined) {
       payload.employee_id = explicitEmployeeId || '';
     }
-    if (updates.password && updates.password.trim()) {
-      payload.password = updates.password.trim();
-      payload.passwordConfirm = updates.password.trim();
+    const cleanNewPassword = updates.password && updates.password.trim() ? updates.password.trim() : '';
+    const cleanOldPassword =
+      (updates as any).oldPassword && String((updates as any).oldPassword).trim()
+        ? String((updates as any).oldPassword).trim()
+        : '';
+    if (cleanNewPassword) {
+      payload.password = cleanNewPassword;
+      payload.passwordConfirm = cleanNewPassword;
+      if (cleanOldPassword) {
+        payload.oldPassword = cleanOldPassword;
+      }
     }
 
     const currentActor = getEffectiveUser();
     const actorIsStrictSuperAdmin = isStrictSuperAdmin(currentActor);
+
+    const callServerAdminUserUpdate = async (
+      resolvedTargetId: string,
+      requestPayload: Record<string, any>
+    ): Promise<{ ok: boolean; profileUpdated: boolean; record: any | null; error?: string }> => {
+      try {
+        const token = pb.authStore.token || '';
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const response = await fetch(`/api/users/${encodeURIComponent(resolvedTargetId)}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            ...requestPayload,
+            userId: resolvedTargetId,
+            email: cleanEmail || prevEmail || undefined,
+            previousEmail: prevEmail || undefined,
+            oldPassword: cleanOldPassword || undefined,
+          }),
+        });
+        const json = await response.json().catch(() => null);
+        if (!response.ok || !json?.success) {
+          return {
+            ok: false,
+            profileUpdated: false,
+            record: null,
+            error: json?.error || json?.profileError || `Server update failed (HTTP ${response.status})`,
+          };
+        }
+        return {
+          ok: true,
+          profileUpdated: Boolean(json?.profileUpdated),
+          record: json?.profile || json?.user || null,
+          error: json?.profileError || undefined,
+        };
+      } catch (serverErr: any) {
+        return {
+          ok: false,
+          profileUpdated: false,
+          record: null,
+          error: serverErr?.message || 'Could not reach server user update endpoint.',
+        };
+      }
+    };
 
     try {
       let targetId = isValidPocketBaseId(staffId) ? staffId : '';
@@ -2698,10 +2756,66 @@ export const PocketBaseService = {
         targetEmail: lookupEmail || cleanEmail,
       });
 
-      const updated = await writePocketBaseUserRecord(
-        (p) => pb.collection('users').update(targetId, p),
-        protectedPayload
+      const isSelfAuthRecord = Boolean(pb.authStore.record?.id && pb.authStore.record.id === targetId);
+      const needsSuperuserPrivileges = Boolean(
+        actorIsStrictSuperAdmin &&
+          ((cleanNewPassword && (!isSelfAuthRecord || !cleanOldPassword)) || emailChanged)
       );
+
+      let updated: any = null;
+
+      if (needsSuperuserPrivileges && !updates.skipApi) {
+        const serverRes = await callServerAdminUserUpdate(targetId, protectedPayload);
+        if (serverRes.ok && serverRes.profileUpdated && serverRes.record) {
+          updated = serverRes.record;
+        } else if (serverRes.error && cleanNewPassword && (!isSelfAuthRecord || !cleanOldPassword)) {
+          // If server superuser update wasn't configured/failed for cross-user password change, try direct PB once so exact PB error is surfaced if it fails
+          try {
+            updated = await writePocketBaseUserRecord(
+              (p) => pb.collection('users').update(targetId, p),
+              protectedPayload
+            );
+          } catch (directErr: any) {
+            throw new Error(serverRes.error || formatPocketBaseError(directErr));
+          }
+        }
+      }
+
+      if (!updated) {
+        try {
+          updated = await writePocketBaseUserRecord(
+            (p) => pb.collection('users').update(targetId, p),
+            protectedPayload
+          );
+        } catch (primaryErr: any) {
+          const status = Number(primaryErr?.status ?? primaryErr?.response?.code ?? 0);
+          // If targetId was an employee ID or stale ID (404), resolve real PocketBase users record by email
+          if (status === 404 && lookupEmail) {
+            const foundByEmail = await pb
+              .collection('users')
+              .getFirstListItem(`email="${escapePbFilterValue(lookupEmail)}"`)
+              .catch(() => null);
+            if (foundByEmail?.id && foundByEmail.id !== targetId) {
+              targetId = String(foundByEmail.id);
+              updated = await writePocketBaseUserRecord(
+                (p) => pb.collection('users').update(targetId, p),
+                protectedPayload
+              );
+            }
+          }
+          // If Super Admin hit PB 400/403 (e.g., cross-user updateRule, email, or password rule), retry via server Super Admin endpoint
+          if (!updated && actorIsStrictSuperAdmin && !updates.skipApi && (status === 400 || status === 403 || status === 404)) {
+            const serverRes = await callServerAdminUserUpdate(targetId, protectedPayload);
+            if (serverRes.ok && serverRes.profileUpdated && serverRes.record) {
+              updated = serverRes.record;
+            } else {
+              throw primaryErr;
+            }
+          } else if (!updated) {
+            throw primaryErr;
+          }
+        }
+      }
       let linkedEmployeeId: string | null =
         updated?.employee_id || (typeof explicitEmployeeId === 'string' ? explicitEmployeeId : null) || null;
       let syncWarning: string | undefined;
@@ -2785,7 +2899,13 @@ export const PocketBaseService = {
         emitStaffBirthdaysUpdated();
       }
       if (pb.authStore.record?.id === updated.id) {
-        await pb.collection('users').authRefresh().catch(() => {});
+        const selfEmail = String(updated.email || cleanEmail || prevEmail || pb.authStore.record?.email || '').trim().toLowerCase();
+        if (cleanNewPassword && selfEmail) {
+          // PocketBase invalidates the previous token when a user changes their own password; re-authenticate cleanly
+          await pb.collection('users').authWithPassword(selfEmail, cleanNewPassword).catch(() => {});
+        } else {
+          await pb.collection('users').authRefresh().catch(() => {});
+        }
       }
       emitStaffEmployeesUpdated({
         source: 'updateStaff',

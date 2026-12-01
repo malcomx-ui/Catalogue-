@@ -43,7 +43,8 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
 }) => {
   const [name, setName] = useState(user.name);
   const [email, setEmail] = useState(user.email);
-  const [password, setPassword] = useState(user.password || '');
+  const [password, setPassword] = useState('');
+  const [oldPassword, setOldPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [roleId, setRoleId] = useState(() => {
     if (user.roleId?.startsWith('role-custom-') && roles.some((r) => r.id === user.roleId)) {
@@ -82,6 +83,12 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   const actorIsFinanceAssistant =
     !isStrictSuperAdmin(effectiveActor) && isAnyFinanceAssistant(effectiveActor);
   const isPrimaryOwner = user.email?.trim().toLowerCase() === 'infosightug@gmail.com';
+  const isSelfTarget = Boolean(
+    (effectiveActor?.id && user.id && String(effectiveActor.id) === String(user.id)) ||
+      (effectiveActor?.email &&
+        user.email &&
+        String(effectiveActor.email).trim().toLowerCase() === String(user.email).trim().toLowerCase())
+  );
   const selectedRoleObj = roles.find((r) => r.id === roleId);
   const isRoleSuperAdmin = Boolean(selectedRoleObj?.isSuperAdmin || isPrimaryOwner);
 
@@ -159,6 +166,9 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
         return;
       }
       updates.password = password.trim();
+      if (oldPassword.trim() !== '') {
+        (updates as any).oldPassword = oldPassword.trim();
+      }
     }
 
     setIsSaving(true);
@@ -293,7 +303,8 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Leave as-is or enter new password"
+                placeholder="Leave blank to keep current password, or enter new password"
+                autoComplete="new-password"
                 className="w-full bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700/70 rounded-lg pl-9 pr-10 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-amber-400 font-mono"
               />
               <button
@@ -305,6 +316,22 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                 {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
               </button>
             </div>
+
+            {isSelfTarget && password.trim() !== '' && (
+              <div className="pt-1">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Current Password (required by PocketBase to update your own password)
+                </label>
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={oldPassword}
+                  onChange={(e) => setOldPassword(e.target.value)}
+                  placeholder="Enter your current password"
+                  autoComplete="current-password"
+                  className="w-full bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700/70 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-amber-400 font-mono"
+                />
+              </div>
+            )}
 
             {!actorIsFinanceAssistant && (
               <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 pt-1">

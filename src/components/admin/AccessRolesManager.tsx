@@ -1873,6 +1873,8 @@ NOTIFY pgrst, 'reload schema';`;
                   showToast('success', `${updates.name || editTargetUser.name} updated and synced.`);
                 }
                 setEditTargetUser(null);
+              } else if (res.error) {
+                showToast('error', res.error);
               }
               return res;
             } catch (err: any) {

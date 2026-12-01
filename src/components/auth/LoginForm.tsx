@@ -30,10 +30,30 @@ export default function LoginForm({ onSuccess, redirectTo }: LoginFormProps) {
     setErrorMsg(null);
 
     try {
-      const authData = await pb.collection('users').authWithPassword(cleanEmail, password);
+      pb.authStore.clear();
+      let authData: any;
+      try {
+        authData = await pb.collection('users').authWithPassword(cleanEmail, password);
+      } catch (rawErr: any) {
+        const trimmedPass = password.trim();
+        if (trimmedPass && trimmedPass !== password) {
+          authData = await pb.collection('users').authWithPassword(cleanEmail, trimmedPass);
+        } else {
+          throw rawErr;
+        }
+      }
 
-      if (authData?.record) {
-        onSuccess?.({ id: authData.record.id, email: authData.record.email });
+      const record: any = authData?.record;
+      if (record && Boolean(record.is_suspended ?? record.isSuspended)) {
+        pb.authStore.clear();
+        setErrorMsg(
+          `This account is SUSPENDED: ${record.suspended_reason || record.suspendedReason || 'Access restricted by Super Admin.'}`
+        );
+        return;
+      }
+
+      if (record) {
+        onSuccess?.({ id: record.id, email: record.email });
         if (redirectTo && typeof window !== 'undefined') {
           window.location.assign(redirectTo);
         }

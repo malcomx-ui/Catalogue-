@@ -27,6 +27,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
 }) => {
   const { currentUser, setCurrentUser, updateUserPassword } = useApp();
 
+  const [currentPassword, setCurrentPassword] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -40,7 +41,12 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
     e.preventDefault();
     setError(null);
 
+    const cleanCurrent = currentPassword.trim();
     const cleanPass = password.trim();
+    if (!cleanCurrent) {
+      setError('Please enter your current / temporary password.');
+      return;
+    }
     if (!cleanPass) {
       setError('Please enter a new password.');
       return;
@@ -57,15 +63,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
     setLoading(true);
     try {
       const targetId = pb.authStore.record?.id || currentUser.id;
-      if (targetId) {
-        await pb.collection('users').update(targetId, {
-          password: cleanPass,
-          passwordConfirm: cleanPass,
-          must_change_password: false,
-        });
-      }
-
-      const passRes = await updateUserPassword(currentUser.id, cleanPass);
+      const passRes = await updateUserPassword(targetId, cleanPass, cleanCurrent);
       if (!passRes.success) {
         throw new Error(passRes.error || 'Failed to update password.');
       }
@@ -162,6 +160,20 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Current / Temporary Password <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Enter your current sign-in password"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   New Password <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
@@ -169,7 +181,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter new private password (min. 6 characters)"
+                    placeholder="Enter new private password (min. 8 characters)"
                     className="w-full pl-3 pr-9 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                     required
                   />
