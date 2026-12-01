@@ -11,6 +11,8 @@ import {
 import CashRequisitionModule from './CashRequisitionModule';
 import { HrModuleEntry } from './HrModuleBundle';
 import type { ActiveUser } from '../lib/hrSupabase';
+import { safePbGetFullList } from '../lib/pocketbase';
+import { isPendingLeaveStatus, LEAVE_WORKFLOW_UPDATED_EVENT } from '../lib/leaveWorkflow';
 import {
   isActivePendingCommitment,
   type ApproverDirectoryCandidate,
@@ -125,9 +127,43 @@ export const ApprovalsQueueView: React.FC<{
 }) => {
   const { currentUser: appContextUser } = useApp();
   const resolvedCurrentUser = currentUser || getEffectiveUser(appContextUser);
-  const [workspaceSection, setWorkspaceSection] = useState<'all' | 'cash' | 'leaves' | 'general'>('all');
+  const [workspaceSection, setWorkspaceSection] = useState<'cash' | 'leaves' | 'general'>('cash');
   const [livePendingLeaveCount, setLivePendingLeaveCount] = useState<number>(0);
   const [filter, setFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected'>('ALL');
+
+  useEffect(() => {
+    let active = true;
+    const syncPendingLeaves = async () => {
+      try {
+        const res = await safePbGetFullList<any>('leave_requests', {
+          sort: '-created',
+          pageSize: 200,
+          cacheTtlMs: 45000,
+        });
+        if (!active || res.error || !Array.isArray(res.data)) return;
+        const count = res.data.filter((l: any) =>
+          isPendingLeaveStatus(l.status, l.workflow_stage, l.id)
+        ).length;
+        setLivePendingLeaveCount(count);
+      } catch {
+        // ignore initial badge fetch error
+      }
+    };
+    void syncPendingLeaves();
+    const handleLeaveUpdate = () => {
+      void syncPendingLeaves();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleLeaveUpdate);
+      return () => {
+        active = false;
+        window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleLeaveUpdate);
+      };
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const visible = useMemo(
     () => (filter === 'ALL' ? approvals : approvals.filter((a) => a.status === filter)),
@@ -152,17 +188,6 @@ export const ApprovalsQueueView: React.FC<{
 
         {/* SAP Horizon Segmented Switcher */}
         <div className="inline-flex items-center p-0.5 bg-[#EBEEF2] dark:bg-[#171C22] rounded-md self-start lg:self-auto overflow-x-auto max-w-full border border-[#D9DFE6] dark:border-[#2E3742]">
-          <button
-            type="button"
-            onClick={() => setWorkspaceSection('all')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] transition cursor-pointer whitespace-nowrap tabular-nums ${
-              workspaceSection === 'all'
-                ? 'bg-[#0070F2] text-white shadow-xs'
-                : 'text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
-            }`}
-          >
-            All Workflows ({generalPendingCount + activeCashCount + livePendingLeaveCount})
-          </button>
           <button
             type="button"
             onClick={() => setWorkspaceSection('cash')}
@@ -202,20 +227,8 @@ export const ApprovalsQueueView: React.FC<{
       </div>
 
       {/* Cash Requisition Multi-Level Approval Workflow Section */}
-      {(workspaceSection === 'all' || workspaceSection === 'cash') && (
+      {workspaceSection === 'cash' && (
         <section className="space-y-3">
-          {workspaceSection === 'all' && (
-            <div>
-              <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
-                <Banknote className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
-                <span>Cash Requisitions</span>
-              </h2>
-              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                Multi-level activity fund requisitions awaiting review and disbursement.
-              </p>
-            </div>
-          )}
-
           <CashRequisitionModule
             compactHeader={true}
             currentUserName={currentUserName}
@@ -239,7 +252,7 @@ export const ApprovalsQueueView: React.FC<{
       )}
 
       {/* Leave Requests Approval Workflow Section */}
-      {(workspaceSection === 'all' || workspaceSection === 'leaves') && (
+      {workspaceSection === 'leaves' && (
         <section className="space-y-3">
           <div>
             <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
@@ -261,7 +274,7 @@ export const ApprovalsQueueView: React.FC<{
       )}
 
       {/* General Firm Approvals Section (Vault Release, Fee Notes, Filing Clearances) */}
-      {(workspaceSection === 'all' || workspaceSection === 'general') && (
+      {workspaceSection === 'general' && (
         <section className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
