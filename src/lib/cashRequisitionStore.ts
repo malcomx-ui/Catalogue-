@@ -731,7 +731,7 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
           roleTitleLower.includes('finance') &&
           roleTitleLower.includes('assistant')))
   );
-  const isAdminFinanceAssistant = Boolean(
+  const isAdministrationFinance = Boolean(
     !isSuperAdmin &&
       !isManagingPartner &&
       !isFinanceAssistant &&
@@ -743,15 +743,21 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
         roleId === 'role_finance_admin' ||
         roleId === 'finance_admin' ||
         roleId === 'finance_administration' ||
+        (roleTitleLower.includes('finance') && roleTitleLower.includes('administration')) ||
+        roleTitleLower === 'finance_admin' ||
+        roleTitleLower === 'finance-admin')
+  );
+  const isAdminFinanceAssistant = Boolean(
+    !isSuperAdmin &&
+      !isManagingPartner &&
+      !isFinanceAssistant &&
+      (isAdministrationFinance ||
         role === 'admin_finance_assistant' ||
         roleId === 'role_admin_finance_assistant' ||
         roleId === 'admin_finance_assistant' ||
         (roleTitleLower.includes('admin') &&
           roleTitleLower.includes('finance') &&
-          roleTitleLower.includes('assistant')) ||
-        (roleTitleLower.includes('finance') && roleTitleLower.includes('administration')) ||
-        roleTitleLower === 'finance_admin' ||
-        roleTitleLower === 'finance-admin')
+          roleTitleLower.includes('assistant')))
   );
   const isPartner = Boolean(
     isManagingPartner ||
@@ -767,7 +773,7 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
   const hasLevel2Flag = Boolean(u?.isLevel2Approver || u?.is_level2_approver);
 
   // Direct-to-Final-Approver Rule:
-  // Final Approvers are Finance Assistant, Admin & Finance Assistant (acting on behalf of the Firm Partner),
+  // Final Approvers are Finance Assistant, Finance and Admin Assistant, Administration & Finance (acting on behalf of the Firm Partner),
   // Firm Partner / Managing Partner / Super Admin, or staff explicitly flagged as Final Approver.
   // Level 2 staff without Final Approver authority are treated strictly as Notified Recipients (no approval gate).
   const isFinalApproverRole = Boolean(
@@ -780,6 +786,26 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
 
   const isNotifiedOnlyLevel2 = Boolean(hasLevel2Flag && !isFinalApproverRole);
 
+  const normalizedRoleTitle =
+    isAdministrationFinance &&
+    (!roleTitle ||
+      roleTitleLower === 'finance_administration' ||
+      roleTitleLower === 'finance_admin' ||
+      roleTitleLower === 'finance-admin' ||
+      roleTitleLower === 'administration_finance')
+      ? 'Administration & Finance'
+      : isAdminFinanceAssistant &&
+        (!roleTitle ||
+          roleTitleLower === 'admin_finance_assistant' ||
+          roleTitleLower === 'role_admin_finance_assistant')
+      ? 'Finance and Admin Assistant'
+      : isFinanceAssistant &&
+        (!roleTitle ||
+          roleTitleLower === 'finance_assistant' ||
+          roleTitleLower === 'role_finance_assistant')
+      ? 'Finance Assistant'
+      : roleTitle;
+
   return {
     id,
     rawId,
@@ -788,15 +814,17 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
     role,
     roleId,
     roleTitle:
-      roleTitle ||
+      normalizedRoleTitle ||
       (isManagingPartner
         ? 'Managing Partner'
         : isSuperAdmin
         ? 'Super Admin (IT Coordinator)'
         : isFinanceAssistant
         ? 'Finance Assistant'
+        : isAdministrationFinance
+        ? 'Administration & Finance'
         : isAdminFinanceAssistant
-        ? 'Admin & Finance Assistant'
+        ? 'Finance and Admin Assistant'
         : role || 'Final Approver'),
     branchId: bMeta.id,
     branchName: bMeta.name,
@@ -851,9 +879,9 @@ export function resolveFirmPartnerForRequisitionCopy(
 }
 
 /**
- * Returns active firm Final Approvers (Finance Assistant, Admin & Finance Assistant
- * acting on behalf of the Firm Partner, and Managing Partner / Partner), excluding the requester.
- * Level 2 recipients are notified-only and never appear as an approval gate.
+ * Returns active selectable eRequisition Final Approvers restricted to the 3 designated roles:
+ * Finance Assistant, Finance and Admin Assistant, and Administration & Finance
+ * (acting on behalf of the Firm Partner, with Managing Partner kept in CC), excluding the requester.
  */
 export function getEligibleRequisitionApprovers(params: {
   requesterId?: string;
@@ -868,7 +896,14 @@ export function getEligibleRequisitionApprovers(params: {
   for (const rawUser of params.users || []) {
     const u = normalizeRequisitionApproverCandidate(rawUser);
     if (!u.name && !u.email) continue;
-    if (u.isInactive || !u.isApproverRole) continue;
+    if (
+      u.isInactive ||
+      (!u.isFinanceAssistant && !u.isAdminFinanceAssistant) ||
+      u.isSuperAdmin ||
+      u.isPartner
+    ) {
+      continue;
+    }
     if (reqId && (u.id.toLowerCase() === reqId || u.rawId.toLowerCase() === reqId)) continue;
     if (reqEmail && u.email && u.email === reqEmail) continue;
 
@@ -890,13 +925,7 @@ export function getEligibleRequisitionApprovers(params: {
     });
   }
 
-  // Sort Finance Assistant & Admin & Finance Assistant first (primary delegated final approvers on behalf of Firm Partner)
-  return options.sort((a, b) => {
-    const aFinance = a.isFinanceAssistant || a.isAdminFinanceAssistant ? 0 : 1;
-    const bFinance = b.isFinanceAssistant || b.isAdminFinanceAssistant ? 0 : 1;
-    if (aFinance !== bFinance) return aFinance - bFinance;
-    return a.name.localeCompare(b.name);
-  });
+  return options.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function resolveRequisitionApprovalPath(params: {

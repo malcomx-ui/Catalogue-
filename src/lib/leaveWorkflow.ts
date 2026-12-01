@@ -1650,6 +1650,26 @@ function isAdminFinanceAssistantMember(member: UnifiedStaffMember): boolean {
   const roleIdNorm = cleanToken(member.roleId).replace(/[\s-]+/g, '_');
   const roleTitleNorm = cleanToken(member.roleTitle);
   const jobTitleNorm = cleanToken(member.jobTitle);
+  const emailNorm = cleanToken(member.email);
+
+  if (
+    member.isSuperAdmin ||
+    roleNorm === 'super_admin' ||
+    roleNorm === 'superadmin' ||
+    roleNorm === 'managing_partner' ||
+    roleNorm === 'partner' ||
+    roleNorm === 'finance_assistant' ||
+    roleIdNorm === 'role_super_admin' ||
+    roleIdNorm === 'role_managing_partner' ||
+    roleIdNorm === 'role_partner' ||
+    roleIdNorm === 'role_finance_assistant' ||
+    roleIdNorm === 'finance_assistant' ||
+    emailNorm === 'infosightug@gmail.com' ||
+    emailNorm === 'charlesmuhumuza@mkadvocates.ug'
+  ) {
+    return false;
+  }
+
   return Boolean(
     roleNorm === 'administration_finance' ||
       roleNorm === 'finance_admin' ||
@@ -1685,7 +1705,8 @@ function hasSystemUserApproverAccess(member: UnifiedStaffMember): boolean {
   const roleTitleNorm = cleanToken(member.roleTitle);
   const emailNorm = cleanToken(member.email);
   return Boolean(
-    member.isLevel1Approver ||
+    isAdminFinanceAssistantMember(member) ||
+      member.isLevel1Approver ||
       member.isLevel2Approver ||
       member.isFinalApprover ||
       member.isSuperAdmin ||
@@ -1701,7 +1722,11 @@ function hasSystemUserApproverAccess(member: UnifiedStaffMember): boolean {
 }
 
 function isEligibleLeaveApproverMember(member: UnifiedStaffMember): boolean {
-  return hasSystemUserApproverAccess(member);
+  if (!isMemberActive(member)) return false;
+  if (!member.hasUserAccount || !member.isSystemUser || member.source === 'employee_only') {
+    return false;
+  }
+  return isAdminFinanceAssistantMember(member);
 }
 
 export function isKampalaAdminPartnerProxyMember(member: UnifiedStaffMember): boolean {
@@ -1765,9 +1790,9 @@ function dedupeApproverOptions(options: CleanApproverOption[]): CleanApproverOpt
 }
 
 /**
- * Clean-name Level 1 approver options.
- * Strictly includes active system users who have Approvals module access
- * (assigned approvers, Super Admin, or Managing Partner) and excludes the requester.
+ * Clean-name Leave Request approver options.
+ * Restricted to active system users in Finance and Admin Assistant (admin_finance_assistant)
+ * and Administration & Finance (finance_admin / administration_finance), excluding the requester.
  */
 export function getEligibleLevel1Approvers(
   staff: UnifiedStaffMember[],
@@ -1782,9 +1807,10 @@ export function getEligibleLevel1Approvers(
 }
 
 /**
- * Clean-name Final approver options (active system users with Final / Level 2 approver rights,
- * Super Admin, or Managing Partner).
- * Strictly excludes BOTH the requester AND the Level 1 approver.
+ * Clean-name Final approver options for Leave Requests.
+ * Restricted to active system users in Finance and Admin Assistant (admin_finance_assistant)
+ * and Administration & Finance (finance_admin / administration_finance),
+ * excluding BOTH the requester AND the Level 1 approver.
  */
 export function getEligibleFinalApprovers(
   staff: UnifiedStaffMember[],
@@ -1792,26 +1818,7 @@ export function getEligibleFinalApprovers(
   level1Approver?: LeaveActorIdentity | null
 ): CleanApproverOption[] {
   const raw = (staff || [])
-    .filter((m) => {
-      if (!hasSystemUserApproverAccess(m)) return false;
-      const roleNorm = cleanToken(m.role).replace(/[\s-]+/g, '_');
-      const roleIdNorm = cleanToken(m.roleId).replace(/[\s-]+/g, '_');
-      const roleTitleNorm = cleanToken(m.roleTitle);
-      const emailNorm = cleanToken(m.email);
-      return Boolean(
-        m.isFinalApprover ||
-          m.isLevel2Approver ||
-          m.isSuperAdmin ||
-          roleNorm === 'super_admin' ||
-          roleNorm === 'superadmin' ||
-          roleNorm === 'managing_partner' ||
-          roleIdNorm === 'role_super_admin' ||
-          roleIdNorm === 'role_managing_partner' ||
-          roleTitleNorm === 'managing partner' ||
-          emailNorm === 'infosightug@gmail.com' ||
-          emailNorm === 'charlesmuhumuza@mkadvocates.ug'
-      );
-    })
+    .filter((m) => isEligibleLeaveApproverMember(m))
     .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
     .filter((m) => !level1Approver || !isSameLeaveIdentity(memberToIdentity(m), level1Approver))
     .map(toCleanApproverOption)
@@ -1820,8 +1827,10 @@ export function getEligibleFinalApprovers(
 }
 
 /**
- * Clean-name Admin from Kampala (acting on behalf of the partner) options.
- * Strictly excludes BOTH the requester AND the Level 1 approver.
+ * Clean-name Admin from Kampala (acting on behalf of the partner) options for Leave Requests.
+ * Restricted to active system users in Finance and Admin Assistant (admin_finance_assistant)
+ * and Administration & Finance (finance_admin / administration_finance),
+ * excluding BOTH the requester AND the Level 1 approver.
  */
 export function getEligibleKampalaPartnerAdmins(
   staff: UnifiedStaffMember[],
@@ -1829,7 +1838,7 @@ export function getEligibleKampalaPartnerAdmins(
   level1Approver?: LeaveActorIdentity | null
 ): CleanApproverOption[] {
   const raw = (staff || [])
-    .filter((m) => isKampalaAdminPartnerProxyMember(m))
+    .filter((m) => isEligibleLeaveApproverMember(m))
     .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
     .filter((m) => !level1Approver || !isSameLeaveIdentity(memberToIdentity(m), level1Approver))
     .map(toCleanApproverOption)
