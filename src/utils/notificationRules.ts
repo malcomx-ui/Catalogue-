@@ -1,5 +1,8 @@
 import type { CaseItem, CourtHearing, NotificationRulesConfig } from '../types';
-import type { RequisitionNotification } from '../lib/cashRequisitionStore';
+import {
+  isRequisitionNotificationForUser,
+  type RequisitionNotification,
+} from '../lib/cashRequisitionStore';
 import {
   formatAnnouncementTimestamp,
   type FirmAnnouncement,
@@ -32,6 +35,8 @@ export interface UnifiedNotificationItem {
   targetHrSubTab?: 'employees' | 'leaves' | 'policies' | 'birthdays' | 'erequisition';
   /** Original RequisitionNotification id when category === 'requisition' */
   requisitionNotificationId?: string;
+  /** Requisition id when category === 'requisition' */
+  requisitionId?: string;
   /** Leave request id when category === 'leave' */
   leaveRequestId?: string;
   /** Original LeaveNotificationItem id when category === 'leave' */
@@ -243,7 +248,7 @@ export function evaluateNotificationRules(
     });
   }
 
-  // 1. Cash Requisition Decision Notifications (RBAC-enforced)
+  // 1. Cash Requisition Submission & Decision Notifications (targeted to assigned approvers & requesters)
   const canSeeCashRequisitionAlerts =
     Boolean(params.canAccessCashRequisitions ?? params.canAccessRestrictedWorkflow) ||
     Boolean(params.canApproveCashRequisitions);
@@ -255,25 +260,53 @@ export function evaluateNotificationRules(
   const reqTargetHrSubTab =
     !params.canAccessCashRequisitions && params.canAccessHr ? 'erequisition' : undefined;
 
-  if (canSeeCashRequisitionAlerts && rules.enableCashRequisitionAlerts) {
+  if (rules.enableCashRequisitionAlerts && (params.currentUserIdentity || canSeeCashRequisitionAlerts)) {
     params.decisionNotifications.forEach((n) => {
-      const badgeTone: UnifiedNotificationItem['badgeTone'] =
-        n.status === 'Denied' ? 'danger' : n.status === 'Approved' ? 'success' : 'warning';
+      if (params.currentUserIdentity) {
+        const matchedUser = isRequisitionNotificationForUser(n, {
+          ...params.currentUserIdentity,
+          isBroadApprover: Boolean(params.isSuperAdmin || params.canApproveCashRequisitions),
+        });
+        if (!matchedUser) return;
+      } else if (!canSeeCashRequisitionAlerts) {
+        return;
+      }
+
+      const alertId = `req_notif_${n.id}`;
+      const isSubmissionAlert =
+        n.eventType === 'submitted' || n.status === 'Pending Approval';
+      const isDeclined = n.status === 'Declined' || n.status === 'Denied';
+      const badgeTone: UnifiedNotificationItem['badgeTone'] = isSubmissionAlert
+        ? 'gold'
+        : isDeclined
+        ? 'danger'
+        : n.status === 'Approved'
+        ? 'success'
+        : 'warning';
+      const resolvedTargetTab: UnifiedNotificationItem['targetTab'] =
+        isSubmissionAlert && params.canAccessApprovals ? 'approvals' : reqTargetTab;
+
       items.push({
-        id: `req_notif_${n.id}`,
+        id: alertId,
         category: 'requisition',
-        priority: n.status === 'Denied' ? 1 : 2,
-        unread: Boolean(n.unread),
+        priority: isSubmissionAlert || isDeclined ? 1 : 2,
+        unread: Boolean(n.unread) && !readSet.has(alertId),
         code: n.referenceCode,
         badgeLabel: n.status,
         badgeTone,
-        title: `Cash Requisition ${n.status}`,
-        subtitle: `For ${n.recipientName} · By ${n.actorName}`,
-        body: `Reason: "${n.reason}"`,
+        title: isSubmissionAlert
+          ? 'eRequisition Approval Needed'
+          : `Cash Requisition ${n.status}`,
+        subtitle: isSubmissionAlert
+          ? `For ${n.assignedApproverName || n.recipientName} · Requested by ${n.actorName}`
+          : `For ${n.recipientName} · By ${n.actorName}`,
+        body: isSubmissionAlert ? n.reason : `Reason: "${n.reason}"`,
         timestampLabel: n.createdAt,
-        targetTab: reqTargetTab,
-        targetHrSubTab: reqTargetHrSubTab,
+        targetTab: resolvedTargetTab,
+        targetHrSubTab: resolvedTargetTab === 'hr' ? reqTargetHrSubTab : undefined,
         requisitionNotificationId: n.id,
+        requisitionId: n.requisitionId,
+        createdAtMs: n.createdAt ? new Date(n.createdAt.replace(' ', 'T')).getTime() || undefined : undefined,
       });
     });
   }

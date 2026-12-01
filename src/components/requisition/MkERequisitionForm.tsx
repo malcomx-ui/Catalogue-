@@ -313,6 +313,7 @@ export default function MkERequisitionForm({
         requesterRole,
         assignedApproverId: approvalPath.primaryApproverId,
         assignedApproverName: approvalPath.primaryApproverName,
+        assignedApproverEmail: approvalPath.primaryApproverEmail,
         assignedApproverRole: approvalPath.primaryApproverRole,
         ccPartnerId: approvalPath.ccPartnerId,
         ccPartnerName: approvalPath.ccPartnerName,

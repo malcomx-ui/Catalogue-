@@ -27,6 +27,7 @@ import {
   loadLocalNotifications,
   saveLocalNotifications,
   applyRequisitionDecision,
+  buildSubmissionRequisitionNotification,
   formatRequisitionMoney,
   normalizeRequisitionStatus,
   fetchRequisitionsFromPocketBase,
@@ -68,11 +69,17 @@ import {
   canAccessRestrictedWorkflowNav,
   canAccessCashRequisitionsNav,
   canApproveCashRequisitions,
+  isAdminFinanceAssistantUser,
   isFinanceAssistantUser,
   syncAdminFinanceLeaveStatusFromPocketBase,
   ADMIN_FINANCE_LEAVE_UPDATED_EVENT,
 } from './lib/hrSupabase';
-import { LEAVE_WORKFLOW_UPDATED_EVENT } from './lib/leaveWorkflow';
+import {
+  countPendingLeaveApprovalsForActor,
+  loadAllLeaveRequestsMerged,
+  LEAVE_STATUS_CHANGED_EVENT,
+  LEAVE_WORKFLOW_UPDATED_EVENT,
+} from './lib/leaveWorkflow';
 import { STAFF_EMPLOYEES_UPDATED_EVENT } from './lib/staffEmployeeLink';
 import { LockedHrModule } from './components/LockedHrComponents';
 import { showCleanMessage } from './utils/notification';
@@ -166,6 +173,15 @@ const MainLayout: React.FC = () => {
   useEffect(() => {
     if (!isAuthenticated) return;
     void refreshCashRequisitions();
+    const onFocus = () => void refreshCashRequisitions();
+    window.addEventListener('focus', onFocus);
+    const interval = window.setInterval(() => {
+      void refreshCashRequisitions();
+    }, 35000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(interval);
+    };
   }, [isAuthenticated, refreshCashRequisitions]);
 
   useEffect(() => {
@@ -177,6 +193,8 @@ const MainLayout: React.FC = () => {
     }
     void refreshCashRequisitions();
   }, [isAuthenticated, activeTab, refreshCashRequisitions]);
+
+  const [pendingLeaveApprovalsCount, setPendingLeaveApprovalsCount] = useState<number>(0);
 
   const pendingCashRequisitionsCount = useMemo(
     () =>
@@ -191,7 +209,8 @@ const MainLayout: React.FC = () => {
     [approvals]
   );
 
-  const pendingApprovalsCount = generalPendingApprovalsCount + pendingCashRequisitionsCount;
+  const pendingApprovalsCount =
+    generalPendingApprovalsCount + pendingCashRequisitionsCount + pendingLeaveApprovalsCount;
 
   // Unified approval items passed to Staff / Legal Team Member Workspaces
   const unifiedApprovalsForStaff = useMemo<ApprovalWorkflowItem[]>(() => {
@@ -353,6 +372,62 @@ const MainLayout: React.FC = () => {
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
 
+  useEffect(() => {
+    if (!isAuthenticated || !canAccessApprovals) {
+      setPendingLeaveApprovalsCount(0);
+      return;
+    }
+    let active = true;
+    const syncLeaveCount = async (force: boolean = false) => {
+      try {
+        const leaves = await loadAllLeaveRequestsMerged(force);
+        if (!active) return;
+        const actor = {
+          id: effectiveUser?.id,
+          userId: effectiveUser?.id,
+          employeeId: (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id,
+          email: effectiveUser?.email,
+          name: effectiveUser?.name,
+          branchId: effectiveUser?.branchId,
+          branchName: effectiveUser?.branchName,
+          isSuperAdmin,
+          isAdminFinanceAssistant: isAdminFinanceAssistantUser(effectiveUser),
+          isLevel1Approver: Boolean(
+            (effectiveUser as any)?.isLevel1Approver || (effectiveUser as any)?.is_level1_approver
+          ),
+          isLevel2Approver: Boolean(
+            (effectiveUser as any)?.isLevel2Approver || (effectiveUser as any)?.is_level2_approver
+          ),
+          isFinalApprover: Boolean(
+            (effectiveUser as any)?.isFinalApprover || (effectiveUser as any)?.is_final_approver
+          ),
+          isBranchAdmin: Boolean(
+            (effectiveUser as any)?.isBranchAdmin || (effectiveUser as any)?.is_branch_admin
+          ),
+        };
+        setPendingLeaveApprovalsCount(
+          countPendingLeaveApprovalsForActor(leaves, actor, canAccessApprovals)
+        );
+      } catch {
+        // ignore temporary leave count fetch issues
+      }
+    };
+    void syncLeaveCount(false);
+    const onUpdated = () => void syncLeaveCount(true);
+    const onFocus = () => void syncLeaveCount(true);
+    window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onUpdated);
+    window.addEventListener(LEAVE_STATUS_CHANGED_EVENT, onUpdated);
+    window.addEventListener('focus', onFocus);
+    const interval = window.setInterval(() => void syncLeaveCount(true), 35000);
+    return () => {
+      active = false;
+      window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onUpdated);
+      window.removeEventListener(LEAVE_STATUS_CHANGED_EVENT, onUpdated);
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(interval);
+    };
+  }, [isAuthenticated, canAccessApprovals, activeTab, effectiveUser, isSuperAdmin]);
+
   // Record active authenticated session metadata (deduplicated per browser session)
   useEffect(() => {
     if (!isAuthenticated || !effectiveUser?.id) return;
@@ -423,7 +498,9 @@ const MainLayout: React.FC = () => {
       }
 
       const created = pbRes.requisition;
+      const subNotif = buildSubmissionRequisitionNotification(created);
       setCashRequisitions((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+      setCashNotifications((prev) => [subNotif, ...prev.filter((n) => n.id !== subNotif.id)]);
       showCleanMessage(
         `MK eRequisition ${created.referenceCode} submitted (${formatRequisitionMoney(
           created.totalAmount,
@@ -585,6 +662,7 @@ const MainLayout: React.FC = () => {
         approvalsBadgeCount={pendingApprovalsCount}
         cashRequisitionsBadgeCount={pendingCashRequisitionsCount}
         messengerBadgeCount={unreadMessagesCount}
+        cashRequisitions={cashRequisitions}
         decisionNotifications={cashNotifications}
         onMarkAllDecisionNotificationsRead={handleMarkAllCashNotificationsRead}
         onMarkDecisionNotificationRead={handleMarkCashNotificationRead}
@@ -641,6 +719,9 @@ const MainLayout: React.FC = () => {
               currentUserName={effectiveUserName}
               currentUserRole={effectiveUserRole}
               currentUserId={effectiveUser?.id || effectiveUser?.employeeId || undefined}
+              currentUserEmployeeId={
+                (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || undefined
+              }
               currentUserEmail={effectiveUser?.email}
               activeBranchId={effectiveUser?.branchId || undefined}
               activeBranch={effectiveBranchName}
@@ -658,6 +739,9 @@ const MainLayout: React.FC = () => {
               currentUserName={effectiveUserName}
               currentUserRole={effectiveUserRole}
               currentUserId={effectiveUser?.id || effectiveUser?.employeeId || undefined}
+              currentUserEmployeeId={
+                (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || undefined
+              }
               currentUserEmail={effectiveUser?.email}
               activeBranchId={effectiveUser?.branchId || undefined}
               activeBranch={effectiveBranchName}

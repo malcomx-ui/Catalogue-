@@ -10,11 +10,16 @@ import {
   canAccessRestrictedWorkflowNav,
   canAccessCashRequisitionsNav,
   canApproveCashRequisitions,
+  isAdminFinanceAssistantUser,
   isFinanceAssistantUser,
   ADMIN_FINANCE_LEAVE_UPDATED_EVENT,
   syncAdminFinanceLeaveStatusFromPocketBase,
 } from '../lib/hrSupabase';
-import type { RequisitionNotification } from '../lib/cashRequisitionStore';
+import {
+  synthesizePendingRequisitionNotifications,
+  type CashRequisitionItem,
+  type RequisitionNotification,
+} from '../lib/cashRequisitionStore';
 import {
   evaluateNotificationRules,
   getAlertReadStorageKey,
@@ -30,14 +35,20 @@ import {
   type FirmAnnouncement,
 } from '../lib/announcementsStore';
 import {
+  buildApproverAndRequesterLeaveNotifications,
+  emitLeaveWorkflowUpdated,
+  LEAVE_STATUS_CHANGED_EVENT,
   LEAVE_WORKFLOW_UPDATED_EVENT,
   loadLeaveNotifications,
   loadUnifiedStaffDirectorySafe,
   markAllLeaveNotificationsRead,
   markLeaveNotificationRead,
+  mergeLeaveNotificationsWithSynced,
+  normalizeLeaveRecord,
   syncStartedLeaveNotifications,
   type LeaveNotificationItem,
 } from '../lib/leaveWorkflow';
+import { invalidatePbCache, safePbGetFullList } from '../lib/pocketbase';
 import { LeaveReviewModal } from './leave/LeaveReviewModal';
 import {
   LayoutGrid,
@@ -75,6 +86,7 @@ export interface DashboardLayoutProps {
   approvalsBadgeCount?: number;
   cashRequisitionsBadgeCount?: number;
   messengerBadgeCount?: number;
+  cashRequisitions?: CashRequisitionItem[];
   decisionNotifications?: RequisitionNotification[];
   onMarkAllDecisionNotificationsRead?: () => void;
   onMarkDecisionNotificationRead?: (id: string) => void;
@@ -138,6 +150,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   approvalsBadgeCount = 0,
   cashRequisitionsBadgeCount = 0,
   messengerBadgeCount = 0,
+  cashRequisitions = [],
   decisionNotifications = [],
   onMarkAllDecisionNotificationsRead,
   onMarkDecisionNotificationRead,
@@ -286,40 +299,6 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const refreshLeaveAlerts = async () => {
-      try {
-        const dir = await loadUnifiedStaffDirectorySafe();
-        syncStartedLeaveNotifications({
-          staffDirectory: dir,
-          configuredHolidays: systemSettings?.publicHolidays,
-        });
-      } catch {
-        syncStartedLeaveNotifications({
-          configuredHolidays: systemSettings?.publicHolidays,
-        });
-      }
-      if (active) {
-        setLeaveNotifications(loadLeaveNotifications());
-      }
-    };
-    void refreshLeaveAlerts();
-
-    const onLeaveChanged = () => {
-      if (active) setLeaveNotifications(loadLeaveNotifications());
-    };
-    window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveChanged);
-    const interval = window.setInterval(() => {
-      void refreshLeaveAlerts();
-    }, 60000);
-    return () => {
-      active = false;
-      window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveChanged);
-      window.clearInterval(interval);
-    };
-  }, [systemSettings?.publicHolidays]);
-
   const currentUserLeaveIdentity = useMemo(
     () => ({
       id: effectiveUser?.id,
@@ -327,8 +306,90 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       employeeId: (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id,
       email: effectiveUser?.email,
       name: effectiveUser?.name,
+      isSuperAdmin,
+      isAdminFinanceAssistant: isAdminFinanceAssistantUser(effectiveUser),
+      isLevel1Approver: Boolean(
+        (effectiveUser as any)?.isLevel1Approver || (effectiveUser as any)?.is_level1_approver
+      ),
+      isLevel2Approver: Boolean(
+        (effectiveUser as any)?.isLevel2Approver || (effectiveUser as any)?.is_level2_approver
+      ),
+      isFinalApprover: Boolean(
+        (effectiveUser as any)?.isFinalApprover || (effectiveUser as any)?.is_final_approver
+      ),
+      isBranchAdmin: Boolean(
+        (effectiveUser as any)?.isBranchAdmin || (effectiveUser as any)?.is_branch_admin
+      ),
     }),
-    [effectiveUser]
+    [effectiveUser, isSuperAdmin]
+  );
+
+  const refreshLeaveAlerts = React.useCallback(
+    async (force: boolean = false) => {
+      try {
+        const [dir, leaveRes] = await Promise.all([
+          loadUnifiedStaffDirectorySafe().catch(() => []),
+          safePbGetFullList<any>('leave_requests', {
+            sort: '-created',
+            pageSize: 200,
+            cacheTtlMs: 8000,
+            skipCache: force,
+          }).catch(() => ({ data: null, error: true })),
+        ]);
+
+        const liveLeaves = Array.isArray(leaveRes?.data)
+          ? leaveRes.data.map((r: any) => normalizeLeaveRecord(r))
+          : [];
+
+        syncStartedLeaveNotifications({
+          leaveRequests: liveLeaves.length > 0 ? liveLeaves : undefined,
+          staffDirectory: dir,
+          configuredHolidays: systemSettings?.publicHolidays,
+        });
+
+        const syncedLeaveAlerts = buildApproverAndRequesterLeaveNotifications({
+          leaveRequests: liveLeaves,
+          currentActor: currentUserLeaveIdentity,
+          staffDirectory: dir,
+        });
+        const mergedAlerts = mergeLeaveNotificationsWithSynced(
+          loadLeaveNotifications(),
+          syncedLeaveAlerts
+        );
+        setLeaveNotifications(mergedAlerts);
+      } catch {
+        setLeaveNotifications(loadLeaveNotifications());
+      }
+    },
+    [currentUserLeaveIdentity, systemSettings?.publicHolidays]
+  );
+
+  useEffect(() => {
+    void refreshLeaveAlerts(false);
+
+    const onLeaveChanged = () => {
+      void refreshLeaveAlerts(true);
+    };
+    const onWindowFocus = () => {
+      void refreshLeaveAlerts(true);
+    };
+    window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveChanged);
+    window.addEventListener(LEAVE_STATUS_CHANGED_EVENT, onLeaveChanged);
+    window.addEventListener('focus', onWindowFocus);
+    const interval = window.setInterval(() => {
+      void refreshLeaveAlerts(true);
+    }, 30000);
+    return () => {
+      window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveChanged);
+      window.removeEventListener(LEAVE_STATUS_CHANGED_EVENT, onLeaveChanged);
+      window.removeEventListener('focus', onWindowFocus);
+      window.clearInterval(interval);
+    };
+  }, [refreshLeaveAlerts]);
+
+  const mergedDecisionNotifications = useMemo(
+    () => synthesizePendingRequisitionNotifications(cashRequisitions, decisionNotifications),
+    [cashRequisitions, decisionNotifications]
   );
 
   const {
@@ -349,7 +410,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         selectedBranchFilter,
         userBranchId: effectiveUser?.branchId,
         userBranchName: effectiveUser?.branchName,
-        decisionNotifications,
+        decisionNotifications: mergedDecisionNotifications,
         hearings,
         cases,
         approvalsBadgeCount,
@@ -369,7 +430,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       selectedBranchFilter,
       effectiveUser?.branchId,
       effectiveUser?.branchName,
-      decisionNotifications,
+      mergedDecisionNotifications,
       hearings,
       cases,
       approvalsBadgeCount,
@@ -388,11 +449,12 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const markUnifiedNotificationRead = (item: UnifiedNotificationItem) => {
     if (item.requisitionNotificationId) {
       onMarkDecisionNotificationRead?.(item.requisitionNotificationId);
-      return;
     }
     if (item.leaveNotificationId) {
       markLeaveNotificationRead(item.leaveNotificationId, currentUserLeaveIdentity);
-      setLeaveNotifications(loadLeaveNotifications());
+      setLeaveNotifications((prev) =>
+        mergeLeaveNotificationsWithSynced(loadLeaveNotifications(), prev)
+      );
     }
     setReadAlertIds((prev) => {
       if (prev.includes(item.id)) return prev;
@@ -403,25 +465,20 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   };
 
   const markAllUnifiedNotificationsRead = () => {
-    if (
-      (canAccessApprovals || canAccessRestrictedWorkflow || canAccessCashRequisitions || canApproveRequisitions) &&
-      onMarkAllDecisionNotificationsRead
-    ) {
-      onMarkAllDecisionNotificationsRead();
-    }
+    onMarkAllDecisionNotificationsRead?.();
     const leaveNotifIds = unifiedNotifications
       .map((item) => item.leaveNotificationId)
       .filter((id): id is string => Boolean(id));
     if (leaveNotifIds.length > 0) {
       markAllLeaveNotificationsRead(leaveNotifIds, currentUserLeaveIdentity);
-      setLeaveNotifications(loadLeaveNotifications());
+      setLeaveNotifications((prev) =>
+        mergeLeaveNotificationsWithSynced(loadLeaveNotifications(), prev)
+      );
     }
-    const localIds = unifiedNotifications
-      .filter((item) => !item.requisitionNotificationId)
-      .map((item) => item.id);
-    if (localIds.length > 0) {
+    const allAlertIds = unifiedNotifications.map((item) => item.id);
+    if (allAlertIds.length > 0) {
       setReadAlertIds((prev) => {
-        const next = Array.from(new Set([...prev, ...localIds]));
+        const next = Array.from(new Set([...prev, ...allAlertIds]));
         persistReadAlertIds(alertReadStorageKey, next);
         return next;
       });
@@ -1269,7 +1326,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           leaveId={activeReviewLeaveId}
           onClose={() => setActiveReviewLeaveId(null)}
           onDecisionComplete={() => {
-            setLeaveNotifications(loadLeaveNotifications());
+            invalidatePbCache('pb:list:leave_requests');
+            emitLeaveWorkflowUpdated({ source: 'leave_review_modal' });
+            void refreshLeaveAlerts(true);
           }}
         />
       )}

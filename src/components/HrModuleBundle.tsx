@@ -89,9 +89,13 @@ import {
 import {
   assertCanReviewLeave,
   checkActiveLeaveRequestRestriction,
+  decideLeaveFinal,
+  extractCleanLeaveReason,
   getLeaveDisplayStatus,
   isPendingLeaveStatus,
+  LEAVE_STATUS_CHANGED_EVENT,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  normalizeLeaveRecord,
   resolveLeaveAttachment,
   submitLeaveWorkflowSubmission,
 } from '../lib/leaveWorkflow';
@@ -1277,7 +1281,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               skipCache: forceRefresh,
               readOnly: isFinanceAssistant || leaveRequestsOnly,
             }),
-            safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 200, cacheTtlMs: 45000, skipCache: forceRefresh }),
+            safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 200, cacheTtlMs: 8000, skipCache: forceRefresh }),
             loadLeaveTypes({ forceRefresh }),
             fetchConnectedFirmProfiles(currentAvailableUsers, forceRefresh),
           ]);
@@ -1366,12 +1370,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
           if (!leaveRes.error && Array.isArray(leaveRes.data)) {
             setLeaveRequests(
-              leaveRes.data.map((lr: any) => ({
-                ...lr,
-                collectionId: lr.collectionId ? String(lr.collectionId) : undefined,
-                collectionName: lr.collectionName ? String(lr.collectionName) : 'leave_requests',
-                created_at: lr.created_at || lr.created,
-              })) as HrLeaveRequest[]
+              leaveRes.data.map((rawLr: any) => {
+                const lr = normalizeLeaveRecord(rawLr);
+                return {
+                  ...lr,
+                  collectionId: lr.collectionId ? String(lr.collectionId) : undefined,
+                  collectionName: lr.collectionName ? String(lr.collectionName) : 'leave_requests',
+                  created_at: lr.created_at || lr.created,
+                };
+              }) as HrLeaveRequest[]
             );
           } else if (leaveRes.error) {
             setErrorMsg(`Leave requests notice: ${formatPocketBaseError(leaveRes.error)}`);
@@ -1464,13 +1471,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       void loadHrData({ forceRefresh: true });
     };
     const handleWorkflowChanged = () => {
-      void loadHrData({ forceRefresh: false });
+      void loadHrData({ forceRefresh: true });
     };
     window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleCrossModuleChange);
     window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
+    window.addEventListener(LEAVE_STATUS_CHANGED_EVENT, handleWorkflowChanged);
     return () => {
       window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleCrossModuleChange);
       window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
+      window.removeEventListener(LEAVE_STATUS_CHANGED_EVENT, handleWorkflowChanged);
     };
   }, [isAuthorized, loadHrData]);
 
@@ -2591,39 +2600,53 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     setErrorMsg(null);
     try {
       const targetEmp = employeeMap.get(leave.employee_id);
+      const actorIdentity = {
+        id: currentUser?.id || null,
+        userId: currentUser?.id || null,
+        employeeId: currentUser?.employeeId || currentUser?.employee_id || null,
+        email: currentUser?.email || null,
+        name: currentUser?.name || null,
+        isLevel1Approver: Boolean(currentUser?.isLevel1Approver ?? currentUser?.is_level1_approver),
+        isLevel2Approver: Boolean(currentUser?.isLevel2Approver ?? currentUser?.is_level2_approver),
+        isFinalApprover: Boolean(currentUser?.isFinalApprover ?? currentUser?.is_final_approver),
+        isSuperAdmin,
+        isBranchAdmin: Boolean(
+          (currentUser as any)?.isBranchAdmin ?? (currentUser as any)?.is_branch_admin
+        ),
+        isAdminFinanceAssistant: isFinanceAssistant,
+      };
       assertCanReviewLeave({
         leave: {
           ...leave,
           employeeEmail: targetEmp?.email || undefined,
           employeeName: targetEmp ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim() : undefined,
         },
-        actor: {
-          id: currentUser?.id || null,
-          userId: currentUser?.id || null,
-          employeeId: currentUser?.employeeId || currentUser?.employee_id || null,
-          email: currentUser?.email || null,
-          name: currentUser?.name || null,
-          isAdminFinanceAssistant: isFinanceAssistant,
-        },
+        actor: actorIdentity,
         stage: 'final',
       });
 
+      const updatedMeta = await decideLeaveFinal({
+        leave: {
+          ...leave,
+          employeeEmail: targetEmp?.email || undefined,
+          employeeName: targetEmp ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim() : undefined,
+        },
+        actor: actorIdentity,
+        decision,
+        configuredHolidays,
+      });
+
       const safeApproverId = await resolveSafeActorUuid(currentUser?.id);
-      const updatePayload: Record<string, any> = {
-        status: decision,
-      };
-      if (safeApproverId) {
-        updatePayload.approved_by = safeApproverId;
-      }
-
-      const { error } = await safePbUpdate('leave_requests', leave.id, updatePayload);
-      if (error) throw new Error(formatPocketBaseError(error, 'Failed to update leave request status.'));
-
       invalidatePbCache('pb:list:leave_requests');
       setLeaveRequests((prev) =>
         prev.map((item) =>
           item.id === leave.id
-            ? { ...item, status: decision, approved_by: safeApproverId || item.approved_by }
+            ? {
+                ...item,
+                status: decision,
+                workflow_stage: updatedMeta.workflowStage || 'approved',
+                approved_by: safeApproverId || item.approved_by,
+              }
             : item
         )
       );
@@ -2633,9 +2656,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           setLeaveBalancesByEmail(res.byEmail);
         }
       });
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('mk_leave_status_changed'));
-      }
       showCleanMessage(`Leave request marked as ${decision}.`, 'success');
     } catch (err: any) {
       const msg = err?.message || `Failed to update leave request status.`;
@@ -2672,7 +2692,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         start_date: lr.start_date,
         end_date: lr.end_date,
         days: calculateUgandaWorkingDays(lr.start_date, lr.end_date, configuredHolidays),
-        reason: lr.reason || '',
+        reason: extractCleanLeaveReason(lr.reason) || '',
         status: display.statusBucket,
         workflowStage: display.stage,
         stageLabel: display.stageLabel,
@@ -3400,6 +3420,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             currentUser?.roleId || currentUser?.role_id
           )}
           currentUserId={currentUser?.id || currentUser?.employeeId || undefined}
+          currentUserEmployeeId={
+            currentUser?.employeeId || currentUser?.employee_id || undefined
+          }
           currentUserEmail={currentUser?.email || undefined}
           activeBranchId={currentUser?.branchId || undefined}
           activeBranch={currentUser?.branchName || 'Kampala Central (Head Office)'}

@@ -65,11 +65,13 @@ import {
   canActorReviewLevel1,
   canActorRouteLevel1,
   checkActiveLeaveRequestRestriction,
+  extractCleanLeaveReason,
   formatLeaveExclusionsClause,
   getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
   isLeaveRequester,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  normalizeLeaveRecord,
   resolveLeaveAttachment,
   submitLeaveWorkflowSubmission,
 } from '../../lib/leaveWorkflow';
@@ -541,7 +543,8 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           if (p?.id && !empById.has(p.id)) empById.set(p.id, p);
         });
 
-        const cloudLeaves: LeaveRequestRecord[] = leavesRes.data.map((lr: any) => {
+        const cloudLeaves: LeaveRequestRecord[] = leavesRes.data.map((rawLr: any) => {
+          const lr = normalizeLeaveRecord(rawLr);
           const matched = empById.get(lr.employee_id);
           const fallbackLrName = String(lr.employee_name || lr.requester_name || '').trim();
           const name = matched
@@ -568,7 +571,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             start_date: lr.start_date,
             end_date: lr.end_date,
             days: calcCalendarDays(lr.start_date, lr.end_date),
-            reason: lr.reason || '',
+            reason: extractCleanLeaveReason(lr.reason),
             status:
               String(lr.status || 'Pending').toLowerCase() === 'approved'
                 ? 'Approved'
@@ -2360,8 +2363,10 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                               {exclusionsClause ? ` ${exclusionsClause}` : ''}
                             </span>
                           </div>
-                          {lr.reason && (
-                            <p className="text-xs text-slate-600 dark:text-slate-400">{lr.reason}</p>
+                          {extractCleanLeaveReason(lr.reason) && (
+                            <p className="text-xs text-slate-600 dark:text-slate-400">
+                              {extractCleanLeaveReason(lr.reason)}
+                            </p>
                           )}
                           {(() => {
                             const att = resolveLeaveAttachment(lr);

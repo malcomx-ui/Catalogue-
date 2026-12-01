@@ -24,6 +24,7 @@ import {
   cancelLeaveRequest,
   decideLeaveFinal,
   decideLeaveLevel1,
+  extractCleanLeaveReason,
   extractLevel1Identity,
   extractRequesterIdentity,
   findLeaveRequestById,
@@ -35,6 +36,7 @@ import {
   isLeaveLevel1Approver,
   isLeaveRequester,
   loadUnifiedStaffDirectorySafe,
+  normalizeLeaveRecord,
   resolveLeaveAttachments,
   routeLevel1ApprovedLeave,
   type LeaveFinalRouteType,
@@ -114,13 +116,16 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
       try {
         const [dir, leavesRes, resolvedLeave] = await Promise.all([
           loadUnifiedStaffDirectorySafe(availableUsers),
-          safePbGetFullList<any>('leave_requests', { pageSize: 150, cacheTtlMs: 15000 }),
+          safePbGetFullList<any>('leave_requests', { pageSize: 150, skipCache: true }),
           findLeaveRequestById(leaveId, initialLeave ? [initialLeave] : undefined),
         ]);
         if (!active) return;
         setStaffDirectory(dir);
-        setAllLeaves(Array.isArray(leavesRes.data) ? leavesRes.data : []);
-        setLeave(resolvedLeave || initialLeave);
+        setAllLeaves(
+          Array.isArray(leavesRes.data) ? leavesRes.data.map(normalizeLeaveRecord) : []
+        );
+        const targetLeave = resolvedLeave || initialLeave;
+        setLeave(targetLeave ? normalizeLeaveRecord(targetLeave) : null);
       } catch (err: any) {
         if (active) {
           setErrorMsg(err?.message || 'Unable to load leave request details.');
@@ -748,7 +753,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
               <div className="pt-1 text-[11px] text-[#1D2D3E]/90 dark:text-slate-300">
                 <span className="font-semibold">Handover Notes / Reason:</span>{' '}
                 <span className="whitespace-pre-wrap break-words">
-                  {leave.reason ? leave.reason : 'None provided'}
+                  {extractCleanLeaveReason(leave.reason) || 'None provided'}
                 </span>
               </div>
 

@@ -48,6 +48,8 @@ import {
   normalizeRequisitionStatus,
   computeRequisitionCommitments,
   applyRequisitionDecision,
+  buildSubmissionRequisitionNotification,
+  canUserApproveRequisition,
   fetchRequisitionsFromPocketBase,
   createRequisitionInPocketBase,
   updateRequisitionStatusInPocketBase,
@@ -69,6 +71,7 @@ export interface CashRequisitionModuleProps {
   currentUserName: string;
   currentUserRole: string;
   currentUserId?: string;
+  currentUserEmployeeId?: string;
   currentUserEmail?: string;
   activeBranchId?: string;
   activeBranch?: string;
@@ -102,6 +105,7 @@ export default function CashRequisitionModule({
   currentUserName,
   currentUserRole,
   currentUserId,
+  currentUserEmployeeId,
   currentUserEmail,
   activeBranchId,
   activeBranch = 'Kampala Central (Head Office)',
@@ -383,7 +387,9 @@ export default function CashRequisitionModule({
       return false;
     }
 
+    const subNotif = buildSubmissionRequisitionNotification(pbRes.requisition);
     setLocalRequisitions((prev) => [pbRes.requisition!, ...prev]);
+    setLocalNotifications((prev) => [subNotif, ...prev.filter((n) => n.id !== subNotif.id)]);
     setIsNewModalOpen(false);
     setSectionView('requests');
     setExpandedId(pbRes.requisition.id);
@@ -775,31 +781,13 @@ export default function CashRequisitionModule({
                     const isPending = status === 'Pending Approval';
                     const cardError = decisionErrors[req.id];
                     const isBusy = busyId === req.id;
-                    const assignedIdMatch = Boolean(
-                      currentUserId &&
-                        req.assignedApproverId &&
-                        req.assignedApproverId.trim().toLowerCase() ===
-                          currentUserId.trim().toLowerCase()
-                    );
-                    const assignedNameMatch = Boolean(
-                      currentUserName &&
-                        req.assignedApproverName &&
-                        req.assignedApproverName.trim().toLowerCase() ===
-                          currentUserName.trim().toLowerCase()
-                    );
-                    const isRequesterSelf = Boolean(
-                      (currentUserId &&
-                        req.requesterId &&
-                        req.requesterId.trim().toLowerCase() ===
-                          currentUserId.trim().toLowerCase()) ||
-                        (currentUserEmail &&
-                          req.requesterEmail &&
-                          req.requesterEmail.trim().toLowerCase() ===
-                            currentUserEmail.trim().toLowerCase())
-                    );
-                    const cardCanApprove = Boolean(
-                      isApprover || (!isRequesterSelf && (assignedIdMatch || assignedNameMatch))
-                    );
+                    const cardCanApprove = canUserApproveRequisition(req, {
+                      userId: currentUserId,
+                      employeeId: currentUserEmployeeId,
+                      email: currentUserEmail,
+                      name: currentUserName,
+                      isApproverRole: isApprover,
+                    });
 
                     const standardItemsSummary = Array.from(
                       new Set(

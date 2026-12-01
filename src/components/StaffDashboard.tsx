@@ -49,6 +49,7 @@ import {
 import {
   checkActiveLeaveRequestRestriction,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  normalizeLeaveRecord,
   submitLeaveWorkflowSubmission,
 } from '../lib/leaveWorkflow';
 import {
@@ -1117,9 +1118,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     void safePbGetFullList<any>('leave_requests', {
       sort: '-created',
       pageSize: 150,
-      cacheTtlMs: 45000,
+      cacheTtlMs: 8000,
     }).then((res) => {
-      const remote = !res.error && Array.isArray(res.data) ? res.data : [];
+      const remote = !res.error && Array.isArray(res.data)
+        ? res.data.map(normalizeLeaveRecord)
+        : [];
       let localList: any[] = [];
       if (typeof window !== 'undefined') {
         try {

@@ -55,8 +55,10 @@ import {
 } from './StaffMemberWorkspace';
 import {
   checkActiveLeaveRequestRestriction,
+  extractCleanLeaveReason,
   getLeaveDisplayStatus,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  normalizeLeaveRecord,
   resolveLeaveAttachment,
   submitLeaveWorkflowSubmission,
 } from '../../lib/leaveWorkflow';
@@ -341,7 +343,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                 filter: leaveFilter,
                 sort: '-created',
                 pageSize: 200,
-                cacheTtlMs: forceRefresh ? 0 : 30000,
+                cacheTtlMs: forceRefresh ? 0 : 8000,
               })
             : Promise.resolve({ data: null, error: null, missingCollection: true }),
         ]);
@@ -373,7 +375,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                   employeeEmail: row.employee_email,
                 });
               })
-              .map((row: any) => {
+              .map((rawRow: any) => {
+                const row = normalizeLeaveRecord(rawRow);
                 const display = getLeaveDisplayStatus(row);
                 const resolvedAtt = resolveLeaveAttachment(row, display.meta);
                 const rawStartDate = String(row.start_date || row.from_date || '').slice(0, 10);
@@ -388,7 +391,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                   start_date: rawStartDate,
                   end_date: rawEndDate,
                   days: Number(row.days) || calculateUgandaWorkingDays(rawStartDate, rawEndDate, configuredHolidays),
-                  reason: String(row.reason || ''),
+                  reason: extractCleanLeaveReason(row.reason),
                   status: display.statusBucket,
                   workflowStage: display.stage,
                   stageLabel: display.stageLabel,

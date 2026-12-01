@@ -61,6 +61,7 @@ import { showCleanMessage } from '../../utils/notification';
 import { useApp } from '../../context/AppContext';
 import {
   buildHrisLeaveStatusMessage,
+  extractCleanLeaveReason,
   formatLeaveExclusionsClause,
   getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
@@ -303,8 +304,10 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   const employeeMap = useMemo(() => {
     const map = new Map<string, HrLeaveSectionEmployee>();
     employees.forEach((e) => {
-      map.set(e.id, e);
+      if (e.id) map.set(e.id, e);
+      if ((e as any).employee_id) map.set(String((e as any).employee_id), e);
       if (e.user_id) map.set(e.user_id, e);
+      if (e.email) map.set(e.email.trim().toLowerCase(), e);
     });
     return map;
   }, [employees]);
@@ -841,7 +844,30 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredRequests.map((leave) => {
-                    const emp = employeeMap.get(leave.employee_id);
+                    const display = getLeaveDisplayStatus(leave);
+                    const leaveEmail = String(
+                      (leave as any).employee_email ||
+                        (leave as any).requester_email ||
+                        display.meta.requesterEmail ||
+                        ''
+                    )
+                      .trim()
+                      .toLowerCase();
+                    const emp =
+                      employeeMap.get(leave.employee_id) ||
+                      ((leave as any).requester_employee_id
+                        ? employeeMap.get(String((leave as any).requester_employee_id))
+                        : undefined) ||
+                      ((leave as any).requester_user_id
+                        ? employeeMap.get(String((leave as any).requester_user_id))
+                        : undefined) ||
+                      (display.meta.requesterEmployeeId
+                        ? employeeMap.get(display.meta.requesterEmployeeId)
+                        : undefined) ||
+                      (display.meta.requesterUserId
+                        ? employeeMap.get(display.meta.requesterUserId)
+                        : undefined) ||
+                      (leaveEmail ? employeeMap.get(leaveEmail) : undefined);
                     const breakdown = calculateUgandaLeaveBreakdown(
                       leave.start_date,
                       leave.end_date,
@@ -859,7 +885,6 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                     );
                     const splitEntries = Object.entries(splitYears);
                     const isCrossYear = splitEntries.length > 1;
-                    const display = getLeaveDisplayStatus(leave);
                     const isPending = display.statusBucket === 'Pending';
                     const primaryYear =
                       Number(String(leave.start_date || '').slice(0, 4)) || currentEatYear;
@@ -905,7 +930,11 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                       >
                         <td className="py-3.5 px-4">
                           <div className="font-bold text-slate-900 dark:text-slate-100">
-                            {emp ? `${emp.first_name} ${emp.last_name}` : 'Staff Member'}
+                            {emp
+                              ? `${emp.first_name} ${emp.last_name}`.trim() || emp.full_name || 'Staff Member'
+                              : (leave as any).employee_name ||
+                                display.meta.requesterName ||
+                                'Staff Member'}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
                             {emp?.department || emp?.job_title || '—'}
@@ -933,7 +962,11 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                           )}
                         </td>
                         <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 max-w-xs">
-                          <div>{leave.reason || <span className="italic text-slate-400">No notes</span>}</div>
+                          <div>
+                            {extractCleanLeaveReason(leave.reason) || (
+                              <span className="italic text-slate-400">No notes</span>
+                            )}
+                          </div>
                           {(() => {
                             const attachments = resolveLeaveAttachments(leave, display.meta);
                             if (attachments.length === 0) return null;

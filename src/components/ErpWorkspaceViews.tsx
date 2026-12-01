@@ -12,7 +12,12 @@ import CashRequisitionModule from './CashRequisitionModule';
 import { HrModuleEntry } from './HrModuleBundle';
 import type { ActiveUser } from '../lib/hrSupabase';
 import { safePbGetFullList } from '../lib/pocketbase';
-import { isPendingLeaveStatus, LEAVE_WORKFLOW_UPDATED_EVENT } from '../lib/leaveWorkflow';
+import {
+  isPendingLeaveStatus,
+  normalizeLeaveRecord,
+  LEAVE_STATUS_CHANGED_EVENT,
+  LEAVE_WORKFLOW_UPDATED_EVENT,
+} from '../lib/leaveWorkflow';
 import {
   isActivePendingCommitment,
   type ApproverDirectoryCandidate,
@@ -97,6 +102,7 @@ export const ApprovalsQueueView: React.FC<{
   currentUserName?: string;
   currentUserRole?: string;
   currentUserId?: string;
+  currentUserEmployeeId?: string;
   currentUserEmail?: string;
   activeBranchId?: string;
   activeBranch?: string;
@@ -117,6 +123,7 @@ export const ApprovalsQueueView: React.FC<{
   currentUserName = 'Managing Partner',
   currentUserRole = 'Senior Approver',
   currentUserId,
+  currentUserEmployeeId,
   currentUserEmail,
   activeBranchId,
   activeBranch = 'Kampala Central (Head Office)',
@@ -133,31 +140,35 @@ export const ApprovalsQueueView: React.FC<{
 
   useEffect(() => {
     let active = true;
-    const syncPendingLeaves = async () => {
+    const syncPendingLeaves = async (force: boolean = false) => {
       try {
         const res = await safePbGetFullList<any>('leave_requests', {
           sort: '-created',
           pageSize: 200,
-          cacheTtlMs: 45000,
+          cacheTtlMs: 8000,
+          skipCache: force,
         });
         if (!active || res.error || !Array.isArray(res.data)) return;
-        const count = res.data.filter((l: any) =>
-          isPendingLeaveStatus(l.status, l.workflow_stage, l.id)
-        ).length;
+        const count = res.data.filter((rawRow: any) => {
+          const l = normalizeLeaveRecord(rawRow);
+          return isPendingLeaveStatus(l.status, l.workflow_stage, l.id);
+        }).length;
         setLivePendingLeaveCount(count);
       } catch {
         // ignore initial badge fetch error
       }
     };
-    void syncPendingLeaves();
+    void syncPendingLeaves(false);
     const handleLeaveUpdate = () => {
-      void syncPendingLeaves();
+      void syncPendingLeaves(true);
     };
     if (typeof window !== 'undefined') {
       window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleLeaveUpdate);
+      window.addEventListener(LEAVE_STATUS_CHANGED_EVENT, handleLeaveUpdate);
       return () => {
         active = false;
         window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleLeaveUpdate);
+        window.removeEventListener(LEAVE_STATUS_CHANGED_EVENT, handleLeaveUpdate);
       };
     }
     return () => {
@@ -234,6 +245,12 @@ export const ApprovalsQueueView: React.FC<{
             currentUserName={currentUserName}
             currentUserRole={currentUserRole}
             currentUserId={currentUserId}
+            currentUserEmployeeId={
+              currentUserEmployeeId ||
+              (resolvedCurrentUser as any)?.employeeId ||
+              (resolvedCurrentUser as any)?.employee_id ||
+              undefined
+            }
             currentUserEmail={currentUserEmail}
             activeBranchId={activeBranchId}
             activeBranch={activeBranch}

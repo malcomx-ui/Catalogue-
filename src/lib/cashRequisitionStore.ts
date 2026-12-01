@@ -211,6 +211,7 @@ export interface RequisitionNotifiedRecipient {
 export interface ResolvedApprovalPath {
   primaryApproverId?: string;
   primaryApproverName: string;
+  primaryApproverEmail?: string;
   primaryApproverRole: string;
   ccPartnerId?: string;
   ccPartnerName: string;
@@ -252,6 +253,7 @@ export interface CashRequisitionItem {
   cancelReason?: string;
   assignedApproverId?: string;
   assignedApproverName?: string;
+  assignedApproverEmail?: string;
   assignedApproverRole?: string;
   ccPartnerId?: string;
   ccPartnerName?: string;
@@ -271,6 +273,17 @@ export interface RequisitionNotification {
   timestamp: string;
   createdAt: string;
   unread: boolean;
+  eventType?: 'submitted' | 'decision';
+  dedupeKey?: string;
+  recipientUserIds?: string[];
+  recipientEmployeeIds?: string[];
+  recipientEmails?: string[];
+  recipientNames?: string[];
+  requesterId?: string;
+  requesterEmail?: string;
+  assignedApproverId?: string;
+  assignedApproverEmail?: string;
+  assignedApproverName?: string;
 }
 
 export interface CreateCashRequisitionInput {
@@ -299,6 +312,7 @@ export interface CreateCashRequisitionInput {
   requesterRole: string;
   assignedApproverId?: string;
   assignedApproverName?: string;
+  assignedApproverEmail?: string;
   assignedApproverRole?: string;
   ccPartnerId?: string;
   ccPartnerName?: string;
@@ -926,6 +940,7 @@ export function resolveRequisitionApprovalPath(params: {
       return {
         primaryApproverId: selectedPbId || explicitlySelected.id,
         primaryApproverName: explicitlySelected.name || explicitlySelected.email,
+        primaryApproverEmail: explicitlySelected.email || undefined,
         primaryApproverRole: explicitlySelected.roleTitle,
         ccPartnerId: firmPartner.id,
         ccPartnerName: firmPartner.name,
@@ -990,6 +1005,8 @@ export function resolveRequisitionApprovalPath(params: {
   return {
     primaryApproverId: finalApproverId || defaultFinalApprover?.id,
     primaryApproverName: finalApproverName,
+    primaryApproverEmail:
+      defaultFinalApprover?.email || (!defaultFinalApprover ? firmPartner.email : undefined),
     primaryApproverRole: finalApproverRole,
     ccPartnerId: firmPartner.id,
     ccPartnerName: firmPartner.name,
@@ -1147,6 +1164,7 @@ interface RequisitionNotesMeta {
   requesterRole?: string;
   assignedApproverId?: string;
   assignedApproverName?: string;
+  assignedApproverEmail?: string;
   assignedApproverRole?: string;
   ccPartnerId?: string;
   ccPartnerName?: string;
@@ -1195,6 +1213,7 @@ function serializeRequisitionNotesMeta(input: {
   requesterRole?: string;
   assignedApproverId?: string;
   assignedApproverName?: string;
+  assignedApproverEmail?: string;
   assignedApproverRole?: string;
   ccPartnerId?: string;
   ccPartnerName?: string;
@@ -1222,6 +1241,9 @@ function serializeRequisitionNotesMeta(input: {
     ...(input.requesterRole ? { requesterRole: input.requesterRole } : {}),
     ...(input.assignedApproverId ? { assignedApproverId: input.assignedApproverId } : {}),
     ...(input.assignedApproverName ? { assignedApproverName: input.assignedApproverName } : {}),
+    ...(input.assignedApproverEmail
+      ? { assignedApproverEmail: input.assignedApproverEmail.toLowerCase() }
+      : {}),
     ...(input.assignedApproverRole ? { assignedApproverRole: input.assignedApproverRole } : {}),
     ...(input.ccPartnerId ? { ccPartnerId: input.ccPartnerId } : {}),
     ...(input.ccPartnerName ? { ccPartnerName: input.ccPartnerName } : {}),
@@ -1384,25 +1406,55 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
         notesMeta?.assignedApproverId ??
         expandedApprover?.id
     ) || '';
-  const cachedApprover = assignedApproverId
-    ? unifiedDir.find(
-        (m) =>
-          String(m.userId || '').trim() === assignedApproverId ||
-          String(m.id || '').trim() === assignedApproverId ||
-          String(m.employeeId || '').trim() === assignedApproverId
-      )
-    : undefined;
-  const assignedApproverName = String(
+  const rawApproverEmail = String(
+    raw?.approver_email ??
+      raw?.assigned_approver_email ??
+      raw?.assignedApproverEmail ??
+      notesMeta?.assignedApproverEmail ??
+      expandedApprover?.email ??
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  const rawApproverNameCandidate = String(
     raw?.approver_name ??
       raw?.assigned_approver_name ??
       raw?.assignedApproverName ??
       notesMeta?.assignedApproverName ??
       expandedApprover?.name ??
       expandedApprover?.full_name ??
-      expandedApprover?.email ??
-      cachedApprover?.fullName ??
-      cachedApprover?.email ??
-      latestDecisionLog?.actorName ??
+      ''
+  ).trim();
+  const cachedApprover = unifiedDir.find((m) => {
+    if (
+      assignedApproverId &&
+      (String(m.userId || '').trim() === assignedApproverId ||
+        String(m.id || '').trim() === assignedApproverId ||
+        String(m.employeeId || '').trim() === assignedApproverId)
+    ) {
+      return true;
+    }
+    if (rawApproverEmail && String(m.email || '').trim().toLowerCase() === rawApproverEmail) {
+      return true;
+    }
+    if (
+      rawApproverNameCandidate &&
+      rawApproverNameCandidate.toLowerCase() !== 'managing partner' &&
+      String(m.fullName || '').trim().toLowerCase() === rawApproverNameCandidate.toLowerCase()
+    ) {
+      return true;
+    }
+    return false;
+  });
+  const assignedApproverEmail = String(rawApproverEmail || cachedApprover?.email || '')
+    .trim()
+    .toLowerCase();
+  const assignedApproverName = String(
+    rawApproverNameCandidate ||
+      expandedApprover?.email ||
+      cachedApprover?.fullName ||
+      cachedApprover?.email ||
+      latestDecisionLog?.actorName ||
       'Managing Partner'
   ).trim();
   const assignedApproverRole = String(
@@ -1528,6 +1580,7 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     cancelReason: cancelReason || undefined,
     assignedApproverId: assignedApproverId || undefined,
     assignedApproverName: assignedApproverName || undefined,
+    assignedApproverEmail: assignedApproverEmail || undefined,
     assignedApproverRole: assignedApproverRole || undefined,
     ccPartnerId,
     ccPartnerName,
@@ -1671,6 +1724,7 @@ export function buildNewCashRequisition(
     updatedAt: now.toISOString(),
     assignedApproverId: input.assignedApproverId,
     assignedApproverName: input.assignedApproverName || 'Managing Partner',
+    assignedApproverEmail: input.assignedApproverEmail?.trim().toLowerCase() || undefined,
     assignedApproverRole: input.assignedApproverRole,
     ccPartnerId: input.ccPartnerId || partnerCopy.id,
     ccPartnerName: input.ccPartnerName || partnerCopy.name,
@@ -1762,6 +1816,16 @@ export function applyRequisitionDecision(
     timestamp,
     createdAt: timestamp,
     unread: true,
+    eventType: 'decision',
+    dedupeKey: `req_dec::${req.id}::${nextStatus}`,
+    recipientUserIds: [req.requesterId].filter(Boolean) as string[],
+    recipientEmails: [req.requesterEmail].filter(Boolean) as string[],
+    recipientNames: [req.requesterName].filter(Boolean) as string[],
+    requesterId: req.requesterId,
+    requesterEmail: req.requesterEmail,
+    assignedApproverId: updated.assignedApproverId,
+    assignedApproverEmail: updated.assignedApproverEmail,
+    assignedApproverName: updated.assignedApproverName,
   };
 
   return { updated, notification };
@@ -1839,6 +1903,7 @@ const OPTIONAL_STRIPPABLE_CREATE_FIELDS = [
   'currency',
   'fee_note_status',
   'approver_name',
+  'approver_email',
   'approver_role',
   'requester_name',
   'requester_email',
@@ -1910,7 +1975,15 @@ export function mergeRequisitionListsWithLocalCache(
         remote.assignedApproverName && remote.assignedApproverName !== 'Managing Partner'
           ? remote.assignedApproverName
           : local.assignedApproverName || remote.assignedApproverName,
+      assignedApproverEmail: remote.assignedApproverEmail || local.assignedApproverEmail,
       assignedApproverRole: remote.assignedApproverRole || local.assignedApproverRole,
+      ccPartnerId: remote.ccPartnerId || local.ccPartnerId,
+      ccPartnerName: remote.ccPartnerName || local.ccPartnerName,
+      ccPartnerEmail: remote.ccPartnerEmail || local.ccPartnerEmail,
+      notifiedRecipients:
+        remote.notifiedRecipients && remote.notifiedRecipients.length > 0
+          ? remote.notifiedRecipients
+          : local.notifiedRecipients,
       approverNote: remote.approverNote || local.approverNote,
       declineReason: remote.declineReason || local.declineReason,
       cancelReason: remote.cancelReason || local.cancelReason,
@@ -2000,8 +2073,8 @@ export async function fetchRequisitionsFromPocketBase(options?: {
       }
     }
 
-    // Also run requester-scoped queries when unfiltered returned empty or errored,
-    // using the actual PocketBase `requisitions` fields (`requested_by_id`, `requested_by_name`).
+    // Also run requester- and approver-scoped queries when unfiltered returned empty or errored,
+    // using the actual PocketBase `requisitions` fields (`requested_by_id`, `approved_by`, `approver`, etc.).
     if (byId.size === 0 && (candidateIds.length > 0 || authEmail || authName)) {
       const scopedAttempts: Array<{ sort?: string; filter: string }> = [];
 
@@ -2011,6 +2084,22 @@ export async function fetchRequisitionsFromPocketBase(options?: {
           .join(' || ');
         scopedAttempts.push({ sort: '-created', filter: idOrExpr });
         scopedAttempts.push({ filter: idOrExpr });
+
+        const approvedByOrExpr = candidateIds
+          .map((id) => `approved_by="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+          .join(' || ');
+        scopedAttempts.push({ sort: '-created', filter: approvedByOrExpr });
+        scopedAttempts.push({ filter: approvedByOrExpr });
+
+        const approverOrExpr = candidateIds
+          .map((id) => `approver="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+          .join(' || ');
+        scopedAttempts.push({ filter: approverOrExpr });
+
+        const notesIdExpr = candidateIds
+          .map((id) => `notes~"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+          .join(' || ');
+        scopedAttempts.push({ filter: notesIdExpr });
       }
 
       if (
@@ -2022,12 +2111,15 @@ export async function fetchRequisitionsFromPocketBase(options?: {
         const safeName = authName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
         scopedAttempts.push({ sort: '-created', filter: `requested_by_name="${safeName}"` });
         scopedAttempts.push({ filter: `requested_by_name="${safeName}"` });
+        scopedAttempts.push({ sort: '-created', filter: `approver_name="${safeName}"` });
+        scopedAttempts.push({ filter: `approver_name="${safeName}"` });
       }
 
       if (authEmail) {
         const safeEmail = authEmail.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
         scopedAttempts.push({ sort: '-created', filter: `notes~"${safeEmail}"` });
         scopedAttempts.push({ filter: `notes~"${safeEmail}"` });
+        scopedAttempts.push({ filter: `approver_email="${safeEmail}"` });
       }
 
       for (const attempt of scopedAttempts) {
@@ -2171,6 +2263,40 @@ export async function createRequisitionInPocketBase(
   const resolvedCcPartnerName = input.ccPartnerName || partnerCopy.name;
   const resolvedCcPartnerEmail = input.ccPartnerEmail || partnerCopy.email;
 
+  const rawApproverId = String(input.assignedApproverId || '').trim();
+  const rawApproverEmail = String(input.assignedApproverEmail || '').trim().toLowerCase();
+  const rawApproverName = String(input.assignedApproverName || '').trim();
+  const matchedApproverDir = unifiedDirForPartner.find((m) => {
+    if (
+      rawApproverId &&
+      (String(m.userId || '').trim() === rawApproverId ||
+        String(m.id || '').trim() === rawApproverId ||
+        String(m.employeeId || '').trim() === rawApproverId)
+    ) {
+      return true;
+    }
+    if (rawApproverEmail && String(m.email || '').trim().toLowerCase() === rawApproverEmail) {
+      return true;
+    }
+    if (
+      rawApproverName &&
+      rawApproverName.toLowerCase() !== 'managing partner' &&
+      String(m.fullName || '').trim().toLowerCase() === rawApproverName.toLowerCase()
+    ) {
+      return true;
+    }
+    return false;
+  });
+  const resolvedApproverPbId = isValidPocketBaseId(rawApproverId)
+    ? rawApproverId
+    : isValidPocketBaseId(matchedApproverDir?.userId)
+    ? String(matchedApproverDir!.userId)
+    : isValidPocketBaseId(matchedApproverDir?.id)
+    ? String(matchedApproverDir!.id)
+    : undefined;
+  const resolvedApproverEmail =
+    rawApproverEmail || String(matchedApproverDir?.email || '').trim().toLowerCase() || undefined;
+
   const serializedNotes = serializeRequisitionNotesMeta({
     activityName: cleanActivityName || cleanPurpose,
     activityInfo: cleanActivityInfo,
@@ -2186,8 +2312,9 @@ export async function createRequisitionInPocketBase(
     requesterEmail: resolvedRequesterEmail,
     requesterName: resolvedRequesterName,
     requesterRole: resolvedRequesterRole,
-    assignedApproverId: input.assignedApproverId,
+    assignedApproverId: resolvedApproverPbId || input.assignedApproverId,
     assignedApproverName: input.assignedApproverName,
+    assignedApproverEmail: resolvedApproverEmail,
     assignedApproverRole: input.assignedApproverRole,
     ccPartnerId: resolvedCcPartnerId,
     ccPartnerName: resolvedCcPartnerName,
@@ -2226,12 +2353,15 @@ export async function createRequisitionInPocketBase(
     workingPayload.requester = requesterPbId;
     workingPayload.requester_id = requesterPbId;
   }
-  if (input.assignedApproverId && isValidPocketBaseId(input.assignedApproverId)) {
-    workingPayload.approved_by = input.assignedApproverId;
-    workingPayload.approver = input.assignedApproverId;
+  if (resolvedApproverPbId) {
+    workingPayload.approved_by = resolvedApproverPbId;
+    workingPayload.approver = resolvedApproverPbId;
   }
   if (input.assignedApproverName) {
     workingPayload.approver_name = input.assignedApproverName;
+  }
+  if (resolvedApproverEmail) {
+    workingPayload.approver_email = resolvedApproverEmail;
   }
   if (input.assignedApproverRole) {
     workingPayload.approver_role = input.assignedApproverRole;
@@ -2345,11 +2475,12 @@ export async function createRequisitionInPocketBase(
             }))
           : normalized.budgetDetails,
       assignedApproverId:
-        normalized.assignedApproverId || input.assignedApproverId || undefined,
+        normalized.assignedApproverId || resolvedApproverPbId || input.assignedApproverId || undefined,
       assignedApproverName:
         normalized.assignedApproverName && normalized.assignedApproverName !== 'Managing Partner'
           ? normalized.assignedApproverName
           : input.assignedApproverName || normalized.assignedApproverName,
+      assignedApproverEmail: normalized.assignedApproverEmail || resolvedApproverEmail || undefined,
       assignedApproverRole:
         normalized.assignedApproverRole || input.assignedApproverRole || undefined,
     };
@@ -2498,6 +2629,7 @@ export async function updateRequisitionStatusInPocketBase(
         ? authRecord.id
         : req.assignedApproverId,
     assignedApproverName: nextApproverName,
+    assignedApproverEmail: req.assignedApproverEmail,
     assignedApproverRole: nextApproverRole,
     ccPartnerId: req.ccPartnerId,
     ccPartnerName: req.ccPartnerName,
@@ -2626,6 +2758,7 @@ export async function updateRequisitionStatusInPocketBase(
         action === 'Canceled'
           ? normalized.cancelReason || cleanReason || 'Canceled'
           : normalized.cancelReason || req.cancelReason,
+      assignedApproverEmail: normalized.assignedApproverEmail || req.assignedApproverEmail,
       logs: normalized.logs.length > 0 ? normalized.logs : updatedLogs,
     };
     return { ok: true, requisition: merged };
@@ -2905,4 +3038,223 @@ export function getRequisitionApprovalSummary(
     lastReason: latestLog?.reason || req.approverNote,
   };
 }
+
+/**
+ * Resolves whether the signed-in actor can approve or decline a Pending Approval requisition:
+ * - Never permits self-approval by the requester.
+ * - Matches by userId/employeeId, email, or strict name against `assignedApprover*`,
+ *   OR permits broad approvers (`isApproverRole`) when not the requester.
+ */
+export function canUserApproveRequisition(
+  req: CashRequisitionItem,
+  actor?: {
+    userId?: string | null;
+    employeeId?: string | null;
+    email?: string | null;
+    name?: string | null;
+    isApproverRole?: boolean;
+  } | null
+): boolean {
+  if (!actor) return false;
+  if (normalizeRequisitionStatus(req.status || req.stage) !== 'Pending Approval') {
+    return false;
+  }
+
+  const actorIds = [actor.userId, actor.employeeId]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const actorNameNorm = normalizeIdentityToken(actor.name);
+
+  const reqRequesterId = String(req.requesterId || '').trim().toLowerCase();
+  const reqRequesterEmail = String(req.requesterEmail || '').trim().toLowerCase();
+  const reqRequesterNameNorm = normalizeIdentityToken(req.requesterName);
+
+  const isRequesterSelf =
+    (reqRequesterId && actorIds.includes(reqRequesterId)) ||
+    Boolean(reqRequesterEmail && actorEmail && reqRequesterEmail === actorEmail) ||
+    Boolean(
+      reqRequesterNameNorm &&
+        actorNameNorm &&
+        reqRequesterNameNorm !== 'firm staff' &&
+        reqRequesterNameNorm === actorNameNorm
+    );
+
+  if (isRequesterSelf) return false;
+  if (actor.isApproverRole) return true;
+
+  const assignedId = String(req.assignedApproverId || '').trim().toLowerCase();
+  if (assignedId && actorIds.includes(assignedId)) return true;
+
+  const assignedEmail = String(req.assignedApproverEmail || '').trim().toLowerCase();
+  if (assignedEmail && actorEmail && assignedEmail === actorEmail) return true;
+
+  const assignedNameNorm = normalizeIdentityToken(req.assignedApproverName);
+  if (
+    assignedNameNorm &&
+    actorNameNorm &&
+    assignedNameNorm !== 'managing partner' &&
+    assignedNameNorm === actorNameNorm
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function buildSubmissionRequisitionNotification(
+  req: CashRequisitionItem
+): RequisitionNotification {
+  const now = new Date();
+  const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(
+    now.getMinutes()
+  ).padStart(2, '0')}`;
+
+  const recipientUserIds = [req.assignedApproverId, req.ccPartnerId]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  const recipientEmails = [req.assignedApproverEmail, req.ccPartnerEmail]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  const recipientNames = [req.assignedApproverName, req.ccPartnerName]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+
+  return {
+    id: `req_sub_${req.id}`,
+    requisitionId: req.id,
+    referenceCode: req.referenceCode,
+    recipientName: req.assignedApproverName || 'Assigned Approver',
+    status: 'Pending Approval',
+    actorName: req.requesterName || 'Staff Member',
+    reason:
+      req.activityName ||
+      req.purpose ||
+      `UGX ${(req.totalAmount || req.amount || 0).toLocaleString()} eRequisition awaiting approval`,
+    timestamp: req.createdAt || timestamp,
+    createdAt: req.createdAt || timestamp,
+    unread: true,
+    eventType: 'submitted',
+    dedupeKey: `req_sub::${req.id}`,
+    recipientUserIds: Array.from(new Set(recipientUserIds)),
+    recipientEmails: Array.from(new Set(recipientEmails)),
+    recipientNames: Array.from(new Set(recipientNames)),
+    requesterId: req.requesterId,
+    requesterEmail: req.requesterEmail,
+    assignedApproverId: req.assignedApproverId,
+    assignedApproverEmail: req.assignedApproverEmail,
+    assignedApproverName: req.assignedApproverName,
+  };
+}
+
+export function synthesizePendingRequisitionNotifications(
+  requisitions: CashRequisitionItem[],
+  existingNotifications: RequisitionNotification[] = []
+): RequisitionNotification[] {
+  const existingByDedupe = new Map<string, RequisitionNotification>();
+  const merged: RequisitionNotification[] = [];
+
+  for (const item of existingNotifications || []) {
+    const key = item.dedupeKey || `${item.eventType || 'decision'}::${item.requisitionId}::${item.id}`;
+    existingByDedupe.set(key, item);
+    merged.push(item);
+  }
+
+  for (const req of requisitions || []) {
+    if (normalizeRequisitionStatus(req.status || req.stage) !== 'Pending Approval') continue;
+    const subNotif = buildSubmissionRequisitionNotification(req);
+    const key = subNotif.dedupeKey || `req_sub::${req.id}`;
+    const existing =
+      existingByDedupe.get(key) ||
+      merged.find(
+        (n) =>
+          n.requisitionId === req.id &&
+          (n.eventType === 'submitted' || n.status === 'Pending Approval')
+      );
+    if (!existing) {
+      merged.unshift(subNotif);
+      existingByDedupe.set(key, subNotif);
+    } else if (existing.unread && !existing.assignedApproverEmail && subNotif.assignedApproverEmail) {
+      existing.assignedApproverEmail = subNotif.assignedApproverEmail;
+      existing.recipientEmails = subNotif.recipientEmails;
+      existing.recipientUserIds = subNotif.recipientUserIds;
+      existing.recipientNames = subNotif.recipientNames;
+    }
+  }
+
+  return merged;
+}
+
+export function isRequisitionNotificationForUser(
+  notif: RequisitionNotification,
+  user?: {
+    id?: string | null;
+    userId?: string | null;
+    employeeId?: string | null;
+    email?: string | null;
+    name?: string | null;
+    isBroadApprover?: boolean;
+  } | null
+): boolean {
+  if (!user) return Boolean(notif.eventType !== 'submitted');
+
+  const userIds = [user.id, user.userId, user.employeeId]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  const userEmail = String(user.email || '').trim().toLowerCase();
+  const userNameNorm = normalizeIdentityToken(user.name);
+
+  const isRequesterSelf =
+    (notif.requesterId && userIds.includes(String(notif.requesterId).trim().toLowerCase())) ||
+    Boolean(notif.requesterEmail && userEmail && notif.requesterEmail.toLowerCase() === userEmail);
+
+  if (notif.eventType === 'submitted' || notif.status === 'Pending Approval') {
+    if (isRequesterSelf) return false;
+    if (
+      notif.assignedApproverId &&
+      userIds.includes(String(notif.assignedApproverId).trim().toLowerCase())
+    ) {
+      return true;
+    }
+    if (
+      notif.assignedApproverEmail &&
+      userEmail &&
+      notif.assignedApproverEmail.toLowerCase() === userEmail
+    ) {
+      return true;
+    }
+    if (
+      (notif.recipientUserIds || []).some((id) => userIds.includes(String(id).trim().toLowerCase())) ||
+      (notif.recipientEmails || []).some((em) => userEmail && em.toLowerCase() === userEmail)
+    ) {
+      return true;
+    }
+    const targetNames = [notif.assignedApproverName, ...(notif.recipientNames || [])]
+      .map((n) => normalizeIdentityToken(n))
+      .filter((n) => Boolean(n) && n !== 'managing partner' && n !== 'assigned approver');
+    if (userNameNorm && targetNames.some((n) => n === userNameNorm)) {
+      return true;
+    }
+    return Boolean(user.isBroadApprover);
+  }
+
+  // Decision notifications: target requester and broad approvers / recipients
+  if (isRequesterSelf) return true;
+  if (
+    (notif.recipientUserIds || []).some((id) => userIds.includes(String(id).trim().toLowerCase())) ||
+    (notif.recipientEmails || []).some((em) => userEmail && em.toLowerCase() === userEmail)
+  ) {
+    return true;
+  }
+  const recipientNames = [notif.recipientName, ...(notif.recipientNames || [])]
+    .map((n) => normalizeIdentityToken(n))
+    .filter((n) => Boolean(n) && n !== 'staff' && n !== 'firm staff');
+  if (userNameNorm && recipientNames.some((n) => n === userNameNorm)) {
+    return true;
+  }
+  return Boolean(user.isBroadApprover);
+}
+
 

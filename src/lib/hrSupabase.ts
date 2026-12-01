@@ -2711,7 +2711,20 @@ export function canAccessCashRequisitionsNav(
  * on behalf of the Firm Partner across all branches.
  */
 export function canApproveCashRequisitions(
-  user?: (ActiveUser & { username?: string | null; roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
+  user?: (ActiveUser & {
+    username?: string | null;
+    roleTitle?: string | null;
+    jobTitle?: string | null;
+    department?: string | null;
+    isLevel1Approver?: boolean;
+    is_level1_approver?: boolean;
+    isLevel2Approver?: boolean;
+    is_level2_approver?: boolean;
+    isFinalApprover?: boolean;
+    is_final_approver?: boolean;
+    isBranchAdmin?: boolean;
+    is_branch_admin?: boolean;
+  }) | null
 ): boolean {
   if (!user) return false;
   if (
@@ -2719,7 +2732,17 @@ export function canApproveCashRequisitions(
     isManagingPartnerUser(user) ||
     isPilotTesterUser(user) ||
     isAdminFinanceAssistantUser(user) ||
-    isFinanceAssistantUser(user)
+    isFinanceAssistantUser(user) ||
+    Boolean(
+      user.isLevel1Approver ||
+        user.is_level1_approver ||
+        user.isLevel2Approver ||
+        user.is_level2_approver ||
+        user.isFinalApprover ||
+        user.is_final_approver ||
+        user.isBranchAdmin ||
+        user.is_branch_admin
+    )
   ) {
     return true;
   }

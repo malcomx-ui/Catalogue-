@@ -86,6 +86,7 @@ import {
   canActorRouteLevel1,
   cancelLeaveRequest,
   checkActiveLeaveRequestRestriction,
+  extractCleanLeaveReason,
   formatLeaveExclusionsClause,
   getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
@@ -898,7 +899,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         )} · ${workingDays} day${workingDays === 1 ? '' : 's'} requested${
           exclusionsClause ? ` ${exclusionsClause}` : ''
         }`,
-        subtitle: lr.reason || 'Leave request submitted via staff portal',
+        subtitle: extractCleanLeaveReason(lr.reason) || 'Leave request submitted via staff portal',
         status: display.statusBucket,
         badgeLabel: display.badgeLabel,
         stageLabel: statusMessage,
@@ -2616,9 +2617,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                                 {statusMessage}
                               </p>
                             )}
-                            {lr.reason && (
+                            {extractCleanLeaveReason(lr.reason) && (
                               <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] line-clamp-2">
-                                {lr.reason}
+                                {extractCleanLeaveReason(lr.reason)}
                               </p>
                             )}
                             {attachment && (
