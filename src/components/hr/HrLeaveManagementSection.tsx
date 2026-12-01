@@ -116,6 +116,7 @@ export interface HrLeaveManagementSectionProps {
   loading: boolean;
   updatingLeaveId: string | null;
   initialView?: LeaveSectionView;
+  requestsOnly?: boolean;
   onOpenNewLeaveModal: (preselectedEmployeeId?: string) => void;
   onLeaveDecision: (leave: HrLeaveSectionRequest, decision: 'Approved' | 'Rejected') => void;
   onReviewLeave?: (leave: HrLeaveSectionRequest) => void;
@@ -144,6 +145,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   loading,
   updatingLeaveId,
   initialView,
+  requestsOnly = false,
   onOpenNewLeaveModal,
   onLeaveDecision,
   onReviewLeave,
@@ -222,13 +224,17 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
     [leaveRequests, currentEatYear, leaveSnapshots]
   );
 
-  const [sectionView, setSectionView] = useState<LeaveSectionView>(initialView || 'requests');
+  const [sectionView, setSectionView] = useState<LeaveSectionView>(
+    requestsOnly ? 'requests' : initialView || 'requests'
+  );
 
   useEffect(() => {
-    if (initialView) {
+    if (requestsOnly) {
+      setSectionView('requests');
+    } else if (initialView) {
       setSectionView(initialView);
     }
-  }, [initialView]);
+  }, [initialView, requestsOnly]);
 
   // Requests view filters
   const [leaveStatusFilter, setLeaveStatusFilter] = useState<
@@ -688,35 +694,39 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
             <span>Requests &amp; Approvals ({leaveRequests.length})</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setSectionView('report')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-              sectionView === 'report'
-                ? 'bg-[#0070F2] text-white'
-                : 'text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
-            }`}
-          >
-            <BarChart3 className="w-3.5 h-3.5" />
-            <span>Taken vs. Remaining Report</span>
-          </button>
+          {!requestsOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => setSectionView('report')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  sectionView === 'report'
+                    ? 'bg-[#0070F2] text-white'
+                    : 'text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>Taken vs. Remaining Report</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setSectionView('policies')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-              sectionView === 'policies'
-                ? 'bg-[#0070F2] text-white'
-                : 'text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
-            }`}
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-            <span>Leave Types &amp; Entitlements ({leaveTypes.filter((t) => t.isActive).length})</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setSectionView('policies')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  sectionView === 'policies'
+                    ? 'bg-[#0070F2] text-white'
+                    : 'text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
+                }`}
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                <span>Leave Types &amp; Entitlements ({leaveTypes.filter((t) => t.isActive).length})</span>
+              </button>
+            </>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isSuperAdmin && (
+          {!requestsOnly && isSuperAdmin && (
             <button
               type="button"
               onClick={() => openAdjustBalanceModal()}

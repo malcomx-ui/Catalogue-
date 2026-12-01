@@ -646,6 +646,7 @@ const MainLayout: React.FC = () => {
               activeBranch={effectiveBranchName}
               directoryUsers={availableUsers}
               isApprover={canAccessApprovals}
+              currentUser={effectiveUser}
               searchQuery={globalSearchQuery}
             />
           ) : (

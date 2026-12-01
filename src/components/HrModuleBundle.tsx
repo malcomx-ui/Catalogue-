@@ -1102,6 +1102,8 @@ export const BirthdayWidget: React.FC<BirthdayWidgetProps> = ({
 export interface HrModuleEntryProps {
   currentUser?: ActiveUser | null;
   gateForSuperAdmin?: boolean;
+  leaveRequestsOnly?: boolean;
+  onPendingLeaveCountChange?: (count: number) => void;
   requisitions?: CashRequisitionItem[];
   requisitionNotifications?: RequisitionNotification[];
   onRefreshRequisitions?: () => Promise<void> | void;
@@ -1123,6 +1125,8 @@ export interface HrModuleEntryProps {
 export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   currentUser,
   gateForSuperAdmin = true,
+  leaveRequestsOnly = false,
+  onPendingLeaveCountChange,
   requisitions,
   requisitionNotifications,
   onRefreshRequisitions,
@@ -1271,7 +1275,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             syncFirmUsersToHrModule({
               fallbackUsers: currentAvailableUsers,
               skipCache: forceRefresh,
-              readOnly: isFinanceAssistant,
+              readOnly: isFinanceAssistant || leaveRequestsOnly,
             }),
             safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 200, cacheTtlMs: 45000, skipCache: forceRefresh }),
             loadLeaveTypes({ forceRefresh }),
@@ -1421,7 +1425,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       hrFetchInFlightRef.current = run;
       return run;
     },
-    [isAuthorized, isFinanceAssistant]
+    [isAuthorized, isFinanceAssistant, leaveRequestsOnly]
   );
 
   useEffect(() => {
@@ -1486,6 +1490,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     () => leaveRequests.filter((l) => isPendingLeaveStatus(l.status, (l as any).workflow_stage, l.id)).length,
     [leaveRequests]
   );
+
+  useEffect(() => {
+    onPendingLeaveCountChange?.(pendingLeaveCount);
+  }, [pendingLeaveCount, onPendingLeaveCountChange]);
 
   const currentEatMonthInfo = useMemo(() => getEatDateParts(), []);
 
@@ -2778,6 +2786,73 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         <p className="text-sm text-slate-500 dark:text-slate-400">
           Human Resources, Employee Records, and Leave Management are restricted to HR Managers, Managing Partners, and Super Administrators.
         </p>
+      </div>
+    );
+  }
+
+  if (leaveRequestsOnly) {
+    return (
+      <div className="space-y-4 text-slate-900 dark:text-slate-100">
+        {errorMsg && (
+          <div className="p-4 rounded-lg bg-[#FFEFEF] dark:bg-[#AA0808]/20 border border-[#F7B9B9] dark:border-[#AA0808]/40 text-xs text-[#AA0808] dark:text-[#FF7A7A] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setErrorMsg(null)}
+              className="p-1 rounded hover:bg-[#AA0808]/10 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        <HrLeaveManagementSection
+          employees={employees}
+          leaveRequests={leaveRequests}
+          leaveTypes={leaveTypes}
+          configuredHolidays={configuredHolidays}
+          loading={loading}
+          updatingLeaveId={updatingLeaveId}
+          initialView="requests"
+          requestsOnly={true}
+          onOpenNewLeaveModal={openNewLeaveModal}
+          onLeaveDecision={handleLeaveDecision}
+          onReviewLeave={(leave) => setReviewingLeaveId(leave.id)}
+          onLeaveTypesChanged={() => setLeaveTypes(readCachedLeaveTypes())}
+        />
+
+        <ProgressiveLeaveRequestModal
+          isOpen={isLeaveModalOpen}
+          title="Log Staff Leave Request"
+          subtitle="Verify leave balance and submit a staff leave request"
+          submitLabel="Submit Leave Request"
+          onClose={() => setIsLeaveModalOpen(false)}
+          onSubmit={handleSaveLeave}
+          staffOptions={hrLeaveStaffOptions}
+          initialStaffId={leaveModalEmployeeId}
+          leaveTypes={leaveTypes}
+          leaveRequests={leaveRequests}
+          snapshots={readCachedLeaveYearSnapshots()}
+          configuredHolidays={configuredHolidays}
+          unifiedStaffDirectory={unifiedStaffDirectory}
+          requireReason={true}
+          submitting={savingLeave}
+        />
+
+        {reviewingLeaveId && (
+          <LeaveReviewModal
+            leaveId={reviewingLeaveId}
+            initialLeave={leaveRequests.find((l) => l.id === reviewingLeaveId) || null}
+            onClose={() => setReviewingLeaveId(null)}
+            onDecisionComplete={() => {
+              setReviewingLeaveId(null);
+              void loadHrData({ forceRefresh: true });
+            }}
+          />
+        )}
       </div>
     );
   }

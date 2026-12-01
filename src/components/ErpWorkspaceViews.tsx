@@ -9,6 +9,8 @@ import {
   type UserLoginSession,
 } from '../services/sessionService';
 import CashRequisitionModule from './CashRequisitionModule';
+import { HrModuleEntry } from './HrModuleBundle';
+import type { ActiveUser } from '../lib/hrSupabase';
 import {
   isActivePendingCommitment,
   type ApproverDirectoryCandidate,
@@ -44,6 +46,7 @@ import {
   Loader2,
   KeyRound,
   AlertCircle,
+  CalendarClock,
 } from 'lucide-react';
 
 export interface ApprovalWorkflowItem {
@@ -99,6 +102,7 @@ export const ApprovalsQueueView: React.FC<{
   activeBranch?: string;
   directoryUsers?: ApproverDirectoryCandidate[];
   isApprover?: boolean;
+  currentUser?: ActiveUser | null;
   searchQuery?: string;
 }> = ({
   approvals,
@@ -118,9 +122,13 @@ export const ApprovalsQueueView: React.FC<{
   activeBranch = 'Kampala Central (Head Office)',
   directoryUsers,
   isApprover = false,
+  currentUser,
   searchQuery = '',
 }) => {
-  const [workspaceSection, setWorkspaceSection] = useState<'all' | 'cash' | 'general'>('all');
+  const { currentUser: appContextUser } = useApp();
+  const resolvedCurrentUser = currentUser || getEffectiveUser(appContextUser);
+  const [workspaceSection, setWorkspaceSection] = useState<'all' | 'cash' | 'leaves' | 'general'>('all');
+  const [livePendingLeaveCount, setLivePendingLeaveCount] = useState<number>(0);
   const [filter, setFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected'>('ALL');
 
   const visible = useMemo(
@@ -141,7 +149,7 @@ export const ApprovalsQueueView: React.FC<{
             Approval Workflows
           </h1>
           <p className="text-[13px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-            Review and authorize multi-level cash requisitions, vault releases, fee notes, and urgent litigation filings.
+            Review and authorize multi-level cash requisitions, leave requests, vault releases, fee notes, and urgent litigation filings.
           </p>
         </div>
 
@@ -156,7 +164,7 @@ export const ApprovalsQueueView: React.FC<{
                 : 'text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
             }`}
           >
-            All Workflows ({generalPendingCount + activeCashCount} active)
+            All Workflows ({generalPendingCount + activeCashCount + livePendingLeaveCount} active)
           </button>
           <button
             type="button"
@@ -169,6 +177,18 @@ export const ApprovalsQueueView: React.FC<{
           >
             <Banknote className={`w-3.5 h-3.5 ${workspaceSection === 'cash' ? 'text-white' : 'text-[#0070F2] dark:text-[#4DB1FF]'}`} />
             Cash Requisitions ({activeCashCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceSection('leaves')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[4px] transition cursor-pointer whitespace-nowrap tabular-nums ${
+              workspaceSection === 'leaves'
+                ? 'bg-[#0070F2] text-white shadow-xs'
+                : 'text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
+            }`}
+          >
+            <CalendarClock className={`w-3.5 h-3.5 ${workspaceSection === 'leaves' ? 'text-white' : 'text-[#0070F2] dark:text-[#4DB1FF]'}`} />
+            Leave Requests ({livePendingLeaveCount})
           </button>
           <button
             type="button"
@@ -236,6 +256,30 @@ export const ApprovalsQueueView: React.FC<{
           onMarkAllNotificationsRead={onMarkAllCashNotificationsRead}
           onMarkNotificationRead={onMarkCashNotificationRead}
         />
+      )}
+
+      {/* Leave Requests Approval Workflow Section */}
+      {(workspaceSection === 'all' || workspaceSection === 'leaves') && (
+        <section className="space-y-4 pt-2">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
+                <CalendarClock className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
+                <span>Leave Requests</span>
+              </h2>
+              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                Review, approve, or decline staff leave applications awaiting authorization.
+              </p>
+            </div>
+          </div>
+
+          <HrModuleEntry
+            currentUser={resolvedCurrentUser}
+            gateForSuperAdmin={false}
+            leaveRequestsOnly={true}
+            onPendingLeaveCountChange={setLivePendingLeaveCount}
+          />
+        </section>
       )}
 
       {/* General Firm Approvals Section (Vault Release, Fee Notes, Filing Clearances) */}
