@@ -1588,9 +1588,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   ? Ban
                   : Clock;
 
-              const l2Done = normalizedStatus === 'Approved';
-              const l1Denied = normalizedStatus === 'Declined' && summary.stepNumber === 1;
-              const l2Denied = normalizedStatus === 'Declined' && summary.stepNumber === 2;
               const canWithdrawThis = normalizedStatus === 'Pending Approval';
               const isWithdrawingThis =
                 canWithdrawThis &&
@@ -1679,58 +1676,44 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                     </div>
                   </div>
 
-                  {/* Direct-to-Final-Approver Stage & Firm Partner CC */}
+                  {/* Summary Line (single clean CC display, no duplicate badges) */}
                   <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#F5F6F7]/80 dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] text-[11px]">
                     <span className="font-semibold text-[#1D2D3E] dark:text-[#D5DCE3]">
                       {summary.stageSummary}
+                      {summary.lastTimestamp ? ` · ${summary.lastTimestamp}` : ''}
                     </span>
-                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-semibold">
-                      <span
-                        className={`px-1.5 py-0.5 rounded-[3px] border ${
-                          l1Denied || l2Denied
-                            ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800'
-                            : l2Done
-                            ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800'
-                            : 'bg-[#FFF4E5] dark:bg-amber-950/50 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800'
-                        }`}
-                      >
-                        Direct Final Approval
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded-[3px] border bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40">
-                        CC: {req.ccPartnerName || 'Firm Partner'}
-                      </span>
-                      {Array.isArray(req.notifiedRecipients) &&
-                        req.notifiedRecipients.length > 0 && (
-                          <span
-                            title={summary.notifiedOnlySummary || undefined}
-                            className="px-1.5 py-0.5 rounded-[3px] border bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]"
-                          >
-                            Notified Only ({req.notifiedRecipients.length})
-                          </span>
-                        )}
-                    </div>
+                    {Array.isArray(req.notifiedRecipients) &&
+                      req.notifiedRecipients.length > 0 && (
+                        <span
+                          title={summary.notifiedOnlySummary || undefined}
+                          className="px-1.5 py-0.5 rounded-[3px] border bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742] font-mono text-[10px] font-semibold"
+                        >
+                          Notified Only ({req.notifiedRecipients.length})
+                        </span>
+                      )}
                   </div>
 
-                  {/* Reviewer Notes / Decline or Withdrawal Reason */}
-                  {summary.latestApproverNote && (
-                    <div
-                      className={`px-3 py-2 rounded-md border flex items-start gap-2 text-[11px] leading-relaxed ${
-                        summary.isDenied
-                          ? 'bg-[#FFEFEF]/60 dark:bg-rose-950/25 border-[#F7B9B9] dark:border-rose-900/60 text-[#7A0909] dark:text-rose-200'
-                          : normalizedStatus === 'Canceled'
-                          ? 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#A9B7C6]'
-                          : 'bg-[#F5F9FF] dark:bg-[#17212E] border-[#D9E6F7] dark:border-[#263B54] text-[#1D2D3E] dark:text-[#D5DCE3]'
-                      }`}
-                    >
-                      <MessageSquareQuote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="font-semibold text-[10px] uppercase tracking-wide text-[#556B82] dark:text-[#8A9DB2]">
-                          {summary.latestApproverNote.actorName} · {summary.latestApproverNote.levelLabel}
-                        </p>
-                        <p className="line-clamp-2">{summary.latestApproverNote.reason}</p>
+                  {/* Reviewer Notes / Decline or Withdrawal Reason (non-duplicated details only) */}
+                  {(() => {
+                    const rawReason = String(summary.latestApproverNote?.reason || '').trim();
+                    const isRedundantApprovedNote =
+                      normalizedStatus === 'Approved' && /^approved\.?$/i.test(rawReason);
+                    if (!rawReason || isRedundantApprovedNote) return null;
+                    return (
+                      <div
+                        className={`px-3 py-2 rounded-md border flex items-start gap-2 text-[11px] leading-relaxed ${
+                          summary.isDenied
+                            ? 'bg-[#FFEFEF]/60 dark:bg-rose-950/25 border-[#F7B9B9] dark:border-rose-900/60 text-[#7A0909] dark:text-rose-200'
+                            : normalizedStatus === 'Canceled'
+                            ? 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#A9B7C6]'
+                            : 'bg-[#F5F9FF] dark:bg-[#17212E] border-[#D9E6F7] dark:border-[#263B54] text-[#1D2D3E] dark:text-[#D5DCE3]'
+                        }`}
+                      >
+                        <MessageSquareQuote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
+                        <p className="min-w-0 line-clamp-2">{rawReason}</p>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* Inline Withdraw Confirmation (strictly Pending Approval only) */}
                   {canWithdrawThis && isWithdrawingThis && (
@@ -2946,17 +2929,16 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           </div>
                         )}
 
-                        {summary.latestApproverNote && (
-                          <div className="px-3 py-2 rounded-md bg-[#F5F9FF] dark:bg-[#17212E] border border-[#D9E6F7] dark:border-[#263B54] flex items-start gap-2 text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3]">
-                            <MessageSquareQuote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
-                            <div className="min-w-0">
-                              <span className="font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                                {summary.latestApproverNote.actorName}:{' '}
-                              </span>
-                              <span>{summary.latestApproverNote.reason}</span>
+                        {(() => {
+                          const rawReason = String(summary.latestApproverNote?.reason || '').trim();
+                          if (!rawReason || /^approved\.?$/i.test(rawReason)) return null;
+                          return (
+                            <div className="px-3 py-2 rounded-md bg-[#F5F9FF] dark:bg-[#17212E] border border-[#D9E6F7] dark:border-[#263B54] flex items-start gap-2 text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3]">
+                              <MessageSquareQuote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
+                              <span className="min-w-0">{rawReason}</span>
                             </div>
-                          </div>
-                        )}
+                          );
+                        })()}
                       </div>
                     );
                   })}

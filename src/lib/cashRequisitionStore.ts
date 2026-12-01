@@ -2771,9 +2771,10 @@ export function getRequisitionApprovalSummary(
   const logs = Array.isArray(req.logs) ? req.logs : [];
   const latestLog = logs.length > 0 ? logs[logs.length - 1] : undefined;
   const status = normalizeRequisitionStatus(req.status || req.stage);
-  const ccPartnerLabel = req.ccPartnerName
-    ? `CC: ${req.ccPartnerName} (Firm Partner)`
-    : 'CC: Firm Partner (Managing Partner)';
+  const cleanCcTarget = String(req.ccPartnerName || '')
+    .replace(/\s*\((?:Firm Partner|Managing Partner(?:\s*\(Super Admin\))?|Super Admin)\)\s*$/i, '')
+    .trim();
+  const ccPartnerLabel = cleanCcTarget ? `CC: ${cleanCcTarget}` : 'CC: Firm Partner';
   const notifiedOnlySummary =
     Array.isArray(req.notifiedRecipients) && req.notifiedRecipients.length > 0
       ? `Notified Only (No Approval Gate): ${req.notifiedRecipients.map((r) => r.name).join(', ')}`
@@ -2822,7 +2823,7 @@ export function getRequisitionApprovalSummary(
       levelLabel: 'Final Approved',
       statusLabel: 'Approved',
       stageSummary: approvedByName
-        ? `Approved by ${approvedByName}${approvedByRole ? ` (${approvedByRole})` : ''} · ${ccPartnerLabel}`
+        ? `Approved by ${approvedByName} · ${ccPartnerLabel}`
         : `Approved · ${ccPartnerLabel}`,
       nextActionLabel: 'Approved & Disbursed',
       ccPartnerSummary: ccPartnerLabel,
