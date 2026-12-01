@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import {
   ActiveUser,
   isSuperAdminUser,
+  isManagingPartnerUser,
   isAdminFinanceAssistantUser,
   isAnyFinanceAssistantUser,
   canDeleteStaffOrEmployee,
@@ -1085,8 +1086,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const configuredHolidays = systemSettings?.publicHolidays;
   const isAuthorized = !gateForSuperAdmin || canAccessHrManagement(currentUser);
   const isSuperAdmin = isSuperAdminUser(currentUser);
+  const isManagingPartner = isManagingPartnerUser(currentUser);
   const canDeleteEmployees = canDeleteStaffOrEmployee(currentUser);
-  const isFinanceAssistant = !isSuperAdmin && isAnyFinanceAssistantUser(currentUser);
+  const isFinanceAssistant = !isSuperAdmin && !isManagingPartner && isAnyFinanceAssistantUser(currentUser);
   const canApproveRequisitions = canApproveCashRequisitions(currentUser);
   const pendingRequisitionsCount = useMemo(
     () =>
@@ -2673,7 +2675,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-bold tracking-tight">HR &amp; People Operations</h1>
               <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[4px] bg-[#0070F2] text-white font-semibold">
-                {isSuperAdmin ? 'Super Admin' : isFinanceAssistant ? 'Admin & Finance Assistant' : 'HR Manager'}
+                {isSuperAdmin
+                  ? 'Super Admin'
+                  : isManagingPartner
+                  ? 'Managing Partner'
+                  : isFinanceAssistant
+                  ? 'Admin & Finance Assistant'
+                  : 'HR Manager'}
               </span>
             </div>
             <p className="text-xs text-[#A9B9CA] mt-1">

@@ -56,8 +56,28 @@ function normalizeBranchLabelLocal(val?: string | null): string {
 }
 
 /**
- * Checks if user is an unrestricted System / Global Administrator
- * (`super_admin`, `admin`, `system_admin`, `partner`, `managing_partner` when not flagged as a branch-only admin or finance assistant)
+ * Checks if user is the Managing Partner (`managing_partner`)
+ */
+export function isManagingPartner(user: UserProfile | null | undefined): boolean {
+  if (!user) return false;
+  const role = String(user.role || '').toLowerCase().trim();
+  const roleId = String(user.roleId || (user as any).role_id || '').toLowerCase().trim();
+  const title = String(user.roleTitle || (user as any).role_title || '').toLowerCase().trim();
+  const email = String(user.email || '').toLowerCase().trim();
+  if (email === 'infosightug@gmail.com') return false;
+  return Boolean(
+    email === 'charlesmuhumuza@mkadvocates.ug' ||
+      role === 'managing_partner' ||
+      role === 'managing-partner' ||
+      roleId === 'role-managing-partner' ||
+      roleId === 'managing_partner' ||
+      title === 'managing partner'
+  );
+}
+
+/**
+ * Checks if user has firm-wide executive / global visibility
+ * (`super_admin`, `managing_partner`, `partner`, `system_admin`, or unrestricted `admin`).
  */
 export function isSystemAdmin(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
@@ -68,15 +88,19 @@ export function isSystemAdmin(user: UserProfile | null | undefined): boolean {
 
   if (
     email === 'infosightug@gmail.com' ||
+    email === 'charlesmuhumuza@mkadvocates.ug' ||
     user.isSuperAdmin ||
     (user as any).is_super_admin ||
     roleId === 'system_admin' ||
     roleId === 'role-super-admin' ||
+    roleId === 'role-managing-partner' ||
+    roleId === 'role-partner' ||
     role === 'super_admin' ||
     role === 'superadmin' ||
     role === 'system_admin' ||
     role === 'partner' ||
-    role === 'managing_partner'
+    role === 'managing_partner' ||
+    title === 'managing partner'
   ) {
     return true;
   }
@@ -109,27 +133,52 @@ export function isSystemAdmin(user: UserProfile | null | undefined): boolean {
 }
 
 /**
- * Strictly identifies Managing Partners / Super Administrators only
- * (excludes non-super 'admin' / 'branch_admin' / 'admin_finance_assistant').
+ * Strictly identifies technical Super Administrators (IT Coordinator / `super_admin`) ONLY.
+ * Excludes `managing_partner`, `partner`, `branch_admin`, `admin_finance_assistant`, and `finance_assistant`.
  */
 export function isStrictSuperAdmin(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
-  const role = String(user.role || '').toLowerCase().trim();
-  const roleId = String(user.roleId || (user as any).role_id || '').toLowerCase().trim();
   const email = String(user.email || '').toLowerCase().trim();
+  if (email === 'infosightug@gmail.com') return true;
+  if (isManagingPartner(user)) return false;
 
-  return Boolean(
-    email === 'infosightug@gmail.com' ||
-    user.isSuperAdmin ||
-    (user as any).is_super_admin ||
-    roleId === 'system_admin' ||
-    roleId === 'role-super-admin' ||
+  const role = String(user.role || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+  const roleId = String(user.roleId || (user as any).role_id || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[\s-]+/g, '_');
+
+  if (
     role === 'super_admin' ||
     role === 'superadmin' ||
     role === 'system_admin' ||
-    role === 'partner' ||
-    role === 'managing_partner'
-  );
+    roleId === 'role_super_admin' ||
+    roleId === 'super_admin' ||
+    roleId === 'system_admin'
+  ) {
+    return true;
+  }
+
+  if (user.isSuperAdmin === true || (user as any).is_super_admin === true) {
+    const nonSuperRoles = new Set([
+      'managing_partner',
+      'role_managing_partner',
+      'partner',
+      'role_partner',
+      'branch_admin',
+      'office_admin',
+      'admin_finance_assistant',
+      'finance_assistant',
+      'team_lead',
+      'lawyer',
+      'advocate',
+      'clerk',
+      'hr_manager',
+    ]);
+    return !nonSuperRoles.has(role) && !nonSuperRoles.has(roleId);
+  }
+
+  return false;
 }
 
 export const IMPORT_MORTGAGES_AUTHORIZED_EMAILS = ['phionaadoch@mkadvocates.ug'];
@@ -313,10 +362,10 @@ export function canModifyRecordInBranch(
 }
 
 /**
- * Permission guard for global firm settings / user management
+ * Permission guard for global firm settings / user management (strictly Super Admin)
  */
 export function canAccessGlobalSettings(user: UserProfile | null | undefined): boolean {
-  return isSystemAdmin(user); // Branch admins and Admin & Finance Assistants cannot access global settings
+  return isStrictSuperAdmin(user);
 }
 
 /**

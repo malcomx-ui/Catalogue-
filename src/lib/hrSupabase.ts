@@ -1765,8 +1765,38 @@ export async function fetchEmployeeLeaveBalance(
 }
 
 /**
- * Returns true ONLY for Super Admin accounts.
- * All regular staff, associates, clerks, branch admins, and unauthenticated users get `false`.
+ * Returns true for the Managing Partner (`managing_partner`) role.
+ */
+export function isManagingPartnerUser(
+  user?: (ActiveUser & { roleTitle?: string | null; role_title?: string | null; jobTitle?: string | null }) | null
+): boolean {
+  if (!user) return false;
+  const email = String(user.email || '').trim().toLowerCase();
+  if (email === 'infosightug@gmail.com') return false;
+  if (email === 'charlesmuhumuza@mkadvocates.ug') return true;
+
+  const normalizedRole = String(user.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const normalizedRoleId = String(user.roleId || user.role_id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const normalizedTitle = String(
+    user.roleTitle || (user as any).role_title || user.jobTitle || ''
+  )
+    .trim()
+    .toLowerCase();
+
+  return Boolean(
+    normalizedRole === 'managing_partner' ||
+      normalizedRoleId === 'role_managing_partner' ||
+      normalizedRoleId === 'managing_partner' ||
+      normalizedTitle === 'managing partner'
+  );
+}
+
+/**
+ * Returns true ONLY for technical Super Admin (`super_admin` / IT Coordinator) accounts.
+ * Excludes `managing_partner`, `partner`, regular staff, associates, clerks, branch admins, and unauthenticated users.
  */
 export function isSuperAdminUser(user?: ActiveUser | null): boolean {
   if (!user) return false;
@@ -1774,6 +1804,9 @@ export function isSuperAdminUser(user?: ActiveUser | null): boolean {
   const email = String(user.email || '').trim().toLowerCase();
   if (email === 'infosightug@gmail.com') {
     return true;
+  }
+  if (isManagingPartnerUser(user)) {
+    return false;
   }
 
   if (!user.id && !email && !user.role && !user.roleId && !user.role_id) {
@@ -1790,8 +1823,6 @@ export function isSuperAdminUser(user?: ActiveUser | null): boolean {
     normalizedRole === 'super_admin' ||
     normalizedRole === 'superadmin' ||
     normalizedRole === 'system_admin' ||
-    normalizedRole === 'partner' ||
-    normalizedRole === 'managing_partner' ||
     normalizedRoleId === 'role_super_admin' ||
     normalizedRoleId === 'super_admin' ||
     normalizedRoleId === 'system_admin'
@@ -1800,7 +1831,22 @@ export function isSuperAdminUser(user?: ActiveUser | null): boolean {
   }
 
   if (user.isSuperAdmin === true || user.is_super_admin === true) {
-    return true;
+    const nonSuperRoles = new Set([
+      'managing_partner',
+      'role_managing_partner',
+      'partner',
+      'role_partner',
+      'branch_admin',
+      'office_admin',
+      'admin_finance_assistant',
+      'finance_assistant',
+      'team_lead',
+      'lawyer',
+      'advocate',
+      'clerk',
+      'hr_manager',
+    ]);
+    return !nonSuperRoles.has(normalizedRole) && !nonSuperRoles.has(normalizedRoleId);
   }
 
   return false;
@@ -1808,7 +1854,7 @@ export function isSuperAdminUser(user?: ActiveUser | null): boolean {
 
 /**
  * Returns true ONLY for strict `super_admin` accounts (used for destructive staff/employee delete actions).
- * Excludes partner, hr_manager, admin_finance_assistant, branch_admin, lawyer, and clerk roles.
+ * Excludes managing_partner, partner, hr_manager, admin_finance_assistant, finance_assistant, branch_admin, lawyer, and clerk roles.
  */
 export function canDeleteStaffOrEmployee(user?: ActiveUser | null): boolean {
   if (!user) return false;
@@ -1816,6 +1862,9 @@ export function canDeleteStaffOrEmployee(user?: ActiveUser | null): boolean {
   const email = String(user.email || '').trim().toLowerCase();
   if (email === 'infosightug@gmail.com') {
     return true;
+  }
+  if (isManagingPartnerUser(user)) {
+    return false;
   }
 
   const normalizedRole = String(user.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -1835,7 +1884,10 @@ export function canDeleteStaffOrEmployee(user?: ActiveUser | null): boolean {
 
   if (user.isSuperAdmin === true || user.is_super_admin === true) {
     const nonSuperRoles = new Set([
+      'managing_partner',
+      'role_managing_partner',
       'partner',
+      'role_partner',
       'branch_admin',
       'office_admin',
       'admin_finance_assistant',
@@ -1887,7 +1939,7 @@ export function isHrManagerUser(
   user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
 ): boolean {
   if (!user) return false;
-  if (isSuperAdminUser(user)) return true;
+  if (isSuperAdminUser(user) || isManagingPartnerUser(user)) return true;
 
   const combined = [
     user.role,
@@ -1915,12 +1967,12 @@ export function isHrManagerUser(
 
 /**
  * Returns true if the signed-in user is strictly an Admin & Finance Assistant (`admin_finance_assistant`)
- * (and NOT a Super Admin / Managing Partner or a standalone `finance_assistant`).
+ * (and NOT a Super Admin, Managing Partner, or standalone `finance_assistant`).
  */
 export function isAdminFinanceAssistantUser(
   user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
 ): boolean {
-  if (!user || isSuperAdminUser(user)) return false;
+  if (!user || isSuperAdminUser(user) || isManagingPartnerUser(user)) return false;
 
   const normalizedRole = String(user.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   const normalizedRoleId = String(user.roleId || user.role_id || '')
@@ -1961,7 +2013,7 @@ export function isAdminFinanceAssistantUser(
 export function isFinanceAssistantUser(
   user?: (ActiveUser & { roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
 ): boolean {
-  if (!user || isSuperAdminUser(user) || isAdminFinanceAssistantUser(user)) return false;
+  if (!user || isSuperAdminUser(user) || isManagingPartnerUser(user) || isAdminFinanceAssistantUser(user)) return false;
 
   const normalizedRole = String(user.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   const normalizedRoleId = String(user.roleId || user.role_id || '')
@@ -2331,7 +2383,12 @@ export function canAccessHrManagement(
     leaveRequests?: any[];
   }
 ): boolean {
-  if (isSuperAdminUser(user) || isHrManagerUser(user) || isAdminFinanceAssistantUser(user)) {
+  if (
+    isSuperAdminUser(user) ||
+    isManagingPartnerUser(user) ||
+    isHrManagerUser(user) ||
+    isAdminFinanceAssistantUser(user)
+  ) {
     return true;
   }
   if (isFinanceAssistantUser(user)) {
@@ -2350,19 +2407,19 @@ export function canAccessHrManagement(
 /**
  * Controls visibility and route access for the restricted rollout navigation modules:
  * Approvals, Cash Requisitions, Staff & Workflow, and Audit Trail & Security.
- * Visible ONLY to Super Admins and `clerk.fortportal`.
+ * Visible to Super Admins, Managing Partners, and `clerk.fortportal`.
  */
 export function canAccessRestrictedWorkflowNav(
   user?: (ActiveUser & { username?: string | null }) | null
 ): boolean {
-  return isSuperAdminUser(user) || isPilotTesterUser(user);
+  return isSuperAdminUser(user) || isManagingPartnerUser(user) || isPilotTesterUser(user);
 }
 
 /**
  * Controls visibility and route access for the standalone main-nav `cash_requisitions` workspace.
  * `admin_finance_assistant` manages firm-wide eRequisitions directly inside the HR Management
- * (`eRequisition` tab bar alongside `Leave Requests`), while Super Admins and `clerk.fortportal`
- * retain their existing main navigation access unchanged.
+ * (`eRequisition` tab bar alongside `Leave Requests`), while Super Admins, Managing Partners,
+ * and `clerk.fortportal` retain their existing main navigation access unchanged.
  */
 export function canAccessCashRequisitionsNav(
   user?: (ActiveUser & { username?: string | null; roleTitle?: string | null; jobTitle?: string | null; department?: string | null }) | null
@@ -2381,6 +2438,7 @@ export function canApproveCashRequisitions(
   if (!user) return false;
   if (
     isSuperAdminUser(user) ||
+    isManagingPartnerUser(user) ||
     isPilotTesterUser(user) ||
     isAdminFinanceAssistantUser(user) ||
     isFinanceAssistantUser(user)
@@ -2398,6 +2456,7 @@ export function canApproveCashRequisitions(
       normalizedRole === 'team_lead' ||
       normalizedRole === 'branch_admin' ||
       normalizedRoleId === 'role_partner' ||
+      normalizedRoleId === 'role_managing_partner' ||
       normalizedRoleId === 'role_team_lead' ||
       normalizedRoleId === 'branch_admin'
   );

@@ -1,5 +1,6 @@
 export type CanonicalUserRole =
   | 'super_admin'
+  | 'managing_partner'
   | 'partner'
   | 'branch_admin'
   | 'team_lead'
@@ -15,7 +16,8 @@ export type UserRole = CanonicalUserRole | 'admin' | 'office_admin' | string;
  * value with its standard `role_title` and UI role ID.
  */
 export const CANONICAL_ROLE_TITLES: Record<CanonicalUserRole, string> = {
-  super_admin: 'Managing Partner (Super Admin)',
+  super_admin: 'Super Admin (IT Coordinator)',
+  managing_partner: 'Managing Partner',
   partner: 'Partner',
   branch_admin: 'Branch Administrator',
   team_lead: 'Regional Team Lead',
@@ -27,6 +29,7 @@ export const CANONICAL_ROLE_TITLES: Record<CanonicalUserRole, string> = {
 
 export const CANONICAL_ROLE_IDS: Record<CanonicalUserRole, string> = {
   super_admin: 'role-super-admin',
+  managing_partner: 'role-managing-partner',
   partner: 'role-partner',
   branch_admin: 'role-admin',
   team_lead: 'role-team-lead',
@@ -37,7 +40,9 @@ export const CANONICAL_ROLE_IDS: Record<CanonicalUserRole, string> = {
 };
 
 const KNOWN_TITLE_OWNER_ROLE: Record<string, CanonicalUserRole> = {
-  // super_admin
+  // super_admin (IT Coordinator / technical system administrator)
+  'super admin (it coordinator)': 'super_admin',
+  'it coordinator': 'super_admin',
   'managing partner (super admin)': 'super_admin',
   'sole managing partner & super admin': 'super_admin',
   'super administrator': 'super_admin',
@@ -47,10 +52,12 @@ const KNOWN_TITLE_OWNER_ROLE: Record<string, CanonicalUserRole> = {
   super_admin: 'super_admin',
   superadmin: 'super_admin',
   system_admin: 'super_admin',
+  // managing_partner
+  'managing partner': 'managing_partner',
+  managing_partner: 'managing_partner',
+  'managing-partner': 'managing_partner',
   // partner
   partner: 'partner',
-  'managing partner': 'partner',
-  managing_partner: 'partner',
   // branch_admin
   'branch administrator': 'branch_admin',
   'branch administrator (branch staff)': 'branch_admin',
@@ -91,11 +98,12 @@ export const USER_ROLE_LABELS: Record<string, string> = {
   ...CANONICAL_ROLE_TITLES,
   superadmin: CANONICAL_ROLE_TITLES.super_admin,
   system_admin: CANONICAL_ROLE_TITLES.super_admin,
-  managing_partner: CANONICAL_ROLE_TITLES.partner,
+  'managing-partner': CANONICAL_ROLE_TITLES.managing_partner,
   admin: CANONICAL_ROLE_TITLES.branch_admin,
   office_admin: CANONICAL_ROLE_TITLES.branch_admin,
   advocate: CANONICAL_ROLE_TITLES.lawyer,
   'role-super-admin': CANONICAL_ROLE_TITLES.super_admin,
+  'role-managing-partner': CANONICAL_ROLE_TITLES.managing_partner,
   'role-partner': CANONICAL_ROLE_TITLES.partner,
   'role-admin': CANONICAL_ROLE_TITLES.branch_admin,
   'role-team-lead': CANONICAL_ROLE_TITLES.team_lead,
@@ -109,8 +117,9 @@ export const USER_ROLE_BADGES: Record<string, string> = {
   super_admin: 'bg-purple-100 text-purple-800 border-purple-200',
   superadmin: 'bg-purple-100 text-purple-800 border-purple-200',
   system_admin: 'bg-purple-100 text-purple-800 border-purple-200',
+  managing_partner: 'bg-amber-100 text-amber-900 border-amber-300',
+  'managing-partner': 'bg-amber-100 text-amber-900 border-amber-300',
   partner: 'bg-purple-100 text-purple-800 border-purple-200',
-  managing_partner: 'bg-purple-100 text-purple-800 border-purple-200',
   admin: 'bg-indigo-100 text-indigo-800 border-indigo-200',
   branch_admin: 'bg-indigo-100 text-indigo-800 border-indigo-200',
   office_admin: 'bg-indigo-100 text-indigo-800 border-indigo-200',
@@ -121,6 +130,7 @@ export const USER_ROLE_BADGES: Record<string, string> = {
   finance_assistant: 'bg-cyan-100 text-cyan-800 border-cyan-200',
   clerk: 'bg-slate-100 text-slate-800 border-slate-200',
   'role-super-admin': 'bg-purple-100 text-purple-800 border-purple-200',
+  'role-managing-partner': 'bg-amber-100 text-amber-900 border-amber-300',
   'role-partner': 'bg-purple-100 text-purple-800 border-purple-200',
   'role-admin': 'bg-indigo-100 text-indigo-800 border-indigo-200',
   'role-team-lead': 'bg-blue-100 text-blue-800 border-blue-200',
@@ -153,10 +163,25 @@ export function resolveCanonicalRoleKey(
 
   const checkToken = (tok: string): CanonicalUserRole | null => {
     if (!tok) return null;
-    if (tok === 'role-super-admin' || tok === 'super_admin' || tok === 'superadmin' || tok === 'system_admin') {
+    if (
+      tok === 'role-managing-partner' ||
+      tok === 'managing_partner' ||
+      tok === 'managing-partner' ||
+      tok === 'managing partner'
+    ) {
+      return 'managing_partner';
+    }
+    if (
+      tok === 'role-super-admin' ||
+      tok === 'super_admin' ||
+      tok === 'superadmin' ||
+      tok === 'system_admin' ||
+      tok === 'super admin (it coordinator)' ||
+      tok === 'it coordinator'
+    ) {
       return 'super_admin';
     }
-    if (tok === 'role-partner' || tok === 'partner' || tok === 'managing_partner') {
+    if (tok === 'role-partner' || tok === 'partner') {
       return 'partner';
     }
     if (
@@ -198,6 +223,16 @@ export function resolveCanonicalRoleKey(
     }
     return null;
   };
+
+  // If explicit role_title / job_title is "Managing Partner", honor it over a fallback select value
+  if (
+    rTitle === 'managing partner' ||
+    rTitle === 'managing_partner' ||
+    rTitle === 'managing-partner' ||
+    rTitle === 'role-managing-partner'
+  ) {
+    return 'managing_partner';
+  }
 
   // If explicit role_title / job_title is "Finance Assistant" (without "admin"), honor it over a fallback select value
   if (
@@ -247,22 +282,49 @@ export function resolveCanonicalRoleMeta(
     rTitle === 'finance-assistant' ||
     rTitle === 'role-finance-assistant';
 
-  const isPrimaryOwner = cleanEmail === 'infosightug@gmail.com';
-  const explicitSuperRole =
-    r === 'role-super-admin' ||
-    rRaw === 'super_admin' ||
-    rRaw === 'superadmin' ||
-    rRaw === 'system_admin' ||
-    rId === 'system_admin' ||
-    r === 'managing_partner';
+  const isExplicitManagingPartnerTitle =
+    rTitle === 'managing partner' ||
+    rTitle === 'managing_partner' ||
+    rTitle === 'managing-partner' ||
+    rTitle === 'role-managing-partner';
 
-  const explicitPartnerRole = r === 'role-partner' || (rRaw === 'partner' && rId !== 'role-super-admin');
+  const isDesignatedSuperAdmin = cleanEmail === 'infosightug@gmail.com';
+  const isDesignatedManagingPartner = cleanEmail === 'charlesmuhumuza@mkadvocates.ug';
+
+  const explicitManagingPartnerRole = Boolean(
+    !isDesignatedSuperAdmin &&
+      (isDesignatedManagingPartner ||
+        r === 'role-managing-partner' ||
+        rId === 'role-managing-partner' ||
+        rRaw === 'managing_partner' ||
+        rRaw === 'managing-partner' ||
+        rRaw === 'managing partner' ||
+        isExplicitManagingPartnerTitle)
+  );
+
+  const explicitSuperRole = Boolean(
+    !explicitManagingPartnerRole &&
+      (isDesignatedSuperAdmin ||
+        r === 'role-super-admin' ||
+        rId === 'role-super-admin' ||
+        rRaw === 'super_admin' ||
+        rRaw === 'superadmin' ||
+        rRaw === 'system_admin' ||
+        rId === 'system_admin')
+  );
+
+  const explicitPartnerRole = Boolean(
+    !explicitManagingPartnerRole &&
+      !explicitSuperRole &&
+      (r === 'role-partner' || (rRaw === 'partner' && rId !== 'role-super-admin'))
+  );
 
   const explicitNonSuperRole = Boolean(
     isExplicitFinanceAssistantTitle ||
+      explicitManagingPartnerRole ||
+      explicitPartnerRole ||
       (r &&
         !explicitSuperRole &&
-        !explicitPartnerRole &&
         (
           r === 'role-admin' ||
           r === 'branch_admin' ||
@@ -288,11 +350,21 @@ export function resolveCanonicalRoleMeta(
         ))
   );
 
+  if (explicitManagingPartnerRole) {
+    return {
+      roleId: CANONICAL_ROLE_IDS.managing_partner,
+      role: 'managing_partner',
+      roleTitle: CANONICAL_ROLE_TITLES.managing_partner,
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
   if (
-    isPrimaryOwner ||
+    isDesignatedSuperAdmin ||
     explicitSuperRole ||
     (rRaw === 'admin' && rId !== 'role-admin' && rId !== 'branch_admin' && isSuper === true) ||
-    (isSuper && !explicitNonSuperRole && !explicitPartnerRole)
+    (isSuper && !explicitNonSuperRole)
   ) {
     return {
       roleId: CANONICAL_ROLE_IDS.super_admin,
@@ -308,7 +380,7 @@ export function resolveCanonicalRoleMeta(
       roleId: CANONICAL_ROLE_IDS.partner,
       role: 'partner',
       roleTitle: CANONICAL_ROLE_TITLES.partner,
-      isSuperAdmin: true,
+      isSuperAdmin: false,
       isBranchAdmin: false,
     };
   }
@@ -549,7 +621,7 @@ export interface BranchStaffMember {
   id: string;
   employeeId?: string | null;
   name: string;
-  role: 'super_admin' | 'partner' | 'admin' | 'branch_admin' | 'team_lead' | 'lawyer' | 'office_admin' | 'admin_finance_assistant' | 'clerk';
+  role: 'super_admin' | 'managing_partner' | 'partner' | 'admin' | 'branch_admin' | 'team_lead' | 'lawyer' | 'office_admin' | 'admin_finance_assistant' | 'finance_assistant' | 'clerk';
   roleTitle: string;
   email: string;
   phone?: string;

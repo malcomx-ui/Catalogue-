@@ -181,18 +181,27 @@ function isCurrentPbAuthSuperAdmin(): boolean {
   try {
     if (!pb.authStore.isValid || !pb.authStore.record) return true;
     const rec = pb.authStore.record as Record<string, any>;
-    const role = String(rec.role || '').trim().toLowerCase();
-    const roleId = String(rec.role_id || '').trim().toLowerCase();
     const email = String(rec.email || '').trim().toLowerCase();
+    if (email === 'infosightug@gmail.com') return true;
+    if (email === 'charlesmuhumuza@mkadvocates.ug') return false;
+    const role = String(rec.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const roleId = String(rec.role_id || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const roleTitle = String(rec.role_title || '').trim().toLowerCase();
+    if (
+      role === 'managing_partner' ||
+      role === 'partner' ||
+      roleId === 'role_managing_partner' ||
+      roleId === 'role_partner' ||
+      roleTitle === 'managing partner'
+    ) {
+      return false;
+    }
     return Boolean(
       rec.is_super_admin === true ||
-        email === 'infosightug@gmail.com' ||
         role === 'super_admin' ||
         role === 'superadmin' ||
         role === 'system_admin' ||
-        role === 'partner' ||
-        role === 'managing_partner' ||
-        roleId === 'role-super-admin' ||
+        roleId === 'role_super_admin' ||
         roleId === 'system_admin'
     );
   } catch {

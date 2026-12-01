@@ -56,11 +56,12 @@ import { BranchesDirectory } from './components/branches/BranchesDirectory';
 import { LegalTeamDashboard } from './components/legal-team/LegalTeamDashboard';
 import { FirstLoginPasswordModal } from './components/auth/FirstLoginPasswordModal';
 import { NotificationToast } from './components/common/NotificationToast';
-import { isUserAdmin, getEffectiveUser } from './lib/supabase';
+import { isUserAdmin, isStrictSuperAdmin, getEffectiveUser } from './lib/supabase';
 import { pb } from './lib/pocketbase';
 import { resolveRoleDisplayTitle } from './types';
 import {
   isSuperAdminUser,
+  isManagingPartnerUser,
   canAccessHrManagement,
   isPilotTesterUser,
   canAccessRestrictedWorkflowNav,
@@ -339,6 +340,8 @@ const MainLayout: React.FC = () => {
   }, [isAuthenticated]);
 
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
+  const isManagingPartner = isManagingPartnerUser(effectiveUser);
+  const isStrictSuper = isStrictSuperAdmin(effectiveUser);
   const isOnlyFinanceAssistant = isFinanceAssistantUser(effectiveUser);
   const canOpenHr = useMemo(() => {
     void adminFinanceLeaveTick;
@@ -542,7 +545,7 @@ const MainLayout: React.FC = () => {
       }}
       onCreateCashRequisition={handleCreateCashRequisition}
       onOpenDocuments={() => {
-        if (isSuperAdmin) setActiveTab('documents');
+        if (isSuperAdmin || isManagingPartner) setActiveTab('documents');
       }}
       onOpenCases={() => setActiveTab('catalogue')}
       onOpenWorkload={() => {
@@ -666,7 +669,7 @@ const MainLayout: React.FC = () => {
         {activeTab === 'synchub' && (isAdmin ? <BranchSyncHub /> : renderStaffDashboard())}
         {activeTab === 'conflicts' && (isPartnerOrSuperadmin ? <ConflictChecker /> : renderStaffDashboard())}
         {activeTab === 'documents' &&
-          (isSuperAdmin ? <DocumentRepository /> : renderStaffDashboard())}
+          (isSuperAdmin || isManagingPartner ? <DocumentRepository /> : renderStaffDashboard())}
         {activeTab === 'analytics' && (isPartnerOrSuperadmin ? <LitigationAnalytics /> : renderStaffDashboard())}
         {activeTab === 'hr' &&
           (canOpenHr ? (
@@ -683,8 +686,8 @@ const MainLayout: React.FC = () => {
           ) : (
             renderStaffDashboard()
           ))}
-        {activeTab === 'roles' && (isAdmin ? <AccessRolesManager /> : renderStaffDashboard())}
-        {activeTab === 'settings' && (isAdmin ? <SystemSettingsManager /> : renderStaffDashboard())}
+        {activeTab === 'roles' && (isStrictSuper ? <AccessRolesManager /> : renderStaffDashboard())}
+        {activeTab === 'settings' && (isStrictSuper ? <SystemSettingsManager /> : renderStaffDashboard())}
       </DashboardLayout>
 
       {/* Mobile Bottom Navigation Bar */}

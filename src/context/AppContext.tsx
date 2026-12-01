@@ -403,6 +403,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               mergedPerms.can_import_mortgages = false;
               mergedPerms.canImportMortgages = false;
             }
+            if (def.id === 'role-managing-partner' || def.id === 'role-partner') {
+              mergedPerms.canDeleteCases = false;
+              mergedPerms.canBulkImport = false;
+              mergedPerms.canManageRoles = false;
+              mergedPerms.canManageUsers = false;
+              mergedPerms.canManageBranches = false;
+              mergedPerms.canManageSettings = false;
+              mergedPerms.can_import_mortgages = false;
+              mergedPerms.canImportMortgages = false;
+            }
             return {
               ...r,
               ...def,
@@ -821,14 +831,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cleanEmail === 'phionaadoch@mkadvocates.ug'
     );
 
-    // 1. Managing Partner / Super Admin -> Global access across all branches + administrative authority
+    // 1. Technical Super Admin (IT Coordinator) vs Executive Partner (Managing Partner / Partner)
     if (isUserAdmin(currentUser)) {
       const canImportMortgagesFlag = strictSuper || explicitUserMortgageImport;
       return {
         canViewAllBranches: true,
         canCreateCases: true,
         canEditCases: true,
-        canDeleteCases: true,
+        canDeleteCases: strictSuper, // Strictly Super Admin
         canBulkImport: strictSuper, // Strictly Super Admin
         canBulkExport: true,
         canPrintCauseList: true,
@@ -837,10 +847,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         canLogFileMovement: true,
         canManageDocuments: true,
         canViewFinancials: true,
-        canManageRoles: true, // Only Super Admin
-        canManageUsers: true, // Only Super Admin
-        canManageBranches: true, // Only Super Admin
-        canManageSettings: true, // Only Super Admin
+        canManageRoles: strictSuper, // Strictly Super Admin
+        canManageUsers: strictSuper, // Strictly Super Admin
+        canManageBranches: strictSuper, // Strictly Super Admin
+        canManageSettings: strictSuper, // Strictly Super Admin
         can_import_mortgages: canImportMortgagesFlag,
         canImportMortgages: canImportMortgagesFlag,
       };

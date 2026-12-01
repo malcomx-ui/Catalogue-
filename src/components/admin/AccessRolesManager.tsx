@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
-  isUserAdmin,
+  isStrictSuperAdmin,
   isOnlySuperAdmin,
   getEffectiveUser,
   resolveUserRoleMeta,
@@ -212,7 +212,7 @@ export const AccessRolesManager: React.FC = () => {
   const [welcomeUser, setWelcomeUser] = useState<User | null>(null);
   const [editTargetUser, setEditTargetUser] = useState<User | null>(null);
 
-  const isSuperAdmin = isUserAdmin(currentUser) || userPermissions.canManageRoles;
+  const isSuperAdmin = isStrictSuperAdmin(getEffectiveUser(currentUser)) || userPermissions.canManageRoles;
   const canDeleteStaff = isOnlySuperAdmin(getEffectiveUser(currentUser));
 
   if (!isSuperAdmin) {
@@ -223,7 +223,7 @@ export const AccessRolesManager: React.FC = () => {
         </div>
         <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mb-1">Super Admin Access Required</h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mb-5 leading-relaxed">
-          Access Roles, Staff Provisioning, and Security Governance are strictly reserved for the Managing Partner / Super Admin. Branch Administrators manage operations within their assigned branch only.
+          Access Roles, Staff Provisioning, and Security Governance are strictly reserved for the Super Admin (IT Coordinator). Branch Administrators manage operations within their assigned branch only.
         </p>
         <button
           type="button"
@@ -886,7 +886,8 @@ NOTIFY pgrst, 'reload schema';`;
                       user.role,
                       user.roleId,
                       user.isSuperAdmin,
-                      user.email
+                      user.email,
+                      user.roleTitle
                     );
                     const resolvedRoleValue =
                       user.roleId?.startsWith('role-custom-') && roles.some((r) => r.id === user.roleId)
@@ -1045,7 +1046,7 @@ NOTIFY pgrst, 'reload schema';`;
                 const effectiveRoleId =
                   u.roleId?.startsWith('role-custom-') && roles.some((r) => r.id === u.roleId)
                     ? u.roleId
-                    : resolveUserRoleMeta(u.role, u.roleId, u.isSuperAdmin, u.email).roleId;
+                    : resolveUserRoleMeta(u.role, u.roleId, u.isSuperAdmin, u.email, u.roleTitle).roleId;
                 return effectiveRoleId === role.id;
               }).length;
               return (
@@ -1054,7 +1055,7 @@ NOTIFY pgrst, 'reload schema';`;
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className={`inline-block text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${role.badgeColor || 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'}`}>
-                          {role.isSuperAdmin ? 'SUPER ADMIN' : role.isSystem ? 'SYSTEM ROLE' : 'CUSTOM ROLE'}
+                          {role.isSuperAdmin ? 'SUPER ADMIN' : role.id === 'role-managing-partner' ? 'EXECUTIVE' : role.isSystem ? 'SYSTEM ROLE' : 'CUSTOM ROLE'}
                         </span>
                         <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-1.5">{role.name}</h3>
                       </div>

@@ -273,16 +273,16 @@ const DEFAULT_DATABASE = {
   ],
   users: [
     {
-      id: 'user-admin',
-      name: 'Firm Administrator',
+      id: '27i649fciva2z1f',
+      name: 'Sserunjogi Steven',
       email: 'infosightug@gmail.com',
-      role: 'partner',
+      role: 'super_admin',
       roleId: 'role-super-admin',
-      roleTitle: 'Sole Managing Partner & Super Admin',
+      roleTitle: 'Super Admin (IT Coordinator)',
       branchId: 'kla-hq',
       branchName: 'Kampala Central (Head Office)',
       isSuperAdmin: true,
-      isBranchAdmin: true,
+      isBranchAdmin: false,
       can_import_mortgages: true,
       canImportMortgages: true,
       isSuspended: false,
@@ -315,8 +315,8 @@ const DEFAULT_DATABASE = {
   roles: [
     {
       id: 'role-super-admin',
-      name: 'Managing Partner (Super Admin)',
-      description: 'Supreme firm authority: full access to update system, add branches, add/suspend/delete users, create custom roles, and exclusively perform bulk import/export.',
+      name: 'Super Admin (IT Coordinator)',
+      description: 'Technical Super Admin (IT Coordinator): full access to update system, add branches, add/suspend/delete users, create custom roles, and exclusively perform bulk import/export.',
       isSuperAdmin: true,
       isSystem: true,
       badgeColor: 'bg-purple-100 text-purple-800 border-purple-200',
@@ -337,6 +337,32 @@ const DEFAULT_DATABASE = {
         canManageRoles: true,
         canManageUsers: true,
         canManageBranches: true,
+      },
+    },
+    {
+      id: 'role-managing-partner',
+      name: 'Managing Partner',
+      description: 'Managing Partner executive oversight: firm-wide visibility across all offices, litigation & analytics governance, HR oversight, and requisition CC & executive approvals.',
+      isSuperAdmin: false,
+      isSystem: true,
+      badgeColor: 'bg-amber-100 text-amber-900 border-amber-300',
+      permissions: {
+        canViewAllBranches: true,
+        canCreateCases: true,
+        canEditCases: true,
+        canDeleteCases: false,
+        canBulkImport: false,
+        can_import_mortgages: false,
+        canBulkExport: true,
+        canPrintCauseList: true,
+        canScheduleHearings: true,
+        canRecordOutcomes: true,
+        canLogFileMovement: true,
+        canManageDocuments: true,
+        canViewFinancials: true,
+        canManageRoles: false,
+        canManageUsers: false,
+        canManageBranches: false,
       },
     },
     {
@@ -1380,29 +1406,71 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
   const clean = `${lowerId} ${cleanTitle.toLowerCase()}`;
   const cleanEmail = (email || '').trim().toLowerCase();
 
+  const lowerTitle = cleanTitle.toLowerCase();
+
   if (
-    isSuper === true ||
+    cleanEmail !== 'infosightug@gmail.com' &&
+    (cleanEmail === 'charlesmuhumuza@mkadvocates.ug' ||
+      lowerId === 'role-managing-partner' ||
+      lowerId === 'managing_partner' ||
+      lowerId === 'managing-partner' ||
+      lowerTitle === 'managing partner')
+  ) {
+    return {
+      roleId: 'role-managing-partner',
+      role: 'managing_partner',
+      roleTitle: 'Managing Partner',
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
+  if (
     cleanEmail === 'infosightug@gmail.com' ||
     lowerId === 'role-super-admin' ||
     lowerId === 'super_admin' ||
     lowerId === 'superadmin' ||
-    lowerId === 'partner' ||
-    lowerId === 'managing_partner' ||
-    lowerId === 'system_admin'
+    lowerId === 'system_admin' ||
+    (isSuper === true && lowerId !== 'role-partner' && lowerId !== 'partner')
   ) {
     return {
       roleId: 'role-super-admin',
-      role: 'partner',
-      roleTitle: cleanTitle || 'Managing Partner (Super Admin)',
+      role: 'super_admin',
+      roleTitle: 'Super Admin (IT Coordinator)',
       isSuperAdmin: true,
       isBranchAdmin: false,
     };
   }
+
+  if (lowerId === 'role-partner' || lowerId === 'partner') {
+    return {
+      roleId: 'role-partner',
+      role: 'partner',
+      roleTitle: cleanTitle || 'Partner',
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
+  if (
+    lowerId === 'role-finance-assistant' ||
+    lowerId === 'finance_assistant' ||
+    lowerId === 'finance-assistant' ||
+    lowerTitle === 'finance assistant'
+  ) {
+    return {
+      roleId: 'role-finance-assistant',
+      role: 'finance_assistant',
+      roleTitle: cleanTitle || 'Finance Assistant',
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
   if (
     lowerId === 'role-admin-finance-assistant' ||
     lowerId === 'admin_finance_assistant' ||
     lowerId === 'admin-finance-assistant' ||
-    lowerId === 'finance_assistant' ||
     clean.includes('admin & finance assistant') ||
     clean.includes('admin and finance assistant')
   ) {
@@ -2704,18 +2772,28 @@ async function resolveVerifiedSessionCaller(req: Request): Promise<VerifiedSessi
   ).trim();
 
   const emailPrefix = canonicalEmail.split('@')[0] || '';
+  const isManagingPartner = Boolean(
+    canonicalEmail === 'charlesmuhumuza@mkadvocates.ug' ||
+      canonicalRole === 'managing_partner' ||
+      canonicalRoleId === 'role_managing_partner' ||
+      canonicalRoleTitle.toLowerCase() === 'managing partner'
+  );
   const isSuperAdmin = Boolean(
-    sbProfile?.is_super_admin === true ||
-      sbFirmUser?.is_super_admin === true ||
-      dbUser?.isSuperAdmin === true ||
-      dbUser?.is_super_admin === true ||
-      canonicalRole === 'super_admin' ||
-      canonicalRole === 'superadmin' ||
-      canonicalRoleId === 'role_super_admin' ||
-      canonicalRoleId === 'super_admin'
+    !isManagingPartner &&
+      (canonicalEmail === 'infosightug@gmail.com' ||
+        canonicalRole === 'super_admin' ||
+        canonicalRole === 'superadmin' ||
+        canonicalRoleId === 'role_super_admin' ||
+        canonicalRoleId === 'super_admin' ||
+        ((sbProfile?.is_super_admin === true ||
+          sbFirmUser?.is_super_admin === true ||
+          dbUser?.isSuperAdmin === true ||
+          dbUser?.is_super_admin === true) &&
+          canonicalRole !== 'partner'))
   );
   const isAdmin = Boolean(
     isSuperAdmin ||
+      isManagingPartner ||
       sbProfile?.is_branch_admin === true ||
       sbFirmUser?.is_branch_admin === true ||
       dbUser?.isBranchAdmin === true ||

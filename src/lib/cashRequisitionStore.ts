@@ -690,18 +690,26 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
     statusNorm === 'inactive' ||
     statusNorm === 'suspended' ||
     statusNorm === 'terminated';
-  const isSuperAdmin = Boolean(
-    u?.isSuperAdmin ||
-      u?.is_super_admin ||
-      role === 'superadmin' ||
-      role === 'super_admin' ||
-      roleId === 'role_superadmin' ||
-      roleId === 'role_super_admin' ||
-      email === 'infosightug@gmail.com'
-  );
   const roleTitleLower = roleTitle.toLowerCase();
+  const isManagingPartner = Boolean(
+    email === 'charlesmuhumuza@mkadvocates.ug' ||
+      role === 'managing_partner' ||
+      roleId === 'role_managing_partner' ||
+      roleId === 'managing_partner' ||
+      roleTitleLower === 'managing partner'
+  );
+  const isSuperAdmin = Boolean(
+    !isManagingPartner &&
+      (email === 'infosightug@gmail.com' ||
+        role === 'superadmin' ||
+        role === 'super_admin' ||
+        roleId === 'role_superadmin' ||
+        roleId === 'role_super_admin' ||
+        ((u?.isSuperAdmin || u?.is_super_admin) && role !== 'partner' && roleId !== 'role_partner'))
+  );
   const isFinanceAssistant = Boolean(
     !isSuperAdmin &&
+      !isManagingPartner &&
       (role === 'finance_assistant' ||
         roleId === 'role_finance_assistant' ||
         roleId === 'finance_assistant' ||
@@ -711,6 +719,7 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
   );
   const isAdminFinanceAssistant = Boolean(
     !isSuperAdmin &&
+      !isManagingPartner &&
       !isFinanceAssistant &&
       (role === 'admin_finance_assistant' ||
         roleId === 'role_admin_finance_assistant' ||
@@ -720,14 +729,11 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
           roleTitleLower.includes('assistant')))
   );
   const isPartner = Boolean(
-    isSuperAdmin ||
-      role === 'managing_partner' ||
+    isManagingPartner ||
       role === 'partner' ||
       roleId === 'role_partner' ||
-      roleId === 'role_managing_partner' ||
-      roleTitleLower.includes('managing partner') ||
-      roleTitleLower.includes('super admin') ||
-      roleTitleLower === 'partner'
+      roleTitleLower === 'partner' ||
+      roleTitleLower === 'managing partner'
   );
   const isBranchAdmin = Boolean(
     u?.isBranchAdmin || u?.is_branch_admin || role === 'branch_admin' || roleId === 'role_branch_admin'
@@ -758,8 +764,10 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
     roleId,
     roleTitle:
       roleTitle ||
-      (isSuperAdmin
+      (isManagingPartner
         ? 'Managing Partner'
+        : isSuperAdmin
+        ? 'Super Admin (IT Coordinator)'
         : isFinanceAssistant
         ? 'Finance Assistant'
         : isAdminFinanceAssistant
@@ -792,25 +800,27 @@ export function resolveFirmPartnerForRequisitionCopy(
   const partner =
     normalized.find(
       (u) =>
+        u.email === 'charlesmuhumuza@mkadvocates.ug' ||
         u.role === 'managing_partner' ||
-        u.roleTitle.toLowerCase().includes('managing partner') ||
-        u.email === 'infosightug@gmail.com' ||
-        u.isSuperAdmin
+        u.roleId === 'role_managing_partner' ||
+        u.roleTitle.toLowerCase() === 'managing partner'
     ) ||
-    normalized.find((u) => u.isPartner);
+    normalized.find((u) => u.isPartner && !u.isSuperAdmin) ||
+    normalized.find((u) => u.isSuperAdmin);
 
   if (partner) {
     return {
       id: isValidPocketBaseId(partner.id) ? partner.id : partner.id || undefined,
-      name: partner.name || partner.email || 'Managing Partner',
+      name: partner.name || partner.email || 'Charles K. Muhumuza',
       email: partner.email || undefined,
       roleTitle: partner.roleTitle || 'Managing Partner',
     };
   }
 
   return {
-    name: 'Managing Partner (Firm Partner)',
-    email: 'infosightug@gmail.com',
+    id: '8xmhff37w5xk0bl',
+    name: 'Charles K. Muhumuza',
+    email: 'charlesmuhumuza@mkadvocates.ug',
     roleTitle: 'Managing Partner',
   };
 }
@@ -946,11 +956,13 @@ export function resolveRequisitionApprovalPath(params: {
     normalizedUsers.find(
       (u) =>
         isNotRequester(u) &&
-        (u.role === 'managing_partner' ||
-          u.roleTitle.toLowerCase().includes('managing partner') ||
-          u.isSuperAdmin)
+        (u.email === 'charlesmuhumuza@mkadvocates.ug' ||
+          u.role === 'managing_partner' ||
+          u.roleId === 'role_managing_partner' ||
+          u.roleTitle.toLowerCase() === 'managing partner')
     ) ||
     normalizedUsers.find((u) => isNotRequester(u) && u.isPartner) ||
+    normalizedUsers.find((u) => isNotRequester(u) && u.isSuperAdmin) ||
     normalizedUsers.find((u) => isNotRequester(u) && u.isApproverRole);
 
   const finalApproverName =
@@ -1477,8 +1489,8 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
 
   const partnerCopy = resolveFirmPartnerForRequisitionCopy(unifiedDir as any);
   const ccPartnerId = String(raw?.cc_partner_id ?? raw?.ccPartnerId ?? notesMeta?.ccPartnerId ?? partnerCopy.id ?? '').trim() || undefined;
-  const ccPartnerName = String(raw?.cc_partner_name ?? raw?.ccPartnerName ?? notesMeta?.ccPartnerName ?? partnerCopy.name ?? 'Managing Partner').trim();
-  const ccPartnerEmail = String(raw?.cc_partner_email ?? raw?.ccPartnerEmail ?? notesMeta?.ccPartnerEmail ?? partnerCopy.email ?? 'infosightug@gmail.com').trim() || undefined;
+  const ccPartnerName = String(raw?.cc_partner_name ?? raw?.ccPartnerName ?? notesMeta?.ccPartnerName ?? partnerCopy.name ?? 'Charles K. Muhumuza').trim();
+  const ccPartnerEmail = String(raw?.cc_partner_email ?? raw?.ccPartnerEmail ?? notesMeta?.ccPartnerEmail ?? partnerCopy.email ?? 'charlesmuhumuza@mkadvocates.ug').trim() || undefined;
   const notifiedRecipients = Array.isArray(raw?.notified_recipients ?? raw?.notifiedRecipients ?? notesMeta?.notifiedRecipients)
     ? (raw?.notified_recipients ?? raw?.notifiedRecipients ?? notesMeta?.notifiedRecipients)
     : undefined;

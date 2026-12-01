@@ -1,7 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useApp, NavigationTab } from '../../context/AppContext';
 import { isUserAdmin, isAdminFinanceAssistant, getEffectiveUser, canUserImportMortgages } from '../../lib/supabase';
-import { isSuperAdminUser, canAccessHrManagement } from '../../lib/hrSupabase';
+import { isSuperAdminUser, isManagingPartnerUser, canAccessHrManagement } from '../../lib/hrSupabase';
 import { getUserRoleLabel, getUserRoleBadge, resolveRoleDisplayTitle } from '../../types';
 import { buildLegalTeamDirectory } from '../../utils/legalTeam';
 import RefreshSessionButton from '../auth/RefreshSessionButton';
@@ -839,7 +839,8 @@ export const Sidebar: React.FC = () => {
         {/* =============================================================== */}
         {/* SECONDARY SECTIONS (Documents, Intelligence, Administration)    */}
         {/* =============================================================== */}
-        {systemSettings.features.enableDocuments && isSuperAdminUser(effectiveUser) && (
+        {systemSettings.features.enableDocuments &&
+          (isSuperAdminUser(effectiveUser) || isManagingPartnerUser(effectiveUser)) && (
           <div className="pt-2.5 mt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-1">
             <div className="px-3 pb-0.5 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
               Registry Files
@@ -893,7 +894,7 @@ export const Sidebar: React.FC = () => {
           </div>
         )}
 
-        {isAdmin && (
+        {effectiveUser?.isSuperAdmin && (
           <div className="pt-2.5">
             <button
               type="button"
@@ -928,7 +929,13 @@ export const Sidebar: React.FC = () => {
           </span>
           {isAdmin ? (
             <span className="text-[9px] font-mono font-bold text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 rounded-full border border-amber-200 dark:border-amber-800/80">
-              {effectiveUser?.isSuperAdmin ? 'Super Admin' : 'Admin'}
+              {effectiveUser?.isSuperAdmin
+                ? 'Super Admin'
+                : isManagingPartnerUser(effectiveUser)
+                ? 'Managing Partner'
+                : effectiveUser?.role === 'partner'
+                ? 'Partner'
+                : 'Admin'}
             </span>
           ) : isAdminFinanceAssistant(effectiveUser) ? (
             <span

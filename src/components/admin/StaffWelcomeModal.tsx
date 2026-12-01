@@ -67,7 +67,7 @@ FIRM SECURITY NOTICE:
 ==================================================
 All client files, suit numbers, and court documents are strictly privileged and confidential under the Advocates Act. Do not share your login credentials with unauthorized personnel. Access logs and file movements are monitored.
 
-If you require assistance or experience any login difficulties, contact the Managing Partner (infosightug@gmail.com).
+If you require assistance or experience any login difficulties, contact the Super Admin / IT Coordinator (infosightug@gmail.com).
 
 Sincerely,
 Managing Partner & Registry Management

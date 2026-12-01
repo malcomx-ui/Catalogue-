@@ -4,6 +4,7 @@ import { getEffectiveUser, isUserAdmin } from '../lib/supabase';
 import { resolveRoleDisplayTitle } from '../types';
 import {
   isSuperAdminUser,
+  isManagingPartnerUser,
   canAccessHrManagement,
   canAccessRestrictedWorkflowNav,
   canAccessCashRequisitionsNav,
@@ -177,6 +178,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
   const effectiveUser = useMemo(() => getEffectiveUser(propUser || ctxUser), [propUser, ctxUser]);
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
+  const isManagingPartner = isManagingPartnerUser(effectiveUser);
   const isOnlyFinanceAssistant = isFinanceAssistantUser(effectiveUser);
   const canAccessHr = useMemo(() => {
     void adminFinanceLeaveTick;
@@ -541,7 +543,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       );
     }
 
-    if (isSuperAdmin) {
+    if (isSuperAdmin || isManagingPartner) {
       practiceItems.push({
         id: 'documents',
         label: 'Documents & Custody',
@@ -625,7 +627,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       });
     }
 
-    if (isAdmin) {
+    if (isSuperAdmin) {
       operationsItems.push({
         id: 'settings',
         label: 'System Settings',
@@ -645,6 +647,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     canAccessHr,
     isAdmin,
     isSuperAdmin,
+    isManagingPartner,
     isOnlyFinanceAssistant,
     approvalsBadgeCount,
     cashRequisitionsBadgeCount,

@@ -39,8 +39,18 @@ export function isCurrentPbRecordStrictSuperAdmin(): boolean {
   if (!rec) return false;
   const email = String(rec.email || '').trim().toLowerCase();
   if (email === 'infosightug@gmail.com') return true;
+  if (email === 'charlesmuhumuza@mkadvocates.ug') return false;
   const role = String(rec.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   const roleId = String(rec.role_id || rec.roleId || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const roleTitle = String(rec.role_title || rec.roleTitle || '').trim().toLowerCase();
+  if (
+    role === 'managing_partner' ||
+    roleId === 'role_managing_partner' ||
+    roleId === 'managing_partner' ||
+    roleTitle === 'managing partner'
+  ) {
+    return false;
+  }
   if (
     role === 'super_admin' ||
     role === 'superadmin' ||
@@ -51,7 +61,10 @@ export function isCurrentPbRecordStrictSuperAdmin(): boolean {
   }
   if (rec.is_super_admin === true || rec.isSuperAdmin === true) {
     const nonSuperRoles = new Set([
+      'managing_partner',
+      'role_managing_partner',
       'partner',
+      'role_partner',
       'branch_admin',
       'office_admin',
       'admin_finance_assistant',
@@ -600,6 +613,22 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
   const reqRole = String(requestedPayload?.role || '').trim().toLowerCase();
   const reqRoleId = String(requestedPayload?.role_id || '').trim().toLowerCase();
   const recTitle = String(record?.role_title || requestedPayload?.role_title || '').trim().toLowerCase();
+  const recEmail = String(record?.email || requestedPayload?.email || '').trim().toLowerCase();
+  if (
+    recEmail === 'charlesmuhumuza@mkadvocates.ug' ||
+    reqRole === 'managing_partner' ||
+    reqRoleId === 'role-managing-partner' ||
+    recTitle === 'managing partner' ||
+    recTitle === 'managing_partner'
+  ) {
+    return {
+      ...record,
+      role: 'managing_partner',
+      role_id: 'role-managing-partner',
+      role_title: 'Managing Partner',
+      is_super_admin: false,
+    };
+  }
   if (
     reqRole === 'finance_assistant' ||
     reqRoleId === 'role-finance-assistant' ||
@@ -618,10 +647,10 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
 
 /**
  * Safely creates or updates a PocketBase `users` record.
- * - First attempts the exact payload (e.g. `role: 'finance_assistant'`, `role_title: 'Finance Assistant'`).
+ * - First attempts the exact payload (e.g. `role: 'finance_assistant'` or `role: 'managing_partner'`).
  * - If PocketBase returns HTTP 400 `validation_invalid_value` on `role` (when the `users.role` select
- *   options in PocketBase haven't added `finance_assistant` yet) or rejects optional non-schema columns,
- *   automatically retries with compatible schema values while preserving `role_title: 'Finance Assistant'`.
+ *   options in PocketBase haven't added the new value yet) or rejects optional non-schema columns,
+ *   automatically retries with compatible schema values while preserving the canonical `role_title` and `role_id`.
  */
 export async function writePocketBaseUserRecord(
   writer: (payload: Record<string, any>) => Promise<any>,
@@ -643,6 +672,11 @@ export async function writePocketBaseUserRecord(
       String(payload?.role || '').trim().toLowerCase() === 'finance_assistant' ||
       String(payload?.role_id || '').trim().toLowerCase() === 'role-finance-assistant' ||
       String(payload?.role_title || '').trim().toLowerCase() === 'finance assistant';
+    const isManagingPartnerRequest =
+      String(payload?.email || '').trim().toLowerCase() === 'charlesmuhumuza@mkadvocates.ug' ||
+      String(payload?.role || '').trim().toLowerCase() === 'managing_partner' ||
+      String(payload?.role_id || '').trim().toLowerCase() === 'role-managing-partner' ||
+      String(payload?.role_title || '').trim().toLowerCase() === 'managing partner';
 
     const retryPayload: Record<string, any> = { ...payload };
 
@@ -650,6 +684,11 @@ export async function writePocketBaseUserRecord(
       retryPayload.role = 'admin_finance_assistant';
       retryPayload.role_id = 'role-finance-assistant';
       retryPayload.role_title = 'Finance Assistant';
+    } else if (isManagingPartnerRequest && (hasRoleValidationError || Object.keys(dataErrors).length === 0)) {
+      retryPayload.role = 'partner';
+      retryPayload.role_id = 'role-managing-partner';
+      retryPayload.role_title = 'Managing Partner';
+      retryPayload.is_super_admin = false;
     }
 
     // If specific non-core fields failed validation or no field details were returned, strip optional extra columns
@@ -667,6 +706,20 @@ export async function writePocketBaseUserRecord(
       const retryStatus = Number(retryErr?.status ?? retryErr?.response?.code ?? 0);
       if (retryStatus === 400 && isFinanceAssistantRequest) {
         const minimalPayload: Record<string, any> = { ...retryPayload, role: 'admin_finance_assistant', role_title: 'Finance Assistant' };
+        for (const field of OPTIONAL_USER_EXTRA_FIELDS) {
+          delete minimalPayload[field];
+        }
+        const savedMinimal = await writer(minimalPayload);
+        invalidatePbCache('pb:');
+        return normalizeReturnedUserRoleRecord(savedMinimal, payload);
+      }
+      if (retryStatus === 400 && isManagingPartnerRequest) {
+        const minimalPayload: Record<string, any> = {
+          ...retryPayload,
+          role: 'partner',
+          role_title: 'Managing Partner',
+          is_super_admin: false,
+        };
         for (const field of OPTIONAL_USER_EXTRA_FIELDS) {
           delete minimalPayload[field];
         }

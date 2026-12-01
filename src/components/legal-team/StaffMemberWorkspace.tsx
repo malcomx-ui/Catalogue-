@@ -40,7 +40,6 @@ import type { CaseItem, CourtHearing } from '../../types';
 import {
   formatLeaveAttachmentSize,
   canAccessHrManagement,
-  canApproveCashRequisitions,
   isFinanceAssistantUser,
   isAdminFinanceAssistantOnLeave,
   ADMIN_FINANCE_LEAVE_UPDATED_EVENT,
@@ -61,8 +60,6 @@ import {
   CASH_REQUISITIONS_UPDATED_EVENT,
   computeRequisitionCommitments,
   createRequisitionInPocketBase,
-  DEFAULT_REQUISITION_STANDARD_ITEMS,
-  exportRequisitionReportToCsv,
   fetchRequisitionsFromPocketBase,
   formatRequisitionMoney,
   getRequisitionApprovalSummary,
@@ -110,7 +107,6 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
-  Download,
   ExternalLink,
   Gavel,
   Gift,
@@ -350,7 +346,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   onRefreshRequisitions,
   onWithdrawRequisition,
   onCreateRequisition,
-  onDecideRequisition,
   onDecideApproval,
   wishes = [],
   onSendWish,
@@ -410,10 +405,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       staff.roleTitle.trim().toLowerCase() === 'finance assistant',
     [effectiveUser, staff.role, staff.roleTitle]
   );
-  const isFirmFinanceApprover = useMemo(
-    () => isOnlyFinanceAssistant || canApproveCashRequisitions(effectiveUser),
-    [isOnlyFinanceAssistant, effectiveUser]
-  );
   const [internalReviewingLeave, setInternalReviewingLeave] = useState<WorkspaceLeaveItem | null>(null);
   const [leaveWorkflowTick, setLeaveWorkflowTick] = useState(0);
   const [adminFinanceOnLeaveTick, setAdminFinanceOnLeaveTick] = useState(0);
@@ -437,11 +428,12 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     return canAccessHrManagement(effectiveUser);
   }, [effectiveUser, adminFinanceOnLeaveTick]);
   const [isNewRequisitionOpen, setIsNewRequisitionOpen] = useState(false);
-  const [firmApprovalFilter, setFirmApprovalFilter] =
-    useState<RequisitionStatusFilterKey>('All');
-  const [decliningFirmReqId, setDecliningFirmReqId] = useState<string | null>(null);
-  const [declineFirmReasonDraft, setDeclineFirmReasonDraft] = useState('');
-  const [decidingFirmReqId, setDecidingFirmReqId] = useState<string | null>(null);
+  const [personalWorkspaceTab, setPersonalWorkspaceTab] = useState<
+    'overview' | 'leaves' | 'requisitions' | 'cases' | 'milestones'
+  >('overview');
+  const [personalLeaveStatusTab, setPersonalLeaveStatusTab] = useState<
+    'ALL' | 'Pending' | 'Approved' | 'Rejected' | 'Cancelled'
+  >('ALL');
   const currentActorIdentity = useMemo(
     () =>
       effectiveUser
@@ -1064,63 +1056,11 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     }
   };
 
-  // Firm-wide requisition approval & financial disbursed report metrics (for finance_assistant & admin_finance_assistant)
+  // Firm-wide requisition metrics (for finance_assistant header tile)
   const firmRequisitionCommitments = useMemo(
     () => computeRequisitionCommitments(requisitions),
     [requisitions]
   );
-
-  const firmFilteredRequisitions = useMemo(
-    () =>
-      requisitions.filter((req) => matchesRequisitionStatusFilter(req, firmApprovalFilter)),
-    [requisitions, firmApprovalFilter]
-  );
-
-  const firmDisbursedReport = useMemo(() => {
-    const approvedList = requisitions.filter(
-      (r) => normalizeRequisitionStatus(r.status || r.stage) === 'Approved'
-    );
-    const byStandardItem: Record<string, { count: number; amountUgx: number }> = {};
-    for (const stdItem of DEFAULT_REQUISITION_STANDARD_ITEMS) {
-      byStandardItem[stdItem] = { count: 0, amountUgx: 0 };
-    }
-    const byBranch: Record<string, { approvedCount: number; approvedUgx: number; pendingUgx: number }> = {};
-
-    for (const req of requisitions) {
-      const st = normalizeRequisitionStatus(req.status || req.stage);
-      const bName = String(req.branchName || req.branch || 'Kampala Central (Head Office)').trim();
-      if (!byBranch[bName]) {
-        byBranch[bName] = { approvedCount: 0, approvedUgx: 0, pendingUgx: 0 };
-      }
-      const amt = Number(req.totalAmount ?? req.amount) || 0;
-      if (st === 'Approved') {
-        byBranch[bName].approvedCount += 1;
-        byBranch[bName].approvedUgx += amt;
-        if (Array.isArray(req.budgetDetails) && req.budgetDetails.length > 0) {
-          for (const row of req.budgetDetails) {
-            const key = String(row.standardItems || 'Other').trim() || 'Other';
-            if (!byStandardItem[key]) {
-              byStandardItem[key] = { count: 0, amountUgx: 0 };
-            }
-            byStandardItem[key].count += 1;
-            byStandardItem[key].amountUgx += Number(row.amount) || 0;
-          }
-        } else {
-          const fallbackKey = DEFAULT_REQUISITION_STANDARD_ITEMS[0];
-          byStandardItem[fallbackKey].count += 1;
-          byStandardItem[fallbackKey].amountUgx += amt;
-        }
-      } else if (st === 'Pending Approval') {
-        byBranch[bName].pendingUgx += amt;
-      }
-    }
-
-    return {
-      approvedList,
-      byStandardItem: Object.entries(byStandardItem),
-      byBranch: Object.entries(byBranch).sort((a, b) => b[1].approvedUgx - a[1].approvedUgx),
-    };
-  }, [requisitions]);
 
   const firmWideCaseStatistics = useMemo(() => {
     const totalMatters = cases.length;
@@ -1205,54 +1145,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       'success'
     );
     return true;
-  };
-
-  const handleFirmApproveOrDecline = async (
-    req: CashRequisitionItem,
-    action: 'Approved' | 'Declined',
-    reason: string
-  ) => {
-    const cleanReason = reason.trim();
-    if (action === 'Declined' && !cleanReason) {
-      showCleanMessage('A non-empty reason is required when declining a requisition.', 'warning');
-      return;
-    }
-    setDecidingFirmReqId(req.id);
-    try {
-      const note =
-        cleanReason ||
-        (action === 'Approved'
-          ? `Approved by ${staff.name} (${staff.roleTitle}) — Firm Partner copied (CC).`
-          : '');
-      if (onDecideRequisition) {
-        await onDecideRequisition(req, action, note);
-      } else {
-        const pbRes = await updateRequisitionStatusInPocketBase(
-          req,
-          action,
-          note,
-          staff.name,
-          staff.roleTitle
-        );
-        if (!pbRes.ok || !pbRes.requisition) {
-          showCleanMessage(
-            pbRes.error || `Unable to update ${req.referenceCode}.`,
-            'warning'
-          );
-          return;
-        }
-        setFallbackRequisitions((prev) => {
-          const next = prev.map((item) => (item.id === req.id ? pbRes.requisition! : item));
-          saveLocalRequisitions(next);
-          return next;
-        });
-        showCleanMessage(`${req.referenceCode} marked as ${action}.`, 'success');
-      }
-      setDecliningFirmReqId(null);
-      setDeclineFirmReasonDraft('');
-    } finally {
-      setDecidingFirmReqId(null);
-    }
   };
 
   // Ordered cases for personal view: active matters first (soonest hearing / most recent), then concluded
@@ -1344,6 +1236,36 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       ),
     [staffLeaves, selectedLeaveYear]
   );
+
+  const personalLeaveCounts = useMemo(() => {
+    void leaveWorkflowTick;
+    let pending = 0;
+    let approved = 0;
+    let rejected = 0;
+    let cancelled = 0;
+    for (const lr of leavesForSelectedYear) {
+      const bucket = getLeaveDisplayStatus(lr).statusBucket;
+      if (bucket === 'Pending') pending += 1;
+      else if (bucket === 'Approved') approved += 1;
+      else if (bucket === 'Rejected') rejected += 1;
+      else if (bucket === 'Cancelled') cancelled += 1;
+    }
+    return {
+      all: leavesForSelectedYear.length,
+      pending,
+      approved,
+      rejected,
+      cancelled,
+    };
+  }, [leavesForSelectedYear, leaveWorkflowTick]);
+
+  const filteredLeavesForSelectedYear = useMemo(() => {
+    void leaveWorkflowTick;
+    if (personalLeaveStatusTab === 'ALL') return leavesForSelectedYear;
+    return leavesForSelectedYear.filter(
+      (lr) => getLeaveDisplayStatus(lr).statusBucket === personalLeaveStatusTab
+    );
+  }, [leavesForSelectedYear, personalLeaveStatusTab, leaveWorkflowTick]);
 
   const displayedEntitlement =
     selectedYearAnnualRow?.totalEntitlement ?? staff.annualEntitlement;
@@ -1497,8 +1419,622 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   };
 
   if (isPersonalMode) {
+    const personalTabs: Array<{
+      id: 'overview' | 'leaves' | 'requisitions' | 'cases' | 'milestones';
+      label: string;
+      badge?: number;
+      badgeTone?: 'amber' | 'neutral';
+    }> = [
+      { id: 'overview', label: 'Overview' },
+      {
+        id: 'leaves',
+        label: 'Leave Requests',
+        badge: personalLeaveCounts.pending > 0 ? personalLeaveCounts.pending : personalLeaveCounts.all,
+        badgeTone: personalLeaveCounts.pending > 0 ? 'amber' : 'neutral',
+      },
+      {
+        id: 'requisitions',
+        label: 'Requisitions',
+        badge: requisitionCounts.inProgress > 0 ? requisitionCounts.inProgress : requisitionCounts.total,
+        badgeTone: requisitionCounts.inProgress > 0 ? 'amber' : 'neutral',
+      },
+      {
+        id: 'cases',
+        label: isOnlyFinanceAssistant ? 'Firm Statistics' : 'Cases & Hearings',
+        badge: isOnlyFinanceAssistant
+          ? firmWideCaseStatistics.totalMatters
+          : staffCases.length,
+        badgeTone: 'neutral',
+      },
+      {
+        id: 'milestones',
+        label: 'Milestones & Wishes',
+        badge: combinedWishes.length > 0 ? combinedWishes.length : undefined,
+        badgeTone: 'neutral',
+      },
+    ];
+
+    const renderRequisitionStatusSection = () => (
+      <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+        <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742]">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Banknote className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                  Requisition Status
+                </h2>
+                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                  {requisitionCounts.total === 0
+                    ? '0 requisitions submitted'
+                    : `${requisitionCounts.inProgress} pending · ${requisitionCounts.approved} approved${
+                        requisitionCounts.denied > 0 ? ` · ${requisitionCounts.denied} declined` : ''
+                      }${
+                        requisitionCounts.withdrawn > 0
+                          ? ` · ${requisitionCounts.withdrawn} withdrawn`
+                          : ''
+                      }${
+                        requisitionCounts.pendingCommitmentUgx > 0
+                          ? ` · Pending ${formatRequisitionMoney(
+                              requisitionCounts.pendingCommitmentUgx,
+                              'UGX'
+                            )}`
+                          : ''
+                      }`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+              <select
+                aria-label="Filter personal requisitions by status"
+                value={requisitionStatusFilter}
+                onChange={(e) =>
+                  setRequisitionStatusFilter(e.target.value as RequisitionStatusFilterKey)
+                }
+                className="h-7 px-2.5 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] text-[#1D2D3E] dark:text-[#EAECEE] text-[11px] font-semibold focus:outline-none focus:border-[#0070F2] cursor-pointer tabular-nums"
+              >
+                {REQUISITION_STATUS_FILTER_TABS.map((tab) => {
+                  const tabCount =
+                    tab.key === 'All'
+                      ? requisitionCounts.total
+                      : tab.key === 'Pending Approval'
+                      ? requisitionCounts.inProgress
+                      : tab.key === 'Approved'
+                      ? requisitionCounts.approved
+                      : tab.key === 'Declined'
+                      ? requisitionCounts.denied
+                      : requisitionCounts.withdrawn;
+                  const tabLabel = tab.key === 'Declined' ? 'Declined / Rejected' : tab.label;
+                  return (
+                    <option key={tab.key} value={tab.key}>
+                      {tabLabel} ({tabCount})
+                    </option>
+                  );
+                })}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => void handleManualRequisitionsRefresh()}
+                disabled={refreshingReqs}
+                title="Sync requisitions from PocketBase"
+                className="inline-flex items-center gap-1 h-7 px-2.5 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#556B82] dark:text-[#A9B7C6] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${refreshingReqs ? 'animate-spin' : ''}`} />
+                <span>Sync</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {staffRequisitions.length === 0 ? (
+          <div className="p-8 text-center space-y-1.5">
+            <Banknote className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+            <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+              No requisitions submitted yet
+            </p>
+            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+              Cash requisitions you submit appear here with their live approval level, status, and reviewer notes.
+            </p>
+          </div>
+        ) : filteredStaffRequisitions.length === 0 ? (
+          <div className="p-8 text-center space-y-2">
+            <Banknote className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
+            <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+              No requisitions match this status filter
+            </p>
+            <button
+              type="button"
+              onClick={() => setRequisitionStatusFilter('All')}
+              className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer"
+            >
+              Show all requests ({staffRequisitions.length})
+            </button>
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[520px] overflow-y-auto">
+            {filteredStaffRequisitions.map((req) => {
+              const summary = getRequisitionApprovalSummary(req);
+              const normalizedStatus = normalizeRequisitionStatus(req.status || req.stage);
+
+              const statusBadgeStyle =
+                normalizedStatus === 'Approved'
+                  ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
+                  : normalizedStatus === 'Declined'
+                  ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800/60'
+                  : normalizedStatus === 'Canceled'
+                  ? 'bg-[#F1F3F5] dark:bg-[#242C35] text-[#556B82] dark:text-[#A9B7C6] border-[#D9DFE6] dark:border-[#394553]'
+                  : 'bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800/60';
+
+              const StatusIcon =
+                normalizedStatus === 'Approved'
+                  ? CheckCircle2
+                  : normalizedStatus === 'Declined'
+                  ? XCircle
+                  : normalizedStatus === 'Canceled'
+                  ? Ban
+                  : Clock;
+
+              const l2Done = normalizedStatus === 'Approved';
+              const l1Denied = normalizedStatus === 'Declined' && summary.stepNumber === 1;
+              const l2Denied = normalizedStatus === 'Declined' && summary.stepNumber === 2;
+              const canWithdrawThis =
+                normalizedStatus === 'Pending Approval' || normalizedStatus === 'Approved';
+              const isWithdrawingThis =
+                withdrawingReqTarget?.id === req.id &&
+                withdrawingReqTarget.section === 'status';
+              const standardTags = Array.from(
+                new Set(
+                  (req.budgetDetails || [])
+                    .map((row) => String(row.standardItems || '').trim())
+                    .filter(Boolean)
+                )
+              );
+
+              return (
+                <div key={req.id} className="px-5 py-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                        <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                          {req.referenceCode}
+                        </span>
+                        <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                          ·
+                        </span>
+                        <span className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                          {formatRequisitionMoney(req.totalAmount || req.amount, req.currency)}
+                        </span>
+                        {req.caseRef && (
+                          <>
+                            <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                              ·
+                            </span>
+                            <span className="font-mono text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                              {req.caseRef}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug line-clamp-2">
+                        {req.activityName || req.purpose}
+                      </p>
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                        Submitted {req.createdAt}
+                        {req.dateRequired ? ` · Date required: ${req.dateRequired}` : ''}
+                        {req.branchName || req.branch ? ` · ${req.branchName || req.branch}` : ''}
+                      </p>
+                      {standardTags.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          {standardTags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[10px] font-medium text-[#556B82] dark:text-[#A9B7C6]"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {canWithdrawThis && !isWithdrawingThis && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWithdrawingReqTarget({ id: req.id, section: 'status' });
+                            setWithdrawReqReasonDraft('');
+                          }}
+                          className="px-2 py-1 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#FFF2F2] hover:border-[#F7C4C4] hover:text-[#AA0808] dark:hover:bg-rose-950/30 dark:hover:text-rose-300 text-[#556B82] dark:text-slate-300 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                        >
+                          Withdraw
+                        </button>
+                      )}
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold whitespace-nowrap ${statusBadgeStyle}`}
+                      >
+                        <StatusIcon className="w-3 h-3 shrink-0" />
+                        <span>
+                          {normalizedStatus === 'Canceled'
+                            ? 'Withdrawn'
+                            : normalizedStatus === 'Declined'
+                            ? 'Declined'
+                            : summary.statusLabel}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Direct-to-Final-Approver Stage & Firm Partner CC */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#F5F6F7]/80 dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] text-[11px]">
+                    <span className="font-semibold text-[#1D2D3E] dark:text-[#D5DCE3]">
+                      {summary.stageSummary}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-semibold">
+                      <span
+                        className={`px-1.5 py-0.5 rounded-[3px] border ${
+                          l1Denied || l2Denied
+                            ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800'
+                            : l2Done
+                            ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800'
+                            : 'bg-[#FFF4E5] dark:bg-amber-950/50 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800'
+                        }`}
+                      >
+                        Direct Final Approval
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-[3px] border bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40">
+                        CC: {req.ccPartnerName || 'Firm Partner'}
+                      </span>
+                      {Array.isArray(req.notifiedRecipients) &&
+                        req.notifiedRecipients.length > 0 && (
+                          <span
+                            title={summary.notifiedOnlySummary || undefined}
+                            className="px-1.5 py-0.5 rounded-[3px] border bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]"
+                          >
+                            Notified Only ({req.notifiedRecipients.length})
+                          </span>
+                        )}
+                    </div>
+                  </div>
+
+                  {/* Reviewer Notes / Decline or Withdrawal Reason */}
+                  {summary.latestApproverNote && (
+                    <div
+                      className={`px-3 py-2 rounded-md border flex items-start gap-2 text-[11px] leading-relaxed ${
+                        summary.isDenied
+                          ? 'bg-[#FFEFEF]/60 dark:bg-rose-950/25 border-[#F7B9B9] dark:border-rose-900/60 text-[#7A0909] dark:text-rose-200'
+                          : normalizedStatus === 'Canceled'
+                          ? 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#A9B7C6]'
+                          : 'bg-[#F5F9FF] dark:bg-[#17212E] border-[#D9E6F7] dark:border-[#263B54] text-[#1D2D3E] dark:text-[#D5DCE3]'
+                      }`}
+                    >
+                      <MessageSquareQuote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-semibold text-[10px] uppercase tracking-wide text-[#556B82] dark:text-[#8A9DB2]">
+                          {summary.latestApproverNote.actorName} · {summary.latestApproverNote.levelLabel}
+                        </p>
+                        <p className="line-clamp-2">{summary.latestApproverNote.reason}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Inline Withdraw Confirmation (allowed at Pending, Level 1 Approved, or Approved) */}
+                  {isWithdrawingThis && (
+                    <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
+                      <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
+                        Withdraw {req.referenceCode}? It will move to Withdrawn and be excluded from active pending commitments.
+                      </p>
+                      <input
+                        type="text"
+                        value={withdrawReqReasonDraft}
+                        onChange={(e) => setWithdrawReqReasonDraft(e.target.value)}
+                        placeholder="Optional reason for withdrawing..."
+                        className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={submittingWithdrawReqId === req.id}
+                          onClick={() => {
+                            setWithdrawingReqTarget(null);
+                            setWithdrawReqReasonDraft('');
+                          }}
+                          className="h-7 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-[11px] font-semibold text-[#556B82] dark:text-slate-300 cursor-pointer"
+                        >
+                          Keep Request
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submittingWithdrawReqId === req.id}
+                          onClick={() => void handleConfirmWithdrawRequisition(req)}
+                          className="h-7 px-3 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {submittingWithdrawReqId === req.id
+                            ? 'Withdrawing...'
+                            : 'Confirm Withdraw'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+
+    const renderCasesOrFirmStatsSection = () =>
+      isOnlyFinanceAssistant ? (
+        <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+          <div className="px-4 py-3 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <Building2 className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-[14px] leading-[1.35] font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                  Firm-Wide Statistics &amp; Branch Overview
+                </h2>
+                <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                  {firmWideCaseStatistics.activeMatters} active · {firmWideCaseStatistics.closedMatters} concluded · All branches (No case record exposure)
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#B3D7FF] dark:border-[#0070F2]/40 text-[11px] font-semibold text-[#0057D2] dark:text-[#4DB1FF] shrink-0">
+              Firm-Wide Scope
+            </span>
+          </div>
+
+          <div className="p-4 space-y-4">
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="p-3 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742]">
+                <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Total Firm Matters</p>
+                <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
+                  {firmWideCaseStatistics.totalMatters}
+                </p>
+              </div>
+              <div className="p-3 rounded-lg bg-[#EBF8EE]/60 dark:bg-emerald-950/20 border border-[#B7E4C0] dark:border-emerald-900/50">
+                <p className="text-[11px] font-medium text-[#188918] dark:text-emerald-300">Active Docket</p>
+                <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
+                  {firmWideCaseStatistics.activeMatters}
+                </p>
+              </div>
+              <div className="p-3 rounded-lg bg-[#EBF5FF]/70 dark:bg-[#0070F2]/10 border border-[#B3D7FF] dark:border-[#0070F2]/30">
+                <p className="text-[11px] font-medium text-[#0057D2] dark:text-[#4DB1FF]">Concluded</p>
+                <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
+                  {firmWideCaseStatistics.closedMatters}
+                </p>
+              </div>
+            </div>
+
+            {/* Branch Statistical Aggregates (No individual case details) */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+                Branch Aggregate Statistics (Attached Branch: {staff.branchName})
+              </p>
+              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] max-h-[210px] overflow-y-auto">
+                {firmWideCaseStatistics.byBranch.map((b) => (
+                  <div
+                    key={b.branchName}
+                    className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                      {b.branchName}
+                    </span>
+                    <span className="font-mono text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums shrink-0">
+                      {b.totalMatters} total · {b.activeMatters} active · {b.closedMatters} closed
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Conditional HR Management Access Status for Finance Assistant */}
+            <div
+              className={`p-3.5 rounded-lg border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                adminFinanceOnLeaveNow
+                  ? 'bg-[#EBF8EE]/70 dark:bg-emerald-950/30 border-[#B7E4C0] dark:border-emerald-800/60'
+                  : 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742]'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                {adminFinanceOnLeaveNow ? (
+                  <UserCog className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <Lock className="w-4 h-4 text-[#556B82] dark:text-[#8A9DB2] shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
+                    {adminFinanceOnLeaveNow
+                      ? 'HR Management Unlocked (Admin & Finance Assistant on Leave)'
+                      : 'HR Management Locked (Active only when Admin & Finance Assistant is on Leave)'}
+                  </p>
+                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                    {adminFinanceOnLeaveNow
+                      ? 'Acting delegation active: you have temporary access to HR Management while Admin & Finance Assistant is on leave.'
+                      : 'Your Finance Assistant role has full firm-wide requisition approval and financial report access; HR Management unlocks automatically whenever Admin & Finance Assistant is on leave.'}
+                  </p>
+                </div>
+              </div>
+              {canOpenHrNow && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('hr')}
+                  className="px-3 py-1.5 rounded-md bg-[#188918] hover:bg-[#136B13] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Open HR Management
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      ) : (
+        <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+          <div className="px-4 py-2.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <Briefcase className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-[14px] leading-[1.35] font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                  My Cases &amp; Matters
+                </h2>
+                <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                  {activeStaffCases.length} active · {closedStaffCases.length} concluded
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleViewAllPersonalCases}
+              className="text-xs leading-[1.4] font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+            >
+              View all
+            </button>
+          </div>
+
+          {visiblePersonalCases.length === 0 ? (
+            <div className="p-6 text-center space-y-1">
+              <Briefcase className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
+              <p className="text-[14px] leading-[1.35] font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                No case files assigned yet
+              </p>
+              <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
+                Matters handled by or assigned to you appear here automatically.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                {visiblePersonalCases.map((c) => {
+                  const closed = isCaseClosed(c);
+                  const nextDate = c.nextHearingDate || c.hearing_date;
+                  const dateFallback = !nextDate ? (c.lastUpdated || c.filingDate) : undefined;
+                  const clientLabel = c.clientName || c.client;
+                  const fileRef = c.suitNumber || c.case_number || c.firmRefNumber || 'Case File';
+                  const suitNo = c.suit_no && c.suit_no !== fileRef ? c.suit_no : '';
+                  const advocates = extractCaseAdvocateNames(c);
+                  const advocatesLabel = advocates.join(', ');
+                  const stageOrCourt = [c.stage, c.court].filter(Boolean).join(' · ') || 'Active Litigation';
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setSelectedCase(c)}
+                      className="w-full text-left px-4 py-2 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer flex items-center justify-between gap-2.5 group"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5 min-w-0 text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
+                          <span className="font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] shrink-0 max-w-[140px] truncate">
+                            {fileRef}
+                          </span>
+                          {suitNo && (
+                            <>
+                              <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                ·
+                              </span>
+                              <span className="font-mono tabular-nums shrink-0 max-w-[120px] truncate">
+                                {suitNo}
+                              </span>
+                            </>
+                          )}
+                          <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                            ·
+                          </span>
+                          <span className="truncate shrink-0 max-w-[125px]">
+                            {c.branchName || c.branch || staff.branchName}
+                          </span>
+                          {clientLabel && (
+                            <>
+                              <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                ·
+                              </span>
+                              <span className="truncate min-w-0">
+                                {clientLabel}
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        <p className="text-[14px] leading-[1.35] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition truncate">
+                          {c.title}
+                        </p>
+
+                        <div className="flex items-center gap-1.5 min-w-0 text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
+                          <span className="truncate min-w-0" title={stageOrCourt}>
+                            {stageOrCourt}
+                          </span>
+                          {advocatesLabel && (
+                            <>
+                              <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                ·
+                              </span>
+                              <span
+                                className="truncate min-w-0 text-[#556B82] dark:text-[#8A9DB2]"
+                                title={advocatesLabel}
+                              >
+                                {advocatesLabel}
+                              </span>
+                            </>
+                          )}
+                          {nextDate && !closed ? (
+                            <>
+                              <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                ·
+                              </span>
+                              <span className="font-mono tabular-nums text-[#0064D9] dark:text-[#4DB1FF] shrink-0">
+                                Next: {formatCalendarDateReadable(nextDate)}
+                              </span>
+                            </>
+                          ) : dateFallback ? (
+                            <>
+                              <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
+                                ·
+                              </span>
+                              <span className="font-mono tabular-nums shrink-0">
+                                {formatCalendarDateReadable(dateFallback)}
+                              </span>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-[4px] border text-xs leading-[1.4] font-semibold whitespace-nowrap ${
+                            closed
+                              ? 'bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border-[#D9DFE6] dark:border-slate-700'
+                              : 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
+                          }`}
+                        >
+                          {c.status || (closed ? 'Concluded' : 'Active')}
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition shrink-0" />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {prioritizedStaffCases.length > 5 && (
+                <div className="px-4 py-2 bg-[#F5F6F7]/70 dark:bg-[#171C22] border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-xs leading-[1.4]">
+                  <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                    Showing 5 of {prioritizedStaffCases.length} matters
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleViewAllPersonalCases}
+                    className="font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer tabular-nums"
+                  >
+                    View all ({prioritizedStaffCases.length})
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      );
+
     return (
-      <div className="space-y-6 max-w-7xl mx-auto">
+      <div className="space-y-5 max-w-7xl mx-auto">
         {/* PERSONAL HEADER CARD (Strictly Personal — No HR Admin or System Settings) */}
         <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 sm:p-6 space-y-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
@@ -1575,21 +2111,35 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
 
             <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row items-stretch sm:items-center gap-3 pt-4 lg:pt-0 border-t lg:border-t-0 border-[#E5E8EC] dark:border-[#2E3742] shrink-0">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <div className="px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px]">
+                <button
+                  type="button"
+                  onClick={() => setPersonalWorkspaceTab('requisitions')}
+                  className="text-left px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] hover:border-[#0070F2] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px] transition cursor-pointer"
+                >
                   <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Requisitions</p>
                   <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
                     {requisitionCounts.total}
                   </p>
-                </div>
-                <div className="px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px]">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPersonalWorkspaceTab('cases')}
+                  className="text-left px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] hover:border-[#0070F2] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px] transition cursor-pointer"
+                >
                   <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
                     {isOnlyFinanceAssistant ? 'Firm Matters' : 'My Cases'}
                   </p>
                   <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
                     {isOnlyFinanceAssistant ? firmWideCaseStatistics.totalMatters : staffCases.length}
                   </p>
-                </div>
-                <div className="px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px]">
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPersonalWorkspaceTab(isOnlyFinanceAssistant ? 'requisitions' : 'cases')
+                  }
+                  className="text-left px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] hover:border-[#0070F2] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px] transition cursor-pointer"
+                >
                   <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
                     {isOnlyFinanceAssistant ? 'Firm Queue' : 'Court Dates'}
                   </p>
@@ -1598,13 +2148,17 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                       ? firmRequisitionCommitments.counts['Pending Approval']
                       : upcomingHearings.length}
                   </p>
-                </div>
-                <div className="px-3 py-2 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/15 border border-[#B3D7FF] dark:border-[#0070F2]/30 min-w-[96px]">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPersonalWorkspaceTab('leaves')}
+                  className="text-left px-3 py-2 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/15 hover:border-[#0070F2] border border-[#B3D7FF] dark:border-[#0070F2]/30 min-w-[96px] transition cursor-pointer"
+                >
                   <p className="text-[11px] font-medium text-[#0070F2] dark:text-[#4DB1FF]">Leave Left</p>
                   <p className={`text-lg font-bold mt-0.5 tabular-nums ${leaveAccentColor}`}>
                     {displayedRemaining}d
                   </p>
-                </div>
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1635,6 +2189,46 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               </div>
             </div>
           </div>
+
+          {/* CLEAN WORKSPACE NAVIGATION TABS */}
+          <div
+            role="tablist"
+            aria-label="My Workspace sections"
+            className="-mx-5 sm:-mx-6 px-5 sm:px-6 pt-1 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center gap-1 overflow-x-auto"
+          >
+            {personalTabs.map((tab) => {
+              const isActive = personalWorkspaceTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setPersonalWorkspaceTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 transition whitespace-nowrap cursor-pointer ${
+                    isActive
+                      ? 'border-[#0070F2] text-[#0070F2] dark:text-[#4DB1FF]'
+                      : 'border-transparent text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE]'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {typeof tab.badge === 'number' && tab.badge > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold tabular-nums ${
+                        tab.badgeTone === 'amber'
+                          ? 'bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300'
+                          : isActive
+                          ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF]'
+                          : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2]'
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </section>
 
         {isNewRequisitionOpen && (
@@ -1656,1323 +2250,906 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
           </section>
         )}
 
-        {/* TOP WORK QUEUE: PERSONAL REQUISITION STATUS + MY CASES & MATTERS */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-          {/* 1. PERSONAL REQUISITION STATUS */}
-          <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-            <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742]">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
+        {/* TAB: OVERVIEW */}
+        {personalWorkspaceTab === 'overview' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            {renderRequisitionStatusSection()}
+            {renderCasesOrFirmStatsSection()}
+          </div>
+        )}
+
+        {/* TAB: LEAVE REQUESTS */}
+        {personalWorkspaceTab === 'leaves' && (
+          <div className="space-y-6">
+            {/* PERSONAL LEAVE STATUS, REMAINING DAYS & PER-LEAVE-TYPE ENTITLEMENTS */}
+            <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 sm:p-6 space-y-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <Banknote className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <CalendarClock className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
                   <div className="min-w-0">
-                    <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                      Requisition Status
-                    </h2>
-                    <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                      {requisitionCounts.total === 0
-                        ? '0 requisitions submitted'
-                        : `${requisitionCounts.inProgress} pending · ${requisitionCounts.approved} approved${
-                            requisitionCounts.denied > 0 ? ` · ${requisitionCounts.denied} declined` : ''
-                          }${
-                            requisitionCounts.withdrawn > 0
-                              ? ` · ${requisitionCounts.withdrawn} withdrawn`
-                              : ''
-                          }${
-                            requisitionCounts.pendingCommitmentUgx > 0
-                              ? ` · Pending ${formatRequisitionMoney(
-                                  requisitionCounts.pendingCommitmentUgx,
-                                  'UGX'
-                                )}`
-                              : ''
-                          }`}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
+                        Personal Leave Status &amp; Remaining Days
+                      </h2>
+                      {selectedLeaveYear < currentEatYear && (
+                        <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-semibold bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border border-[#D9DFE6] dark:border-slate-700">
+                          {staffLeaveYearSummary.hasArchivedSnapshots
+                            ? `Archived Snapshot · ${selectedLeaveYear}`
+                            : `Past Year · ${selectedLeaveYear}`}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+                      Calendar year 01 Jan {selectedLeaveYear} – 31 Dec {selectedLeaveYear}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <select
-                    aria-label="Filter personal requisitions by status"
-                    value={requisitionStatusFilter}
-                    onChange={(e) =>
-                      setRequisitionStatusFilter(e.target.value as RequisitionStatusFilterKey)
-                    }
-                    className="h-7 px-2.5 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] text-[#1D2D3E] dark:text-[#EAECEE] text-[11px] font-semibold focus:outline-none focus:border-[#0070F2] cursor-pointer tabular-nums"
+                    aria-label="Personal Leave Year"
+                    value={selectedLeaveYear}
+                    onChange={(e) => setSelectedLeaveYear(Number(e.target.value))}
+                    className="bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md px-2.5 py-1.5 text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
                   >
-                    {REQUISITION_STATUS_FILTER_TABS.map((tab) => {
-                      const tabCount =
-                        tab.key === 'All'
-                          ? requisitionCounts.total
-                          : tab.key === 'Pending Approval'
-                          ? requisitionCounts.inProgress
-                          : tab.key === 'Approved'
-                          ? requisitionCounts.approved
-                          : tab.key === 'Declined'
-                          ? requisitionCounts.denied
-                          : requisitionCounts.withdrawn;
-                      const tabLabel = tab.key === 'Declined' ? 'Declined / Rejected' : tab.label;
-                      return (
-                        <option key={tab.key} value={tab.key}>
-                          {tabLabel} ({tabCount})
-                        </option>
-                      );
-                    })}
+                    {availableLeaveYears.map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr} {yr === currentEatYear ? '(Current Year)' : '(Archive)'}
+                      </option>
+                    ))}
                   </select>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleManualRequisitionsRefresh()}
-                    disabled={refreshingReqs}
-                    title="Sync requisitions from PocketBase"
-                    className="inline-flex items-center gap-1 h-7 px-2.5 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#556B82] dark:text-[#A9B7C6] cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${refreshingReqs ? 'animate-spin' : ''}`} />
-                    <span>Sync</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {staffRequisitions.length === 0 ? (
-              <div className="p-8 text-center space-y-1.5">
-                <Banknote className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
-                <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                  No requisitions submitted yet
-                </p>
-                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                  Cash requisitions you submit appear here with their live approval level, status, and reviewer notes.
-                </p>
-              </div>
-            ) : filteredStaffRequisitions.length === 0 ? (
-              <div className="p-8 text-center space-y-2">
-                <Banknote className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
-                <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                  No requisitions match this status filter
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setRequisitionStatusFilter('All')}
-                  className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer"
-                >
-                  Show all requests ({staffRequisitions.length})
-                </button>
-              </div>
-            ) : (
-              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[520px] overflow-y-auto">
-                {filteredStaffRequisitions.map((req) => {
-                  const summary = getRequisitionApprovalSummary(req);
-                  const normalizedStatus = normalizeRequisitionStatus(req.status || req.stage);
-
-                  const statusBadgeStyle =
-                    normalizedStatus === 'Approved'
-                      ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
-                      : normalizedStatus === 'Declined'
-                      ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800/60'
-                      : normalizedStatus === 'Canceled'
-                      ? 'bg-[#F1F3F5] dark:bg-[#242C35] text-[#556B82] dark:text-[#A9B7C6] border-[#D9DFE6] dark:border-[#394553]'
-                      : 'bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800/60';
-
-                  const StatusIcon =
-                    normalizedStatus === 'Approved'
-                      ? CheckCircle2
-                      : normalizedStatus === 'Declined'
-                      ? XCircle
-                      : normalizedStatus === 'Canceled'
-                      ? Ban
-                      : Clock;
-
-                  const l1Done =
-                    normalizedStatus === 'Approved' ||
-                    req.stage === 'Level 1 Approved' ||
-                    req.currentLevel >= 2;
-                  const l2Done = normalizedStatus === 'Approved';
-                  const l1Denied = normalizedStatus === 'Declined' && summary.stepNumber === 1;
-                  const l2Denied = normalizedStatus === 'Declined' && summary.stepNumber === 2;
-                  const canWithdrawThis =
-                    normalizedStatus === 'Pending Approval' || normalizedStatus === 'Approved';
-                  const isWithdrawingThis =
-                    withdrawingReqTarget?.id === req.id &&
-                    withdrawingReqTarget.section === 'status';
-                  const standardTags = Array.from(
-                    new Set(
-                      (req.budgetDetails || [])
-                        .map((row) => String(row.standardItems || '').trim())
-                        .filter(Boolean)
-                    )
-                  );
-
-                  return (
-                    <div key={req.id} className="px-5 py-3.5 space-y-2.5">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                            <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
-                              {req.referenceCode}
-                            </span>
-                            <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
-                              ·
-                            </span>
-                            <span className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
-                              {formatRequisitionMoney(req.totalAmount || req.amount, req.currency)}
-                            </span>
-                            {req.caseRef && (
-                              <>
-                                <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
-                                  ·
-                                </span>
-                                <span className="font-mono text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
-                                  {req.caseRef}
-                                </span>
-                              </>
-                            )}
-                          </div>
-                          <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug line-clamp-2">
-                            {req.activityName || req.purpose}
-                          </p>
-                          <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                            Submitted {req.createdAt}
-                            {req.dateRequired ? ` · Date required: ${req.dateRequired}` : ''}
-                            {req.branchName || req.branch ? ` · ${req.branchName || req.branch}` : ''}
-                          </p>
-                          {standardTags.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                              {standardTags.map((tag) => (
-                                <span
-                                  key={tag}
-                                  className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[10px] font-medium text-[#556B82] dark:text-[#A9B7C6]"
-                                >
-                                  {tag}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {canWithdrawThis && !isWithdrawingThis && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setWithdrawingReqTarget({ id: req.id, section: 'status' });
-                                setWithdrawReqReasonDraft('');
-                              }}
-                              className="px-2 py-1 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#FFF2F2] hover:border-[#F7C4C4] hover:text-[#AA0808] dark:hover:bg-rose-950/30 dark:hover:text-rose-300 text-[#556B82] dark:text-slate-300 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
-                            >
-                              Withdraw
-                            </button>
-                          )}
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold whitespace-nowrap ${statusBadgeStyle}`}
-                          >
-                            <StatusIcon className="w-3 h-3 shrink-0" />
-                            <span>
-                              {normalizedStatus === 'Canceled'
-                                ? 'Withdrawn'
-                                : normalizedStatus === 'Declined'
-                                ? 'Declined'
-                                : summary.statusLabel}
-                            </span>
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Direct-to-Final-Approver Stage & Firm Partner CC */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#F5F6F7]/80 dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] text-[11px]">
-                        <span className="font-semibold text-[#1D2D3E] dark:text-[#D5DCE3]">
-                          {summary.stageSummary}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-semibold">
-                          <span
-                            className={`px-1.5 py-0.5 rounded-[3px] border ${
-                              l1Denied || l2Denied
-                                ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800'
-                                : l2Done
-                                ? 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800'
-                                : 'bg-[#FFF4E5] dark:bg-amber-950/50 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800'
-                            }`}
-                          >
-                            Direct Final Approval
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded-[3px] border bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border-[#B3D7FF] dark:border-[#0070F2]/40">
-                            CC: {req.ccPartnerName || 'Firm Partner'}
-                          </span>
-                          {Array.isArray(req.notifiedRecipients) &&
-                            req.notifiedRecipients.length > 0 && (
-                              <span
-                                title={summary.notifiedOnlySummary || undefined}
-                                className="px-1.5 py-0.5 rounded-[3px] border bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]"
-                              >
-                                Notified Only ({req.notifiedRecipients.length})
-                              </span>
-                            )}
-                        </div>
-                      </div>
-
-                      {/* Reviewer Notes / Decline or Withdrawal Reason */}
-                      {summary.latestApproverNote && (
-                        <div
-                          className={`px-3 py-2 rounded-md border flex items-start gap-2 text-[11px] leading-relaxed ${
-                            summary.isDenied
-                              ? 'bg-[#FFEFEF]/60 dark:bg-rose-950/25 border-[#F7B9B9] dark:border-rose-900/60 text-[#7A0909] dark:text-rose-200'
-                              : normalizedStatus === 'Canceled'
-                              ? 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#A9B7C6]'
-                              : 'bg-[#F5F9FF] dark:bg-[#17212E] border-[#D9E6F7] dark:border-[#263B54] text-[#1D2D3E] dark:text-[#D5DCE3]'
-                          }`}
-                        >
-                          <MessageSquareQuote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
-                          <div className="min-w-0 space-y-0.5">
-                            <p className="font-semibold text-[10px] uppercase tracking-wide text-[#556B82] dark:text-[#8A9DB2]">
-                              {summary.latestApproverNote.actorName} · {summary.latestApproverNote.levelLabel}
-                            </p>
-                            <p className="line-clamp-2">{summary.latestApproverNote.reason}</p>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Inline Withdraw Confirmation (allowed at Pending, Level 1 Approved, or Approved) */}
-                      {isWithdrawingThis && (
-                        <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
-                          <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
-                            Withdraw {req.referenceCode}? It will move to Withdrawn and be excluded from active pending commitments.
-                          </p>
-                          <input
-                            type="text"
-                            value={withdrawReqReasonDraft}
-                            onChange={(e) => setWithdrawReqReasonDraft(e.target.value)}
-                            placeholder="Optional reason for withdrawing..."
-                            className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
-                          />
-                          <div className="flex items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              disabled={submittingWithdrawReqId === req.id}
-                              onClick={() => {
-                                setWithdrawingReqTarget(null);
-                                setWithdrawReqReasonDraft('');
-                              }}
-                              className="h-7 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-[11px] font-semibold text-[#556B82] dark:text-slate-300 cursor-pointer"
-                            >
-                              Keep Request
-                            </button>
-                            <button
-                              type="button"
-                              disabled={submittingWithdrawReqId === req.id}
-                              onClick={() => void handleConfirmWithdrawRequisition(req)}
-                              className="h-7 px-3 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                            >
-                              {submittingWithdrawReqId === req.id
-                                ? 'Withdrawing...'
-                                : 'Confirm Withdraw'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* 2. MY CASES & MATTERS (OR FIRM-WIDE STATISTICS & CONDITIONAL HR FOR FINANCE ASSISTANT) */}
-          {isOnlyFinanceAssistant ? (
-            <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-              <div className="px-4 py-3 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Building2 className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                  <div className="min-w-0">
-                    <h2 className="text-[14px] leading-[1.35] font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                      Firm-Wide Statistics &amp; Branch Overview
-                    </h2>
-                    <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                      {firmWideCaseStatistics.activeMatters} active · {firmWideCaseStatistics.closedMatters} concluded · All branches (No case record exposure)
-                    </p>
-                  </div>
-                </div>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#B3D7FF] dark:border-[#0070F2]/40 text-[11px] font-semibold text-[#0057D2] dark:text-[#4DB1FF] shrink-0">
-                  Firm-Wide Scope
-                </span>
-              </div>
-
-              <div className="p-4 space-y-4">
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div className="p-3 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742]">
-                    <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Total Firm Matters</p>
-                    <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
-                      {firmWideCaseStatistics.totalMatters}
-                    </p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-[#EBF8EE]/60 dark:bg-emerald-950/20 border border-[#B7E4C0] dark:border-emerald-900/50">
-                    <p className="text-[11px] font-medium text-[#188918] dark:text-emerald-300">Active Docket</p>
-                    <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
-                      {firmWideCaseStatistics.activeMatters}
-                    </p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-[#EBF5FF]/70 dark:bg-[#0070F2]/10 border border-[#B3D7FF] dark:border-[#0070F2]/30">
-                    <p className="text-[11px] font-medium text-[#0057D2] dark:text-[#4DB1FF]">Concluded</p>
-                    <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
-                      {firmWideCaseStatistics.closedMatters}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Branch Statistical Aggregates (No individual case details) */}
-                <div className="space-y-1.5">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
-                    Branch Aggregate Statistics (Attached Branch: {staff.branchName})
-                  </p>
-                  <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] max-h-[210px] overflow-y-auto">
-                    {firmWideCaseStatistics.byBranch.map((b) => (
-                      <div
-                        key={b.branchName}
-                        className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                      >
-                        <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                          {b.branchName}
-                        </span>
-                        <span className="font-mono text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums shrink-0">
-                          {b.totalMatters} total · {b.activeMatters} active · {b.closedMatters} closed
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Conditional HR Management Access Status for Finance Assistant */}
-                <div
-                  className={`p-3.5 rounded-lg border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
-                    adminFinanceOnLeaveNow
-                      ? 'bg-[#EBF8EE]/70 dark:bg-emerald-950/30 border-[#B7E4C0] dark:border-emerald-800/60'
-                      : 'bg-[#F5F6F7] dark:bg-[#171C22] border-[#D9DFE6] dark:border-[#2E3742]'
-                  }`}
-                >
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    {adminFinanceOnLeaveNow ? (
-                      <UserCog className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0 mt-0.5" />
-                    ) : (
-                      <Lock className="w-4 h-4 text-[#556B82] dark:text-[#8A9DB2] shrink-0 mt-0.5" />
-                    )}
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                        {adminFinanceOnLeaveNow
-                          ? 'HR Management Unlocked (Admin & Finance Assistant on Leave)'
-                          : 'HR Management Locked (Active only when Admin & Finance Assistant is on Leave)'}
-                      </p>
-                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
-                        {adminFinanceOnLeaveNow
-                          ? 'Acting delegation active: you have temporary access to HR Management while Admin & Finance Assistant is on leave.'
-                          : 'Your Finance Assistant role has full firm-wide requisition approval and financial report access; HR Management unlocks automatically whenever Admin & Finance Assistant is on leave.'}
-                      </p>
-                    </div>
-                  </div>
-                  {canOpenHrNow && (
+                  {onApplyLeave && (
                     <button
                       type="button"
-                      onClick={() => setActiveTab('hr')}
-                      className="px-3 py-1.5 rounded-md bg-[#188918] hover:bg-[#136B13] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+                      disabled={activeLeaveRestriction.blocked}
+                      title={activeLeaveRestriction.message || undefined}
+                      onClick={() => {
+                        if (activeLeaveRestriction.blocked) return;
+                        onApplyLeave(staff.id);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                     >
-                      Open HR Management
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Request Leave</span>
                     </button>
                   )}
                 </div>
               </div>
-            </section>
-          ) : (
-            <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-              <div className="px-4 py-2.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Briefcase className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                  <div className="min-w-0">
-                    <h2 className="text-[14px] leading-[1.35] font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                      My Cases &amp; Matters
-                    </h2>
-                    <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                      {activeStaffCases.length} active · {closedStaffCases.length} concluded
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleViewAllPersonalCases}
-                  className="text-xs leading-[1.4] font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+
+              {activeLeaveRestriction.blocked && (
+                <div
+                  role="alert"
+                  className="px-4 py-3 rounded-lg bg-[#FFF2F2] dark:bg-rose-950/35 border border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-200 flex items-start gap-2.5 text-xs"
                 >
-                  View all
-                </button>
+                  <AlertTriangle className="w-4 h-4 text-[#AA0808] dark:text-rose-400 shrink-0 mt-0.5" />
+                  <p className="leading-relaxed font-medium">{activeLeaveRestriction.message}</p>
+                </div>
+              )}
+
+              {/* Concise HRIS Employee Leave Balance Summary Statement */}
+              <div className="px-4 py-3 rounded-lg bg-[#F5F9FF] dark:bg-[#17212E] border border-[#CFE3FC] dark:border-[#263B54]">
+                <p className="text-xs sm:text-[13px] leading-relaxed text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                  <strong className="font-bold">Annual Leave:</strong>{' '}
+                  <strong className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                    {displayedRemaining} day{displayedRemaining === 1 ? '' : 's'} available
+                  </strong>
+                  {' · '}
+                  <strong className="font-semibold text-[#C35500] dark:text-amber-300">
+                    {displayedPending} day{displayedPending === 1 ? '' : 's'} pending
+                  </strong>
+                </p>
               </div>
 
-              {visiblePersonalCases.length === 0 ? (
-                <div className="p-6 text-center space-y-1">
-                  <Briefcase className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
-                  <p className="text-[14px] leading-[1.35] font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                    No case files assigned yet
+              {/* Clear Top Summary: Available Balance, Pending Days, Remaining After Pending */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div className="p-4 rounded-lg bg-[#EBF5FF]/70 dark:bg-[#0070F2]/10 border border-[#B3D7FF] dark:border-[#0070F2]/30">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF]">
+                      Available Balance
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2]">
+                      {leavePct}% available
+                    </span>
+                  </div>
+                  <p className={`text-2xl font-bold mt-1.5 tabular-nums ${leaveAccentColor}`}>
+                    {displayedRemaining}{' '}
+                    <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
+                      / {displayedEntitlement}d entitlement
+                    </span>
                   </p>
-                  <p className="text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
-                    Matters handled by or assigned to you appear here automatically.
+                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1 tabular-nums">
+                    {displayedUsed}d approved in {selectedLeaveYear}
+                    {selectedYearAnnualRow && selectedYearAnnualRow.hasInitialAllocation
+                      ? ` · Initial: ${selectedYearAnnualRow.permittedDays}d`
+                      : ''}
+                    {selectedYearAnnualRow && selectedYearAnnualRow.adjustedDays !== 0
+                      ? ` · Adjusted ${
+                          selectedYearAnnualRow.adjustedDays > 0
+                            ? `+${selectedYearAnnualRow.adjustedDays}d`
+                            : `${selectedYearAnnualRow.adjustedDays}d`
+                        }`
+                      : ''}
                   </p>
                 </div>
-              ) : (
-                <>
-                  <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
-                    {visiblePersonalCases.map((c) => {
-                      const closed = isCaseClosed(c);
-                      const nextDate = c.nextHearingDate || c.hearing_date;
-                      const dateFallback = !nextDate ? (c.lastUpdated || c.filingDate) : undefined;
-                      const clientLabel = c.clientName || c.client;
-                      const fileRef = c.suitNumber || c.case_number || c.firmRefNumber || 'Case File';
-                      const suitNo = c.suit_no && c.suit_no !== fileRef ? c.suit_no : '';
-                      const advocates = extractCaseAdvocateNames(c);
-                      const advocatesLabel = advocates.join(', ');
-                      const stageOrCourt = [c.stage, c.court].filter(Boolean).join(' · ') || 'Active Litigation';
+
+                <div className="p-4 rounded-lg bg-[#FFF4E5]/70 dark:bg-amber-950/20 border border-[#FAD6A5] dark:border-amber-900/50">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#C35500] dark:text-amber-300">
+                      Pending Days
+                    </span>
+                    <Clock className="w-4 h-4 text-[#C35500] dark:text-amber-400 shrink-0" />
+                  </div>
+                  <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 tabular-nums">
+                    {displayedPending}{' '}
+                    <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
+                      day{displayedPending === 1 ? '' : 's'}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
+                    {displayedPending > 0 ? 'Pending approval' : 'No pending requests'}
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-lg bg-[#EBF8EE]/60 dark:bg-emerald-950/20 border border-[#B7E4C0] dark:border-emerald-900/50">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#188918] dark:text-emerald-300">
+                      Remaining After Pending
+                    </span>
+                    <CheckCircle2 className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
+                  </div>
+                  <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 tabular-nums">
+                    {displayedRemainingAfterPending}{' '}
+                    <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
+                      day{displayedRemainingAfterPending === 1 ? '' : 's'}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
+                    Projected remaining balance
+                    {selectedLeaveYear === currentEatYear && staff.otherLeaveDays > 0
+                      ? ` · ${staff.otherLeaveDays}d other types`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+
+              {/* Progress bar */}
+              <div className="space-y-1.5">
+                <div
+                  role="progressbar"
+                  aria-label="Available annual leave balance"
+                  aria-valuenow={displayedRemaining}
+                  aria-valuemin={0}
+                  aria-valuemax={displayedEntitlement}
+                  className="h-2.5 w-full rounded-full bg-[#EBEEF2] dark:bg-slate-800 overflow-hidden"
+                >
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${leaveBarColor}`}
+                    style={{ width: `${leavePct}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Per-Leave-Type Entitlements Breakdown */}
+              {staffLeaveYearSummary.rows.length > 0 && (
+                <div className="pt-4 border-t border-[#E5E8EC] dark:border-[#2E3742] space-y-2.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+                    Leave Balances by Type ({selectedLeaveYear})
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {staffLeaveYearSummary.rows.map((row) => {
+                      const rowPct =
+                        row.totalEntitlement > 0
+                          ? Math.min(
+                              100,
+                              Math.max(0, Math.round((row.remainingDays / row.totalEntitlement) * 100))
+                            )
+                          : 0;
+                      const canRequestType =
+                        Boolean(onApplyLeave) &&
+                        !activeLeaveRestriction.blocked &&
+                        selectedLeaveYear === currentEatYear &&
+                        row.remainingDays > 0;
                       return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => setSelectedCase(c)}
-                          className="w-full text-left px-4 py-2 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer flex items-center justify-between gap-2.5 group"
+                        <div
+                          key={`${row.leaveTypeCode}-${row.year}`}
+                          className="p-3.5 rounded-lg bg-[#F5F6F7]/70 dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] space-y-2"
                         >
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="flex items-center gap-1.5 min-w-0 text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
-                              <span className="font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] shrink-0 max-w-[140px] truncate">
-                                {fileRef}
-                              </span>
-                              {suitNo && (
-                                <>
-                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                    ·
-                                  </span>
-                                  <span className="font-mono tabular-nums shrink-0 max-w-[120px] truncate">
-                                    {suitNo}
-                                  </span>
-                                </>
-                              )}
-                              <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                ·
-                              </span>
-                              <span className="truncate shrink-0 max-w-[125px]">
-                                {c.branchName || c.branch || staff.branchName}
-                              </span>
-                              {clientLabel && (
-                                <>
-                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                    ·
-                                  </span>
-                                  <span className="truncate min-w-0">
-                                    {clientLabel}
-                                  </span>
-                                </>
-                              )}
-                            </div>
-
-                            <p className="text-[14px] leading-[1.35] font-semibold text-[#1D2D3E] dark:text-[#EAECEE] group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition truncate">
-                              {c.title}
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                              {row.leaveTypeName}
                             </p>
-
-                            <div className="flex items-center gap-1.5 min-w-0 text-xs leading-[1.4] text-[#556B82] dark:text-[#8A9DB2]">
-                              <span className="truncate min-w-0" title={stageOrCourt}>
-                                {stageOrCourt}
-                              </span>
-                              {advocatesLabel && (
-                                <>
-                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                    ·
-                                  </span>
-                                  <span
-                                    className="truncate min-w-0 text-[#556B82] dark:text-[#8A9DB2]"
-                                    title={advocatesLabel}
-                                  >
-                                    {advocatesLabel}
-                                  </span>
-                                </>
-                              )}
-                              {nextDate && !closed ? (
-                                <>
-                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                    ·
-                                  </span>
-                                  <span className="font-mono tabular-nums text-[#0064D9] dark:text-[#4DB1FF] shrink-0">
-                                    Next: {formatCalendarDateReadable(nextDate)}
-                                  </span>
-                                </>
-                              ) : dateFallback ? (
-                                <>
-                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600 shrink-0">
-                                    ·
-                                  </span>
-                                  <span className="font-mono tabular-nums shrink-0">
-                                    {formatCalendarDateReadable(dateFallback)}
-                                  </span>
-                                </>
-                              ) : null}
-                            </div>
+                            {onApplyLeave && selectedLeaveYear === currentEatYear && (
+                              <button
+                                type="button"
+                                disabled={!canRequestType}
+                                title={
+                                  activeLeaveRestriction.blocked
+                                    ? activeLeaveRestriction.message || undefined
+                                    : row.remainingDays <= 0
+                                    ? 'No remaining days available'
+                                    : `Request ${row.leaveTypeName}`
+                                }
+                                onClick={() => {
+                                  if (!canRequestType) return;
+                                  onApplyLeave(staff.id, row.leaveTypeName);
+                                }}
+                                className="px-2 py-0.5 rounded-[4px] bg-white dark:bg-[#1D232A] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/20 border border-[#D9DFE6] dark:border-[#374350] hover:border-[#0070F2] text-[#0070F2] dark:text-[#4DB1FF] text-[11px] font-semibold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                              >
+                                Request
+                              </button>
+                            )}
                           </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span
-                              className={`px-2 py-0.5 rounded-[4px] border text-xs leading-[1.4] font-semibold whitespace-nowrap ${
-                                closed
-                                  ? 'bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border-[#D9DFE6] dark:border-slate-700'
-                                  : 'bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
-                              }`}
-                            >
-                              {c.status || (closed ? 'Concluded' : 'Active')}
-                            </span>
-                            <ExternalLink className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition shrink-0" />
+                          <p className="text-xs text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums leading-snug">
+                            <strong className="text-[#0070F2] dark:text-[#4DB1FF]">
+                              {row.remainingDays}d available
+                            </strong>
+                            {' · '}
+                            <strong className="text-[#C35500] dark:text-amber-300">
+                              {row.pendingDays}d pending
+                            </strong>
+                          </p>
+                          <div className="h-1.5 w-full rounded-full bg-[#E5E8EC] dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#0070F2] dark:bg-[#4DB1FF] transition-all duration-300"
+                              style={{ width: `${rowPct}%` }}
+                            />
                           </div>
-                        </button>
+                          <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                            Entitlement: {row.totalEntitlement}d · Approved: {row.approvedDays}d
+                            {row.adjustedDays !== 0
+                              ? ` · Adj: ${
+                                  row.adjustedDays > 0
+                                    ? `+${row.adjustedDays}d`
+                                    : `${row.adjustedDays}d`
+                                }`
+                              : ''}
+                          </p>
+                        </div>
                       );
                     })}
                   </div>
-                  {prioritizedStaffCases.length > 5 && (
-                    <div className="px-4 py-2 bg-[#F5F6F7]/70 dark:bg-[#171C22] border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-xs leading-[1.4]">
-                      <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                        Showing 5 of {prioritizedStaffCases.length} matters
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleViewAllPersonalCases}
-                        className="font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer tabular-nums"
-                      >
-                        View all ({prioritizedStaffCases.length})
-                      </button>
-                    </div>
-                  )}
-                </>
+                </div>
               )}
             </section>
-          )}
-        </div>
 
-        {/* APPROVED REQUISITIONS MODULE (Synced from Approvals & eRequisition) */}
-        <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-          <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <CheckCircle2 className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
-              <div className="min-w-0">
-                <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                  Approved Requisitions
-                </h2>
-                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                  {approvedStaffRequisitions.length} approved · Total{' '}
-                  {formatRequisitionMoney(requisitionCounts.approvedUgx, 'UGX')}
-                </p>
+            {/* PERSONAL LEAVE HISTORY WITH STATUS FILTER TABS */}
+            <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+              <div className="px-5 pt-4 border-b border-[#E5E8EC] dark:border-[#2E3742] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ClipboardCheck className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                        My Leave History ({selectedLeaveYear})
+                      </h2>
+                      <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                        {leavesForSelectedYear.length} request{leavesForSelectedYear.length === 1 ? '' : 's'} in {selectedLeaveYear} · {staffLeaves.length} total
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Leave Request Status Tabs */}
+                <div
+                  role="tablist"
+                  aria-label="Filter leave requests by status"
+                  className="flex items-center gap-1 overflow-x-auto"
+                >
+                  {(
+                    [
+                      { key: 'ALL', label: 'All Requests', count: personalLeaveCounts.all },
+                      { key: 'Pending', label: 'Pending', count: personalLeaveCounts.pending },
+                      { key: 'Approved', label: 'Approved', count: personalLeaveCounts.approved },
+                      { key: 'Rejected', label: 'Declined', count: personalLeaveCounts.rejected },
+                      { key: 'Cancelled', label: 'Withdrawn', count: personalLeaveCounts.cancelled },
+                    ] as const
+                  ).map((tab) => {
+                    const isActive = personalLeaveStatusTab === tab.key;
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => setPersonalLeaveStatusTab(tab.key)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border-b-2 transition whitespace-nowrap cursor-pointer ${
+                          isActive
+                            ? 'border-[#0070F2] text-[#0070F2] dark:text-[#4DB1FF]'
+                            : 'border-transparent text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE]'
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold tabular-nums ${
+                            isActive
+                              ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF]'
+                              : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2]'
+                          }`}
+                        >
+                          {tab.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-[#EBF8EE] dark:bg-emerald-950/50 border border-[#B7E4C0] dark:border-emerald-800/60 text-[11px] font-semibold text-[#188918] dark:text-emerald-300">
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>Synced with eRequisition Approvals</span>
-            </span>
-          </div>
 
-          {approvedStaffRequisitions.length === 0 ? (
-            <div className="p-6 text-center space-y-1.5">
-              <CheckCircle2 className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
-              <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                No approved requisitions yet
-              </p>
-              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                Requisitions approved by Admin &amp; Finance Assistant or Management appear here with budget details and reviewer notes.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
-              {approvedStaffRequisitions.map((req) => {
-                const summary = getRequisitionApprovalSummary(req);
-                const isWithdrawingThis =
-                  withdrawingReqTarget?.id === req.id &&
-                  withdrawingReqTarget.section === 'approved';
-                return (
-                  <div key={`approved-${req.id}`} className="px-5 py-4 space-y-2.5">
-                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                          <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
-                            {req.referenceCode}
-                          </span>
-                          <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
-                            ·
-                          </span>
-                          <span className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
-                            {formatRequisitionMoney(req.totalAmount || req.amount, req.currency)}
-                          </span>
-                          {req.dateRequired && (
-                            <>
+              {leavesForSelectedYear.length === 0 ? (
+                <div className="p-8 text-center space-y-2">
+                  <CalendarDays className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+                  <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                    No leave requests recorded in {selectedLeaveYear}
+                  </p>
+                  <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                    Your approved, pending, and declined leave requests for {selectedLeaveYear} appear here.
+                  </p>
+                </div>
+              ) : filteredLeavesForSelectedYear.length === 0 ? (
+                <div className="p-8 text-center space-y-2">
+                  <CalendarDays className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
+                  <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                    No leave requests match this status filter
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setPersonalLeaveStatusTab('ALL')}
+                    className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer"
+                  >
+                    Show all requests ({leavesForSelectedYear.length})
+                  </button>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[520px] overflow-y-auto">
+                  {filteredLeavesForSelectedYear.map((lr) => {
+                    const display = getLeaveDisplayStatus(lr);
+                    const badge = formatApprovalStatusBadge(display.statusBucket);
+                    const StatusIcon = badge.Icon;
+                    const breakdown = calculateUgandaLeaveBreakdown(
+                      lr.start_date,
+                      lr.end_date,
+                      configuredHolidays
+                    );
+                    const workingDays = breakdown.workingDays;
+                    const exclusionsClause = formatLeaveExclusionsClause(
+                      breakdown.weekendDays,
+                      breakdown.excludedHolidays
+                    );
+                    const splitByYear = splitLeaveWorkingDaysByYear(
+                      lr.start_date,
+                      lr.end_date,
+                      configuredHolidays
+                    );
+                    const splitEntries = Object.entries(splitByYear);
+                    const isCrossYear = splitEntries.length > 1;
+                    const matchedPolicy = matchLeaveTypePolicy(lr.leave_type, leaveTypePolicies);
+                    const matchedBalanceRow =
+                      staffLeaveYearSummary.rows.find((row) =>
+                        matchedPolicy
+                          ? row.leaveTypeCode === matchedPolicy.code
+                          : row.leaveTypeName.toLowerCase() === lr.leave_type.toLowerCase()
+                      ) || null;
+                    const daysInSelectedYear = splitByYear[selectedLeaveYear] ?? workingDays;
+                    const projectedRemainingDays = matchedBalanceRow
+                      ? Math.max(0, matchedBalanceRow.remainingDays - daysInSelectedYear)
+                      : null;
+                    const updatedRemainingDays = matchedBalanceRow
+                      ? Math.max(0, matchedBalanceRow.remainingDays)
+                      : null;
+                    const approverName = getLeaveAssignedApproverName(
+                      display.meta,
+                      lr.finalApproverName || lr.level1ApproverName || null
+                    );
+                    const rejectionReason = lr.rejectionReason || display.meta.rejectionReason || null;
+                    const cancellationReason =
+                      lr.cancellationReason || display.meta.cancellationReason || null;
+                    const statusMessage = buildHrisLeaveStatusMessage({
+                      statusBucket: display.statusBucket,
+                      approverName,
+                      projectedRemainingDays,
+                      updatedRemainingDays,
+                      declineReason: rejectionReason,
+                      cancellationReason,
+                    });
+                    const attachment = resolveLeaveAttachment(lr, display.meta);
+                    const isWithdrawingThis = withdrawingLeaveId === lr.id;
+                    const canWithdrawThis =
+                      display.statusBucket === 'Pending' &&
+                      (isPersonalMode || Boolean(staff.isCurrentUser) || isAdmin);
+                    return (
+                      <div key={lr.id} className="px-5 py-3.5 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                              <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                                {lr.leave_type}
+                              </span>
                               <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
                                 ·
                               </span>
-                              <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                                Required: {req.dateRequired}
+                              <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
+                                {workingDays} day{workingDays === 1 ? '' : 's'} requested
                               </span>
-                            </>
-                          )}
-                        </div>
-                        <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                          {req.activityName || req.purpose}
-                        </p>
-                        <p className="text-[11px] text-[#188918] dark:text-emerald-400 font-medium">
-                          {summary.stageSummary}
-                          {summary.lastTimestamp ? ` · ${summary.lastTimestamp}` : ''}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        {!isWithdrawingThis && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setWithdrawingReqTarget({ id: req.id, section: 'approved' });
-                              setWithdrawReqReasonDraft('');
-                            }}
-                            className="px-2.5 py-1 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#FFF2F2] hover:border-[#F7C4C4] hover:text-[#AA0808] dark:hover:bg-rose-950/30 dark:hover:text-rose-300 text-[#556B82] dark:text-slate-300 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
-                          >
-                            Withdraw
-                          </button>
-                        )}
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#EBF8EE] dark:bg-emerald-950/50 border border-[#B7E4C0] dark:border-emerald-800/60 text-xs font-semibold text-[#188918] dark:text-emerald-300 whitespace-nowrap">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Approved</span>
-                        </span>
-                      </div>
-                    </div>
-
-                    {Array.isArray(req.budgetDetails) && req.budgetDetails.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {req.budgetDetails.map((row) => (
-                          <span
-                            key={row.id}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3]"
-                          >
-                            <span className="font-medium">{row.standardItems || row.content || 'Item'}</span>
-                            {row.content && row.standardItems && row.content !== row.standardItems ? (
-                              <span className="text-[#556B82] dark:text-[#8A9DB2]">· {row.content}</span>
-                            ) : null}
-                            <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
-                              {formatRequisitionMoney(row.amount, req.currency)}
-                            </span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {summary.latestApproverNote && (
-                      <div className="px-3 py-2 rounded-md bg-[#F5F9FF] dark:bg-[#17212E] border border-[#D9E6F7] dark:border-[#263B54] flex items-start gap-2 text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3]">
-                        <MessageSquareQuote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
-                        <div className="min-w-0">
-                          <span className="font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                            {summary.latestApproverNote.actorName}:{' '}
-                          </span>
-                          <span>{summary.latestApproverNote.reason}</span>
-                        </div>
-                      </div>
-                    )}
-
-                    {isWithdrawingThis && (
-                      <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
-                        <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
-                          Withdraw approved requisition {req.referenceCode}?
-                        </p>
-                        <input
-                          type="text"
-                          value={withdrawReqReasonDraft}
-                          onChange={(e) => setWithdrawReqReasonDraft(e.target.value)}
-                          placeholder="Optional reason for withdrawing..."
-                          className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
-                        />
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            disabled={submittingWithdrawReqId === req.id}
-                            onClick={() => {
-                              setWithdrawingReqTarget(null);
-                              setWithdrawReqReasonDraft('');
-                            }}
-                            className="h-7 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-[11px] font-semibold text-[#556B82] dark:text-slate-300 cursor-pointer"
-                          >
-                            Keep Request
-                          </button>
-                          <button
-                            type="button"
-                            disabled={submittingWithdrawReqId === req.id}
-                            onClick={() => void handleConfirmWithdrawRequisition(req)}
-                            className="h-7 px-3 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                          >
-                            {submittingWithdrawReqId === req.id
-                              ? 'Withdrawing...'
-                              : 'Confirm Withdraw'}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* PERSONAL LEAVE STATUS, REMAINING DAYS & PER-LEAVE-TYPE ENTITLEMENTS */}
-        <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 sm:p-6 space-y-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <CalendarClock className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                    Personal Leave Status &amp; Remaining Days
-                  </h2>
-                  {selectedLeaveYear < currentEatYear && (
-                    <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-semibold bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border border-[#D9DFE6] dark:border-slate-700">
-                      {staffLeaveYearSummary.hasArchivedSnapshots
-                        ? `Archived Snapshot · ${selectedLeaveYear}`
-                        : `Past Year · ${selectedLeaveYear}`}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                  Calendar year 01 Jan {selectedLeaveYear} – 31 Dec {selectedLeaveYear}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <select
-                aria-label="Personal Leave Year"
-                value={selectedLeaveYear}
-                onChange={(e) => setSelectedLeaveYear(Number(e.target.value))}
-                className="bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md px-2.5 py-1.5 text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
-              >
-                {availableLeaveYears.map((yr) => (
-                  <option key={yr} value={yr}>
-                    {yr} {yr === currentEatYear ? '(Current Year)' : '(Archive)'}
-                  </option>
-                ))}
-              </select>
-
-              {onApplyLeave && (
-                <button
-                  type="button"
-                  disabled={activeLeaveRestriction.blocked}
-                  title={activeLeaveRestriction.message || undefined}
-                  onClick={() => {
-                    if (activeLeaveRestriction.blocked) return;
-                    onApplyLeave(staff.id);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Request Leave</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {activeLeaveRestriction.blocked && (
-            <div
-              role="alert"
-              className="px-4 py-3 rounded-lg bg-[#FFF2F2] dark:bg-rose-950/35 border border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-200 flex items-start gap-2.5 text-xs"
-            >
-              <AlertTriangle className="w-4 h-4 text-[#AA0808] dark:text-rose-400 shrink-0 mt-0.5" />
-              <p className="leading-relaxed font-medium">{activeLeaveRestriction.message}</p>
-            </div>
-          )}
-
-          {/* Concise HRIS Employee Leave Balance Summary Statement */}
-          <div className="px-4 py-3 rounded-lg bg-[#F5F9FF] dark:bg-[#17212E] border border-[#CFE3FC] dark:border-[#263B54]">
-            <p className="text-xs sm:text-[13px] leading-relaxed text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
-              <strong className="font-bold">Annual Leave:</strong>{' '}
-              <strong className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
-                {displayedRemaining} day{displayedRemaining === 1 ? '' : 's'} available
-              </strong>
-              {' · '}
-              <strong className="font-semibold text-[#C35500] dark:text-amber-300">
-                {displayedPending} day{displayedPending === 1 ? '' : 's'} pending
-              </strong>
-            </p>
-          </div>
-
-          {/* Clear Top Summary: Available Balance, Pending Days, Remaining After Pending */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            <div className="p-4 rounded-lg bg-[#EBF5FF]/70 dark:bg-[#0070F2]/10 border border-[#B3D7FF] dark:border-[#0070F2]/30">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF]">
-                  Available Balance
-                </span>
-                <span className="text-[11px] font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2]">
-                  {leavePct}% available
-                </span>
-              </div>
-              <p className={`text-2xl font-bold mt-1.5 tabular-nums ${leaveAccentColor}`}>
-                {displayedRemaining}{' '}
-                <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                  / {displayedEntitlement}d entitlement
-                </span>
-              </p>
-              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1 tabular-nums">
-                {displayedUsed}d approved in {selectedLeaveYear}
-                {selectedYearAnnualRow && selectedYearAnnualRow.hasInitialAllocation
-                  ? ` · Initial: ${selectedYearAnnualRow.permittedDays}d`
-                  : ''}
-                {selectedYearAnnualRow && selectedYearAnnualRow.adjustedDays !== 0
-                  ? ` · Adjusted ${
-                      selectedYearAnnualRow.adjustedDays > 0
-                        ? `+${selectedYearAnnualRow.adjustedDays}d`
-                        : `${selectedYearAnnualRow.adjustedDays}d`
-                    }`
-                  : ''}
-              </p>
-            </div>
-
-            <div className="p-4 rounded-lg bg-[#FFF4E5]/70 dark:bg-amber-950/20 border border-[#FAD6A5] dark:border-amber-900/50">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#C35500] dark:text-amber-300">
-                  Pending Days
-                </span>
-                <Clock className="w-4 h-4 text-[#C35500] dark:text-amber-400 shrink-0" />
-              </div>
-              <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 tabular-nums">
-                {displayedPending}{' '}
-                <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                  day{displayedPending === 1 ? '' : 's'}
-                </span>
-              </p>
-              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-                {displayedPending > 0 ? 'Pending approval' : 'No pending requests'}
-              </p>
-            </div>
-
-            <div className="p-4 rounded-lg bg-[#EBF8EE]/60 dark:bg-emerald-950/20 border border-[#B7E4C0] dark:border-emerald-900/50">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#188918] dark:text-emerald-300">
-                  Remaining After Pending
-                </span>
-                <CheckCircle2 className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
-              </div>
-              <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 tabular-nums">
-                {displayedRemainingAfterPending}{' '}
-                <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                  day{displayedRemainingAfterPending === 1 ? '' : 's'}
-                </span>
-              </p>
-              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-                Projected remaining balance
-                {selectedLeaveYear === currentEatYear && staff.otherLeaveDays > 0
-                  ? ` · ${staff.otherLeaveDays}d other types`
-                  : ''}
-              </p>
-            </div>
-          </div>
-
-          {/* Progress bar */}
-          <div className="space-y-1.5">
-            <div
-              role="progressbar"
-              aria-label="Available annual leave balance"
-              aria-valuenow={displayedRemaining}
-              aria-valuemin={0}
-              aria-valuemax={displayedEntitlement}
-              className="h-2.5 w-full rounded-full bg-[#EBEEF2] dark:bg-slate-800 overflow-hidden"
-            >
-              <div
-                className={`h-full rounded-full transition-all duration-500 ${leaveBarColor}`}
-                style={{ width: `${leavePct}%` }}
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* SECONDARY SECTIONS: PERSONAL LEAVE HISTORY + UPCOMING COURT DATES + COMPLETED HEARINGS & MILESTONES */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-          {/* PERSONAL LEAVE HISTORY */}
-          <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-            <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <ClipboardCheck className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                    My Leave History ({selectedLeaveYear})
-                  </h2>
-                  <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                    {leavesForSelectedYear.length} request{leavesForSelectedYear.length === 1 ? '' : 's'} in {selectedLeaveYear} · {staffLeaves.length} total
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {leavesForSelectedYear.length === 0 ? (
-              <div className="p-8 text-center space-y-2">
-                <CalendarDays className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
-                <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                  No leave requests recorded in {selectedLeaveYear}
-                </p>
-                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                  Your approved, pending, and declined leave requests for {selectedLeaveYear} appear here.
-                </p>
-              </div>
-            ) : (
-              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[360px] overflow-y-auto">
-                {leavesForSelectedYear.map((lr) => {
-                  const display = getLeaveDisplayStatus(lr);
-                  const badge = formatApprovalStatusBadge(display.statusBucket);
-                  const StatusIcon = badge.Icon;
-                  const breakdown = calculateUgandaLeaveBreakdown(
-                    lr.start_date,
-                    lr.end_date,
-                    configuredHolidays
-                  );
-                  const workingDays = breakdown.workingDays;
-                  const exclusionsClause = formatLeaveExclusionsClause(
-                    breakdown.weekendDays,
-                    breakdown.excludedHolidays
-                  );
-                  const splitByYear = splitLeaveWorkingDaysByYear(
-                    lr.start_date,
-                    lr.end_date,
-                    configuredHolidays
-                  );
-                  const splitEntries = Object.entries(splitByYear);
-                  const isCrossYear = splitEntries.length > 1;
-                  const matchedPolicy = matchLeaveTypePolicy(lr.leave_type, leaveTypePolicies);
-                  const matchedBalanceRow =
-                    staffLeaveYearSummary.rows.find((row) =>
-                      matchedPolicy
-                        ? row.leaveTypeCode === matchedPolicy.code
-                        : row.leaveTypeName.toLowerCase() === lr.leave_type.toLowerCase()
-                    ) || null;
-                  const daysInSelectedYear = splitByYear[selectedLeaveYear] ?? workingDays;
-                  const projectedRemainingDays = matchedBalanceRow
-                    ? Math.max(0, matchedBalanceRow.remainingDays - daysInSelectedYear)
-                    : null;
-                  const updatedRemainingDays = matchedBalanceRow
-                    ? Math.max(0, matchedBalanceRow.remainingDays)
-                    : null;
-                  const approverName = getLeaveAssignedApproverName(
-                    display.meta,
-                    lr.finalApproverName || lr.level1ApproverName || null
-                  );
-                  const rejectionReason = lr.rejectionReason || display.meta.rejectionReason || null;
-                  const cancellationReason =
-                    lr.cancellationReason || display.meta.cancellationReason || null;
-                  const statusMessage = buildHrisLeaveStatusMessage({
-                    statusBucket: display.statusBucket,
-                    approverName,
-                    projectedRemainingDays,
-                    updatedRemainingDays,
-                    declineReason: rejectionReason,
-                    cancellationReason,
-                  });
-                  const attachment = resolveLeaveAttachment(lr, display.meta);
-                  const isWithdrawingThis = withdrawingLeaveId === lr.id;
-                  const canWithdrawThis =
-                    display.statusBucket === 'Pending' &&
-                    (isPersonalMode || Boolean(staff.isCurrentUser) || isAdmin);
-                  return (
-                    <div key={lr.id} className="px-5 py-3.5 space-y-2.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                            <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                              {lr.leave_type}
-                            </span>
-                            <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
-                              ·
-                            </span>
-                            <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
-                              {workingDays} day{workingDays === 1 ? '' : 's'} requested
-                            </span>
-                            {exclusionsClause && (
-                              <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
-                                {exclusionsClause}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                            {formatCalendarDateReadable(lr.start_date)} – {formatCalendarDateReadable(lr.end_date)}
-                            {isCrossYear
-                              ? ` (${splitEntries.map(([y, d]) => `${y}: ${d}d`).join(' · ')})`
-                              : ''}
-                          </p>
-                          {statusMessage && (
-                            <p
-                              className={`text-[11px] font-medium ${
-                                display.statusBucket === 'Approved'
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : display.statusBucket === 'Rejected'
-                                  ? 'text-rose-600 dark:text-rose-400'
-                                  : display.statusBucket === 'Cancelled'
-                                  ? 'text-slate-600 dark:text-slate-400'
-                                  : 'text-amber-700 dark:text-amber-300'
-                              }`}
-                            >
-                              {statusMessage}
-                            </p>
-                          )}
-                          {lr.reason && (
-                            <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] line-clamp-2">
-                              {lr.reason}
-                            </p>
-                          )}
-                          {attachment && (
-                            <div className="pt-0.5">
-                              {attachment.url ? (
-                                <a
-                                  href={attachment.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#0070F2] dark:text-[#4DB1FF] hover:underline"
-                                >
-                                  <Paperclip className="w-3 h-3 shrink-0" />
-                                  <span className="truncate max-w-[220px]">{attachment.name}</span>
-                                  {attachment.size ? (
-                                    <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                                      ({formatLeaveAttachmentSize(attachment.size)})
-                                    </span>
-                                  ) : null}
-                                </a>
-                              ) : (
-                                <span className="inline-flex items-center gap-1.5 text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
-                                  <Paperclip className="w-3 h-3 shrink-0" />
-                                  <span className="truncate max-w-[220px]">{attachment.name}</span>
-                                  {attachment.size ? (
-                                    <span className="tabular-nums">
-                                      ({formatLeaveAttachmentSize(attachment.size)})
-                                    </span>
-                                  ) : null}
+                              {exclusionsClause && (
+                                <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                                  {exclusionsClause}
                                 </span>
                               )}
                             </div>
-                          )}
-                        </div>
+                            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                              {formatCalendarDateReadable(lr.start_date)} – {formatCalendarDateReadable(lr.end_date)}
+                              {isCrossYear
+                                ? ` (${splitEntries.map(([y, d]) => `${y}: ${d}d`).join(' · ')})`
+                                : ''}
+                            </p>
+                            {statusMessage && (
+                              <p
+                                className={`text-[11px] font-medium ${
+                                  display.statusBucket === 'Approved'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : display.statusBucket === 'Rejected'
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : display.statusBucket === 'Cancelled'
+                                    ? 'text-slate-600 dark:text-slate-400'
+                                    : 'text-amber-700 dark:text-amber-300'
+                                }`}
+                              >
+                                {statusMessage}
+                              </p>
+                            )}
+                            {lr.reason && (
+                              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] line-clamp-2">
+                                {lr.reason}
+                              </p>
+                            )}
+                            {attachment && (
+                              <div className="pt-0.5">
+                                {attachment.url ? (
+                                  <a
+                                    href={attachment.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#0070F2] dark:text-[#4DB1FF] hover:underline"
+                                  >
+                                    <Paperclip className="w-3 h-3 shrink-0" />
+                                    <span className="truncate max-w-[220px]">{attachment.name}</span>
+                                    {attachment.size ? (
+                                      <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                                        ({formatLeaveAttachmentSize(attachment.size)})
+                                      </span>
+                                    ) : null}
+                                  </a>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1.5 text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                                    <Paperclip className="w-3 h-3 shrink-0" />
+                                    <span className="truncate max-w-[220px]">{attachment.name}</span>
+                                    {attachment.size ? (
+                                      <span className="tabular-nums">
+                                        ({formatLeaveAttachmentSize(attachment.size)})
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
 
-                        <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
-                          {canWithdrawThis && !isWithdrawingThis && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setWithdrawingLeaveId(lr.id);
-                                setWithdrawReasonDraft('');
-                              }}
-                              className="px-2.5 py-1 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#FFF2F2] hover:border-[#F7C4C4] hover:text-[#AA0808] dark:hover:bg-rose-950/30 dark:hover:text-rose-300 text-[#556B82] dark:text-slate-300 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
-                            >
-                              Withdraw
-                            </button>
-                          )}
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold whitespace-nowrap ${badge.className}`}
-                          >
-                            <StatusIcon className="w-3.5 h-3.5 shrink-0" />
-                            <span>{display.badgeLabel}</span>
-                          </span>
-                        </div>
-                      </div>
-
-                      {isWithdrawingThis && (
-                        <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
-                          <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
-                            Withdraw this pending leave request? Its dates and pending balance will be released immediately.
-                          </p>
-                          <input
-                            type="text"
-                            value={withdrawReasonDraft}
-                            onChange={(e) => setWithdrawReasonDraft(e.target.value)}
-                            placeholder="Optional reason for withdrawing..."
-                            className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
-                          />
-                          <div className="flex items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              disabled={submittingWithdrawId === lr.id}
-                              onClick={() => {
-                                setWithdrawingLeaveId(null);
-                                setWithdrawReasonDraft('');
-                              }}
-                              className="h-7 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-[11px] font-semibold text-[#556B82] dark:text-slate-300 cursor-pointer"
-                            >
-                              Keep Request
-                            </button>
-                            <button
-                              type="button"
-                              disabled={submittingWithdrawId === lr.id}
-                              onClick={async () => {
-                                setSubmittingWithdrawId(lr.id);
-                                try {
-                                  await cancelLeaveRequest({
-                                    leave: lr,
-                                    actor: {
-                                      ...(currentActorIdentity || {
-                                        id: staff.id,
-                                        userId: staff.userId || null,
-                                        employeeId: staff.employeeId || staff.id,
-                                        email: staff.email,
-                                        name: staff.name,
-                                      }),
-                                      isSuperAdmin: Boolean(effectiveUser?.isSuperAdmin),
-                                      isHrAdmin: isAdmin,
-                                    },
-                                    reason: withdrawReasonDraft.trim() || undefined,
-                                  });
-                                  setWithdrawingLeaveId(null);
+                          <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
+                            {canWithdrawThis && !isWithdrawingThis && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWithdrawingLeaveId(lr.id);
                                   setWithdrawReasonDraft('');
-                                  setLeaveWorkflowTick((v) => v + 1);
-                                  showCleanMessage(
-                                    'Leave request withdrawn and dates released.',
-                                    'success'
-                                  );
-                                } catch (err: any) {
-                                  showCleanMessage(
-                                    err?.message || 'Unable to withdraw leave request.',
-                                    'error'
-                                  );
-                                } finally {
-                                  setSubmittingWithdrawId(null);
-                                }
-                              }}
-                              className="h-7 px-3 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                }}
+                                className="px-2.5 py-1 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#FFF2F2] hover:border-[#F7C4C4] hover:text-[#AA0808] dark:hover:bg-rose-950/30 dark:hover:text-rose-300 text-[#556B82] dark:text-slate-300 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                              >
+                                Withdraw
+                              </button>
+                            )}
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold whitespace-nowrap ${badge.className}`}
                             >
-                              {submittingWithdrawId === lr.id ? 'Withdrawing...' : 'Confirm Withdraw'}
-                            </button>
+                              <StatusIcon className="w-3.5 h-3.5 shrink-0" />
+                              <span>{display.badgeLabel}</span>
+                            </span>
                           </div>
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
 
-          {/* UPCOMING COURT DATES & DEADLINES (Hidden for Finance Assistant so individual case records are not exposed) */}
-          {!isOnlyFinanceAssistant && (
+                        {isWithdrawingThis && (
+                          <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
+                            <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
+                              Withdraw this pending leave request? Its dates and pending balance will be released immediately.
+                            </p>
+                            <input
+                              type="text"
+                              value={withdrawReasonDraft}
+                              onChange={(e) => setWithdrawReasonDraft(e.target.value)}
+                              placeholder="Optional reason for withdrawing..."
+                              className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
+                            />
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={submittingWithdrawId === lr.id}
+                                onClick={() => {
+                                  setWithdrawingLeaveId(null);
+                                  setWithdrawReasonDraft('');
+                                }}
+                                className="h-7 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-[11px] font-semibold text-[#556B82] dark:text-slate-300 cursor-pointer"
+                              >
+                                Keep Request
+                              </button>
+                              <button
+                                type="button"
+                                disabled={submittingWithdrawId === lr.id}
+                                onClick={async () => {
+                                  setSubmittingWithdrawId(lr.id);
+                                  try {
+                                    await cancelLeaveRequest({
+                                      leave: lr,
+                                      actor: {
+                                        ...(currentActorIdentity || {
+                                          id: staff.id,
+                                          userId: staff.userId || null,
+                                          employeeId: staff.employeeId || staff.id,
+                                          email: staff.email,
+                                          name: staff.name,
+                                        }),
+                                        isSuperAdmin: Boolean(effectiveUser?.isSuperAdmin),
+                                        isHrAdmin: isAdmin,
+                                      },
+                                      reason: withdrawReasonDraft.trim() || undefined,
+                                    });
+                                    setWithdrawingLeaveId(null);
+                                    setWithdrawReasonDraft('');
+                                    setLeaveWorkflowTick((v) => v + 1);
+                                    showCleanMessage(
+                                      'Leave request withdrawn and dates released.',
+                                      'success'
+                                    );
+                                  } catch (err: any) {
+                                    showCleanMessage(
+                                      err?.message || 'Unable to withdraw leave request.',
+                                      'error'
+                                    );
+                                  } finally {
+                                    setSubmittingWithdrawId(null);
+                                  }
+                                }}
+                                className="h-7 px-3 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {submittingWithdrawId === lr.id ? 'Withdrawing...' : 'Confirm Withdraw'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* TAB: REQUISITIONS */}
+        {personalWorkspaceTab === 'requisitions' && (
+          <div className="space-y-6">
+            {renderRequisitionStatusSection()}
+
+            {/* APPROVED REQUISITIONS MODULE (Synced from Approvals & eRequisition) */}
             <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-              <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
+              <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <Calendar className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
                   <div className="min-w-0">
                     <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                      Upcoming Hearings &amp; Deadlines
+                      Approved Requisitions
                     </h2>
                     <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                      {upcomingHearings.length} scheduled appearance{upcomingHearings.length === 1 ? '' : 's'}
+                      {approvedStaffRequisitions.length} approved · Total{' '}
+                      {formatRequisitionMoney(requisitionCounts.approvedUgx, 'UGX')}
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('causelist')}
-                  className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  Cause List
-                </button>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-[#EBF8EE] dark:bg-emerald-950/50 border border-[#B7E4C0] dark:border-emerald-800/60 text-[11px] font-semibold text-[#188918] dark:text-emerald-300">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>Synced with eRequisition Approvals</span>
+                </span>
               </div>
 
-              {upcomingHearings.length === 0 ? (
-                <div className="p-8 text-center space-y-1.5">
-                  <Calendar className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+              {approvedStaffRequisitions.length === 0 ? (
+                <div className="p-6 text-center space-y-1.5">
+                  <CheckCircle2 className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
                   <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                    No upcoming court dates scheduled
+                    No approved requisitions yet
                   </p>
                   <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                    Hearings and mentions assigned to you appear here once calendared.
+                    Requisitions approved by Admin &amp; Finance Assistant or Management appear here with budget details and reviewer notes.
                   </p>
                 </div>
               ) : (
-                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[360px] overflow-y-auto">
-                  {upcomingHearings.map((h) => (
-                    <button
-                      key={h.id}
-                      type="button"
-                      onClick={() => {
-                        if (h.linkedCase) setSelectedCase(h.linkedCase);
-                        else setActiveTab('causelist');
-                      }}
-                      className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer space-y-1.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
-                          <Gavel className="w-3.5 h-3.5 shrink-0" />
-                          <span>{h.purpose}</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[#556B82] dark:text-slate-300 font-mono tabular-nums">
-                          <Clock className="w-3.5 h-3.5 shrink-0" />
-                          <span>
-                            {formatCalendarDateReadable(h.date)} · {h.time}
-                          </span>
-                        </span>
+                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                  {approvedStaffRequisitions.map((req) => {
+                    const summary = getRequisitionApprovalSummary(req);
+                    const isWithdrawingThis =
+                      withdrawingReqTarget?.id === req.id &&
+                      withdrawingReqTarget.section === 'approved';
+                    return (
+                      <div key={`approved-${req.id}`} className="px-5 py-4 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                              <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                                {req.referenceCode}
+                              </span>
+                              <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                                ·
+                              </span>
+                              <span className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                                {formatRequisitionMoney(req.totalAmount || req.amount, req.currency)}
+                              </span>
+                              {req.dateRequired && (
+                                <>
+                                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                                    ·
+                                  </span>
+                                  <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                                    Required: {req.dateRequired}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                              {req.activityName || req.purpose}
+                            </p>
+                            <p className="text-[11px] text-[#188918] dark:text-emerald-400 font-medium">
+                              {summary.stageSummary}
+                              {summary.lastTimestamp ? ` · ${summary.lastTimestamp}` : ''}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {!isWithdrawingThis && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWithdrawingReqTarget({ id: req.id, section: 'approved' });
+                                  setWithdrawReqReasonDraft('');
+                                }}
+                                className="px-2.5 py-1 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#FFF2F2] hover:border-[#F7C4C4] hover:text-[#AA0808] dark:hover:bg-rose-950/30 dark:hover:text-rose-300 text-[#556B82] dark:text-slate-300 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                              >
+                                Withdraw
+                              </button>
+                            )}
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#EBF8EE] dark:bg-emerald-950/50 border border-[#B7E4C0] dark:border-emerald-800/60 text-xs font-semibold text-[#188918] dark:text-emerald-300 whitespace-nowrap">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>Approved</span>
+                            </span>
+                          </div>
+                        </div>
+
+                        {Array.isArray(req.budgetDetails) && req.budgetDetails.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {req.budgetDetails.map((row) => (
+                              <span
+                                key={row.id}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#E5E8EC] dark:border-[#2E3742] text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3]"
+                              >
+                                <span className="font-medium">{row.standardItems || row.content || 'Item'}</span>
+                                {row.content && row.standardItems && row.content !== row.standardItems ? (
+                                  <span className="text-[#556B82] dark:text-[#8A9DB2]">· {row.content}</span>
+                                ) : null}
+                                <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
+                                  {formatRequisitionMoney(row.amount, req.currency)}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {summary.latestApproverNote && (
+                          <div className="px-3 py-2 rounded-md bg-[#F5F9FF] dark:bg-[#17212E] border border-[#D9E6F7] dark:border-[#263B54] flex items-start gap-2 text-[11px] text-[#1D2D3E] dark:text-[#D5DCE3]">
+                            <MessageSquareQuote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
+                            <div className="min-w-0">
+                              <span className="font-semibold text-[#556B82] dark:text-[#8A9DB2]">
+                                {summary.latestApproverNote.actorName}:{' '}
+                              </span>
+                              <span>{summary.latestApproverNote.reason}</span>
+                            </div>
+                          </div>
+                        )}
+
+                        {isWithdrawingThis && (
+                          <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
+                            <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
+                              Withdraw approved requisition {req.referenceCode}?
+                            </p>
+                            <input
+                              type="text"
+                              value={withdrawReqReasonDraft}
+                              onChange={(e) => setWithdrawReqReasonDraft(e.target.value)}
+                              placeholder="Optional reason for withdrawing..."
+                              className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
+                            />
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={submittingWithdrawReqId === req.id}
+                                onClick={() => {
+                                  setWithdrawingReqTarget(null);
+                                  setWithdrawReqReasonDraft('');
+                                }}
+                                className="h-7 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-[11px] font-semibold text-[#556B82] dark:text-slate-300 cursor-pointer"
+                              >
+                                Keep Request
+                              </button>
+                              <button
+                                type="button"
+                                disabled={submittingWithdrawReqId === req.id}
+                                onClick={() => void handleConfirmWithdrawRequisition(req)}
+                                className="h-7 px-3 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {submittingWithdrawReqId === req.id
+                                  ? 'Withdrawing...'
+                                  : 'Confirm Withdraw'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
-                        {h.caseTitle}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                        <span className="font-mono font-semibold text-[#1D2D3E] dark:text-slate-300">
-                          {h.suitNumber}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="truncate">{h.court}</span>
-                      </div>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </section>
-          )}
+          </div>
+        )}
 
-          {/* COMPLETED / CLOSED HEARINGS (Hidden for Finance Assistant so individual case records are not exposed) */}
-          {!isOnlyFinanceAssistant && (
-            <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-              <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center gap-2.5">
-                <ShieldCheck className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
-                    Completed &amp; Closed Hearings
-                  </h2>
-                  <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
-                    {completedHearings.length} concluded record{completedHearings.length === 1 ? '' : 's'}
-                  </p>
-                </div>
+        {/* TAB: CASES & HEARINGS (OR FIRM STATISTICS FOR FINANCE ASSISTANT) */}
+        {personalWorkspaceTab === 'cases' && (
+          <div className="space-y-6">
+            {renderCasesOrFirmStatsSection()}
+
+            {!isOnlyFinanceAssistant && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                {/* UPCOMING COURT DATES & DEADLINES */}
+                <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+                  <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Calendar className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                      <div className="min-w-0">
+                        <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                          Upcoming Hearings &amp; Deadlines
+                        </h2>
+                        <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                          {upcomingHearings.length} scheduled appearance{upcomingHearings.length === 1 ? '' : 's'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('causelist')}
+                      className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Cause List
+                    </button>
+                  </div>
+
+                  {upcomingHearings.length === 0 ? (
+                    <div className="p-8 text-center space-y-1.5">
+                      <Calendar className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+                      <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                        No upcoming court dates scheduled
+                      </p>
+                      <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                        Hearings and mentions assigned to you appear here once calendared.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[360px] overflow-y-auto">
+                      {upcomingHearings.map((h) => (
+                        <button
+                          key={h.id}
+                          type="button"
+                          onClick={() => {
+                            if (h.linkedCase) setSelectedCase(h.linkedCase);
+                            else setActiveTab('causelist');
+                          }}
+                          className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                              <Gavel className="w-3.5 h-3.5 shrink-0" />
+                              <span>{h.purpose}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[#556B82] dark:text-slate-300 font-mono tabular-nums">
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {formatCalendarDateReadable(h.date)} · {h.time}
+                              </span>
+                            </span>
+                          </div>
+                          <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
+                            {h.caseTitle}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                            <span className="font-mono font-semibold text-[#1D2D3E] dark:text-slate-300">
+                              {h.suitNumber}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">{h.court}</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* COMPLETED / CLOSED HEARINGS */}
+                <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+                  <div className="px-5 py-4 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center gap-2.5">
+                    <ShieldCheck className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                        Completed &amp; Closed Hearings
+                      </h2>
+                      <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                        {completedHearings.length} concluded record{completedHearings.length === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {completedHearings.length === 0 ? (
+                    <div className="p-8 text-center space-y-1.5">
+                      <CheckCircle2 className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+                      <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                        No concluded hearings recorded yet
+                      </p>
+                      <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                        Completed appearances and disposed matters assigned to you are archived here.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[360px] overflow-y-auto">
+                      {completedHearings.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            if (item.linkedCase) setSelectedCase(item.linkedCase);
+                            else setActiveTab('causelist');
+                          }}
+                          className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-[#188918] dark:text-emerald-400">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>{item.status}</span>
+                            </span>
+                            <span className="text-[#556B82] dark:text-[#8A9DB2] font-mono tabular-nums">
+                              {formatCalendarDateReadable(item.date)}
+                            </span>
+                          </div>
+                          <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
+                            {item.caseTitle}
+                          </p>
+                          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] truncate">
+                            {item.suitNumber} · {item.court}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
               </div>
+            )}
+          </div>
+        )}
 
-              {completedHearings.length === 0 ? (
-                <div className="p-8 text-center space-y-1.5">
-                  <CheckCircle2 className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
-                  <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                    No concluded hearings recorded yet
-                  </p>
-                  <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                    Completed appearances and disposed matters assigned to you are archived here.
-                  </p>
-                </div>
-              ) : (
-                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[300px] overflow-y-auto">
-                  {completedHearings.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        if (item.linkedCase) setSelectedCase(item.linkedCase);
-                        else setActiveTab('causelist');
-                      }}
-                      className="w-full text-left px-5 py-3.5 hover:bg-[#F5F6F7]/90 dark:hover:bg-[#24394E]/30 transition cursor-pointer space-y-1"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#188918] dark:text-emerald-400">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>{item.status}</span>
-                        </span>
-                        <span className="text-[#556B82] dark:text-[#8A9DB2] font-mono tabular-nums">
-                          {formatCalendarDateReadable(item.date)}
-                        </span>
-                      </div>
-                      <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug">
-                        {item.caseTitle}
-                      </p>
-                      <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] truncate">
-                        {item.suitNumber} · {item.court}
-                      </p>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* PERSONAL MILESTONES & COLLEAGUE WISHES */}
+        {/* TAB: MILESTONES & WISHES */}
+        {personalWorkspaceTab === 'milestones' && (
           <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 space-y-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -3052,7 +3229,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               )}
             </div>
           </section>
-        </div>
+        )}
       </div>
     );
   }

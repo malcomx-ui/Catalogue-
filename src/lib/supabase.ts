@@ -189,7 +189,7 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
         : (user as any).is_branch_admin !== undefined
         ? Boolean((user as any).is_branch_admin)
         : Boolean(source?.isBranchAdmin ?? roleMeta.isBranchAdmin);
-    const isSuperAdmin = Boolean(roleMeta.isSuperAdmin || rawIsSuperAdmin);
+    const isSuperAdmin = Boolean(roleMeta.isSuperAdmin);
     const canImportMortgagesFlag = Boolean(
       isSuperAdmin ||
       isExplicitMortgageImportEmail(effectiveEmail) ||
@@ -3228,7 +3228,7 @@ export function isUserAdmin(u: any): boolean {
   const email = String(effective.email || '').toLowerCase().trim();
   const title = String(effective.roleTitle || (effective as any).role_title || '').toLowerCase().trim();
 
-  const explicitSuper = Boolean(
+  const explicitExecutiveOrSuper = Boolean(
     effective.isSuperAdmin ||
       (effective as any).is_super_admin ||
       role === 'super_admin' ||
@@ -3237,10 +3237,14 @@ export function isUserAdmin(u: any): boolean {
       role === 'partner' ||
       role === 'managing_partner' ||
       roleId === 'role-super-admin' ||
+      roleId === 'role-managing-partner' ||
+      roleId === 'role-partner' ||
       roleId === 'system_admin' ||
-      email === 'infosightug@gmail.com'
+      email === 'infosightug@gmail.com' ||
+      email === 'charlesmuhumuza@mkadvocates.ug' ||
+      title === 'managing partner'
   );
-  if (explicitSuper) return true;
+  if (explicitExecutiveOrSuper) return true;
 
   if (
     role === 'admin_finance_assistant' ||
@@ -3269,25 +3273,68 @@ export function isUserAdmin(u: any): boolean {
   return role === 'admin';
 }
 
+export function isManagingPartnerUser(u: any): boolean {
+  const effective = getEffectiveUser(u);
+  if (!effective) return false;
+  const email = String(effective.email || '').toLowerCase().trim();
+  if (email === 'infosightug@gmail.com') return false;
+  const role = String(effective.role || '').toLowerCase().trim();
+  const roleId = String(effective.roleId || (effective as any).role_id || '').toLowerCase().trim();
+  const title = String(effective.roleTitle || (effective as any).role_title || '').toLowerCase().trim();
+  return Boolean(
+    email === 'charlesmuhumuza@mkadvocates.ug' ||
+      role === 'managing_partner' ||
+      role === 'managing-partner' ||
+      roleId === 'role-managing-partner' ||
+      roleId === 'managing_partner' ||
+      title === 'managing partner'
+  );
+}
+
 export function isStrictSuperAdmin(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective) return false;
-  const role = String(effective.role || '').toLowerCase().trim();
-  const roleId = String(effective.roleId || (effective as any).role_id || '').toLowerCase().trim();
   const email = String(effective.email || '').toLowerCase().trim();
+  if (email === 'infosightug@gmail.com') return true;
+  if (isManagingPartnerUser(effective)) return false;
 
-  return Boolean(
-    effective.isSuperAdmin ||
-      (effective as any).is_super_admin ||
-      role === 'super_admin' ||
-      role === 'superadmin' ||
-      role === 'system_admin' ||
-      role === 'partner' ||
-      role === 'managing_partner' ||
-      roleId === 'role-super-admin' ||
-      roleId === 'system_admin' ||
-      email === 'infosightug@gmail.com'
-  );
+  const role = String(effective.role || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+  const roleId = String(effective.roleId || (effective as any).role_id || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[\s-]+/g, '_');
+
+  if (
+    role === 'super_admin' ||
+    role === 'superadmin' ||
+    role === 'system_admin' ||
+    roleId === 'role_super_admin' ||
+    roleId === 'super_admin' ||
+    roleId === 'system_admin'
+  ) {
+    return true;
+  }
+
+  if (effective.isSuperAdmin === true || (effective as any).is_super_admin === true) {
+    const nonSuperRoles = new Set([
+      'managing_partner',
+      'role_managing_partner',
+      'partner',
+      'role_partner',
+      'branch_admin',
+      'office_admin',
+      'admin_finance_assistant',
+      'finance_assistant',
+      'team_lead',
+      'lawyer',
+      'advocate',
+      'clerk',
+      'hr_manager',
+    ]);
+    return !nonSuperRoles.has(role) && !nonSuperRoles.has(roleId);
+  }
+
+  return false;
 }
 
 export function isOnlySuperAdmin(u: any): boolean {
@@ -3295,6 +3342,7 @@ export function isOnlySuperAdmin(u: any): boolean {
   if (!effective) return false;
   const email = String(effective.email || '').toLowerCase().trim();
   if (email === 'infosightug@gmail.com') return true;
+  if (isManagingPartnerUser(effective)) return false;
 
   const role = String(effective.role || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
   const roleId = String(effective.roleId || (effective as any).role_id || '')
@@ -3313,7 +3361,10 @@ export function isOnlySuperAdmin(u: any): boolean {
 
   if (effective.isSuperAdmin === true || (effective as any).is_super_admin === true) {
     const nonSuperRoles = new Set([
+      'managing_partner',
+      'role_managing_partner',
       'partner',
+      'role_partner',
       'branch_admin',
       'office_admin',
       'admin_finance_assistant',

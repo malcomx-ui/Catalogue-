@@ -165,13 +165,15 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
           onChange={(e) => setRoleId(e.target.value)}
           className="mt-1 block w-full rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2 shadow-xs focus:border-blue-500 focus:outline-none bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
         >
-          <option value="super_admin">{CANONICAL_ROLE_TITLES.super_admin} (Global Full Access)</option>
-          <option value="partner">{CANONICAL_ROLE_TITLES.partner} (Firm-Wide Executive Access)</option>
+          <option value="super_admin">{CANONICAL_ROLE_TITLES.super_admin} (Technical System Full Access)</option>
+          <option value="managing_partner">{CANONICAL_ROLE_TITLES.managing_partner} (Firm-Wide Executive &amp; Approvals)</option>
+          <option value="partner">{CANONICAL_ROLE_TITLES.partner} (Firm-Wide Partner Access)</option>
           <option value="branch_admin">{CANONICAL_ROLE_TITLES.branch_admin} (Assigned Branch Operations)</option>
           <option value="team_lead">{CANONICAL_ROLE_TITLES.team_lead} (Regional Litigation Lead)</option>
           <option value="lawyer">{CANONICAL_ROLE_TITLES.lawyer} (Litigation Counsel)</option>
           <option value="clerk">{CANONICAL_ROLE_TITLES.clerk} (Court Filings &amp; Registry)</option>
           <option value="admin_finance_assistant">{CANONICAL_ROLE_TITLES.admin_finance_assistant} (View All, Edit Own Branch)</option>
+          <option value="finance_assistant">{CANONICAL_ROLE_TITLES.finance_assistant} (Firm-Wide Finance Approvals)</option>
         </select>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
           {isSystemAdmin

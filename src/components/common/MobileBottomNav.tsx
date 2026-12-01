@@ -1,7 +1,7 @@
 import React from 'react';
 import { useApp, NavigationTab } from '../../context/AppContext';
 import { isUserAdmin, getEffectiveUser } from '../../lib/supabase';
-import { isSuperAdminUser } from '../../lib/hrSupabase';
+import { isSuperAdminUser, isManagingPartnerUser } from '../../lib/hrSupabase';
 import {
   Briefcase,
   CalendarDays,
@@ -27,6 +27,7 @@ export const MobileBottomNav: React.FC = () => {
   const effectiveUser = getEffectiveUser(currentUser);
   const isAdmin = isUserAdmin(effectiveUser);
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
+  const isManagingPartner = isManagingPartnerUser(effectiveUser);
   const scheduledHearingsCount = hearings.filter((h) => h.status === 'Scheduled').length;
   const branchScopedCasesCount = React.useMemo(() => {
     if (userPermissions.canViewAllBranches) return cases.length;
@@ -98,8 +99,8 @@ export const MobileBottomNav: React.FC = () => {
         )}
       </button>
 
-      {/* Pleadings / Documents Tab - Restricted to Super Admins only */}
-      {isSuperAdmin && (
+      {/* Pleadings / Documents Tab - Super Admins and Managing Partner */}
+      {(isSuperAdmin || isManagingPartner) && (
         <button
           onClick={() => setActiveTab('documents')}
           className={`flex-1 py-1 px-1 flex flex-col items-center justify-center min-h-[44px] rounded-lg transition-colors relative ${

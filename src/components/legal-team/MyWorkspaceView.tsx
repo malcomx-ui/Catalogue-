@@ -375,6 +375,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
               .map((row: any) => {
                 const display = getLeaveDisplayStatus(row);
                 const resolvedAtt = resolveLeaveAttachment(row, display.meta);
+                const rawStartDate = String(row.start_date || row.from_date || '').slice(0, 10);
+                const rawEndDate = String(row.end_date || row.return_date || '').slice(0, 10);
                 return {
                   id: String(row.id),
                   employee_id: String(row.employee_id || empId),
@@ -382,9 +384,9 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                   employeeEmail: String(row.employee_email || email),
                   branchName: String(row.branch_name || foundUnified?.branchName || effectiveUser?.branchName || ''),
                   leave_type: String(row.leave_type || 'Annual Leave'),
-                  start_date: String(row.start_date || '').slice(0, 10),
-                  end_date: String(row.end_date || '').slice(0, 10),
-                  days: Number(row.days) || calculateUgandaWorkingDays(String(row.start_date || ''), String(row.end_date || ''), configuredHolidays),
+                  start_date: rawStartDate,
+                  end_date: rawEndDate,
+                  days: Number(row.days) || calculateUgandaWorkingDays(rawStartDate, rawEndDate, configuredHolidays),
                   reason: String(row.reason || ''),
                   status: display.statusBucket,
                   workflowStage: display.stage,

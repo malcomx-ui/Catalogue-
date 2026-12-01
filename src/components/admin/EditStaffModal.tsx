@@ -204,11 +204,15 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base sm:text-lg font-bold">Edit Staff Account</h2>
-                {user.isSuperAdmin && (
+                {user.isSuperAdmin ? (
                   <span className="text-[10px] font-mono bg-[#0070F2]/20 text-[#4DB1FF] border border-[#4DB1FF]/30 px-2 py-0.5 rounded-[4px] font-bold">
                     Super Admin
                   </span>
-                )}
+                ) : user.role === 'managing_partner' ? (
+                  <span className="text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-400/30 px-2 py-0.5 rounded-[4px] font-bold">
+                    Managing Partner
+                  </span>
+                ) : null}
               </div>
               <p className="text-xs text-[#A9B9CA] mt-0.5">
                 Update credentials, name, password, and station assignment for {user.name}
@@ -399,7 +403,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                     </span>
                     <span className="text-slate-500 dark:text-slate-400">
                       {isRoleSuperAdmin
-                        ? 'Automatically granted to Managing Partner / Super Admin accounts.'
+                        ? 'Automatically granted to Super Admin (IT Coordinator) accounts.'
                         : 'Explicitly grants this staff member access to bulk Excel mortgage import tools.'}
                     </span>
                   </div>
