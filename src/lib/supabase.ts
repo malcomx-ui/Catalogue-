@@ -2597,6 +2597,14 @@ export const PocketBaseService = {
         }
       });
     }
+    const rawPbById = new Map<string, any>();
+    const rawPbByEmail = new Map<string, any>();
+    rawPbUsers.forEach((r) => {
+      if (r?.id) rawPbById.set(String(r.id), r);
+      const em = String(r?.email || '').trim().toLowerCase();
+      if (em) rawPbByEmail.set(em, r);
+    });
+
     staffList.forEach((u, idx) => {
       const matchedEmp = empRows.length > 0
         ? findMatchingEmployee(empRows, {
@@ -2606,6 +2614,9 @@ export const PocketBaseService = {
           })
         : undefined;
       const emailKey = String(u.email || '').trim().toLowerCase();
+      const rawPb =
+        (u.id ? rawPbById.get(String(u.id)) : undefined) ||
+        (emailKey ? rawPbByEmail.get(emailKey) : undefined);
       const ov =
         (emailKey ? localOverrides[emailKey] : undefined) ||
         (matchedEmp?.id ? localOverrides[String(matchedEmp.id).trim().toLowerCase()] : undefined) ||
@@ -2629,8 +2640,54 @@ export const PocketBaseService = {
       const isFinal = resolveFlag('is_final_approver', 'isFinalApprover');
       const resolvedEmpId = matchedEmp?.id ? String(matchedEmp.id) : u.employeeId || u.employee_id || null;
 
+      // Re-hydrate role & roleTitle from PocketBase users + linked employees.job_title + local overrides
+      // so roles never silently revert to 'Litigation Advocate' when PocketBase users omits role_id/role_title or uses a fallback select value.
+      const rawPbRole = String(rawPb?.role || '').trim();
+      const rawPbRoleId = String(rawPb?.role_id || rawPb?.roleId || '').trim();
+      const rawPbRoleTitle = String(rawPb?.role_title || rawPb?.roleTitle || '').trim();
+      const empJobTitle = String(matchedEmp?.job_title || '').trim();
+      const empRole = String(matchedEmp?.role || '').trim();
+      const empRoleId = String(matchedEmp?.role_id || '').trim();
+      const ovRole = String(ov?.role || '').trim();
+      const ovRoleId = String(ov?.role_id || ov?.roleId || '').trim();
+      const ovRoleTitle = String(ov?.role_title || ov?.roleTitle || ov?.job_title || '').trim();
+
+      const pbHasExplicitNonFallbackRole = Boolean(
+        rawPbRoleId ||
+          (rawPbRole &&
+            rawPbRole.toLowerCase() !== 'lawyer' &&
+            rawPbRole.toLowerCase() !== 'staff' &&
+            rawPbRole.toLowerCase() !== 'user')
+      );
+      const effectiveRawRole = pbHasExplicitNonFallbackRole
+        ? rawPbRole
+        : (ovRole || empRole || rawPbRole || u.role);
+      const effectiveRawRoleId =
+        rawPbRoleId || ovRoleId || empRoleId || (pbHasExplicitNonFallbackRole ? u.roleId : '');
+      const effectiveExplicitTitle =
+        rawPbRoleTitle || empJobTitle || ovRoleTitle || u.roleTitle || '';
+
+      const hydratedRoleMeta = resolveUserRoleMeta(
+        effectiveRawRole,
+        effectiveRawRoleId,
+        Boolean(rawPb?.is_super_admin ?? ov?.is_super_admin ?? u.isSuperAdmin),
+        u.email,
+        effectiveExplicitTitle
+      );
+      const hydratedRoleTitle = resolveRoleDisplayTitle(
+        hydratedRoleMeta.role,
+        effectiveExplicitTitle || hydratedRoleMeta.roleTitle,
+        hydratedRoleMeta.roleId
+      );
+
       staffList[idx] = {
         ...u,
+        role: hydratedRoleMeta.role as any,
+        roleId: hydratedRoleMeta.roleId,
+        role_id: hydratedRoleMeta.roleId,
+        roleTitle: hydratedRoleTitle,
+        isSuperAdmin: hydratedRoleMeta.isSuperAdmin,
+        isBranchAdmin: hydratedRoleMeta.isBranchAdmin,
         employeeId: resolvedEmpId,
         employee_id: resolvedEmpId,
         isEmployee: true,
@@ -2692,11 +2749,12 @@ export const PocketBaseService = {
       payload.emailVisibility = true;
     }
     if (roleMeta) {
+      const requestedRoleTitle = String(updates.roleTitle || (updates as any).role_title || '').trim();
       payload.role = roleMeta.role;
       payload.role_id = roleMeta.roleId;
       payload.role_title = roleMeta.isCustom
-        ? (updates.roleTitle || roleMeta.roleTitle)
-        : roleMeta.roleTitle;
+        ? (requestedRoleTitle || roleMeta.roleTitle)
+        : resolveRoleDisplayTitle(roleMeta.role, requestedRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
       payload.is_super_admin = roleMeta.isSuperAdmin;
       payload.is_branch_admin = roleMeta.isBranchAdmin;
     } else {
@@ -2895,8 +2953,21 @@ export const PocketBaseService = {
         updated?.employee_id || (typeof explicitEmployeeId === 'string' ? explicitEmployeeId : null) || null;
       let syncWarning: string | undefined;
 
+      // Always carry the authoritative requested role/role_title into employee sync so a stripped PB users response cannot revert employees.job_title
+      const authoritativeRolePatch =
+        actorIsStrictSuperAdmin && hasRoleChange
+          ? {
+              ...(protectedPayload.role !== undefined ? { role: protectedPayload.role } : {}),
+              ...(protectedPayload.role_id !== undefined ? { role_id: protectedPayload.role_id } : {}),
+              ...(protectedPayload.role_title !== undefined ? { role_title: protectedPayload.role_title } : {}),
+              ...(protectedPayload.is_super_admin !== undefined ? { is_super_admin: protectedPayload.is_super_admin } : {}),
+              ...(protectedPayload.is_branch_admin !== undefined ? { is_branch_admin: protectedPayload.is_branch_admin } : {}),
+            }
+          : {};
+
       const empSyncInput = {
         ...(dobUpdate.present ? { ...updated, ...buildDobPersistencePayload(dobUpdate.value) } : updated),
+        ...authoritativeRolePatch,
         ...(protectedPayload.is_level1_approver !== undefined ? { is_level1_approver: protectedPayload.is_level1_approver } : {}),
         ...(protectedPayload.is_level2_approver !== undefined ? { is_level2_approver: protectedPayload.is_level2_approver } : {}),
         ...(protectedPayload.is_final_approver !== undefined ? { is_final_approver: protectedPayload.is_final_approver } : {}),
@@ -2927,6 +2998,35 @@ export const PocketBaseService = {
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
       invalidatePbCache('pb:unified:directory');
+
+      if (actorIsStrictSuperAdmin && hasRoleChange && roleMeta) {
+        const persistedRoleTitle = String(
+          protectedPayload.role_title || roleMeta.roleTitle || ''
+        ).trim();
+        const roleOverride: Record<string, any> = {
+          role: protectedPayload.role || roleMeta.role,
+          role_id: protectedPayload.role_id || roleMeta.roleId,
+          role_title: persistedRoleTitle,
+          job_title: persistedRoleTitle,
+          is_super_admin: Boolean(protectedPayload.is_super_admin ?? roleMeta.isSuperAdmin),
+          is_branch_admin: Boolean(protectedPayload.is_branch_admin ?? roleMeta.isBranchAdmin),
+        };
+        const ovEmail = cleanEmail || lookupEmail || String(updated?.email || '').trim().toLowerCase();
+        if (ovEmail) writeLocalHrOverride(ovEmail, roleOverride);
+        if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, roleOverride);
+        if (targetId) writeLocalHrOverride(targetId, roleOverride);
+        patchCachedUnifiedDirectoryEntry(
+          { id: linkedEmployeeId || targetId, employeeId: linkedEmployeeId, userId: targetId, email: ovEmail },
+          {
+            role: roleOverride.role,
+            roleId: roleOverride.role_id,
+            roleTitle: persistedRoleTitle,
+            jobTitle: persistedRoleTitle,
+            isSuperAdmin: roleOverride.is_super_admin,
+            isBranchAdmin: roleOverride.is_branch_admin,
+          }
+        );
+      }
 
       if (hasApproverFlagUpdate) {
         const approverOverride: Record<string, any> = {};
@@ -2994,6 +3094,7 @@ export const PocketBaseService = {
         warning: syncWarning,
         data: {
           ...updated,
+          ...authoritativeRolePatch,
           employee_id: linkedEmployeeId,
           is_employee: true,
           has_user_account: true,
@@ -3918,7 +4019,7 @@ export function mapRowToUser(u: any): User {
     role_id: roleMeta.roleId,
     roleTitle: resolveRoleDisplayTitle(
       roleMeta.role,
-      u.role_title || u.roleTitle,
+      u.role_title || u.roleTitle || u.job_title || roleMeta.roleTitle,
       roleMeta.roleId
     ),
     branchId,
@@ -3970,7 +4071,9 @@ export function mapUserToFirmUserRow(u: Partial<User>): any {
     const meta = resolveUserRoleMeta(u.role, u.roleId, u.isSuperAdmin, u.email, u.roleTitle);
     row.role = meta.role;
     row.role_id = meta.roleId;
-    row.role_title = meta.isCustom ? (u.roleTitle || meta.roleTitle) : meta.roleTitle;
+    row.role_title = meta.isCustom
+      ? (u.roleTitle || meta.roleTitle)
+      : resolveRoleDisplayTitle(meta.role, u.roleTitle || meta.roleTitle, meta.roleId);
   }
   if (u.branchId !== undefined) row.branch_id = resolveBranchId(u.branchId, u.branchName);
   if (u.branchName !== undefined) {

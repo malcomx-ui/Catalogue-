@@ -44,6 +44,7 @@ import {
   escapePbFilterValue,
 } from '../lib/pocketbase';
 import { STAFF_EMPLOYEES_UPDATED_EVENT } from '../lib/staffEmployeeLink';
+import { readLocalHrOverrides } from '../lib/staffDirectory';
 import {
   caseMatchesStaffMember,
   extractCaseAdvocateIds,
@@ -1955,7 +1956,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (freshProfile) {
-        const updatedUser = mapRowToUser(freshProfile);
+        const em = String(freshProfile.email || targetEmail || '').trim().toLowerCase();
+        const localOverrides = readLocalHrOverrides();
+        const ov =
+          (em ? localOverrides[em] : undefined) ||
+          (freshProfile.id ? localOverrides[String(freshProfile.id).toLowerCase()] : undefined) ||
+          {};
+        let linkedEmpJobTitle = '';
+        if (!freshProfile.role_title && em) {
+          const matchedEmp = await pb
+            .collection('employees')
+            .getFirstListItem(`email="${escapePbFilterValue(em)}"`)
+            .catch(() => null);
+          linkedEmpJobTitle = String(matchedEmp?.job_title || '').trim();
+        }
+        const rawPbRole = String(freshProfile.role || '').trim();
+        const rawPbRoleId = String(freshProfile.role_id || '').trim();
+        const pbHasExplicitRole = Boolean(
+          rawPbRoleId ||
+            (rawPbRole &&
+              rawPbRole.toLowerCase() !== 'lawyer' &&
+              rawPbRole.toLowerCase() !== 'staff' &&
+              rawPbRole.toLowerCase() !== 'user')
+        );
+        const enrichedProfile = {
+          ...freshProfile,
+          role: pbHasExplicitRole ? rawPbRole : (ov.role || rawPbRole),
+          role_id: rawPbRoleId || ov.role_id || undefined,
+          role_title:
+            String(freshProfile.role_title || '').trim() ||
+            String(ov.role_title || ov.job_title || '').trim() ||
+            linkedEmpJobTitle ||
+            undefined,
+          job_title: linkedEmpJobTitle || String(ov.job_title || '').trim() || undefined,
+        };
+        const updatedUser = mapRowToUser(enrichedProfile);
 
         if (!targetUserId || targetUserId === currentUser.id) {
           setCurrentUser(updatedUser);
@@ -2202,7 +2237,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       roleTitle: roleMeta
         ? (roleMeta.roleId.startsWith('role-custom-')
             ? (updates.roleTitle || roleObj?.name || roleMeta.roleTitle)
-            : roleMeta.roleTitle)
+            : resolveRoleDisplayTitle(
+                roleMeta.role,
+                updates.roleTitle || (updates as any).role_title || roleObj?.name || roleMeta.roleTitle,
+                roleMeta.roleId
+              ))
         : resolveRoleDisplayTitle(target.role, actorCanEditSystemFlags ? (updates.roleTitle ?? target.roleTitle) : target.roleTitle, target.roleId),
       branchId: branchMeta.id,
       branchName: branchMeta.name,
@@ -2310,14 +2349,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (res.data) {
         const p = res.data;
         const bMeta = resolveBranchMeta(p.branch_id || branchMeta.id, p.branch_name || p.branch || branchMeta.name);
-        const rMeta = (p.role_id || '').startsWith('role-custom-')
-          ? { roleId: p.role_id, role: p.role_id, roleTitle: p.role_title || mergedUpdates.roleTitle || 'Custom Role', isSuperAdmin: false, isBranchAdmin: false }
+        const effectiveReturnedRole = p.role || mergedUpdates.role;
+        const effectiveReturnedRoleId = p.role_id || mergedUpdates.roleId;
+        const effectiveReturnedRoleTitle =
+          p.role_title || mergedUpdates.roleTitle || optimisticUpdatedUser.roleTitle;
+        const rMeta = (effectiveReturnedRoleId || '').startsWith('role-custom-')
+          ? { roleId: effectiveReturnedRoleId!, role: effectiveReturnedRoleId!, roleTitle: effectiveReturnedRoleTitle || 'Custom Role', isSuperAdmin: false, isBranchAdmin: false }
           : resolveUserRoleMeta(
-              p.role,
-              p.role_id || mergedUpdates.roleId,
-              Boolean(p.is_super_admin),
+              effectiveReturnedRole,
+              effectiveReturnedRoleId,
+              Boolean(p.is_super_admin ?? mergedUpdates.isSuperAdmin),
               p.email || cleanUpdatedEmail,
-              p.role_title || mergedUpdates.roleTitle
+              effectiveReturnedRoleTitle
             );
 
         const resolvedCanImportMortgages =
@@ -2338,7 +2381,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           roleId: res.profileUpdated ? rMeta.roleId : optimisticUpdatedUser.roleId,
           roleTitle: resolveRoleDisplayTitle(
             res.profileUpdated ? rMeta.role : optimisticUpdatedUser.role,
-            p.role_title || (res.profileUpdated ? rMeta.roleTitle : optimisticUpdatedUser.roleTitle),
+            res.profileUpdated
+              ? (effectiveReturnedRoleTitle || rMeta.roleTitle)
+              : optimisticUpdatedUser.roleTitle,
             res.profileUpdated ? rMeta.roleId : optimisticUpdatedUser.roleId
           ),
           branchId: res.profileUpdated ? bMeta.id : optimisticUpdatedUser.branchId,

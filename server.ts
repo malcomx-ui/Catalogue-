@@ -140,6 +140,33 @@ const SERVER_OPTIONAL_USER_FIELDS = [
   'dob',
 ] as const;
 
+function getServerSchemaFallbackRoles(roleVal: string, titleVal: string): string[] {
+  const candidates: string[] = [];
+  const push = (r: string) => {
+    if (r && r !== roleVal && !candidates.includes(r)) candidates.push(r);
+  };
+  if (roleVal === 'managing_partner' || titleVal === 'managing partner') {
+    push('partner');
+    push('admin');
+    push('lawyer');
+  } else if (roleVal === 'finance_assistant' || titleVal === 'finance assistant') {
+    push('admin_finance_assistant');
+    push('lawyer');
+  } else if (roleVal === 'branch_admin' || titleVal === 'branch administrator') {
+    push('admin');
+    push('lawyer');
+  } else if (
+    roleVal === 'admin_finance_assistant' ||
+    roleVal === 'team_lead' ||
+    roleVal === 'clerk' ||
+    roleVal === 'partner' ||
+    roleVal.startsWith('role-custom-')
+  ) {
+    push('lawyer');
+  }
+  return candidates;
+}
+
 async function pbPatchUserWithFallback(
   userId: string,
   token: string,
@@ -164,27 +191,74 @@ async function pbPatchUserWithFallback(
     return primary;
   }
 
-  const retryPayload: Record<string, any> = { ...payload };
-  const roleVal = String(payload?.role || '').trim().toLowerCase();
-  const titleVal = String(payload?.role_title || '').trim().toLowerCase();
-  if (roleVal === 'managing_partner' || titleVal === 'managing partner') {
-    retryPayload.role = 'partner';
-    retryPayload.role_title = 'Managing Partner';
-    retryPayload.is_super_admin = false;
-  } else if (roleVal === 'finance_assistant' || titleVal === 'finance assistant') {
-    retryPayload.role = 'admin_finance_assistant';
-    retryPayload.role_title = 'Finance Assistant';
-  }
+  const basePayload: Record<string, any> = { ...payload };
   for (const field of SERVER_OPTIONAL_USER_FIELDS) {
-    if (dataErrors?.[field] || !hasRoleErr) {
-      delete retryPayload[field];
+    if (dataErrors?.[field]) {
+      delete basePayload[field];
     }
   }
-  return pbRequest<any>(pathUrl, {
+
+  const roleVal = String(payload?.role || '').trim().toLowerCase();
+  const titleVal = String(payload?.role_title || '').trim().toLowerCase();
+  const fallbackRoles = hasRoleErr ? getServerSchemaFallbackRoles(roleVal, titleVal) : [];
+
+  let lastRes = primary;
+  if (fallbackRoles.length > 0) {
+    for (const fallbackRole of fallbackRoles) {
+      const retryPayload: Record<string, any> = { ...basePayload, role: fallbackRole };
+      if (roleVal === 'managing_partner' || titleVal === 'managing partner') {
+        retryPayload.is_super_admin = false;
+      }
+      lastRes = await pbRequest<any>(pathUrl, {
+        method: 'PATCH',
+        token,
+        body: retryPayload,
+      });
+      if (lastRes.ok) {
+        return {
+          ...lastRes,
+          data: lastRes.data
+            ? {
+                ...lastRes.data,
+                role: payload.role ?? lastRes.data.role,
+                role_id: payload.role_id ?? lastRes.data.role_id,
+                role_title: payload.role_title ?? lastRes.data.role_title,
+                is_super_admin: payload.is_super_admin ?? lastRes.data.is_super_admin,
+                is_branch_admin: payload.is_branch_admin ?? lastRes.data.is_branch_admin,
+              }
+            : lastRes.data,
+        };
+      }
+      if (lastRes.status !== 400) return lastRes;
+    }
+  }
+
+  const strippedPayload: Record<string, any> = { ...basePayload };
+  if (fallbackRoles.length > 0) {
+    strippedPayload.role = fallbackRoles[fallbackRoles.length - 1];
+  }
+  for (const field of SERVER_OPTIONAL_USER_FIELDS) {
+    delete strippedPayload[field];
+  }
+  const finalRes = await pbRequest<any>(pathUrl, {
     method: 'PATCH',
     token,
-    body: retryPayload,
+    body: strippedPayload,
   });
+  if (finalRes.ok && finalRes.data) {
+    return {
+      ...finalRes,
+      data: {
+        ...finalRes.data,
+        role: payload.role ?? finalRes.data.role,
+        role_id: payload.role_id ?? finalRes.data.role_id,
+        role_title: payload.role_title ?? finalRes.data.role_title,
+        is_super_admin: payload.is_super_admin ?? finalRes.data.is_super_admin,
+        is_branch_admin: payload.is_branch_admin ?? finalRes.data.is_branch_admin,
+      },
+    };
+  }
+  return finalRes;
 }
 
 async function pbListCollection<T = any>(
@@ -1521,6 +1595,14 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
   const cleanEmail = (email || '').trim().toLowerCase();
 
   const lowerTitle = cleanTitle.toLowerCase();
+  const isFallbackId =
+    !lowerId ||
+    lowerId === 'lawyer' ||
+    lowerId === 'staff' ||
+    lowerId === 'user' ||
+    lowerId === 'employee' ||
+    lowerId === 'branch_staff' ||
+    lowerId === 'firm_staff';
 
   if (
     cleanEmail !== 'infosightug@gmail.com' &&
@@ -1533,7 +1615,7 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
     return {
       roleId: 'role-managing-partner',
       role: 'managing_partner',
-      roleTitle: 'Managing Partner',
+      roleTitle: cleanTitle && !lowerTitle.includes('super admin') ? cleanTitle : 'Managing Partner',
       isSuperAdmin: false,
       isBranchAdmin: false,
     };
@@ -1545,18 +1627,23 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
     lowerId === 'super_admin' ||
     lowerId === 'superadmin' ||
     lowerId === 'system_admin' ||
+    (isFallbackId && (lowerTitle === 'super admin (it coordinator)' || lowerTitle === 'super admin' || lowerTitle === 'it coordinator')) ||
     (isSuper === true && lowerId !== 'role-partner' && lowerId !== 'partner')
   ) {
     return {
       roleId: 'role-super-admin',
       role: 'super_admin',
-      roleTitle: 'Super Admin (IT Coordinator)',
+      roleTitle: cleanTitle || 'Super Admin (IT Coordinator)',
       isSuperAdmin: true,
       isBranchAdmin: false,
     };
   }
 
-  if (lowerId === 'role-partner' || lowerId === 'partner') {
+  if (
+    lowerId === 'role-partner' ||
+    lowerId === 'partner' ||
+    (isFallbackId && (lowerTitle === 'partner' || lowerTitle === 'firm partner' || lowerTitle === 'senior partner'))
+  ) {
     return {
       roleId: 'role-partner',
       role: 'partner',
@@ -1570,7 +1657,8 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
     lowerId === 'role-finance-assistant' ||
     lowerId === 'finance_assistant' ||
     lowerId === 'finance-assistant' ||
-    lowerTitle === 'finance assistant'
+    lowerTitle === 'finance assistant' ||
+    (!lowerTitle.includes('admin') && lowerTitle.includes('finance') && lowerTitle.includes('assistant'))
   ) {
     return {
       roleId: 'role-finance-assistant',
@@ -1586,7 +1674,8 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
     lowerId === 'admin_finance_assistant' ||
     lowerId === 'admin-finance-assistant' ||
     clean.includes('admin & finance assistant') ||
-    clean.includes('admin and finance assistant')
+    clean.includes('admin and finance assistant') ||
+    (lowerTitle.includes('admin') && lowerTitle.includes('finance') && lowerTitle.includes('assistant'))
   ) {
     return {
       roleId: 'role-admin-finance-assistant',
@@ -1602,7 +1691,8 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
     lowerId === 'branch_admin' ||
     lowerId === 'branch-admin' ||
     lowerId === 'office_admin' ||
-    clean.includes('branch admin')
+    clean.includes('branch admin') ||
+    (isFallbackId && (lowerTitle === 'branch administrator' || lowerTitle === 'office administrator' || lowerTitle === 'office admin'))
   ) {
     return {
       roleId: 'role-admin',
@@ -1617,7 +1707,8 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
     lowerId === 'role-lead' ||
     lowerId === 'team_lead' ||
     lowerId === 'lead' ||
-    lowerId === 'litigation_lead'
+    lowerId === 'litigation_lead' ||
+    (isFallbackId && (lowerTitle === 'regional team lead' || lowerTitle === 'team lead' || lowerTitle === 'litigation lead'))
   ) {
     return {
       roleId: 'role-team-lead',
@@ -1631,7 +1722,13 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
     lowerId === 'role-clerk' ||
     lowerId === 'clerk' ||
     lowerId === 'court_clerk' ||
-    lowerId === 'registry_clerk'
+    lowerId === 'registry_clerk' ||
+    (isFallbackId &&
+      (lowerTitle === 'court & registry clerk' ||
+        lowerTitle === 'court and registry clerk' ||
+        lowerTitle === 'court clerk' ||
+        lowerTitle === 'registry clerk' ||
+        lowerTitle === 'legal clerk'))
   ) {
     return {
       roleId: 'role-clerk',
@@ -1653,7 +1750,7 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
   return {
     roleId: 'role-advocate',
     role: 'lawyer',
-    roleTitle: cleanTitle || 'Litigation Lawyer / Associate',
+    roleTitle: cleanTitle || 'Litigation Advocate',
     isSuperAdmin: false,
     isBranchAdmin: false,
   };
@@ -2667,7 +2764,20 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
 app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Response) => {
   try {
     const bearerToken = extractBearerToken(req);
-    const pbUsers = await pbListCollection<any>('users', bearerToken || undefined, { sort: '-created' });
+    const [pbUsers, pbEmployees] = await Promise.all([
+      pbListCollection<any>('users', bearerToken || undefined, { sort: '-created' }),
+      pbListCollection<any>('employees', bearerToken || undefined).catch(() => []),
+    ]);
+
+    const empByEmail = new Map<string, any>();
+    const empByUserId = new Map<string, any>();
+    const empById = new Map<string, any>();
+    (pbEmployees || []).forEach((e: any) => {
+      const em = String(e.email || '').trim().toLowerCase();
+      if (em && !empByEmail.has(em)) empByEmail.set(em, e);
+      if (e.user_id) empByUserId.set(String(e.user_id), e);
+      if (e.id) empById.set(String(e.id), e);
+    });
 
     const db = readDatabase();
     const mergedByEmail = new Map<string, any>();
@@ -2678,12 +2788,28 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       if (em) mergedByEmail.set(em, { ...u, full_name: u.name });
     });
 
-    // Overlay PocketBase users records
+    // Overlay PocketBase users records (enriched with linked employees.job_title & local DB role when PB omits optional columns)
     pbUsers.forEach((p: any) => {
       const em = String(p.email || '').trim().toLowerCase();
       if (!em) return;
       const prev = mergedByEmail.get(em) || {};
-      const rMeta = resolveCanonicalRole(p.role_id || p.role, p.role_title, p.is_super_admin, em);
+      const matchedEmp =
+        (p.id ? empByUserId.get(String(p.id)) : undefined) ||
+        (p.employee_id ? empById.get(String(p.employee_id)) : undefined) ||
+        empByEmail.get(em);
+      const rawPbRole = String(p.role || '').trim();
+      const rawPbRoleId = String(p.role_id || '').trim();
+      const rawPbRoleTitle = String(p.role_title || '').trim();
+      const pbHasExplicitRole = Boolean(
+        rawPbRoleId ||
+          (rawPbRole &&
+            rawPbRole.toLowerCase() !== 'lawyer' &&
+            rawPbRole.toLowerCase() !== 'staff' &&
+            rawPbRole.toLowerCase() !== 'user')
+      );
+      const effectiveRoleId = rawPbRoleId || (pbHasExplicitRole ? rawPbRole : (prev.roleId || prev.role_id || prev.role || rawPbRole));
+      const effectiveRoleTitle = rawPbRoleTitle || String(matchedEmp?.job_title || '').trim() || String(prev.roleTitle || prev.role_title || '').trim();
+      const rMeta = resolveCanonicalRole(effectiveRoleId, effectiveRoleTitle, p.is_super_admin ?? prev.isSuperAdmin, em);
       const bMeta = resolveCanonicalBranch(p.branch_id, p.branch_name || p.branch);
       mergedByEmail.set(em, {
         ...prev,
@@ -2693,8 +2819,8 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         role: rMeta.role,
         role_id: rMeta.roleId,
         roleId: rMeta.roleId,
-        role_title: p.role_title || rMeta.roleTitle,
-        roleTitle: p.role_title || rMeta.roleTitle,
+        role_title: effectiveRoleTitle || rMeta.roleTitle,
+        roleTitle: effectiveRoleTitle || rMeta.roleTitle,
         branch_id: bMeta.id,
         branchId: bMeta.id,
         branch_name: bMeta.name,

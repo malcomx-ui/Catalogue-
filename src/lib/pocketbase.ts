@@ -688,16 +688,21 @@ const OPTIONAL_USER_EXTRA_FIELDS = [
 
 function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<string, any>): any {
   if (!record || typeof record !== 'object') return record;
-  const reqRole = String(requestedPayload?.role || '').trim().toLowerCase();
-  const reqRoleId = String(requestedPayload?.role_id || '').trim().toLowerCase();
-  const recTitle = String(record?.role_title || requestedPayload?.role_title || '').trim().toLowerCase();
+  const reqRole = String(requestedPayload?.role || '').trim();
+  const reqRoleLower = reqRole.toLowerCase();
+  const reqRoleId = String(requestedPayload?.role_id || '').trim();
+  const reqRoleIdLower = reqRoleId.toLowerCase();
+  const reqTitle = String(requestedPayload?.role_title || '').trim();
+  const recTitle = String(record?.role_title || reqTitle || '').trim();
+  const recTitleLower = recTitle.toLowerCase();
   const recEmail = String(record?.email || requestedPayload?.email || '').trim().toLowerCase();
+
   if (
     recEmail === 'charlesmuhumuza@mkadvocates.ug' ||
-    reqRole === 'managing_partner' ||
-    reqRoleId === 'role-managing-partner' ||
-    recTitle === 'managing partner' ||
-    recTitle === 'managing_partner'
+    reqRoleLower === 'managing_partner' ||
+    reqRoleIdLower === 'role-managing-partner' ||
+    recTitleLower === 'managing partner' ||
+    recTitleLower === 'managing_partner'
   ) {
     return {
       ...record,
@@ -708,26 +713,70 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
     };
   }
   if (
-    reqRole === 'finance_assistant' ||
-    reqRoleId === 'role-finance-assistant' ||
-    recTitle === 'finance assistant' ||
-    recTitle === 'finance_assistant'
+    reqRoleLower === 'finance_assistant' ||
+    reqRoleIdLower === 'role-finance-assistant' ||
+    recTitleLower === 'finance assistant' ||
+    recTitleLower === 'finance_assistant'
   ) {
     return {
       ...record,
       role: 'finance_assistant',
       role_id: 'role-finance-assistant',
-      role_title: record?.role_title || 'Finance Assistant',
+      role_title: reqTitle || record?.role_title || 'Finance Assistant',
     };
   }
-  return record;
+
+  // Preserve explicitly requested role, role_id, role_title, and admin flags if PocketBase omitted unknown fields or used a select fallback
+  const hasRequestedRole = Boolean(reqRole || reqRoleId || reqTitle);
+  if (!hasRequestedRole) return record;
+
+  return {
+    ...record,
+    ...(reqRole ? { role: reqRole } : {}),
+    ...(reqRoleId ? { role_id: reqRoleId } : {}),
+    ...(reqTitle ? { role_title: reqTitle } : {}),
+    ...(requestedPayload?.is_super_admin !== undefined ? { is_super_admin: Boolean(requestedPayload.is_super_admin) } : {}),
+    ...(requestedPayload?.is_branch_admin !== undefined ? { is_branch_admin: Boolean(requestedPayload.is_branch_admin) } : {}),
+  };
+}
+
+function getSchemaFallbackRoles(rawRole: string, rawRoleId: string, rawTitle: string): string[] {
+  const role = rawRole.trim().toLowerCase();
+  const roleId = rawRoleId.trim().toLowerCase();
+  const title = rawTitle.trim().toLowerCase();
+
+  if (role === 'finance_assistant' || roleId === 'role-finance-assistant' || title === 'finance assistant') {
+    return ['admin_finance_assistant', 'lawyer'];
+  }
+  if (role === 'managing_partner' || roleId === 'role-managing-partner' || title === 'managing partner') {
+    return ['partner', 'lawyer'];
+  }
+  if (role === 'branch_admin' || roleId === 'role-admin' || role === 'office_admin') {
+    return ['admin', 'lawyer'];
+  }
+  if (role === 'admin_finance_assistant' || roleId === 'role-admin-finance-assistant') {
+    return ['lawyer'];
+  }
+  if (role === 'team_lead' || roleId === 'role-team-lead') {
+    return ['lawyer'];
+  }
+  if (role === 'clerk' || roleId === 'role-clerk') {
+    return ['lawyer'];
+  }
+  if (role === 'partner' || roleId === 'role-partner') {
+    return ['lawyer'];
+  }
+  if (role.startsWith('role-custom-') || roleId.startsWith('role-custom-')) {
+    return ['lawyer'];
+  }
+  return [];
 }
 
 /**
  * Safely creates or updates a PocketBase `users` record.
- * - First attempts the exact payload (e.g. `role: 'finance_assistant'` or `role: 'managing_partner'`).
+ * - First attempts the exact payload (preserving `role`, `role_id`, and `role_title`).
  * - If PocketBase returns HTTP 400 `validation_invalid_value` on `role` (when the `users.role` select
- *   options in PocketBase haven't added the new value yet) or rejects optional non-schema columns,
+ *   options in PocketBase haven't added a role value or for custom roles) or rejects optional non-schema columns,
  *   automatically retries with compatible schema values while preserving the canonical `role_title` and `role_id`.
  */
 export async function writePocketBaseUserRecord(
@@ -754,67 +803,61 @@ export async function writePocketBaseUserRecord(
       throw primaryErr;
     }
 
-    const isFinanceAssistantRequest =
-      String(payload?.role || '').trim().toLowerCase() === 'finance_assistant' ||
-      String(payload?.role_id || '').trim().toLowerCase() === 'role-finance-assistant' ||
-      String(payload?.role_title || '').trim().toLowerCase() === 'finance assistant';
-    const isManagingPartnerRequest =
-      String(payload?.email || '').trim().toLowerCase() === 'charlesmuhumuza@mkadvocates.ug' ||
-      String(payload?.role || '').trim().toLowerCase() === 'managing_partner' ||
-      String(payload?.role_id || '').trim().toLowerCase() === 'role-managing-partner' ||
-      String(payload?.role_title || '').trim().toLowerCase() === 'managing partner';
+    const reqRole = String(payload?.role || '').trim();
+    const reqRoleId = String(payload?.role_id || '').trim();
+    const reqTitle = String(payload?.role_title || '').trim();
+    const fallbackRoles = getSchemaFallbackRoles(reqRole, reqRoleId, reqTitle);
 
-    const retryPayload: Record<string, any> = { ...payload };
-
-    if (isFinanceAssistantRequest && (hasRoleValidationError || Object.keys(dataErrors).length === 0)) {
-      retryPayload.role = 'admin_finance_assistant';
-      retryPayload.role_id = 'role-finance-assistant';
-      retryPayload.role_title = 'Finance Assistant';
-    } else if (isManagingPartnerRequest && (hasRoleValidationError || Object.keys(dataErrors).length === 0)) {
-      retryPayload.role = 'partner';
-      retryPayload.role_id = 'role-managing-partner';
-      retryPayload.role_title = 'Managing Partner';
-      retryPayload.is_super_admin = false;
-    }
-
-    // If specific non-core fields failed validation or no field details were returned, strip optional extra columns
-    for (const field of OPTIONAL_USER_EXTRA_FIELDS) {
-      if (dataErrors?.[field] || !hasRoleValidationError) {
-        delete retryPayload[field];
+    const buildRetryPayload = (overrideRole?: string, stripAllOptional: boolean = false): Record<string, any> => {
+      const next: Record<string, any> = { ...payload };
+      if (overrideRole) {
+        next.role = overrideRole;
       }
-    }
-
-    try {
-      const savedRetry = await writer(retryPayload);
-      invalidatePbCache('pb:');
-      return normalizeReturnedUserRoleRecord(savedRetry, payload);
-    } catch (retryErr: any) {
-      const retryStatus = Number(retryErr?.status ?? retryErr?.response?.code ?? 0);
-      if (retryStatus === 400 && isFinanceAssistantRequest) {
-        const minimalPayload: Record<string, any> = { ...retryPayload, role: 'admin_finance_assistant', role_title: 'Finance Assistant' };
-        for (const field of OPTIONAL_USER_EXTRA_FIELDS) {
-          delete minimalPayload[field];
+      if (reqTitle) {
+        next.role_title = reqTitle;
+      }
+      if (reqRoleId && !stripAllOptional && !dataErrors?.role_id) {
+        next.role_id = reqRoleId;
+      }
+      for (const field of OPTIONAL_USER_EXTRA_FIELDS) {
+        if (stripAllOptional || dataErrors?.[field]) {
+          delete next[field];
         }
-        const savedMinimal = await writer(minimalPayload);
-        invalidatePbCache('pb:');
-        return normalizeReturnedUserRoleRecord(savedMinimal, payload);
       }
-      if (retryStatus === 400 && isManagingPartnerRequest) {
-        const minimalPayload: Record<string, any> = {
-          ...retryPayload,
-          role: 'partner',
-          role_title: 'Managing Partner',
-          is_super_admin: false,
-        };
-        for (const field of OPTIONAL_USER_EXTRA_FIELDS) {
-          delete minimalPayload[field];
-        }
-        const savedMinimal = await writer(minimalPayload);
-        invalidatePbCache('pb:');
-        return normalizeReturnedUserRoleRecord(savedMinimal, payload);
-      }
-      throw retryErr;
+      return next;
+    };
+
+    const attempts: Record<string, any>[] = [];
+    if (hasRoleValidationError || Object.keys(dataErrors).length === 0) {
+      fallbackRoles.forEach((fbRole) => {
+        attempts.push(buildRetryPayload(fbRole, false));
+      });
+      fallbackRoles.forEach((fbRole) => {
+        attempts.push(buildRetryPayload(fbRole, true));
+      });
     }
+    // Also try stripping failing optional fields without altering role (e.g. if an extra field failed validation)
+    if (!hasRoleValidationError) {
+      attempts.push(buildRetryPayload(undefined, false));
+      attempts.push(buildRetryPayload(undefined, true));
+    }
+
+    let lastErr = primaryErr;
+    for (const attemptPayload of attempts) {
+      try {
+        const savedRetry = await writer(attemptPayload);
+        invalidatePbCache('pb:');
+        return normalizeReturnedUserRoleRecord(savedRetry, payload);
+      } catch (retryErr: any) {
+        lastErr = retryErr;
+        const retryStatus = Number(retryErr?.status ?? retryErr?.response?.code ?? 0);
+        if (retryStatus !== 400) {
+          throw retryErr;
+        }
+      }
+    }
+
+    throw lastErr;
   }
 }
 

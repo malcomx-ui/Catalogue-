@@ -19,7 +19,7 @@ import {
   isPlaceholderFirmStaffRecord,
   resolveSafeFullName,
 } from '../../lib/staffEmployeeLink';
-import { resolveRoleDisplayTitle } from '../../types';
+import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../../types';
 import { showCleanMessage } from '../../utils/notification';
 import {
   calculateUgandaLeaveBreakdown,
@@ -676,9 +676,70 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     const byEmail = new Map<string, any>();
     const noEmail: any[] = [];
 
+    const unifiedByEmail = new Map<string, UnifiedStaffMember>();
+    const unifiedById = new Map<string, UnifiedStaffMember>();
+    unifiedStaffDirectory.forEach((m) => {
+      const em = String(m.email || '').trim().toLowerCase();
+      if (em) unifiedByEmail.set(em, m);
+      if (m.userId) unifiedById.set(String(m.userId), m);
+      if (m.employeeId) unifiedById.set(String(m.employeeId), m);
+      if (m.id) unifiedById.set(String(m.id), m);
+    });
+
+    const availByEmail = new Map<string, any>();
+    const availById = new Map<string, any>();
+    availableUsers.forEach((u) => {
+      if (isPlaceholderFirmStaffRecord(u)) return;
+      const em = String(u?.email || '').trim().toLowerCase();
+      if (em) availByEmail.set(em, u);
+      if (u?.id) availById.set(String(u.id), u);
+    });
+
     supabaseProfiles.forEach((p) => {
       if (isPlaceholderFirmStaffRecord(p)) return;
       const em = String(p?.email || '').trim().toLowerCase();
+      const matchedUnified =
+        (em ? unifiedByEmail.get(em) : undefined) ||
+        (p?.id ? unifiedById.get(String(p.id)) : undefined);
+      const matchedAvail =
+        (em ? availByEmail.get(em) : undefined) ||
+        (p?.id ? availById.get(String(p.id)) : undefined);
+
+      const rawPRole = String(p?.role || '').trim();
+      const rawPRoleId = String(p?.role_id || p?.roleId || '').trim();
+      const rawPRoleTitle = String(p?.role_title || p?.roleTitle || '').trim();
+      const pHasExplicitNonFallbackRole = Boolean(
+        rawPRoleId ||
+          (rawPRole &&
+            rawPRole.toLowerCase() !== 'lawyer' &&
+            rawPRole.toLowerCase() !== 'staff' &&
+            rawPRole.toLowerCase() !== 'user')
+      );
+
+      const effectiveTitle =
+        rawPRoleTitle ||
+        matchedUnified?.roleTitle ||
+        matchedUnified?.jobTitle ||
+        matchedAvail?.roleTitle ||
+        '';
+      const effectiveRole = pHasExplicitNonFallbackRole
+        ? rawPRole
+        : (matchedUnified?.role || matchedAvail?.role || rawPRole);
+      const effectiveRoleId =
+        rawPRoleId || matchedUnified?.roleId || matchedAvail?.roleId || '';
+      const resolvedMeta = resolveCanonicalRoleMeta(
+        effectiveRole,
+        effectiveRoleId,
+        Boolean(p?.is_super_admin ?? matchedUnified?.isSuperAdmin ?? matchedAvail?.isSuperAdmin),
+        em,
+        effectiveTitle
+      );
+      const resolvedTitle = resolveRoleDisplayTitle(
+        resolvedMeta.role,
+        effectiveTitle || resolvedMeta.roleTitle,
+        resolvedMeta.roleId
+      );
+
       if (em) {
         byEmail.set(em, {
           id: p.id,
@@ -688,17 +749,20 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             email: em,
           }),
           email: p.email,
-          role: p.role || 'lawyer',
-          roleTitle: resolveRoleDisplayTitle(p.role, p.role_title, p.role_id),
-          branchId: p.branch_id || '',
-          branchName: p.branch_name || p.branch || 'Kampala Central (Head Office)',
+          role: resolvedMeta.role,
+          roleId: resolvedMeta.roleId,
+          roleTitle: resolvedTitle,
+          branchId: p.branch_id || matchedUnified?.branchId || matchedAvail?.branchId || '',
+          branchName: p.branch_name || p.branch || matchedUnified?.branchName || matchedAvail?.branchName || 'Kampala Central (Head Office)',
           isSuspended: Boolean(p.is_suspended),
         });
       } else if (p?.id) {
         noEmail.push({
           ...p,
           name: resolveSafeFullName({ full_name: p.full_name, name: p.name }),
-          roleTitle: resolveRoleDisplayTitle(p.role, p.role_title, p.role_id),
+          role: resolvedMeta.role,
+          roleId: resolvedMeta.roleId,
+          roleTitle: resolvedTitle,
         });
       }
     });
@@ -712,6 +776,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           name: u.name,
           email: u.email,
           role: u.role,
+          roleId: u.roleId,
           roleTitle: resolveRoleDisplayTitle(u.role, u.roleTitle, u.roleId),
           branchId: u.branchId || '',
           branchName: u.branchName || 'Kampala Central (Head Office)',
@@ -924,6 +989,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     });
   }, [
     supabaseProfiles,
+    unifiedStaffDirectory,
     availableUsers,
     fetchedLeaveBalances,
     effectiveUser,

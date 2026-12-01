@@ -430,13 +430,29 @@ export function mergeUnifiedStaffRecords(
     const firstName = String(ov.first_name || e.first_name || '').trim() || split.first_name;
     const lastName = String(ov.last_name || e.last_name || '').trim() || split.last_name;
 
+    const rawUserRole = String(u.role || '').trim();
+    const rawUserRoleId = String(u.role_id || u.roleId || '').trim();
+    const rawUserTitle = String(u.role_title || u.roleTitle || '').trim();
+    const rawOvRole = String(ov.role || '').trim();
+    const rawOvRoleId = String(ov.role_id || ov.roleId || '').trim();
+    const rawOvTitle = String(ov.role_title || ov.roleTitle || ov.job_title || '').trim();
+    const rawEmpTitle = String(e.job_title || '').trim();
+
+    const userHasExplicitNonFallbackRole = Boolean(
+      rawUserRoleId ||
+        (rawUserRole &&
+          rawUserRole.toLowerCase() !== 'lawyer' &&
+          rawUserRole.toLowerCase() !== 'staff' &&
+          rawUserRole.toLowerCase() !== 'user')
+    );
+
     const explicitRoleTitleHint = String(
-      u.role_title || u.roleTitle || ov.role_title || ov.roleTitle || ov.job_title || e.job_title || ''
+      rawUserTitle || rawEmpTitle || rawOvTitle || ''
     ).trim();
 
     const roleMeta = resolveCanonicalRoleMeta(
-      u.role || ov.role || e.role,
-      u.role_id || u.roleId || ov.role_id || ov.roleId || e.role_id,
+      userHasExplicitNonFallbackRole ? rawUserRole : (rawOvRole || e.role || rawUserRole),
+      rawUserRoleId || rawOvRoleId || e.role_id,
       Boolean(u.is_super_admin ?? u.isSuperAdmin ?? ov.is_super_admin),
       email,
       explicitRoleTitleHint
@@ -449,10 +465,10 @@ export function mergeUnifiedStaffRecords(
     const resolvedRoleTitle = hasAccountFlag
       ? resolveRoleDisplayTitle(
           roleMeta.role,
-          preferredCustomTitle || explicitRoleTitleHint,
+          preferredCustomTitle || explicitRoleTitleHint || roleMeta.roleTitle,
           roleMeta.roleId
         )
-      : String(ov.job_title || e.job_title || '').trim() ||
+      : String(rawEmpTitle || rawOvTitle || '').trim() ||
         resolveRoleDisplayTitle(e.role || ov.role, e.job_title || ov.job_title, e.role_id || ov.role_id, 'Firm Staff');
 
     const rawBranchId = String(

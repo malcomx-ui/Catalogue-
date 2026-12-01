@@ -46,7 +46,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   const [password, setPassword] = useState('');
   const [oldPassword, setOldPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [roleId, setRoleId] = useState(() => {
+  const initialRoleId = (() => {
     if (user.roleId?.startsWith('role-custom-') && roles.some((r) => r.id === user.roleId)) {
       return user.roleId;
     }
@@ -55,6 +55,13 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
       return meta.roleId;
     }
     return user.roleId || roles.find((r) => r.id === 'role-advocate')?.id || 'role-advocate';
+  })();
+  const [roleId, setRoleId] = useState(initialRoleId);
+  const [roleTitle, setRoleTitle] = useState(() => {
+    const existing = String(user.roleTitle || '').trim();
+    if (existing) return existing;
+    const matchedRole = roles.find((r) => r.id === initialRoleId);
+    return matchedRole?.name || '';
   });
   const [branchId, setBranchId] = useState(() => {
     const matched = branches.find((b) => b.id === user.branchId || b.name === user.branchName);
@@ -103,17 +110,19 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
 
     const selectedRole = roles.find((r) => r.id === roleId);
     const isCustomRole = roleId.startsWith('role-custom-');
+    const trimmedRoleTitle = roleTitle.trim();
     const roleMeta = resolveUserRoleMeta(
       roleId,
       roleId,
       Boolean(selectedRole?.isSuperAdmin),
-      email.trim().toLowerCase()
+      email.trim().toLowerCase(),
+      trimmedRoleTitle || selectedRole?.name
     );
     const resolvedRoleId = isCustomRole ? roleId : roleMeta.roleId;
     const resolvedRole = (isCustomRole ? roleId : roleMeta.role) as any;
-    const resolvedRoleTitle = isCustomRole
+    const resolvedRoleTitle = trimmedRoleTitle || (isCustomRole
       ? (selectedRole?.name || user.roleTitle || roleMeta.roleTitle)
-      : roleMeta.roleTitle;
+      : roleMeta.roleTitle);
     const resolvedIsSuperAdmin = isCustomRole ? false : roleMeta.isSuperAdmin;
     const resolvedIsBranchAdmin = isCustomRole ? false : roleMeta.isBranchAdmin;
 
@@ -360,7 +369,14 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                 <select
                   disabled={isPrimaryOwner}
                   value={roleId}
-                  onChange={(e) => setRoleId(e.target.value)}
+                  onChange={(e) => {
+                    const nextRoleId = e.target.value;
+                    const nextRole = roles.find((r) => r.id === nextRoleId);
+                    setRoleId(nextRoleId);
+                    if (nextRole?.name) {
+                      setRoleTitle(nextRole.name);
+                    }
+                  }}
                   className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400"
                 >
                   {roles.map((r) => (
@@ -389,6 +405,22 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
               </select>
             </div>
           </div>
+
+          {!actorIsFinanceAssistant && (
+            <div>
+              <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
+                Role Title / Designation
+              </label>
+              <input
+                type="text"
+                disabled={isPrimaryOwner}
+                value={roleTitle}
+                onChange={(e) => setRoleTitle(e.target.value)}
+                placeholder="e.g. Branch Administrator, Regional Team Lead, Senior Associate"
+                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400 focus:bg-white dark:focus:bg-slate-800"
+              />
+            </div>
+          )}
 
           {/* Advocate Roll / Bar No */}
           <div>

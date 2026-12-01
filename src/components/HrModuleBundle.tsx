@@ -40,7 +40,12 @@ import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
 } from '../lib/staffEmployeeLink';
 import { useApp } from '../context/AppContext';
-import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
+import {
+  CANONICAL_ROLE_IDS,
+  resolveCanonicalRoleFromTitle,
+  resolveCanonicalRoleMeta,
+  resolveRoleDisplayTitle,
+} from '../types';
 import { showCleanMessage } from '../utils/notification';
 import { emitStaffBirthdaysUpdated, STAFF_BIRTHDAYS_UPDATED_EVENT } from '../utils/birthdayAlerts';
 import {
@@ -312,7 +317,16 @@ function readLocalHrOverrides(): Record<string, Partial<HrEmployee>> {
   }
 }
 
-function writeLocalHrOverride(key: string, patch: Partial<HrEmployee>): void {
+function writeLocalHrOverride(
+  key: string,
+  patch: Partial<HrEmployee> & {
+    role?: string;
+    role_id?: string;
+    role_title?: string;
+    is_super_admin?: boolean;
+    is_branch_admin?: boolean;
+  }
+): void {
   if (typeof window === 'undefined' || !key) return;
   try {
     const map = readLocalHrOverrides();
@@ -608,13 +622,21 @@ function mergeEmployeesWithFirmProfiles(
     const hasSystemAccount = Boolean(
       matchedProfile || emp.has_user_account || emp.is_system_user || isValidPocketBaseId(linkedUid)
     );
+    const overrideAny = override as any;
+    const mergedRoleTitleCandidate =
+      overrideAny.role_title ||
+      override.job_title ||
+      emp.job_title ||
+      matchedProfile?.role_title ||
+      matchedProfile?.title ||
+      '';
     const resolvedMergedJobTitle = matchedProfile
       ? formatFirmRoleTitle(
-          matchedProfile.role,
-          override.job_title || emp.job_title || matchedProfile.role_title || matchedProfile.title,
-          matchedProfile.role_id
+          overrideAny.role || matchedProfile.role,
+          mergedRoleTitleCandidate,
+          overrideAny.role_id || matchedProfile.role_id
         )
-      : String(override.job_title || emp.job_title || '').trim() || 'Firm Staff';
+      : String(mergedRoleTitleCandidate || '').trim() || 'Firm Staff';
 
     const explicitOverrideDob = extractExplicitDobUpdate(override);
     const resolvedDob = explicitOverrideDob.present
@@ -1967,22 +1989,27 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       let linkMessage = '';
       let linkedUserId: string | null = effectiveUserId;
+      let resolvedLinkRoleMeta: ReturnType<typeof resolveCanonicalRoleMeta> | null = null;
+      let resolvedLinkRoleTitle = String(payload.job_title || '').trim();
       if (!isFinanceAssistant && empForm.has_user_account && cleanEmail) {
         const selectedRoleObj = roles.find((r) => r.id === empForm.user_role_id);
         const selectedBranchObj = branches.find((b) => b.id === empForm.user_branch_id);
+        const explicitJobTitle = String(payload.job_title || '').trim();
         const linkRoleMeta = resolveCanonicalRoleMeta(
           empForm.user_role_id,
           empForm.user_role_id,
           Boolean(selectedRoleObj?.isSuperAdmin),
           cleanEmail,
-          payload.job_title || selectedRoleObj?.name
+          explicitJobTitle || selectedRoleObj?.name
         );
         const canonicalLinkTitle = linkRoleMeta.isCustom
-          ? (selectedRoleObj?.name || payload.job_title || linkRoleMeta.roleTitle)
-          : linkRoleMeta.roleTitle;
+          ? (explicitJobTitle || selectedRoleObj?.name || linkRoleMeta.roleTitle)
+          : (explicitJobTitle || linkRoleMeta.roleTitle);
         if (!payload.job_title) {
           payload.job_title = canonicalLinkTitle;
         }
+        resolvedLinkRoleMeta = linkRoleMeta;
+        resolvedLinkRoleTitle = canonicalLinkTitle;
         const linkRes = await ensureUserForEmployee(
           {
             id: persistedEmployeeId || editingEmployee?.id || '',
@@ -2064,11 +2091,22 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         return [updatedRow, ...prev];
       });
 
+      const roleOverrideFields = resolvedLinkRoleMeta
+        ? {
+            role: resolvedLinkRoleMeta.role,
+            role_id: resolvedLinkRoleMeta.roleId,
+            role_title: resolvedLinkRoleTitle || resolvedLinkRoleMeta.roleTitle,
+            is_super_admin: resolvedLinkRoleMeta.isSuperAdmin,
+            is_branch_admin: resolvedLinkRoleMeta.isBranchAdmin,
+          }
+        : {};
+
       const overrideKey = cleanEmail || persistedEmployeeId || editingEmployee?.id;
       if (overrideKey) {
         writeLocalHrOverride(overrideKey, {
           id: persistedEmployeeId || editingEmployee?.id,
           ...payload,
+          ...roleOverrideFields,
           date_of_birth: returnedDob,
           user_id: linkedUserId,
         });
@@ -2076,12 +2114,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       if (persistedEmployeeId && persistedEmployeeId !== overrideKey) {
         writeLocalHrOverride(persistedEmployeeId, {
           id: persistedEmployeeId,
+          job_title: payload.job_title,
+          ...roleOverrideFields,
           date_of_birth: returnedDob,
           user_id: linkedUserId,
         });
       }
       if (linkedUserId) {
         writeLocalHrOverride(linkedUserId, {
+          job_title: payload.job_title,
+          ...roleOverrideFields,
           date_of_birth: returnedDob,
         });
       }
@@ -2099,6 +2141,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           lastName: payload.last_name,
           phone: payload.phone_number,
           jobTitle: payload.job_title,
+          ...(resolvedLinkRoleMeta
+            ? {
+                role: resolvedLinkRoleMeta.role,
+                roleId: resolvedLinkRoleMeta.roleId,
+                roleTitle: resolvedLinkRoleTitle || resolvedLinkRoleMeta.roleTitle,
+                isSuperAdmin: resolvedLinkRoleMeta.isSuperAdmin,
+                isBranchAdmin: resolvedLinkRoleMeta.isBranchAdmin,
+              }
+            : {}),
           department: payload.department,
           status: payload.status,
           dateOfBirth: returnedDob,
@@ -3314,13 +3365,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                       value={empForm.job_title}
                       onChange={(e) => {
                         const val = e.target.value;
-                        const norm = val.trim().toLowerCase();
+                        const matchedCanonical = resolveCanonicalRoleFromTitle(val);
                         setEmpForm((p) => {
                           const next = { ...p, job_title: val };
-                          if (norm === 'finance assistant' || norm === 'finance_assistant') {
-                            next.user_role_id = 'role-finance-assistant';
-                          } else if (norm === 'admin & finance assistant' || norm === 'admin_finance_assistant') {
-                            next.user_role_id = 'role-admin-finance-assistant';
+                          if (matchedCanonical && CANONICAL_ROLE_IDS[matchedCanonical]) {
+                            next.user_role_id = CANONICAL_ROLE_IDS[matchedCanonical];
                           }
                           return next;
                         });

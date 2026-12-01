@@ -300,29 +300,25 @@ export async function reconcileUserEmployeeLinks(
       cleanEmail,
       u?.role_title || u?.roleTitle || matched?.job_title
     );
-    const expectedJobTitle = uRoleMeta.isCustom
-      ? resolveRoleDisplayTitle(uRoleMeta.role, u?.role_title || u?.roleTitle, uRoleMeta.roleId, 'Firm Staff')
-      : uRoleMeta.roleTitle;
+    const matchedJobTitleClean = String(matched.job_title || '').trim();
+    const matchedJobTitleIsPlaceholder =
+      !matchedJobTitleClean ||
+      matchedJobTitleClean.toLowerCase() === 'firm staff' ||
+      matchedJobTitleClean.toLowerCase() === 'staff member';
     const empNeedsRepair = Boolean(
       (isValidPocketBaseId(uid) && String(matched.user_id || matched.userId || '') !== uid) ||
         matched.is_employee === false ||
         !matched.is_system_user ||
         !matched.has_user_account ||
         !String(matched.full_name || '').trim() ||
-        !String(matched.job_title || '').trim() ||
-        (!uRoleMeta.isCustom &&
-          resolveRoleDisplayTitle(uRoleMeta.role, matched.job_title, uRoleMeta.roleId, 'Firm Staff') !==
-            String(matched.job_title || '').trim())
+        matchedJobTitleIsPlaceholder
     );
     const userNeedsRepair = Boolean(
       isValidPocketBaseId(uid) &&
         (String(u?.employee_id || u?.employeeId || '') !== String(matched.id) ||
           u?.is_employee === false ||
           !u?.is_system_user ||
-          !u?.has_user_account ||
-          (!uRoleMeta.isCustom &&
-            (String(u?.role || '').trim() !== uRoleMeta.role ||
-              String(u?.role_title || u?.roleTitle || '').trim() !== expectedJobTitle)))
+          !u?.has_user_account)
     );
     return empNeedsRepair || userNeedsRepair;
   });
@@ -352,16 +348,11 @@ export async function reconcileUserEmployeeLinks(
       if (reconciledPairKeys.has(pairKey)) continue;
       reconciledPairKeys.add(pairKey);
 
-      const uRoleMeta = resolveCanonicalRoleMeta(
-        u?.role,
-        u?.role_id || u?.roleId,
-        Boolean(u?.is_super_admin ?? u?.isSuperAdmin),
-        cleanEmail,
-        u?.role_title || u?.roleTitle || matched?.job_title
-      );
-      const expectedJobTitle = uRoleMeta.isCustom
-        ? resolveRoleDisplayTitle(uRoleMeta.role, u?.role_title || u?.roleTitle, uRoleMeta.roleId, 'Firm Staff')
-        : uRoleMeta.roleTitle;
+      const matchedJobTitleClean = String(matched?.job_title || '').trim();
+      const matchedJobTitleIsPlaceholder =
+        !matchedJobTitleClean ||
+        matchedJobTitleClean.toLowerCase() === 'firm staff' ||
+        matchedJobTitleClean.toLowerCase() === 'staff member';
 
       const empNeedsRepair = Boolean(
         !matched?.id ||
@@ -370,10 +361,7 @@ export async function reconcileUserEmployeeLinks(
           !matched.is_system_user ||
           !matched.has_user_account ||
           !String(matched.full_name || '').trim() ||
-          !String(matched.job_title || '').trim() ||
-          (!uRoleMeta.isCustom &&
-            resolveRoleDisplayTitle(uRoleMeta.role, matched.job_title, uRoleMeta.roleId, 'Firm Staff') !==
-              String(matched.job_title || '').trim())
+          matchedJobTitleIsPlaceholder
       );
       const userNeedsRepair = Boolean(
         matched?.id &&
@@ -381,10 +369,7 @@ export async function reconcileUserEmployeeLinks(
           (String(u?.employee_id || u?.employeeId || '') !== String(matched.id) ||
             u?.is_employee === false ||
             !u?.is_system_user ||
-            !u?.has_user_account ||
-            (!uRoleMeta.isCustom &&
-              (String(u?.role || '').trim() !== uRoleMeta.role ||
-                String(u?.role_title || u?.roleTitle || '').trim() !== expectedJobTitle)))
+            !u?.has_user_account)
       );
 
       if (!empNeedsRepair && !userNeedsRepair) continue;
@@ -477,16 +462,21 @@ export async function ensureEmployeeForUser(
   const branchLabel =
     String(userRecord?.branch_name || userRecord?.branchName || userRecord?.branch || '').trim() ||
     'Kampala Central (Head Office)';
+  const explicitUserTitle = String(
+    userRecord?.role_title || userRecord?.roleTitle || (!options?.forceRoleSync ? matched?.job_title : '') || ''
+  ).trim();
   const roleMeta = resolveCanonicalRoleMeta(
     userRecord?.role,
     userRecord?.role_id || userRecord?.roleId,
     Boolean(userRecord?.is_super_admin ?? userRecord?.isSuperAdmin),
     cleanEmail,
-    userRecord?.role_title || userRecord?.roleTitle
+    explicitUserTitle
   );
-  const jobTitleLabel = roleMeta.isCustom
-    ? formatEmployeeJobTitle(roleMeta.role, userRecord?.role_title || userRecord?.roleTitle, roleMeta.roleId)
-    : roleMeta.roleTitle;
+  const jobTitleLabel = formatEmployeeJobTitle(
+    roleMeta.role,
+    explicitUserTitle || roleMeta.roleTitle,
+    roleMeta.roleId
+  );
   const derivedStatus = Boolean(userRecord?.is_suspended ?? userRecord?.isSuspended) ? 'Inactive' : 'Active';
   const validUserId = isValidPocketBaseId(userId) ? userId : null;
 
@@ -509,16 +499,12 @@ export async function ensureEmployeeForUser(
         };
 
     const existingJobTitle = String(matched.job_title || '').trim();
-    const existingJobTitleNormalized = resolveRoleDisplayTitle(
-      roleMeta.role,
-      existingJobTitle,
-      roleMeta.roleId,
-      'Firm Staff'
-    );
+    const existingJobTitleIsPlaceholder =
+      !existingJobTitle ||
+      existingJobTitle.toLowerCase() === 'firm staff' ||
+      existingJobTitle.toLowerCase() === 'staff member';
     const shouldUpdateJobTitle = Boolean(
-      options?.forceRoleSync ||
-        !existingJobTitle ||
-        (!roleMeta.isCustom && existingJobTitleNormalized !== existingJobTitle)
+      options?.forceRoleSync || existingJobTitleIsPlaceholder
     );
 
     const updatePayload: Record<string, any> = {
@@ -561,19 +547,12 @@ export async function ensureEmployeeForUser(
     const resultingEmp = upd.data || { ...matched, ...updatePayload };
     const linkedEmployeeId = String(resultingEmp.id || matched.id);
 
-    const userRoleNeedsRepair =
-      !roleMeta.isCustom &&
-      (String(userRecord?.role || '').trim() !== roleMeta.role ||
-        String(userRecord?.role_title || userRecord?.roleTitle || '').trim() !== jobTitleLabel ||
-        String(userRecord?.role_id || userRecord?.roleId || '').trim() !== roleMeta.roleId);
-
     if (
       validUserId &&
       (String(userRecord?.employee_id || userRecord?.employeeId || '') !== linkedEmployeeId ||
         userRecord?.is_employee === false ||
         !userRecord?.has_user_account ||
-        !userRecord?.is_system_user ||
-        userRoleNeedsRepair)
+        !userRecord?.is_system_user)
     ) {
       await writePocketBaseUserRecord(
         (p) => pb.collection('users').update(validUserId, p),
@@ -582,13 +561,6 @@ export async function ensureEmployeeForUser(
           is_employee: true,
           has_user_account: true,
           is_system_user: true,
-          ...(userRoleNeedsRepair
-            ? {
-                role: roleMeta.role,
-                role_id: roleMeta.roleId,
-                role_title: jobTitleLabel,
-              }
-            : {}),
         }
       ).catch(() => null);
     }
@@ -765,9 +737,15 @@ export async function ensureUserForEmployee(
   const effectiveIsEmployee = options?.isEmployee !== false;
 
   if (matchedUser?.id) {
-    const resolvedRoleTitle = roleMeta.isCustom
-      ? (options?.roleTitle || roleMeta.roleTitle)
-      : roleMeta.roleTitle;
+    const explicitSubmittedTitle = String(
+      options?.roleTitle || employeeRecord?.job_title || roleMeta.roleTitle || ''
+    ).trim();
+    const resolvedRoleTitle = resolveRoleDisplayTitle(
+      roleMeta.role,
+      explicitSubmittedTitle || roleMeta.roleTitle,
+      roleMeta.roleId,
+      roleMeta.roleTitle
+    );
     const updatePayload: Record<string, any> = {
       name: safeFullName,
       full_name: safeFullName,
@@ -806,20 +784,26 @@ export async function ensureUserForEmployee(
         updatePayload
       );
       if (validEmployeeId) {
-        const syncedTitle = resolveRoleDisplayTitle(
-          updatedUser.role || roleMeta.role,
-          updatedUser.role_title || resolvedRoleTitle,
-          updatedUser.role_id || roleMeta.roleId,
-          'Firm Staff'
-        );
+        const preservedEmpJobTitle = String(employeeRecord?.job_title || '').trim();
+        const syncedTitle = preservedEmpJobTitle
+          ? resolveRoleDisplayTitle(
+              roleMeta.role,
+              preservedEmpJobTitle,
+              roleMeta.roleId,
+              resolvedRoleTitle
+            )
+          : resolveRoleDisplayTitle(
+              updatedUser.role || roleMeta.role,
+              updatedUser.role_title || resolvedRoleTitle,
+              updatedUser.role_id || roleMeta.roleId,
+              'Firm Staff'
+            );
         await safePbUpdate('employees', validEmployeeId, {
           user_id: String(updatedUser.id),
           is_employee: effectiveIsEmployee,
           has_user_account: true,
           is_system_user: true,
-          ...((options?.roleId || options?.role || !String(employeeRecord?.job_title || '').trim())
-            ? { job_title: syncedTitle }
-            : {}),
+          ...(syncedTitle ? { job_title: syncedTitle } : {}),
         });
       }
       invalidatePbCache('pb:list:users');

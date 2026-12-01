@@ -149,6 +149,76 @@ export interface ResolvedRoleMeta {
   isCustom?: boolean;
 }
 
+const LEGACY_NON_CANONICAL_TITLES = new Set([
+  'managing partner (super admin)',
+  'sole managing partner & super admin',
+  'branch administrator (branch staff)',
+  'regional trial advocate (lawyer)',
+  'litigation lawyer / associate',
+  'court & registry clerk (branch staff)',
+]);
+
+const GENERIC_FALLBACK_ROLES = new Set([
+  '',
+  'staff',
+  'user',
+  'employee',
+  'member',
+  'branch_staff',
+  'firm_staff',
+]);
+
+export function resolveCanonicalRoleFromTitle(rawRoleTitle?: string | null): CanonicalUserRole | null {
+  const rTitle = String(rawRoleTitle || '').toLowerCase().trim();
+  if (!rTitle) return null;
+  if (KNOWN_TITLE_OWNER_ROLE[rTitle]) {
+    return KNOWN_TITLE_OWNER_ROLE[rTitle];
+  }
+  if (rTitle === 'role-managing-partner') return 'managing_partner';
+  if (rTitle === 'role-super-admin') return 'super_admin';
+  if (rTitle === 'role-partner' || rTitle === 'firm partner' || rTitle === 'senior partner') return 'partner';
+  if (rTitle === 'role-finance-assistant') return 'finance_assistant';
+  if (
+    rTitle === 'role-admin-finance-assistant' ||
+    rTitle === 'admin and finance assistant' ||
+    (rTitle.includes('admin') && rTitle.includes('finance') && rTitle.includes('assistant'))
+  ) {
+    return 'admin_finance_assistant';
+  }
+  if (!rTitle.includes('admin') && rTitle.includes('finance') && rTitle.includes('assistant')) {
+    return 'finance_assistant';
+  }
+  if (
+    rTitle === 'role-admin' ||
+    rTitle === 'branch admin' ||
+    rTitle === 'office admin' ||
+    rTitle === 'branch administrator' ||
+    rTitle === 'office administrator'
+  ) {
+    return 'branch_admin';
+  }
+  if (
+    rTitle === 'role-team-lead' ||
+    rTitle === 'regional team lead' ||
+    rTitle === 'team lead' ||
+    rTitle === 'litigation lead'
+  ) {
+    return 'team_lead';
+  }
+  if (
+    rTitle === 'role-clerk' ||
+    rTitle === 'court & registry clerk' ||
+    rTitle === 'court and registry clerk' ||
+    rTitle === 'court clerk' ||
+    rTitle === 'registry clerk' ||
+    rTitle === 'legal clerk'
+  ) {
+    return 'clerk';
+  }
+  if (rTitle === 'role-advocate') return 'lawyer';
+  return null;
+}
+
 export function resolveCanonicalRoleKey(
   rawRole?: string | null,
   rawRoleId?: string | null,
@@ -224,27 +294,26 @@ export function resolveCanonicalRoleKey(
     return null;
   };
 
-  // If explicit role_title / job_title is "Managing Partner", honor it over a fallback select value
-  if (
-    rTitle === 'managing partner' ||
-    rTitle === 'managing_partner' ||
-    rTitle === 'managing-partner' ||
-    rTitle === 'role-managing-partner'
-  ) {
+  const titleKey = resolveCanonicalRoleFromTitle(rTitle);
+
+  // Explicit Managing Partner or Finance Assistant titles take precedence over schema-compatible fallback select values
+  if (titleKey === 'managing_partner') {
     return 'managing_partner';
   }
-
-  // If explicit role_title / job_title is "Finance Assistant" (without "admin"), honor it over a fallback select value
-  if (
-    rTitle === 'finance assistant' ||
-    rTitle === 'finance_assistant' ||
-    rTitle === 'finance-assistant' ||
-    rTitle === 'role-finance-assistant'
-  ) {
+  if (titleKey === 'finance_assistant') {
     return 'finance_assistant';
   }
 
-  return checkToken(rId) || checkToken(rRaw) || checkToken(rTitle);
+  const idKey = checkToken(rId);
+  if (idKey) return idKey;
+
+  const rawKey = checkToken(rRaw);
+  // If rawRole is empty/generic or defaulted to 'lawyer' (PocketBase select fallback) while an explicit canonical title exists, honor the title
+  if ((!rawKey || rawKey === 'lawyer') && titleKey && titleKey !== 'lawyer') {
+    return titleKey;
+  }
+
+  return rawKey || titleKey;
 }
 
 /**
@@ -260,7 +329,8 @@ export function resolveCanonicalRoleMeta(
 ): ResolvedRoleMeta {
   const rId = String(rawRoleId || '').toLowerCase().trim();
   const rRaw = String(rawRole || '').toLowerCase().trim();
-  const rTitle = String(rawRoleTitle || '').toLowerCase().trim();
+  const trimmedTitle = String(rawRoleTitle || '').trim();
+  const rTitle = trimmedTitle.toLowerCase();
   const r = rId || rRaw;
   const cleanEmail = String(email || '').toLowerCase().trim();
 
@@ -269,24 +339,21 @@ export function resolveCanonicalRoleMeta(
     return {
       roleId: customId,
       role: customId,
-      roleTitle: 'Custom Firm Role',
+      roleTitle: trimmedTitle || 'Custom Firm Role',
       isSuperAdmin: false,
       isBranchAdmin: false,
       isCustom: true,
     };
   }
 
-  const isExplicitFinanceAssistantTitle =
-    rTitle === 'finance assistant' ||
-    rTitle === 'finance_assistant' ||
-    rTitle === 'finance-assistant' ||
-    rTitle === 'role-finance-assistant';
+  const titleRole = resolveCanonicalRoleFromTitle(trimmedTitle);
+  const hasExplicitNonFallbackRole = Boolean(
+    rId || (rRaw && !GENERIC_FALLBACK_ROLES.has(rRaw) && rRaw !== 'lawyer')
+  );
+  const canInferFromTitle = !hasExplicitNonFallbackRole;
 
-  const isExplicitManagingPartnerTitle =
-    rTitle === 'managing partner' ||
-    rTitle === 'managing_partner' ||
-    rTitle === 'managing-partner' ||
-    rTitle === 'role-managing-partner';
+  const isExplicitFinanceAssistantTitle = titleRole === 'finance_assistant';
+  const isExplicitManagingPartnerTitle = titleRole === 'managing_partner';
 
   const isDesignatedSuperAdmin = cleanEmail === 'infosightug@gmail.com';
   const isDesignatedManagingPartner = cleanEmail === 'charlesmuhumuza@mkadvocates.ug';
@@ -310,19 +377,25 @@ export function resolveCanonicalRoleMeta(
         rRaw === 'super_admin' ||
         rRaw === 'superadmin' ||
         rRaw === 'system_admin' ||
-        rId === 'system_admin')
+        rId === 'system_admin' ||
+        (canInferFromTitle && titleRole === 'super_admin'))
   );
 
   const explicitPartnerRole = Boolean(
     !explicitManagingPartnerRole &&
       !explicitSuperRole &&
-      (r === 'role-partner' || (rRaw === 'partner' && rId !== 'role-super-admin'))
+      (r === 'role-partner' ||
+        (rRaw === 'partner' && rId !== 'role-super-admin') ||
+        (canInferFromTitle && titleRole === 'partner'))
   );
 
   const explicitNonSuperRole = Boolean(
     isExplicitFinanceAssistantTitle ||
       explicitManagingPartnerRole ||
       explicitPartnerRole ||
+      (canInferFromTitle &&
+        titleRole &&
+        titleRole !== 'super_admin') ||
       (r &&
         !explicitSuperRole &&
         (
@@ -410,6 +483,7 @@ export function resolveCanonicalRoleMeta(
     rRaw === 'admin_finance_assistant' ||
     rRaw === 'admin-finance-assistant' ||
     rRaw === 'admin & finance assistant' ||
+    (canInferFromTitle && titleRole === 'admin_finance_assistant') ||
     rTitle === 'admin & finance assistant' ||
     rTitle === 'admin_finance_assistant' ||
     rTitle === 'admin-finance-assistant'
@@ -429,7 +503,8 @@ export function resolveCanonicalRoleMeta(
     r === 'office_admin' ||
     rRaw === 'branch_admin' ||
     rRaw === 'office_admin' ||
-    rRaw === 'admin'
+    rRaw === 'admin' ||
+    (canInferFromTitle && titleRole === 'branch_admin')
   ) {
     return {
       roleId: CANONICAL_ROLE_IDS.branch_admin,
@@ -446,7 +521,8 @@ export function resolveCanonicalRoleMeta(
     r === 'team_lead' ||
     r === 'lead' ||
     r === 'litigation_lead' ||
-    rRaw === 'team_lead'
+    rRaw === 'team_lead' ||
+    (canInferFromTitle && titleRole === 'team_lead')
   ) {
     return {
       roleId: CANONICAL_ROLE_IDS.team_lead,
@@ -462,7 +538,8 @@ export function resolveCanonicalRoleMeta(
     r === 'clerk' ||
     r === 'registry_clerk' ||
     r === 'court_clerk' ||
-    rRaw === 'clerk'
+    rRaw === 'clerk' ||
+    (canInferFromTitle && titleRole === 'clerk')
   ) {
     return {
       roleId: CANONICAL_ROLE_IDS.clerk,
@@ -473,10 +550,20 @@ export function resolveCanonicalRoleMeta(
     };
   }
 
+  // Preserve explicit custom role title if present (do not silently erase it to 'Litigation Advocate')
+  const customOrLawyerTitle =
+    trimmedTitle &&
+    rTitle !== 'staff member' &&
+    rTitle !== 'firm staff' &&
+    !LEGACY_NON_CANONICAL_TITLES.has(rTitle) &&
+    !KNOWN_TITLE_OWNER_ROLE[rTitle]
+      ? trimmedTitle
+      : CANONICAL_ROLE_TITLES.lawyer;
+
   return {
     roleId: CANONICAL_ROLE_IDS.lawyer,
     role: 'lawyer',
-    roleTitle: CANONICAL_ROLE_TITLES.lawyer,
+    roleTitle: customOrLawyerTitle,
     isSuperAdmin: false,
     isBranchAdmin: false,
   };
@@ -484,9 +571,10 @@ export function resolveCanonicalRoleMeta(
 
 /**
  * Resolves the UI display label for a user or employee role:
- * returns explicit `role_title` if non-empty and consistent,
+ * returns explicit `role_title` if non-empty and valid (preserving custom titles and
+ * honoring canonical role titles even when PocketBase stored a fallback `lawyer` role),
  * and otherwise falls back to the canonical label for `role` rather than
- * showing stale, blank, raw-key, or mismatched text.
+ * showing stale, blank, raw-key, or contradictory text.
  */
 export function resolveRoleDisplayTitle(
   role?: string | null,
@@ -494,6 +582,7 @@ export function resolveRoleDisplayTitle(
   roleId?: string | null,
   fallbackLabel: string = 'Staff Member'
 ): string {
+  const explicitRoleKey = resolveCanonicalRoleKey(role, roleId, undefined);
   const canonicalRole = resolveCanonicalRoleKey(role, roleId, explicitRoleTitle);
   const trimmedTitle = String(explicitRoleTitle || '').trim();
   const normTitle = trimmedTitle.toLowerCase();
@@ -502,19 +591,42 @@ export function resolveRoleDisplayTitle(
     return canonicalRole ? CANONICAL_ROLE_TITLES[canonicalRole] : fallbackLabel;
   }
 
+  // If explicit title itself is a raw canonical key/slug (e.g. "team_lead", "branch_admin", "role-clerk"), normalize it
+  const isRawCodeSlug = /^[a-z0-9_-]+$/.test(normTitle) && (normTitle.includes('_') || normTitle.includes('-'));
+  if (isRawCodeSlug) {
+    const slugOwner = KNOWN_TITLE_OWNER_ROLE[normTitle] || resolveCanonicalRoleFromTitle(normTitle);
+    if (slugOwner) return CANONICAL_ROLE_TITLES[slugOwner];
+  }
+
   const isCustomRole =
     String(roleId || '').toLowerCase().startsWith('role-custom-') ||
     String(role || '').toLowerCase().startsWith('role-custom-');
 
   if (canonicalRole && !isCustomRole) {
-    const ownerRole = KNOWN_TITLE_OWNER_ROLE[normTitle];
-    // Reject mismatched role_title (e.g. clerk paired with advocate title) or legacy non-canonical synonyms
+    const ownerRole = KNOWN_TITLE_OWNER_ROLE[normTitle] || resolveCanonicalRoleFromTitle(normTitle);
     if (ownerRole) {
-      return CANONICAL_ROLE_TITLES[canonicalRole];
+      // Normalize legacy parenthetical/ugly synonyms to canonical display title
+      if (LEGACY_NON_CANONICAL_TITLES.has(normTitle)) {
+        return CANONICAL_ROLE_TITLES[canonicalRole];
+      }
+      // If explicit role is absent or fallback 'lawyer', honor the title's own canonical role label
+      if (!explicitRoleKey || explicitRoleKey === 'lawyer') {
+        if (ownerRole !== 'lawyer') {
+          return CANONICAL_ROLE_TITLES[ownerRole];
+        }
+        // For lawyer with a specific human title (e.g. "Legal Counsel", "Advocate"), preserve it unless raw key "lawyer"
+        return normTitle === 'lawyer' ? CANONICAL_ROLE_TITLES.lawyer : trimmedTitle;
+      }
+      // If title belongs to the same canonical role, preserve explicit human title unless raw key
+      if (ownerRole === explicitRoleKey) {
+        return normTitle === explicitRoleKey ? CANONICAL_ROLE_TITLES[explicitRoleKey] : trimmedTitle;
+      }
+      // Contradictory canonical title (e.g. explicit clerk role paired with stale "Litigation Advocate")
+      return CANONICAL_ROLE_TITLES[explicitRoleKey];
     }
   }
 
-  // If explicit title itself is a raw canonical key without spaces (e.g. "team_lead" or "clerk"), normalize it
+  // If explicit title itself is a bare raw key matching a canonical role (e.g. "clerk", "lawyer", "partner")
   const directKeyFromTitle = KNOWN_TITLE_OWNER_ROLE[normTitle];
   if (directKeyFromTitle && normTitle === directKeyFromTitle) {
     return CANONICAL_ROLE_TITLES[directKeyFromTitle];
