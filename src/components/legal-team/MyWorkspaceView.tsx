@@ -652,8 +652,11 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       isSelf: true,
     });
     if (activeRestriction.blocked) {
-      showCleanMessage(activeRestriction.message, 'warning');
-      return;
+      const msg =
+        activeRestriction.message ||
+        'You cannot submit a new leave request while you already have an active pending or approved leave period.';
+      showCleanMessage(msg, 'warning');
+      throw new Error(msg);
     }
 
     setSubmittingLeave(true);
@@ -674,9 +677,10 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         configuredHolidays,
       });
 
-      if (!res.success && !res.attachmentMeta && res.error && !res.error.includes('not yet created')) {
-        showCleanMessage(res.error || 'Could not submit leave request.', 'warning');
-        return;
+      if (!res.success && !res.data && !(res.error && res.error.includes('not yet created'))) {
+        const msg = res.error || 'Could not submit leave request.';
+        showCleanMessage(msg, 'warning');
+        throw new Error(msg);
       }
 
       const createdRecordId = res.data?.id || `lv-${Date.now()}`;
@@ -736,6 +740,10 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         'success'
       );
       void hydratePersonalData(true);
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to submit leave request. Please try again.';
+      showCleanMessage(msg, 'error');
+      throw err instanceof Error ? err : new Error(msg);
     } finally {
       setSubmittingLeave(false);
     }

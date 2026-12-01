@@ -237,13 +237,36 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   const [fileError, setFileError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isDragActive, setIsDragActive] = useState<boolean>(false);
+  const [localSubmitting, setLocalSubmitting] = useState<boolean>(false);
+  const [submitTimedOut, setSubmitTimedOut] = useState<boolean>(false);
 
   const wasOpenRef = useRef<boolean>(false);
+  const isSubmittingRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const formScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!submitting) {
+      setSubmitTimedOut(false);
+    }
+  }, [submitting]);
+
+  const effectiveSubmitting = localSubmitting || (submitting && !submitTimedOut);
 
   // Reset form cleanly only when modal transitions from closed -> open and sync shared leave types from PocketBase
   useEffect(() => {
     if (!isOpen) {
       wasOpenRef.current = false;
+      isSubmittingRef.current = false;
+      setLocalSubmitting(false);
+      setSubmitTimedOut(false);
       return;
     }
     if (wasOpenRef.current) return;
@@ -278,6 +301,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     setFileError(null);
     setSubmitError(null);
     setIsDragActive(false);
+    isSubmittingRef.current = false;
+    setLocalSubmitting(false);
+    setSubmitTimedOut(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -290,13 +316,13 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) {
+      if (e.key === 'Escape' && !effectiveSubmitting) {
         onClose();
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, submitting, onClose]);
+  }, [isOpen, effectiveSubmitting, onClose]);
 
   const activeLeaveTypes = useMemo(
     () => safeLeaveTypes.filter((lt) => lt && lt.isActive),
@@ -718,6 +744,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (effectiveSubmitting || isSubmittingRef.current) {
+      return;
+    }
     setSubmitError(null);
 
     if (!activeRequester || !leaveType) {
@@ -765,24 +794,65 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       return;
     }
 
-    await onSubmit({
-      staffId: activeRequester.staffId,
-      employeeId: activeRequester.employeeId,
-      userId: activeRequester.userId,
-      email: activeRequester.email,
-      name: activeRequester.name,
-      department: activeRequester.department,
-      jobTitle: activeRequester.jobTitle,
-      leaveType,
-      startDate,
-      endDate,
-      workingDays: dateBreakdown.workingDays,
-      reason: reason.trim(),
-      approver: chosenApprover,
-      attachmentFile: attachmentFiles[0] || null,
-      attachmentFiles,
-      balanceCheck,
-    });
+    isSubmittingRef.current = true;
+    setLocalSubmitting(true);
+    setSubmitTimedOut(false);
+
+    const MODAL_SUBMIT_TIMEOUT_MS = 45000;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const timeoutSentinel = Symbol('LEAVE_MODAL_SUBMIT_TIMEOUT');
+
+    try {
+      const submitPromise = Promise.resolve().then(() =>
+        onSubmit({
+          staffId: activeRequester.staffId,
+          employeeId: activeRequester.employeeId,
+          userId: activeRequester.userId,
+          email: activeRequester.email,
+          name: activeRequester.name,
+          department: activeRequester.department,
+          jobTitle: activeRequester.jobTitle,
+          leaveType,
+          startDate,
+          endDate,
+          workingDays: dateBreakdown.workingDays,
+          reason: reason.trim(),
+          approver: chosenApprover,
+          attachmentFile: attachmentFiles[0] || null,
+          attachmentFiles,
+          balanceCheck,
+        })
+      );
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject(timeoutSentinel), MODAL_SUBMIT_TIMEOUT_MS);
+      });
+
+      await Promise.race([submitPromise, timeoutPromise]);
+    } catch (err: any) {
+      if (!isMountedRef.current) return;
+      if (err === timeoutSentinel) {
+        setSubmitTimedOut(true);
+        setSubmitError(
+          'Submitting your leave request timed out. Please check your internet connection and try again.'
+        );
+      } else {
+        const message =
+          (err instanceof Error && err.message) ||
+          (typeof err?.message === 'string' && err.message.trim()) ||
+          'Unable to submit leave request. Please try again.';
+        setSubmitError(message);
+      }
+      if (formScrollRef.current) {
+        formScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      isSubmittingRef.current = false;
+      if (isMountedRef.current) {
+        setLocalSubmitting(false);
+      }
+    }
   };
 
   const acceptedString = LEAVE_ATTACHMENT_ALLOWED_EXTENSIONS.join(',');
@@ -799,7 +869,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#15222E]/65 backdrop-blur-xs"
       onClick={() => {
-        if (!submitting) onClose();
+        if (!effectiveSubmitting) onClose();
       }}
     >
       <div
@@ -826,7 +896,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
           </div>
           <button
             type="button"
-            disabled={submitting}
+            disabled={effectiveSubmitting}
             onClick={onClose}
             className="p-1.5 rounded-lg text-[#A9B9CA] hover:text-white hover:bg-white/10 transition cursor-pointer disabled:opacity-50"
             aria-label="Close modal"
@@ -837,7 +907,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
         {/* Form Body */}
         <form onSubmit={handleFormSubmit} className="flex flex-col flex-1 min-h-0">
-          <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
+          <div ref={formScrollRef} className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
             {submitError && (
               <div className="p-3 rounded-lg bg-[#FFF2F2] dark:bg-rose-950/40 border border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-300 flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1497,7 +1567,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
           <div className="px-5 py-3.5 bg-[#F5F6F7] dark:bg-[#171C22] border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-end gap-2 shrink-0">
             <button
               type="button"
-              disabled={submitting}
+              disabled={effectiveSubmitting}
               onClick={onClose}
               className="h-9 px-3.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 cursor-pointer disabled:opacity-50"
             >
@@ -1505,11 +1575,11 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
             </button>
             <button
               type="submit"
-              disabled={submitting || !step3Complete || activeLeaveRestriction.blocked}
+              disabled={effectiveSubmitting || !step3Complete || activeLeaveRestriction.blocked}
               className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer transition"
             >
-              {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{submitting ? 'Submitting...' : submitLabel}</span>
+              {effectiveSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{effectiveSubmitting ? 'Submitting...' : submitLabel}</span>
             </button>
           </div>
         </form>

@@ -2357,8 +2357,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       subjectName: empNameForCheck,
     });
     if (activeRestriction.blocked) {
-      showCleanMessage(activeRestriction.message, 'warning');
-      return;
+      const msg =
+        activeRestriction.message ||
+        'A new leave request cannot be submitted while an active pending or approved leave period exists.';
+      showCleanMessage(msg, 'warning');
+      throw new Error(msg);
     }
 
     setSavingLeave(true);
@@ -2366,7 +2369,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     try {
       let persistedEmployeeId = payload.staffId;
       if (targetEmp && targetEmp.source === 'firm_profile') {
-        const syncedId = await ensureEmployeePersisted(targetEmp);
+        let syncTimer: ReturnType<typeof setTimeout> | null = null;
+        const syncedId = await Promise.race([
+          ensureEmployeePersisted(targetEmp).catch(() => null),
+          new Promise<null>((resolve) => {
+            syncTimer = setTimeout(() => resolve(null), 10000);
+          }),
+        ]).finally(() => {
+          if (syncTimer) clearTimeout(syncTimer);
+        });
         if (syncedId) {
           persistedEmployeeId = syncedId;
         }
@@ -2428,11 +2439,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           : `Leave request submitted and routed to ${payload.approver.label}.`,
         payload.balanceCheck.hasWarning ? 'warning' : 'success'
       );
-      await loadHrData({ forceRefresh: true });
+      void loadHrData({ forceRefresh: true }).catch(() => null);
     } catch (err: any) {
       const msg = err?.message || 'Failed to submit leave request.';
       setErrorMsg(msg);
       showCleanMessage(msg, 'error');
+      throw err instanceof Error ? err : new Error(msg);
     } finally {
       setSavingLeave(false);
     }

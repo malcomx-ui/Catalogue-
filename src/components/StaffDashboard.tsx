@@ -1301,8 +1301,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       isSelf: true,
     });
     if (activeRestriction.blocked) {
-      showCleanMessage(activeRestriction.message, 'warning');
-      return;
+      const msg =
+        activeRestriction.message ||
+        'You cannot submit a new leave request while you already have an active pending or approved leave period.';
+      showCleanMessage(msg, 'warning');
+      throw new Error(msg);
     }
 
     setSubmittingLeave(true);
@@ -1323,9 +1326,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         configuredHolidays: systemSettings?.publicHolidays,
       });
 
-      if (!res.success && !res.data && res.error && !res.error.includes('not yet created')) {
-        showCleanMessage(res.error, 'warning');
-        return;
+      if (!res.success && !res.data && !(res.error && res.error.includes('not yet created'))) {
+        const msg = res.error || 'Unable to submit leave request.';
+        showCleanMessage(msg, 'warning');
+        throw new Error(msg);
       }
 
       const createdRecordId = res.data?.id || `lv-${Date.now()}`;
@@ -1384,7 +1388,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         'success'
       );
     } catch (err: any) {
-      showCleanMessage(err?.message || 'Unable to submit leave request.', 'error');
+      const msg = err?.message || 'Unable to submit leave request.';
+      showCleanMessage(msg, 'error');
+      throw err instanceof Error ? err : new Error(msg);
     } finally {
       setSubmittingLeave(false);
     }

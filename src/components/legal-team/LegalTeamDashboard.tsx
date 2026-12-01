@@ -1143,8 +1143,11 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       subjectName: staff.name,
     });
     if (activeRestriction.blocked) {
-      showCleanMessage(activeRestriction.message, 'warning');
-      return;
+      const msg =
+        activeRestriction.message ||
+        'A new leave request cannot be submitted while an active pending or approved leave period exists.';
+      showCleanMessage(msg, 'warning');
+      throw new Error(msg);
     }
 
     setSubmittingLeave(true);
@@ -1168,9 +1171,10 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         configuredHolidays,
       });
 
-      if (!result.success && !result.data && result.error && !result.error.includes('not yet created')) {
-        showCleanMessage(result.error, 'warning');
-        return;
+      if (!result.success && !result.data && !(result.error && result.error.includes('not yet created'))) {
+        const msg = result.error || 'Unable to submit leave request.';
+        showCleanMessage(msg, 'warning');
+        throw new Error(msg);
       }
 
       const inserted = result.data;
@@ -1228,25 +1232,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         'success'
       );
     } catch (err: any) {
-      const fallbackRecord: LeaveRequestRecord = {
-        id: `lv-${Date.now()}`,
-        employee_id: staff.id,
-        employeeName: staff.name,
-        employeeEmail: staff.email,
-        branchName: staff.branchName,
-        leave_type: payload.leaveType,
-        start_date: payload.startDate,
-        end_date: payload.endDate,
-        days,
-        reason: cleanReason,
-        status: 'Pending',
-        created_at: new Date().toISOString(),
-        persistedInSupabase: false,
-      };
-      setLeaveRequests((prev) => [fallbackRecord, ...prev]);
-      setIsLeaveModalOpen(false);
-      setActiveSubTab('leaves');
-      showCleanMessage(err?.message || `Leave request logged for ${staff.name}.`, 'warning');
+      const msg = err?.message || `Unable to submit leave request for ${staff.name}.`;
+      showCleanMessage(msg, 'error');
+      throw err instanceof Error ? err : new Error(msg);
     } finally {
       setSubmittingLeave(false);
     }

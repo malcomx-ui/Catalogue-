@@ -910,6 +910,78 @@ export function validateLeaveAttachmentFiles(
   return { valid: true, error: null };
 }
 
+const LEAVE_LOOKUP_TIMEOUT_MS = 10000;
+const LEAVE_CREATE_JSON_TIMEOUT_MS = 20000;
+const LEAVE_CREATE_UPLOAD_TIMEOUT_MS = 35000;
+
+function withPromiseTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function withAbortablePbTimeout<T>(
+  run: (signal?: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        controller?.abort();
+      } catch {
+        // ignore abort error
+      }
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+
+    Promise.resolve()
+      .then(() => run(controller?.signal))
+      .then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+  });
+}
+
 export function readLeaveFileAsCompactDataUrl(
   file: File,
   maxBytes: number = 1.5 * 1024 * 1024
@@ -918,15 +990,24 @@ export function readLeaveFileAsCompactDataUrl(
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), 10000);
     try {
       const reader = new FileReader();
       reader.onload = () => {
-        resolve(typeof reader.result === 'string' ? reader.result : null);
+        finish(typeof reader.result === 'string' ? reader.result : null);
       };
-      reader.onerror = () => resolve(null);
+      reader.onerror = () => finish(null);
+      reader.onabort = () => finish(null);
       reader.readAsDataURL(file);
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -1069,16 +1150,27 @@ export async function submitLeaveRequest(
       const cleanEmail = input.employee_email ? String(input.employee_email).trim() : '';
       let existingEmp: any = null;
       if (isValidId(employeeId)) {
-        existingEmp = await pb
-          .collection('employees')
-          .getOne(employeeId, { requestKey: null })
-          .catch(() => null);
+        existingEmp = await withAbortablePbTimeout(
+          (signal) =>
+            pb
+              .collection('employees')
+              .getOne(employeeId, { requestKey: null, ...(signal ? { signal } : {}) }),
+          LEAVE_LOOKUP_TIMEOUT_MS,
+          'Employee lookup timed out.'
+        ).catch(() => null);
       }
       if (!existingEmp && cleanEmail) {
-        existingEmp = await pb
-          .collection('employees')
-          .getFirstListItem(`email="${escapePbFilterValue(cleanEmail)}"`, { requestKey: null })
-          .catch(() => null);
+        existingEmp = await withAbortablePbTimeout(
+          (signal) =>
+            pb
+              .collection('employees')
+              .getFirstListItem(`email="${escapePbFilterValue(cleanEmail)}"`, {
+                requestKey: null,
+                ...(signal ? { signal } : {}),
+              }),
+          LEAVE_LOOKUP_TIMEOUT_MS,
+          'Employee email lookup timed out.'
+        ).catch(() => null);
       }
       if (existingEmp?.id) {
         resolvedEmployeeId = String(existingEmp.id);
@@ -1090,21 +1182,23 @@ export async function submitLeaveRequest(
           last_name,
           email: cleanEmail,
         });
-        const createdEmp = await pb
-          .collection('employees')
-          .create(
-            {
-              full_name: resolvedFullName,
-              first_name,
-              last_name,
-              email: cleanEmail || null,
-              job_title: input.job_title ? String(input.job_title).trim() : 'Firm Staff',
-              department: input.department ? String(input.department).trim() : 'Kampala Central (Head Office)',
-              status: 'Active',
-            },
-            { requestKey: null }
-          )
-          .catch(() => null);
+        const createdEmp = await withAbortablePbTimeout(
+          (signal) =>
+            pb.collection('employees').create(
+              {
+                full_name: resolvedFullName,
+                first_name,
+                last_name,
+                email: cleanEmail || null,
+                job_title: input.job_title ? String(input.job_title).trim() : 'Firm Staff',
+                department: input.department ? String(input.department).trim() : 'Kampala Central (Head Office)',
+                status: 'Active',
+              },
+              { requestKey: null, ...(signal ? { signal } : {}) }
+            ),
+          LEAVE_LOOKUP_TIMEOUT_MS,
+          'Employee sync timed out.'
+        ).catch(() => null);
         if (createdEmp?.id) {
           resolvedEmployeeId = String(createdEmp.id);
           invalidatePbCache('pb:list:employees');
@@ -1121,13 +1215,16 @@ export async function submitLeaveRequest(
       .map((id) => `employee_id="${escapePbFilterValue(id)}"`)
       .join(' || ');
 
-    const existingEmployeeLeaves = await pb
-      .collection('leave_requests')
-      .getFullList({
-        filter: employeeFilterExpr,
-        requestKey: null,
-      })
-      .catch(() => [] as any[]);
+    const existingEmployeeLeaves = await withAbortablePbTimeout(
+      (signal) =>
+        pb.collection('leave_requests').getFullList({
+          filter: employeeFilterExpr,
+          requestKey: null,
+          ...(signal ? { signal } : {}),
+        }),
+      LEAVE_LOOKUP_TIMEOUT_MS,
+      'Existing leave check timed out.'
+    ).catch(() => [] as any[]);
 
     const activeRestriction = checkActiveLeaveRequestRestriction({
       requester: {
@@ -1153,9 +1250,21 @@ export async function submitLeaveRequest(
 
     // Enforce remaining balance limit against PocketBase records before creating
     const [loadedTypes, loadedInitialAllocs, loadedAdjustments] = await Promise.all([
-      loadLeaveTypes().catch(() => null),
-      loadInitialLeaveAllocations().catch(() => readCachedInitialLeaveAllocations()),
-      loadLeaveBalanceAdjustments().catch(() => readCachedLeaveBalanceAdjustments()),
+      withPromiseTimeout(
+        loadLeaveTypes(),
+        LEAVE_LOOKUP_TIMEOUT_MS,
+        'Leave policy lookup timed out.'
+      ).catch(() => null),
+      withPromiseTimeout(
+        loadInitialLeaveAllocations(),
+        LEAVE_LOOKUP_TIMEOUT_MS,
+        'Leave allocation lookup timed out.'
+      ).catch(() => readCachedInitialLeaveAllocations()),
+      withPromiseTimeout(
+        loadLeaveBalanceAdjustments(),
+        LEAVE_LOOKUP_TIMEOUT_MS,
+        'Leave adjustment lookup timed out.'
+      ).catch(() => readCachedLeaveBalanceAdjustments()),
     ]);
     const pbBalanceCheck = checkLeaveBalanceWarning({
       employeeId: resolvedEmployeeId,
@@ -1229,24 +1338,39 @@ export async function submitLeaveRequest(
         return fd;
       };
 
+      const createTimeoutMsg =
+        'Leave request submission timed out while saving to the server. Please check your connection and try again.';
+
       try {
         // Primary PocketBase file field: supporting_document (maxSelect: 5, maxSize: 52428800 bytes)
-        created = await pb
-          .collection('leave_requests')
-          .create(buildCleanLeaveFormData(normalizedFiles, 'supporting_document'), {
-            requestKey: null,
-          });
+        created = await withAbortablePbTimeout(
+          (signal) =>
+            pb
+              .collection('leave_requests')
+              .create(buildCleanLeaveFormData(normalizedFiles, 'supporting_document'), {
+                requestKey: null,
+                ...(signal ? { signal } : {}),
+              }),
+          LEAVE_CREATE_UPLOAD_TIMEOUT_MS,
+          createTimeoutMsg
+        );
       } catch (uploadErr: any) {
         const uploadStatus = Number(uploadErr?.status ?? uploadErr?.response?.code ?? 0);
         if (uploadStatus === 400 || uploadStatus === 413) {
           if (normalizedFiles.length > 1 && primaryFile) {
             try {
               // Fallback 1: if collection schema has maxSelect=1 on supporting_document
-              created = await pb
-                .collection('leave_requests')
-                .create(buildCleanLeaveFormData([primaryFile], 'supporting_document'), {
-                  requestKey: null,
-                });
+              created = await withAbortablePbTimeout(
+                (signal) =>
+                  pb
+                    .collection('leave_requests')
+                    .create(buildCleanLeaveFormData([primaryFile], 'supporting_document'), {
+                      requestKey: null,
+                      ...(signal ? { signal } : {}),
+                    }),
+                LEAVE_CREATE_UPLOAD_TIMEOUT_MS,
+                createTimeoutMsg
+              );
             } catch {
               // continue to next fallback
             }
@@ -1254,19 +1378,31 @@ export async function submitLeaveRequest(
           if (!created) {
             try {
               // Fallback 2: if collection file field is named `attachment`
-              created = await pb
-                .collection('leave_requests')
-                .create(buildCleanLeaveFormData(normalizedFiles, 'attachment'), {
-                  requestKey: null,
-                });
+              created = await withAbortablePbTimeout(
+                (signal) =>
+                  pb
+                    .collection('leave_requests')
+                    .create(buildCleanLeaveFormData(normalizedFiles, 'attachment'), {
+                      requestKey: null,
+                      ...(signal ? { signal } : {}),
+                    }),
+                LEAVE_CREATE_UPLOAD_TIMEOUT_MS,
+                createTimeoutMsg
+              );
             } catch {
               if (normalizedFiles.length > 1 && primaryFile) {
                 try {
-                  created = await pb
-                    .collection('leave_requests')
-                    .create(buildCleanLeaveFormData([primaryFile], 'attachment'), {
-                      requestKey: null,
-                    });
+                  created = await withAbortablePbTimeout(
+                    (signal) =>
+                      pb
+                        .collection('leave_requests')
+                        .create(buildCleanLeaveFormData([primaryFile], 'attachment'), {
+                          requestKey: null,
+                          ...(signal ? { signal } : {}),
+                        }),
+                    LEAVE_CREATE_UPLOAD_TIMEOUT_MS,
+                    createTimeoutMsg
+                  );
                 } catch {
                   // continue to JSON fallback
                 }
@@ -1274,18 +1410,34 @@ export async function submitLeaveRequest(
             }
           }
           if (!created) {
-            created = await pb
-              .collection('leave_requests')
-              .create(baseJsonPayload, { requestKey: null });
+            created = await withAbortablePbTimeout(
+              (signal) =>
+                pb
+                  .collection('leave_requests')
+                  .create(baseJsonPayload, {
+                    requestKey: null,
+                    ...(signal ? { signal } : {}),
+                  }),
+              LEAVE_CREATE_JSON_TIMEOUT_MS,
+              createTimeoutMsg
+            );
           }
         } else {
           throw uploadErr;
         }
       }
     } else {
-      created = await pb
-        .collection('leave_requests')
-        .create(baseJsonPayload, { requestKey: null });
+      created = await withAbortablePbTimeout(
+        (signal) =>
+          pb
+            .collection('leave_requests')
+            .create(baseJsonPayload, {
+              requestKey: null,
+              ...(signal ? { signal } : {}),
+            }),
+        LEAVE_CREATE_JSON_TIMEOUT_MS,
+        'Leave request submission timed out while saving to the server. Please check your connection and try again.'
+      );
     }
 
     invalidatePbCache('pb:list:leave_requests');

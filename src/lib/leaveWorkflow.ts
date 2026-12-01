@@ -1569,27 +1569,60 @@ async function persistLeaveFieldsToPocketBase(
     return clean;
   };
 
-  const firstRes = await safePbUpdate('leave_requests', leaveId, sanitizeForPb(fullPayload));
-  if (firstRes.error) {
-    const code = Number(firstRes.error?.status ?? firstRes.error?.response?.code ?? 0);
-    if (code === 400) {
-      const retryPayload = sanitizeForPb(coreFallbackPayload);
-      const retryRes = await safePbUpdate('leave_requests', leaveId, retryPayload);
-      if (retryRes.error) {
-        if (retryPayload.approved_by) {
-          // If approved_by relation target doesn't exist in `users`, update status without approved_by
-          const { approved_by: _omitted, ...statusOnly } = retryPayload;
-          const thirdRes = await safePbUpdate('leave_requests', leaveId, statusOnly);
-          if (thirdRes.error && secondaryFallbackPayload) {
-            await safePbUpdate('leave_requests', leaveId, sanitizeForPb(secondaryFallbackPayload));
-          }
-        } else if (secondaryFallbackPayload) {
-          await safePbUpdate('leave_requests', leaveId, sanitizeForPb(secondaryFallbackPayload));
-        }
-      }
-    } else if (code !== 404) {
-      console.warn('[LeaveWorkflow] PocketBase update notice:', firstRes.error);
+  const safePbUpdateWithTimeout = async (
+    payload: Record<string, any>,
+    timeoutMs: number = 10000
+  ): Promise<{ data: any | null; error: any | null; missingCollection?: boolean }> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        safePbUpdate('leave_requests', leaveId, payload),
+        new Promise<{ data: null; error: { status: number; message: string } }>((resolve) => {
+          timer = setTimeout(
+            () =>
+              resolve({
+                data: null,
+                error: {
+                  status: 408,
+                  message: 'PocketBase leave workflow metadata sync timed out.',
+                },
+              }),
+            timeoutMs
+          );
+        }),
+      ]);
+    } catch (err: any) {
+      return { data: null, error: err };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
+  };
+
+  try {
+    const firstRes = await safePbUpdateWithTimeout(sanitizeForPb(fullPayload));
+    if (firstRes.error) {
+      const code = Number(firstRes.error?.status ?? firstRes.error?.response?.code ?? 0);
+      if (code === 400) {
+        const retryPayload = sanitizeForPb(coreFallbackPayload);
+        const retryRes = await safePbUpdateWithTimeout(retryPayload);
+        if (retryRes.error) {
+          if (retryPayload.approved_by) {
+            // If approved_by relation target doesn't exist in `users`, update status without approved_by
+            const { approved_by: _omitted, ...statusOnly } = retryPayload;
+            const thirdRes = await safePbUpdateWithTimeout(statusOnly);
+            if (thirdRes.error && secondaryFallbackPayload) {
+              await safePbUpdateWithTimeout(sanitizeForPb(secondaryFallbackPayload));
+            }
+          } else if (secondaryFallbackPayload) {
+            await safePbUpdateWithTimeout(sanitizeForPb(secondaryFallbackPayload));
+          }
+        }
+      } else if (code !== 404) {
+        console.warn('[LeaveWorkflow] PocketBase update notice:', firstRes.error);
+      }
+    }
+  } catch (err) {
+    console.warn('[LeaveWorkflow] PocketBase metadata sync notice:', err);
   }
   invalidatePbCache('pb:list:leave_requests');
   invalidatePbCache('pb:page:leave_requests');
