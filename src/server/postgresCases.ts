@@ -7,10 +7,56 @@ export interface CanonicalBranch {
   name: string;
 }
 
+export interface CaseRequestActor {
+  hasActor?: boolean;
+  id?: string;
+  email?: string;
+  roleId?: string;
+  role?: string;
+  isSuperAdmin?: boolean;
+  branchId?: string;
+  branchName?: string;
+}
+
 export interface CasesRouterDeps {
   readDatabase: () => any;
   writeDatabase: (data: any) => boolean;
   resolveCanonicalBranch: (branchId?: string, branchName?: string) => CanonicalBranch;
+  resolveActor?: (req: Request) => CaseRequestActor;
+}
+
+function isManagingPartnerRequestActor(actor?: CaseRequestActor | null): boolean {
+  if (!actor) return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (email === 'infosightug@gmail.com') return false;
+  if (actor.isSuperAdmin) return false;
+  const role = String(actor.role || '').trim().toLowerCase();
+  const roleId = String(actor.roleId || '').trim().toLowerCase();
+  return (
+    email === 'charlesmuhumuza@mkadvocates.ug' ||
+    role === 'managing_partner' ||
+    role === 'managing-partner' ||
+    roleId === 'role-managing-partner' ||
+    roleId === 'managing_partner'
+  );
+}
+
+function isNoteOnlyCasePayload(payload: Record<string, any> | null | undefined): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  const ignoredMetaKeys = new Set(['id', '_skipSupabaseSync', '_userId', '_userEmail']);
+  const allowedNoteKeys = new Set([
+    'progressiveNotes',
+    'progressive_notes',
+    'lastUpdated',
+    'updated_at',
+  ]);
+  const definedKeys = Object.keys(payload).filter(
+    (k) => payload[k] !== undefined && !ignoredMetaKeys.has(k)
+  );
+  if (definedKeys.length === 0) return false;
+  const hasNotesArray =
+    Array.isArray(payload.progressiveNotes) || Array.isArray(payload.progressive_notes);
+  return hasNotesArray && definedKeys.every((k) => allowedNoteKeys.has(k));
 }
 
 interface PostgresConnectionMeta {
@@ -613,7 +659,15 @@ function buildPartialUpdateEntries(
 
 export function createCasesRouter(deps: CasesRouterDeps): Router {
   const router = express.Router();
-  const { readDatabase, writeDatabase, resolveCanonicalBranch } = deps;
+  const { readDatabase, writeDatabase, resolveCanonicalBranch, resolveActor } = deps;
+
+  const getActor = (req: Request): CaseRequestActor | null => {
+    try {
+      return resolveActor ? resolveActor(req) : null;
+    } catch {
+      return null;
+    }
+  };
 
   const mirrorUpsertToJson = (savedRow: any) => {
     try {
@@ -767,6 +821,14 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
 
   // POST /api/cases - Ensure cases table exists, map camelCase/snake_case fields, and insert into PostgreSQL
   router.post('/cases', async (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (isManagingPartnerRequestActor(actor)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Managing Partner cannot create new case records.',
+      });
+    }
+
     try {
       const rawBody = { ...(req.body || {}) };
       delete rawBody._skipSupabaseSync;
@@ -804,6 +866,14 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
 
   // POST /api/cases/batch - Transactional bulk insert into PostgreSQL
   router.post('/cases/batch', async (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (isManagingPartnerRequestActor(actor)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Managing Partner cannot create or import case records.',
+      });
+    }
+
     const incoming = Array.isArray(req.body?.cases)
       ? req.body.cases
       : Array.isArray(req.body)
@@ -893,6 +963,15 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     const rawUpdates = { ...(req.body || {}) };
     delete rawUpdates.id;
 
+    const actor = getActor(req);
+    const isMpActor = isManagingPartnerRequestActor(actor);
+    if (isMpActor && !isNoteOnlyCasePayload(rawUpdates)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Managing Partner can add case notes but cannot edit case records.',
+      });
+    }
+
     try {
       const outcome = await withPostgresPool(async (pool) => {
         await ensureCasesTable(pool);
@@ -914,6 +993,10 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
           }
         }
 
+        if (isMpActor) {
+          return null;
+        }
+
         // If record did not exist in PostgreSQL yet, insert it
         const cols = mapBodyToCaseColumns(rawUpdates, resolveCanonicalBranch);
         const inserted = await pool.query(INSERT_CASE_SQL, caseColumnsToInsertParams(cols));
@@ -921,6 +1004,9 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       });
 
       if (outcome.configured) {
+        if (!outcome.result) {
+          return res.status(404).json({ success: false, error: 'Case not found.' });
+        }
         const saved = outcome.result;
         mirrorUpsertToJson(saved);
         return res.json({ success: true, data: saved, source: 'postgresql' });
@@ -929,6 +1015,9 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       const db = readDatabase();
       const list: any[] = Array.isArray(db.cases) ? db.cases : [];
       const idx = list.findIndex((c: any) => String(c.id) === id);
+      if (isMpActor && idx < 0) {
+        return res.status(404).json({ success: false, error: 'Case not found.' });
+      }
       const cols = mapBodyToCaseColumns(rawUpdates, resolveCanonicalBranch);
       const updatedRecord =
         idx >= 0
@@ -953,6 +1042,14 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
 
   // DELETE /api/cases/:id - Delete a case by id
   router.delete('/cases/:id', async (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (isManagingPartnerRequestActor(actor)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Managing Partner cannot delete case records.',
+      });
+    }
+
     const id = String(req.params.id || '').trim();
     if (!id) {
       return res.status(400).json({ success: false, error: 'Case id is required.' });

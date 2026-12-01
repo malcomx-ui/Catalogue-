@@ -362,6 +362,38 @@ export function canModifyRecordInBranch(
 }
 
 /**
+ * Checks whether user can create, edit, or delete a case record.
+ * - `super_admin` and non-MP `admin`/`partner`: permitted across all branches
+ * - `managing_partner`: firm-wide read + case notes + export only (cannot add, edit, or delete cases)
+ * - `finance_assistant`: cannot access/modify individual case records
+ * - branch staff: limited to their assigned branch
+ */
+export function canModifyCaseRecord(
+  user: UserProfile | null | undefined,
+  recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string } | string | null
+): boolean {
+  if (!user) return false;
+  if (isFinanceAssistant(user) || isManagingPartner(user)) return false;
+  return canModifyRecordInBranch(user, recordBranch);
+}
+
+/**
+ * Checks whether user can append progressive case notes/comments to a case.
+ * - `managing_partner`: permitted firm-wide across all branches
+ * - `finance_assistant`: disallowed
+ * - all other roles: follows case modification scope
+ */
+export function canAddCaseNote(
+  user: UserProfile | null | undefined,
+  recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string } | string | null
+): boolean {
+  if (!user) return false;
+  if (isFinanceAssistant(user)) return false;
+  if (isManagingPartner(user)) return true;
+  return canModifyRecordInBranch(user, recordBranch);
+}
+
+/**
  * Permission guard for global firm settings / user management (strictly Super Admin)
  */
 export function canAccessGlobalSettings(user: UserProfile | null | undefined): boolean {

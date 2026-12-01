@@ -455,23 +455,23 @@ const DEFAULT_DATABASE = {
     {
       id: 'role-managing-partner',
       name: 'Managing Partner',
-      description: 'Managing Partner executive oversight: firm-wide visibility across all offices, litigation & analytics governance, HR oversight, and requisition CC & executive approvals.',
+      description: 'Managing Partner executive oversight: firm-wide visibility across all offices, case notes & list exports, litigation & analytics governance, HR oversight, and requisition CC & executive approvals.',
       isSuperAdmin: false,
       isSystem: true,
       badgeColor: 'bg-amber-100 text-amber-900 border-amber-300',
       permissions: {
         canViewAllBranches: true,
-        canCreateCases: true,
-        canEditCases: true,
+        canCreateCases: false,
+        canEditCases: false,
         canDeleteCases: false,
         canBulkImport: false,
         can_import_mortgages: false,
         canBulkExport: true,
         canPrintCauseList: true,
-        canScheduleHearings: true,
-        canRecordOutcomes: true,
-        canLogFileMovement: true,
-        canManageDocuments: true,
+        canScheduleHearings: false,
+        canRecordOutcomes: false,
+        canLogFileMovement: false,
+        canManageDocuments: false,
         canViewFinancials: true,
         canManageRoles: false,
         canManageUsers: false,
@@ -872,6 +872,7 @@ app.use(
     readDatabase,
     writeDatabase,
     resolveCanonicalBranch,
+    resolveActor: (req) => resolveRequestActor(req, readDatabase()),
   })
 );
 

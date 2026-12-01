@@ -61,6 +61,7 @@ import {
   resolveUserRoleMeta,
   handleSaveStaff,
   isUserAdmin,
+  isManagingPartnerUser,
   isStrictSuperAdmin,
   isOnlySuperAdmin,
   isUserBranchAdmin,
@@ -70,6 +71,8 @@ import {
   isBranchStaff,
   canUserViewAllBranches,
   canUserModifyCase,
+  canUserAddCaseNote,
+  isProgressiveNotesOnlyCaseUpdate,
   cacheUserProfile,
   clearCachedUserProfile,
   getCachedUserProfile,
@@ -412,6 +415,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               mergedPerms.canManageSettings = false;
               mergedPerms.can_import_mortgages = false;
               mergedPerms.canImportMortgages = false;
+            }
+            if (def.id === 'role-managing-partner') {
+              mergedPerms.canViewAllBranches = true;
+              mergedPerms.canCreateCases = false;
+              mergedPerms.canEditCases = false;
+              mergedPerms.canDeleteCases = false;
+              mergedPerms.canBulkExport = true;
             }
             return {
               ...r,
@@ -833,18 +843,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 1. Technical Super Admin (IT Coordinator) vs Executive Partner (Managing Partner / Partner)
     if (isUserAdmin(currentUser)) {
+      const isMp = isManagingPartnerUser(currentUser);
       const canImportMortgagesFlag = strictSuper || explicitUserMortgageImport;
       return {
         canViewAllBranches: true,
-        canCreateCases: true,
-        canEditCases: true,
+        canCreateCases: !isMp,
+        canEditCases: !isMp,
         canDeleteCases: strictSuper, // Strictly Super Admin
         canBulkImport: strictSuper, // Strictly Super Admin
         canBulkExport: true,
         canPrintCauseList: true,
-        canScheduleHearings: true,
-        canRecordOutcomes: true,
-        canLogFileMovement: true,
+        canScheduleHearings: !isMp,
+        canRecordOutcomes: !isMp,
+        canLogFileMovement: !isMp,
         canManageDocuments: true,
         canViewFinancials: true,
         canManageRoles: strictSuper, // Strictly Super Admin
@@ -1668,7 +1679,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Modals & Panels
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const [selectedCase, setSelectedCase] = useState<CaseItem | null>(null);
-  const [isNewCaseModalOpen, setIsNewCaseModalOpen] = useState<boolean>(false);
+  const [isNewCaseModalOpen, setIsNewCaseModalOpenState] = useState<boolean>(false);
+  const setIsNewCaseModalOpen = (open: boolean) => {
+    if (open) {
+      const effectiveUser = getEffectiveUser(currentUser);
+      if (isManagingPartnerUser(effectiveUser) || !userPermissions.canCreateCases) {
+        showCleanMessage(
+          'Read-Only Case Access: Managing Partner can view all cases, add case notes, and export case lists, but cannot add new cases.',
+          'warning'
+        );
+        setIsNewCaseModalOpenState(false);
+        return;
+      }
+    }
+    setIsNewCaseModalOpenState(open);
+  };
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
@@ -2779,6 +2804,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Add Case - Permanently writes to Supabase
   const addCase = async (caseData: any): Promise<CaseItem | null> => {
     const effectiveUser = getEffectiveUser(currentUser);
+    if (isManagingPartnerUser(effectiveUser) || !userPermissions.canCreateCases) {
+      showCleanMessage(
+        'Read-Only Case Access: Managing Partner can view all cases, add case notes, and export case lists, but cannot create new cases.',
+        'warning'
+      );
+      return null;
+    }
     const isAdminOrLawyer = isUserAdmin(effectiveUser) || isUserLawyer(effectiveUser);
     const requestedBranchId = caseData.branchId || caseData.branch_id || '';
     const requestedBranchName = caseData.branch || caseData.branchName || caseData.branch_name || '';
@@ -3036,9 +3068,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateCase = async (caseId: string, updatedData: Partial<CaseItem>): Promise<CaseItem | null> => {
     const effectiveUser = getEffectiveUser(currentUser);
     const safeUpdates: Partial<CaseItem> = { ...updatedData };
+    const isMp = isManagingPartnerUser(effectiveUser);
+    const isNoteOnlyUpdate = isProgressiveNotesOnlyCaseUpdate(safeUpdates as any);
+
+    if (isMp) {
+      if (!isNoteOnlyUpdate) {
+        showCleanMessage(
+          'Read-Only Case Access: Managing Partner can add case notes and export case lists, but cannot edit case records.',
+          'warning'
+        );
+        return null;
+      }
+    }
+
     // Enforce strict branch-level isolation: Super Admins and Admins exempt; Finance Assistants & branch staff restricted to own branch
     const existing = cases.find((c) => c.id === caseId);
-    if (existing && !canUserModifyCase(effectiveUser, existing)) {
+    if (!isMp && existing && !canUserModifyCase(effectiveUser, existing)) {
       showCleanMessage(
         `View-Only Access: You can only edit cases belonging to your assigned branch (${effectiveUser.branchName || 'your station'}).`,
         'warning'
@@ -3046,6 +3091,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return null;
     }
     if (
+      !isMp &&
       !isUserAdmin(effectiveUser) &&
       (safeUpdates.branchId || safeUpdates.branchName || (safeUpdates as any).branch) &&
       !canUserModifyCase(effectiveUser, {
@@ -3469,6 +3515,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const effectiveUser = getEffectiveUser(currentUser);
     const existing = cases.find((c) => c.id === caseId);
 
+    if (isManagingPartnerUser(effectiveUser) || !userPermissions.canDeleteCases) {
+      showCleanMessage(
+        'Permission Denied: Managing Partner cannot delete case records.',
+        'warning'
+      );
+      return false;
+    }
+
     // Enforce strict branch-level isolation: Super Admins and Admins exempt; Finance Assistants & branch staff restricted to own branch
     if (existing && !canUserModifyCase(effectiveUser, existing)) {
       showCleanMessage(
@@ -3684,9 +3738,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Transfer Case to Branch - Permanently writes branch transfer & history to Supabase + localStorage
   const transferCaseToBranch = async (caseId: string, targetBranchId: string, reason: string): Promise<boolean> => {
     const effectiveUser = getEffectiveUser(currentUser);
-    if (!isUserAdmin(effectiveUser)) {
+    if (!isUserAdmin(effectiveUser) || isManagingPartnerUser(effectiveUser) || !userPermissions.canEditCases) {
       showCleanMessage(
-        'Permission Denied: Only Firm / Super Administrators can transfer case files between branches.',
+        'Permission Denied: Only Super Administrators can transfer case files between branches.',
         'warning'
       );
       return false;
@@ -4286,13 +4340,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     caseId: string,
     movement: Omit<FileMovementRecord, 'id' | 'timestamp'>
   ): Promise<boolean> => {
+    const effectiveUser = getEffectiveUser(currentUser);
+    const target = cases.find((c) => c.id === caseId) || (selectedCase?.id === caseId ? selectedCase : undefined);
+    if (isManagingPartnerUser(effectiveUser) || (target && !canUserModifyCase(effectiveUser, target))) {
+      showCleanMessage(
+        isManagingPartnerUser(effectiveUser)
+          ? 'Read-Only Case Access: Managing Partner can add case notes but cannot edit file custody records.'
+          : `View-Only Access: You can only log file movements for cases in your assigned branch (${effectiveUser.branchName || 'your station'}).`,
+        'warning'
+      );
+      return false;
+    }
+
     const newRecord: FileMovementRecord = {
       ...movement,
       id: `fmov-${Date.now()}`,
       timestamp: new Date().toISOString(),
     };
-
-    const target = cases.find((c) => c.id === caseId) || (selectedCase?.id === caseId ? selectedCase : undefined);
     const nextLocation = movement.toLocation || target?.file_location || 'Central Registry Safe';
     const nextHistory = [newRecord, ...(target?.fileMovementHistory || [])];
     const nowIso = new Date().toISOString();
@@ -4343,13 +4407,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     caseId: string,
     note: Omit<ProgressiveNote, 'id' | 'timestamp'>
   ): Promise<boolean> => {
+    const effectiveUser = getEffectiveUser(currentUser);
+    const target = cases.find((c) => c.id === caseId) || (selectedCase?.id === caseId ? selectedCase : undefined);
+    if (target && !canUserAddCaseNote(effectiveUser, target)) {
+      showCleanMessage(
+        `View-Only Access: You can only add notes for cases belonging to your assigned branch (${effectiveUser.branchName || 'your station'}).`,
+        'warning'
+      );
+      return false;
+    }
+
     const newNote: ProgressiveNote = {
       ...note,
       id: `pnote-${Date.now()}`,
       timestamp: new Date().toISOString(),
     };
 
-    const target = cases.find((c) => c.id === caseId) || (selectedCase?.id === caseId ? selectedCase : undefined);
     const nextNotes = [newNote, ...(target?.progressiveNotes || [])];
     const nowIso = new Date().toISOString();
 

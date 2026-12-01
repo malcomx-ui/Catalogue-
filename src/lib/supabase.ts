@@ -1529,10 +1529,60 @@ export function mapDocumentToRow(doc: Partial<PleadingDocument>): Record<string,
   };
 }
 
+function buildActorRequestHeaders(extra?: HeadersInit): Record<string, string> {
+  const merged: Record<string, string> = {};
+  if (extra) {
+    if (extra instanceof Headers) {
+      extra.forEach((v, k) => {
+        merged[k] = v;
+      });
+    } else if (Array.isArray(extra)) {
+      extra.forEach(([k, v]) => {
+        merged[k] = v;
+      });
+    } else {
+      Object.assign(merged, extra);
+    }
+  }
+  try {
+    const token = pb?.authStore?.token;
+    if (token && !merged.Authorization && !merged.authorization) {
+      merged.Authorization = `Bearer ${token}`;
+    }
+    const actor = getEffectiveUser(null);
+    if (actor) {
+      if (actor.id && !merged['x-user-id']) merged['x-user-id'] = String(actor.id);
+      if (actor.email && !merged['x-user-email']) merged['x-user-email'] = String(actor.email);
+      if (actor.role && !merged['x-user-role']) merged['x-user-role'] = String(actor.role);
+      if (actor.branchId && !merged['x-user-branch-id']) merged['x-user-branch-id'] = String(actor.branchId);
+    }
+  } catch {
+    // ignore actor header enrichment errors
+  }
+  return merged;
+}
+
+export function isProgressiveNotesOnlyCaseUpdate(updates: Record<string, any> | null | undefined): boolean {
+  if (!updates || typeof updates !== 'object') return false;
+  const allowedNoteKeys = new Set([
+    'progressiveNotes',
+    'progressive_notes',
+    'lastUpdated',
+    'updated_at',
+  ]);
+  const definedKeys = Object.keys(updates).filter((k) => updates[k] !== undefined);
+  if (definedKeys.length === 0) return false;
+  const hasNotesArray =
+    Array.isArray((updates as any).progressiveNotes) ||
+    Array.isArray((updates as any).progressive_notes);
+  return hasNotesArray && definedKeys.every((k) => allowedNoteKeys.has(k));
+}
+
 async function fetchJsonFallback(url: string, init?: RequestInit): Promise<any | null> {
   if (typeof window === 'undefined') return null;
   try {
-    const res = await fetch(url, init);
+    const headers = buildActorRequestHeaders(init?.headers);
+    const res = await fetch(url, { ...init, headers });
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) return null;
     const json = await res.json().catch(() => null);
@@ -1813,6 +1863,10 @@ export const PocketBaseService = {
   },
 
   async insertCase(caseItem: Partial<CaseItem>): Promise<CaseItem | null> {
+    const activeActor = getEffectiveUser(null);
+    if (isManagingPartnerUser(activeActor)) {
+      throw new Error('Permission Denied: Managing Partner cannot create new case records.');
+    }
     const payload = mapCaseToRow(caseItem, true);
     try {
       const created = await executePbCaseWrite(
@@ -1882,6 +1936,15 @@ export const PocketBaseService = {
     batchSize: number = 25,
     onProgress?: (inserted: number, total: number) => void
   ): Promise<{ success: boolean; insertedCount: number; data: CaseItem[]; errors: any[] }> {
+    const activeActor = getEffectiveUser(null);
+    if (isManagingPartnerUser(activeActor)) {
+      return {
+        success: false,
+        insertedCount: 0,
+        data: [],
+        errors: [new Error('Permission Denied: Managing Partner cannot create or import cases.')],
+      };
+    }
     if (!casesToInsert || casesToInsert.length === 0) {
       return { success: true, insertedCount: 0, data: [], errors: [] };
     }
@@ -1949,6 +2012,12 @@ export const PocketBaseService = {
     existingCase?: Partial<CaseItem> | null
   ): Promise<CaseItem | null> {
     if (!id) return null;
+    const activeActor = getEffectiveUser(null);
+    if (isManagingPartnerUser(activeActor) && !isProgressiveNotesOnlyCaseUpdate(updates as any)) {
+      throw new Error(
+        'Permission Denied: Managing Partner can add case notes but cannot edit case records.'
+      );
+    }
     if (!isValidPocketBaseId(id) || isCollectionKnownMissing('cases')) {
       const apiRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {
         method: 'PUT',
@@ -2054,6 +2123,10 @@ export const PocketBaseService = {
 
   async deleteCase(id: string): Promise<boolean> {
     if (!id) return true;
+    const activeActor = getEffectiveUser(null);
+    if (isManagingPartnerUser(activeActor)) {
+      throw new Error('Permission Denied: Managing Partner cannot delete case records.');
+    }
     try {
       await pb.collection('cases').delete(id);
       invalidatePbCache('pb:list:cases');
@@ -3457,6 +3530,14 @@ export function isStrictSuperAdmin(u: any): boolean {
   return false;
 }
 
+export function canUserAddCaseNote(u: any, caseItem: any): boolean {
+  const effective = getEffectiveUser(u);
+  if (!effective || !caseItem) return false;
+  if (isFinanceAssistant(effective)) return false;
+  if (isManagingPartner(effective)) return true;
+  return canUserModifyCase(effective, caseItem);
+}
+
 export function isOnlySuperAdmin(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective) return false;
@@ -3659,7 +3740,7 @@ function normalizeComparableBranchName(val?: string | null): string {
 export function canUserModifyCase(u: any, caseItem: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !caseItem) return false;
-  if (isFinanceAssistant(effective)) return false;
+  if (isFinanceAssistant(effective) || isManagingPartner(effective)) return false;
 
   if (isUserAdmin(effective)) {
     return true;

@@ -2,7 +2,9 @@ import {
   PocketBaseService,
   getEffectiveUser,
   isUserAdmin,
+  isManagingPartnerUser,
   canUserModifyCase,
+  isProgressiveNotesOnlyCaseUpdate,
   resolveBranchId,
   resolveBranchMeta,
 } from '../lib/supabase';
@@ -13,8 +15,9 @@ export const DEFAULT_HQ_BRANCH_NAME = 'Kampala Central (Head Office)';
 
 /**
  * Resolves the authoritative branch_id & branch_name for a litigation case write.
- * - Allows super_admin, admin, partner, and managing_partner roles to create/edit/save
+ * - Allows super_admin, admin, and partner roles to create/edit/save
  *   even when user.branch_id is missing on their profile.
+ * - Excludes managing_partner (firm-wide read, case notes, and export only).
  * - Defaults to the selected case branch or 'Kampala Central (Head Office)'.
  */
 export function resolveCaseBranchForSave(caseData: any, userProfile?: any): {
@@ -25,9 +28,10 @@ export function resolveCaseBranchForSave(caseData: any, userProfile?: any): {
   const effectiveUser = getEffectiveUser(userProfile);
   const role = String(effectiveUser?.role || '').toLowerCase().trim();
   const isGlobalBypass =
-    isUserAdmin(effectiveUser) ||
-    ['super_admin', 'superadmin', 'partner', 'managing_partner'].includes(role) ||
-    Boolean(effectiveUser?.isSuperAdmin || (effectiveUser as any)?.is_super_admin);
+    !isManagingPartnerUser(effectiveUser) &&
+    (isUserAdmin(effectiveUser) ||
+      ['super_admin', 'superadmin', 'partner'].includes(role) ||
+      Boolean(effectiveUser?.isSuperAdmin || (effectiveUser as any)?.is_super_admin));
 
   const rawCaseBranchName =
     caseData?.branchName ||
@@ -85,6 +89,14 @@ export function resolveCaseBranchForSave(caseData: any, userProfile?: any): {
 export async function handleSecureInsert(newCaseData: any, userProfile?: any): Promise<boolean> {
   try {
     const effectiveUser = getEffectiveUser(userProfile);
+    if (isManagingPartnerUser(effectiveUser)) {
+      showCleanMessage(
+        'Read-Only Case Access: Managing Partner can view all cases, add case notes, and export case lists, but cannot add new cases.',
+        'warning'
+      );
+      return false;
+    }
+
     const { branchId, branchName, isGlobalBypass } = resolveCaseBranchForSave(newCaseData, effectiveUser);
     if (!branchId?.trim() || !branchName?.trim()) {
       showCleanMessage(
@@ -129,8 +141,17 @@ export async function handleSecureInsert(newCaseData: any, userProfile?: any): P
 export async function handleSecureUpdate(caseId: string, updates: any, userProfile?: any, existingCase?: any): Promise<boolean> {
   try {
     const effectiveUser = getEffectiveUser(userProfile);
+    const isMp = isManagingPartnerUser(effectiveUser);
+    if (isMp && !isProgressiveNotesOnlyCaseUpdate(updates)) {
+      showCleanMessage(
+        'Read-Only Case Access: Managing Partner can add case notes but cannot edit case records.',
+        'warning'
+      );
+      return false;
+    }
+
     const { branchId, branchName, isGlobalBypass } = resolveCaseBranchForSave(updates, effectiveUser);
-    if (!isGlobalBypass) {
+    if (!isGlobalBypass && !isMp) {
       if (existingCase && !canUserModifyCase(effectiveUser, existingCase)) {
         showCleanMessage(
           `View-Only Access: You can only edit cases belonging to your assigned branch (${effectiveUser.branchName || 'your station'}).`,
@@ -150,7 +171,7 @@ export async function handleSecureUpdate(caseId: string, updates: any, userProfi
     const payload: any = {
       ...updates,
     };
-    if (updates?.branch_id || updates?.branchId || updates?.branch_name || updates?.branchName || updates?.branch) {
+    if (!isMp && (updates?.branch_id || updates?.branchId || updates?.branch_name || updates?.branchName || updates?.branch)) {
       payload.branchId = branchId;
       payload.branchName = branchName;
     }
