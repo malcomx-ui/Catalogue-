@@ -58,6 +58,7 @@ import {
   type WorkspaceTaskItem,
 } from './StaffMemberWorkspace';
 import {
+  buildInitialLeaveSubmissionPayload,
   checkActiveLeaveRequestRestriction,
   extractCleanLeaveReason,
   getLeaveDisplayStatus,
@@ -721,6 +722,19 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
 
     setSubmittingLeave(true);
     try {
+      const initialLeavePayload = buildInitialLeaveSubmissionPayload({
+        cleanReason: payload.reason || null,
+        requester: {
+          id: resolvedEmployeeId,
+          userId: resolvedUserId,
+          employeeId: resolvedEmployeeId,
+          email: resolvedEmail,
+          name: resolvedName,
+        },
+        level1Approver: payload.approver,
+        workingDays: payload.workingDays,
+      });
+
       const res = await submitLeaveRequest({
         employee_id: resolvedEmployeeId || resolvedUserId,
         employee_name: resolvedName,
@@ -730,7 +744,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         leave_type: payload.leaveType,
         start_date: payload.startDate,
         end_date: payload.endDate,
-        reason: payload.reason || undefined,
+        reason: initialLeavePayload.embeddedReason,
+        approved_by: initialLeavePayload.approvedBy,
         status: 'Pending',
         attachmentFile: payload.attachmentFile,
         attachmentFiles: payload.attachmentFiles,

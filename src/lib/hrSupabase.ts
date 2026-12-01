@@ -1154,6 +1154,8 @@ export interface SubmitLeaveRequestInput {
   end_date: string;
   reason?: string | null;
   status?: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+  /** Optional PocketBase `users` relation ID for initial routed approver persistence */
+  approved_by?: string | null;
   /** Optional supporting document file uploaded from the progressive leave form */
   attachmentFile?: File | null;
   /** Optional multiple supporting document files (up to 5 files, max 50 MB each) */
@@ -1409,8 +1411,12 @@ export async function submitLeaveRequest(
     const resolvedEmpName = String(
       input.employee_name || 'Staff Member'
     ).trim();
+    const candidateApprovedBy =
+      input.approved_by && isValidId(String(input.approved_by).trim())
+        ? String(input.approved_by).trim()
+        : null;
 
-    const baseJsonPayload = {
+    const baseJsonPayload: Record<string, any> = {
       employee_id: resolvedEmployeeId,
       employee_name: resolvedEmpName,
       leave_type: leaveType,
@@ -1420,6 +1426,7 @@ export async function submitLeaveRequest(
       return_date: endDate,
       reason: reason ?? '',
       status,
+      ...(candidateApprovedBy ? { approved_by: candidateApprovedBy } : {}),
     };
 
     const combinedNames = normalizedFiles.map((f) => f.name).join(', ');
@@ -1429,7 +1436,8 @@ export async function submitLeaveRequest(
     if (normalizedFiles.length > 0 && typeof FormData !== 'undefined') {
       const buildCleanLeaveFormData = (
         filesToAttach: File[],
-        fileFieldName: 'supporting_document' | 'attachment'
+        fileFieldName: 'supporting_document' | 'attachment',
+        includeApprovedBy: boolean = true
       ) => {
         const fd = new FormData();
         fd.append('employee_id', resolvedEmployeeId);
@@ -1441,6 +1449,9 @@ export async function submitLeaveRequest(
         fd.append('return_date', endDate);
         fd.append('reason', reason ?? '');
         fd.append('status', status);
+        if (includeApprovedBy && candidateApprovedBy) {
+          fd.append('approved_by', candidateApprovedBy);
+        }
         for (const f of filesToAttach) {
           fd.append(fileFieldName, f, f.name);
         }
@@ -1456,7 +1467,7 @@ export async function submitLeaveRequest(
           (signal) =>
             pb
               .collection('leave_requests')
-              .create(buildCleanLeaveFormData(normalizedFiles, 'supporting_document'), {
+              .create(buildCleanLeaveFormData(normalizedFiles, 'supporting_document', true), {
                 requestKey: null,
                 ...(signal ? { signal } : {}),
               }),
@@ -1466,14 +1477,31 @@ export async function submitLeaveRequest(
       } catch (uploadErr: any) {
         const uploadStatus = Number(uploadErr?.status ?? uploadErr?.response?.code ?? 0);
         if (uploadStatus === 400 || uploadStatus === 413) {
-          if (normalizedFiles.length > 1 && primaryFile) {
+          if (candidateApprovedBy) {
+            try {
+              created = await withAbortablePbTimeout(
+                (signal) =>
+                  pb
+                    .collection('leave_requests')
+                    .create(buildCleanLeaveFormData(normalizedFiles, 'supporting_document', false), {
+                      requestKey: null,
+                      ...(signal ? { signal } : {}),
+                    }),
+                LEAVE_CREATE_UPLOAD_TIMEOUT_MS,
+                createTimeoutMsg
+              );
+            } catch {
+              // continue to next fallback
+            }
+          }
+          if (!created && normalizedFiles.length > 1 && primaryFile) {
             try {
               // Fallback 1: if collection schema has maxSelect=1 on supporting_document
               created = await withAbortablePbTimeout(
                 (signal) =>
                   pb
                     .collection('leave_requests')
-                    .create(buildCleanLeaveFormData([primaryFile], 'supporting_document'), {
+                    .create(buildCleanLeaveFormData([primaryFile], 'supporting_document', false), {
                       requestKey: null,
                       ...(signal ? { signal } : {}),
                     }),
@@ -1491,7 +1519,7 @@ export async function submitLeaveRequest(
                 (signal) =>
                   pb
                     .collection('leave_requests')
-                    .create(buildCleanLeaveFormData(normalizedFiles, 'attachment'), {
+                    .create(buildCleanLeaveFormData(normalizedFiles, 'attachment', false), {
                       requestKey: null,
                       ...(signal ? { signal } : {}),
                     }),
@@ -1505,7 +1533,7 @@ export async function submitLeaveRequest(
                     (signal) =>
                       pb
                         .collection('leave_requests')
-                        .create(buildCleanLeaveFormData([primaryFile], 'attachment'), {
+                        .create(buildCleanLeaveFormData([primaryFile], 'attachment', false), {
                           requestKey: null,
                           ...(signal ? { signal } : {}),
                         }),
@@ -1519,34 +1547,68 @@ export async function submitLeaveRequest(
             }
           }
           if (!created) {
-            created = await withAbortablePbTimeout(
-              (signal) =>
-                pb
-                  .collection('leave_requests')
-                  .create(baseJsonPayload, {
-                    requestKey: null,
-                    ...(signal ? { signal } : {}),
-                  }),
-              LEAVE_CREATE_JSON_TIMEOUT_MS,
-              createTimeoutMsg
-            );
+            try {
+              created = await withAbortablePbTimeout(
+                (signal) =>
+                  pb
+                    .collection('leave_requests')
+                    .create(baseJsonPayload, {
+                      requestKey: null,
+                      ...(signal ? { signal } : {}),
+                    }),
+                LEAVE_CREATE_JSON_TIMEOUT_MS,
+                createTimeoutMsg
+              );
+            } catch {
+              const { approved_by: _omitApprovedBy, ...fallbackJsonPayload } = baseJsonPayload;
+              created = await withAbortablePbTimeout(
+                (signal) =>
+                  pb
+                    .collection('leave_requests')
+                    .create(fallbackJsonPayload, {
+                      requestKey: null,
+                      ...(signal ? { signal } : {}),
+                    }),
+                LEAVE_CREATE_JSON_TIMEOUT_MS,
+                createTimeoutMsg
+              );
+            }
           }
         } else {
           throw uploadErr;
         }
       }
     } else {
-      created = await withAbortablePbTimeout(
-        (signal) =>
-          pb
-            .collection('leave_requests')
-            .create(baseJsonPayload, {
-              requestKey: null,
-              ...(signal ? { signal } : {}),
-            }),
-        LEAVE_CREATE_JSON_TIMEOUT_MS,
-        'Leave request submission timed out while saving to the server. Please check your connection and try again.'
-      );
+      try {
+        created = await withAbortablePbTimeout(
+          (signal) =>
+            pb
+              .collection('leave_requests')
+              .create(baseJsonPayload, {
+                requestKey: null,
+                ...(signal ? { signal } : {}),
+              }),
+          LEAVE_CREATE_JSON_TIMEOUT_MS,
+          'Leave request submission timed out while saving to the server. Please check your connection and try again.'
+        );
+      } catch (jsonErr: any) {
+        if (candidateApprovedBy && Number(jsonErr?.status ?? jsonErr?.response?.code ?? 0) === 400) {
+          const { approved_by: _omitApprovedBy, ...fallbackJsonPayload } = baseJsonPayload;
+          created = await withAbortablePbTimeout(
+            (signal) =>
+              pb
+                .collection('leave_requests')
+                .create(fallbackJsonPayload, {
+                  requestKey: null,
+                  ...(signal ? { signal } : {}),
+                }),
+            LEAVE_CREATE_JSON_TIMEOUT_MS,
+            'Leave request submission timed out while saving to the server. Please check your connection and try again.'
+          );
+        } else {
+          throw jsonErr;
+        }
+      }
     }
 
     invalidatePbCache('pb:list:leave_requests');

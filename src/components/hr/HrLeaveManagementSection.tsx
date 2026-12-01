@@ -54,6 +54,7 @@ import {
 } from '../../utils/leavePolicy';
 import { formatDobDisplay } from '../../utils/dob';
 import {
+  canAccessHrManagement,
   formatLeaveAttachmentSize,
   isSuperAdminUser,
 } from '../../lib/hrSupabase';
@@ -64,11 +65,13 @@ import {
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
+  enrichLeaveActorIdentity,
   extractCleanLeaveReason,
   formatLeaveExclusionsClause,
   getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
   isLeaveRequester,
+  isLeaveRoutedToOrVisibleToActor,
   LEAVE_WORKFLOW_UPDATED_EVENT,
   resolveLeaveAttachments,
 } from '../../lib/leaveWorkflow';
@@ -157,34 +160,54 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
 }) => {
   const { currentUser } = useApp();
   const isSuperAdmin = useMemo(() => isSuperAdminUser(currentUser), [currentUser]);
-  const currentActor = useMemo(
-    () =>
-      currentUser
-        ? {
-            id: currentUser.id,
-            userId: currentUser.id,
-            employeeId: currentUser.employeeId || currentUser.employee_id || null,
-            email: currentUser.email,
-            name: currentUser.name,
-            isLevel1Approver: Boolean(
-              currentUser.isLevel1Approver ?? (currentUser as any).is_level1_approver
-            ),
-            isLevel2Approver: Boolean(
-              currentUser.isLevel2Approver ?? (currentUser as any).is_level2_approver
-            ),
-            isFinalApprover: Boolean(
-              currentUser.isFinalApprover ?? (currentUser as any).is_final_approver
-            ),
-            isBranchAdmin: Boolean(
-              currentUser.isBranchAdmin ?? (currentUser as any).is_branch_admin
-            ),
-            isSuperAdmin,
-            branchId: currentUser.branchId || null,
-            branchName: currentUser.branchName || null,
-          }
-        : null,
+  const isFirmHrViewer = useMemo(
+    () => Boolean(isSuperAdmin || canAccessHrManagement(currentUser as any)),
     [currentUser, isSuperAdmin]
   );
+  const currentActor = useMemo(() => {
+    if (!currentUser) return null;
+    const lowerEmail = String(currentUser.email || '').trim().toLowerCase();
+    const matchedEmp = employees.find(
+      (e) =>
+        (e.user_id && String(e.user_id) === String(currentUser.id)) ||
+        (e.id && String(e.id) === String(currentUser.employeeId || currentUser.employee_id || '')) ||
+        (lowerEmail && String(e.email || '').trim().toLowerCase() === lowerEmail)
+    );
+    return enrichLeaveActorIdentity({
+      id: currentUser.id,
+      userId: currentUser.id,
+      employeeId:
+        currentUser.employeeId ||
+        currentUser.employee_id ||
+        matchedEmp?.id ||
+        null,
+      email: currentUser.email || matchedEmp?.email || null,
+      name:
+        currentUser.name ||
+        (matchedEmp ? `${matchedEmp.first_name} ${matchedEmp.last_name}`.trim() : null),
+      isLevel1Approver: Boolean(
+        currentUser.isLevel1Approver ??
+          (currentUser as any).is_level1_approver ??
+          (matchedEmp as any)?.is_level1_approver
+      ),
+      isLevel2Approver: Boolean(
+        currentUser.isLevel2Approver ??
+          (currentUser as any).is_level2_approver ??
+          (matchedEmp as any)?.is_level2_approver
+      ),
+      isFinalApprover: Boolean(
+        currentUser.isFinalApprover ??
+          (currentUser as any).is_final_approver ??
+          (matchedEmp as any)?.is_final_approver
+      ),
+      isBranchAdmin: Boolean(
+        currentUser.isBranchAdmin ?? (currentUser as any).is_branch_admin
+      ),
+      isSuperAdmin,
+      branchId: currentUser.branchId || null,
+      branchName: currentUser.branchName || matchedEmp?.department || null,
+    });
+  }, [currentUser, employees, isSuperAdmin]);
   const [workflowTick, setWorkflowTick] = useState(0);
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
   const [leaveSnapshots, setLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
@@ -333,6 +356,12 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   const filteredRequests = useMemo(() => {
     void workflowTick;
     return leaveRequests.filter((l) => {
+      if (
+        requestsOnly &&
+        !isLeaveRoutedToOrVisibleToActor(currentActor, l as any, isFirmHrViewer)
+      ) {
+        return false;
+      }
       const display = getLeaveDisplayStatus(l);
       if (
         leaveStatusFilter !== 'ALL' &&
@@ -348,7 +377,15 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
       }
       return true;
     });
-  }, [leaveRequests, leaveStatusFilter, requestsYearFilter, workflowTick]);
+  }, [
+    currentActor,
+    isFirmHrViewer,
+    leaveRequests,
+    leaveStatusFilter,
+    requestsOnly,
+    requestsYearFilter,
+    workflowTick,
+  ]);
 
   const reportSummary = useMemo(
     () =>

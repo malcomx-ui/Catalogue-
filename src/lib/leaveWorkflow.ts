@@ -438,6 +438,236 @@ export function inferStageFromRow(
   return 'pending_level1';
 }
 
+function matchUnifiedDirectoryMember(
+  identity: {
+    id?: string | null;
+    userId?: string | null;
+    employeeId?: string | null;
+    email?: string | null;
+    name?: string | null;
+  } | null | undefined
+): UnifiedStaffMember | null {
+  if (!identity) return null;
+  const cached = readCachedUnifiedDirectory();
+  if (!Array.isArray(cached) || cached.length === 0) return null;
+
+  const idSet = new Set(
+    [identity.id, identity.userId, identity.employeeId]
+      .map((v) => cleanToken(v))
+      .filter(Boolean)
+  );
+  const emailNorm = cleanToken(identity.email);
+  const nameNorm = cleanPersonName(identity.name);
+
+  if (idSet.size > 0) {
+    const byId = cached.find(
+      (m) =>
+        (m.id && idSet.has(cleanToken(m.id))) ||
+        (m.userId && idSet.has(cleanToken(m.userId))) ||
+        (m.employeeId && idSet.has(cleanToken(m.employeeId)))
+    );
+    if (byId) return byId;
+  }
+  if (emailNorm) {
+    const byEmail = cached.find((m) => cleanToken(m.email) === emailNorm);
+    if (byEmail) return byEmail;
+  }
+  if (nameNorm && nameNorm.split(/\s+/).length >= 2) {
+    const byName = cached.find((m) => personNameMatchesStrict(m.fullName, identity.name));
+    if (byName) return byName;
+  }
+  return null;
+}
+
+export function enrichLeaveActorIdentity<T extends LeaveActorIdentity>(
+  actor?: T | null
+): T | null {
+  if (!actor) return null;
+  const pbRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+  const pbId = cleanToken(pbRecord?.id);
+  const pbEmail = cleanToken(pbRecord?.email);
+  const actorEmail = cleanToken(actor.email);
+  const actorId = cleanToken(actor.id);
+  const actorUserId = cleanToken(actor.userId);
+  const isCurrentSessionUser = Boolean(
+    pbRecord &&
+      ((pbEmail && actorEmail && pbEmail === actorEmail) ||
+        (pbId && ((actorId && pbId === actorId) || (actorUserId && pbId === actorUserId))))
+  );
+
+  const matched = matchUnifiedDirectoryMember({
+    id: actor.id || (isCurrentSessionUser ? pbRecord?.id : null),
+    userId: actor.userId || (isCurrentSessionUser ? pbRecord?.id : null),
+    employeeId: actor.employeeId || (isCurrentSessionUser ? pbRecord?.employee_id : null),
+    email: actor.email || (isCurrentSessionUser ? pbRecord?.email : null),
+    name: actor.name || (isCurrentSessionUser ? pbRecord?.full_name || pbRecord?.name : null),
+  });
+
+  if (!matched && !isCurrentSessionUser) return actor;
+
+  const enriched: Record<string, any> = {
+    ...actor,
+    id: actor.id || matched?.userId || matched?.id || (isCurrentSessionUser ? pbRecord?.id : null) || null,
+    userId:
+      actor.userId ||
+      matched?.userId ||
+      (isCurrentSessionUser ? pbRecord?.id : null) ||
+      (actor.id && isValidPocketBaseId(String(actor.id)) ? actor.id : null) ||
+      null,
+    employeeId:
+      actor.employeeId ||
+      matched?.employeeId ||
+      matched?.id ||
+      (isCurrentSessionUser ? pbRecord?.employee_id || pbRecord?.employeeId : null) ||
+      null,
+    email: actor.email || matched?.email || (isCurrentSessionUser ? pbRecord?.email : null) || null,
+    name:
+      actor.name ||
+      matched?.fullName ||
+      (isCurrentSessionUser ? pbRecord?.full_name || pbRecord?.name : null) ||
+      null,
+  };
+
+  if ('isLevel1Approver' in enriched || matched?.isLevel1Approver) {
+    enriched.isLevel1Approver = Boolean(
+      (actor as any).isLevel1Approver ||
+        matched?.isLevel1Approver ||
+        (isCurrentSessionUser && (pbRecord?.is_level1_approver || pbRecord?.isLevel1Approver))
+    );
+  }
+  if ('isLevel2Approver' in enriched || matched?.isLevel2Approver) {
+    enriched.isLevel2Approver = Boolean(
+      (actor as any).isLevel2Approver ||
+        matched?.isLevel2Approver ||
+        (isCurrentSessionUser && (pbRecord?.is_level2_approver || pbRecord?.isLevel2Approver))
+    );
+  }
+  if ('isFinalApprover' in enriched || matched?.isFinalApprover) {
+    enriched.isFinalApprover = Boolean(
+      (actor as any).isFinalApprover ||
+        matched?.isFinalApprover ||
+        (isCurrentSessionUser && (pbRecord?.is_final_approver || pbRecord?.isFinalApprover))
+    );
+  }
+
+  return enriched as T;
+}
+
+export function buildInitialLeaveSubmissionPayload(params: {
+  reason?: string | null;
+  requester: LeaveActorIdentity;
+  level1Approver?: CleanApproverOption | UnifiedStaffMember | LeaveActorIdentity | null;
+  workingDays?: number | null;
+}): {
+  embeddedReason: string;
+  approvedByPbId: string | null;
+  compactMeta: LeaveWorkflowMetadata | null;
+} {
+  const cleanReason = extractCleanLeaveReason(params.reason);
+  if (!params.level1Approver) {
+    return {
+      embeddedReason: cleanReason,
+      approvedByPbId: null,
+      compactMeta: null,
+    };
+  }
+
+  const approverMember =
+    'member' in params.level1Approver ? params.level1Approver.member : null;
+  const rawApproverId =
+    approverMember?.id ||
+    ('id' in params.level1Approver ? params.level1Approver.id : null) ||
+    null;
+  const rawApproverUserId =
+    approverMember?.userId ||
+    ('userId' in params.level1Approver ? params.level1Approver.userId : null) ||
+    null;
+  const rawApproverEmpId =
+    approverMember?.employeeId ||
+    ('employeeId' in params.level1Approver ? params.level1Approver.employeeId : null) ||
+    null;
+  const rawApproverEmail =
+    approverMember?.email ||
+    ('email' in params.level1Approver ? params.level1Approver.email : null) ||
+    null;
+  const rawApproverName =
+    approverMember?.fullName ||
+    ('label' in params.level1Approver ? params.level1Approver.label : null) ||
+    ('name' in params.level1Approver ? params.level1Approver.name : null) ||
+    'Designated Approver';
+
+  const matchedDir = matchUnifiedDirectoryMember({
+    id: rawApproverId,
+    userId: rawApproverUserId,
+    employeeId: rawApproverEmpId,
+    email: rawApproverEmail,
+    name: rawApproverName,
+  });
+
+  const resolvedApproverEmpId =
+    rawApproverEmpId || matchedDir?.employeeId || matchedDir?.id || rawApproverId || null;
+  const resolvedApproverUserId =
+    (rawApproverUserId && isValidPocketBaseId(String(rawApproverUserId))
+      ? String(rawApproverUserId)
+      : null) ||
+    (matchedDir?.userId && isValidPocketBaseId(String(matchedDir.userId))
+      ? String(matchedDir.userId)
+      : null) ||
+    (rawApproverId &&
+    isValidPocketBaseId(String(rawApproverId)) &&
+    rawApproverId !== rawApproverEmpId &&
+    rawApproverId !== matchedDir?.employeeId
+      ? String(rawApproverId)
+      : null) ||
+    rawApproverUserId ||
+    null;
+  const resolvedApproverEmail = rawApproverEmail || matchedDir?.email || null;
+  const resolvedApproverName =
+    rawApproverName && rawApproverName !== 'Designated Approver'
+      ? rawApproverName
+      : matchedDir?.fullName || rawApproverName;
+
+  const matchedRequesterDir = matchUnifiedDirectoryMember(params.requester);
+  const compactMeta: LeaveWorkflowMetadata = {
+    leaveId: 'pending',
+    workflowStage: 'pending_level1',
+    requesterUserId:
+      params.requester.userId ||
+      matchedRequesterDir?.userId ||
+      params.requester.id ||
+      null,
+    requesterEmployeeId:
+      params.requester.employeeId ||
+      matchedRequesterDir?.employeeId ||
+      params.requester.id ||
+      null,
+    requesterEmail: params.requester.email || matchedRequesterDir?.email || null,
+    requesterName: params.requester.name || matchedRequesterDir?.fullName || null,
+    level1ApproverId: rawApproverId || resolvedApproverUserId || resolvedApproverEmpId,
+    level1ApproverUserId: resolvedApproverUserId,
+    level1ApproverEmployeeId: resolvedApproverEmpId,
+    level1ApproverEmail: resolvedApproverEmail,
+    level1ApproverName: resolvedApproverName,
+    requestedWorkingDays: params.workingDays ?? null,
+  };
+
+  const serialized = serializeCompactLeaveMeta(compactMeta);
+  const embeddedReason = cleanReason
+    ? `${cleanReason}\n\n${LEAVE_META_MARKER}${serialized}`
+    : `${LEAVE_META_MARKER}${serialized}`;
+  const approvedByPbId =
+    resolvedApproverUserId && isValidPocketBaseId(String(resolvedApproverUserId))
+      ? String(resolvedApproverUserId)
+      : null;
+
+  return {
+    embeddedReason,
+    approvedBy: approvedByPbId,
+    approvedByPbId,
+    compactMeta,
+  };
+}
+
 export function getLeaveWorkflowMeta(
   leaveId: string,
   row?: Record<string, any> | null
@@ -449,6 +679,126 @@ export function getLeaveWorkflowMeta(
     parseEmbeddedLeaveMeta(row?.notes) ||
     parseEmbeddedLeaveMeta(row?.reason);
   const stage = inferStageFromRow(row, stored);
+
+  const rawApprovedById =
+    typeof row?.approved_by === 'string' && row.approved_by.trim()
+      ? row.approved_by.trim()
+      : typeof row?.expand?.approved_by?.id === 'string'
+      ? row.expand.approved_by.id.trim()
+      : null;
+  const expandedApprovedBy =
+    row?.expand?.approved_by && typeof row.expand.approved_by === 'object'
+      ? row.expand.approved_by
+      : null;
+
+  let l1Id =
+    row?.level1_approver_id ?? embedded?.level1ApproverId ?? stored?.level1ApproverId ?? null;
+  let l1UserId =
+    row?.level1_approver_user_id ??
+    embedded?.level1ApproverUserId ??
+    stored?.level1ApproverUserId ??
+    null;
+  let l1EmpId =
+    row?.level1_approver_employee_id ??
+    embedded?.level1ApproverEmployeeId ??
+    stored?.level1ApproverEmployeeId ??
+    null;
+  let l1Email =
+    row?.level1_approver_email ??
+    embedded?.level1ApproverEmail ??
+    stored?.level1ApproverEmail ??
+    null;
+  let l1Name =
+    row?.level1_approver_name ??
+    embedded?.level1ApproverName ??
+    stored?.level1ApproverName ??
+    null;
+
+  let finalId =
+    row?.final_approver_id ?? embedded?.finalApproverId ?? stored?.finalApproverId ?? null;
+  let finalUserId =
+    row?.final_approver_user_id ??
+    embedded?.finalApproverUserId ??
+    stored?.finalApproverUserId ??
+    null;
+  let finalEmpId =
+    row?.final_approver_employee_id ??
+    embedded?.finalApproverEmployeeId ??
+    stored?.finalApproverEmployeeId ??
+    null;
+  let finalEmail =
+    row?.final_approver_email ??
+    embedded?.finalApproverEmail ??
+    stored?.finalApproverEmail ??
+    null;
+  let finalName =
+    row?.final_approver_name ?? embedded?.finalApproverName ?? stored?.finalApproverName ?? null;
+
+  // Fallback to PocketBase native `approved_by` relation when custom level1/final columns were stripped
+  if (
+    rawApprovedById &&
+    !l1Id &&
+    !l1UserId &&
+    !l1EmpId &&
+    !l1Email &&
+    (stage === 'pending_level1' || stage === 'level1_approved')
+  ) {
+    l1Id = rawApprovedById;
+    l1UserId = rawApprovedById;
+    if (expandedApprovedBy) {
+      l1Email = expandedApprovedBy.email || l1Email;
+      l1Name = expandedApprovedBy.full_name || expandedApprovedBy.name || l1Name;
+    }
+  } else if (
+    rawApprovedById &&
+    !finalId &&
+    !finalUserId &&
+    !finalEmpId &&
+    !finalEmail &&
+    stage === 'awaiting_final_approval'
+  ) {
+    finalId = rawApprovedById;
+    finalUserId = rawApprovedById;
+    if (expandedApprovedBy) {
+      finalEmail = expandedApprovedBy.email || finalEmail;
+      finalName = expandedApprovedBy.full_name || expandedApprovedBy.name || finalName;
+    }
+  }
+
+  // Enrich Level 1 and Final Approver identities from cached Unified Staff Directory
+  if (l1Id || l1UserId || l1EmpId || l1Email || l1Name) {
+    const matchedL1 = matchUnifiedDirectoryMember({
+      id: l1Id,
+      userId: l1UserId,
+      employeeId: l1EmpId,
+      email: l1Email,
+      name: l1Name,
+    });
+    if (matchedL1) {
+      l1Id = l1Id || matchedL1.id || matchedL1.userId || matchedL1.employeeId || null;
+      l1UserId = l1UserId || matchedL1.userId || null;
+      l1EmpId = l1EmpId || matchedL1.employeeId || matchedL1.id || null;
+      l1Email = l1Email || matchedL1.email || null;
+      l1Name = l1Name || matchedL1.fullName || null;
+    }
+  }
+
+  if (finalId || finalUserId || finalEmpId || finalEmail || finalName) {
+    const matchedFinal = matchUnifiedDirectoryMember({
+      id: finalId,
+      userId: finalUserId,
+      employeeId: finalEmpId,
+      email: finalEmail,
+      name: finalName,
+    });
+    if (matchedFinal) {
+      finalId = finalId || matchedFinal.id || matchedFinal.userId || matchedFinal.employeeId || null;
+      finalUserId = finalUserId || matchedFinal.userId || null;
+      finalEmpId = finalEmpId || matchedFinal.employeeId || matchedFinal.id || null;
+      finalEmail = finalEmail || matchedFinal.email || null;
+      finalName = finalName || matchedFinal.fullName || null;
+    }
+  }
 
   return {
     leaveId: key,
@@ -476,28 +826,11 @@ export function getLeaveWorkflowMeta(
       row?.employeeName ??
       row?.employee_name ??
       null,
-    level1ApproverId:
-      row?.level1_approver_id ?? embedded?.level1ApproverId ?? stored?.level1ApproverId ?? null,
-    level1ApproverUserId:
-      row?.level1_approver_user_id ??
-      embedded?.level1ApproverUserId ??
-      stored?.level1ApproverUserId ??
-      null,
-    level1ApproverEmployeeId:
-      row?.level1_approver_employee_id ??
-      embedded?.level1ApproverEmployeeId ??
-      stored?.level1ApproverEmployeeId ??
-      null,
-    level1ApproverEmail:
-      row?.level1_approver_email ??
-      embedded?.level1ApproverEmail ??
-      stored?.level1ApproverEmail ??
-      null,
-    level1ApproverName:
-      row?.level1_approver_name ??
-      embedded?.level1ApproverName ??
-      stored?.level1ApproverName ??
-      null,
+    level1ApproverId: l1Id,
+    level1ApproverUserId: l1UserId,
+    level1ApproverEmployeeId: l1EmpId,
+    level1ApproverEmail: l1Email,
+    level1ApproverName: l1Name,
     level1Decision:
       row?.level1_decision ?? embedded?.level1Decision ?? stored?.level1Decision ?? null,
     level1Note: row?.level1_note ?? embedded?.level1Note ?? stored?.level1Note ?? null,
@@ -505,25 +838,11 @@ export function getLeaveWorkflowMeta(
       row?.level1_decided_at ?? embedded?.level1DecidedAt ?? stored?.level1DecidedAt ?? null,
     finalRouteType:
       row?.final_route_type ?? embedded?.finalRouteType ?? stored?.finalRouteType ?? null,
-    finalApproverId:
-      row?.final_approver_id ?? embedded?.finalApproverId ?? stored?.finalApproverId ?? null,
-    finalApproverUserId:
-      row?.final_approver_user_id ??
-      embedded?.finalApproverUserId ??
-      stored?.finalApproverUserId ??
-      null,
-    finalApproverEmployeeId:
-      row?.final_approver_employee_id ??
-      embedded?.finalApproverEmployeeId ??
-      stored?.finalApproverEmployeeId ??
-      null,
-    finalApproverEmail:
-      row?.final_approver_email ??
-      embedded?.finalApproverEmail ??
-      stored?.finalApproverEmail ??
-      null,
-    finalApproverName:
-      row?.final_approver_name ?? embedded?.finalApproverName ?? stored?.finalApproverName ?? null,
+    finalApproverId: finalId,
+    finalApproverUserId: finalUserId,
+    finalApproverEmployeeId: finalEmpId,
+    finalApproverEmail: finalEmail,
+    finalApproverName: finalName,
     actingOnBehalfOfPartner: Boolean(
       row?.acting_on_behalf_of_partner ??
         embedded?.actingOnBehalfOfPartner ??
@@ -1503,7 +1822,7 @@ export function getEligibleKampalaPartnerAdmins(
 }
 
 export function canActorReviewLevel1(
-  actor: (LeaveActorIdentity & {
+  rawActor: (LeaveActorIdentity & {
     isLevel1Approver?: boolean;
     isSuperAdmin?: boolean;
     isBranchAdmin?: boolean;
@@ -1511,6 +1830,7 @@ export function canActorReviewLevel1(
   }) | null | undefined,
   leave: Record<string, any>
 ): boolean {
+  const actor = enrichLeaveActorIdentity(rawActor);
   if (!actor) return false;
   if (isLeaveRequester(actor, leave)) return false;
   const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
@@ -1523,13 +1843,14 @@ export function canActorReviewLevel1(
 }
 
 export function canActorRouteLevel1(
-  actor: (LeaveActorIdentity & {
+  rawActor: (LeaveActorIdentity & {
     isLevel1Approver?: boolean;
     isSuperAdmin?: boolean;
     isAdminFinanceAssistant?: boolean;
   }) | null | undefined,
   leave: Record<string, any>
 ): boolean {
+  const actor = enrichLeaveActorIdentity(rawActor);
   if (!actor) return false;
   if (isLeaveRequester(actor, leave)) return false;
   const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
@@ -1542,7 +1863,7 @@ export function canActorRouteLevel1(
 }
 
 export function canActorReviewFinal(
-  actor: (LeaveActorIdentity & {
+  rawActor: (LeaveActorIdentity & {
     isFinalApprover?: boolean;
     isLevel2Approver?: boolean;
     isSuperAdmin?: boolean;
@@ -1553,6 +1874,7 @@ export function canActorReviewFinal(
   }) | null | undefined,
   leave: Record<string, any>
 ): boolean {
+  const actor = enrichLeaveActorIdentity(rawActor);
   if (!actor) return false;
   if (isLeaveRequester(actor, leave)) return false;
   if (isLeaveLevel1Approver(actor, leave)) return false;
@@ -1574,12 +1896,58 @@ export function canActorReviewFinal(
   );
 }
 
+/**
+ * Determines whether a leave request is routed to or actionable by the signed-in approver in the Approvals view.
+ * Super Admins and HR Management viewers see all firm leave requests; other approvers see requests routed to them
+ * (as Level 1 or Final Approver), requests actionable by them, and their own requests.
+ */
+export function isLeaveRoutedToOrVisibleToActor(
+  rawActor: (LeaveActorIdentity & {
+    isLevel1Approver?: boolean;
+    isLevel2Approver?: boolean;
+    isFinalApprover?: boolean;
+    isSuperAdmin?: boolean;
+    isBranchAdmin?: boolean;
+    isAdminFinanceAssistant?: boolean;
+    branchId?: string | null;
+    branchName?: string | null;
+  }) | null | undefined,
+  leave: Record<string, any>,
+  isFirmHrViewer: boolean = false
+): boolean {
+  if (isFirmHrViewer) return true;
+  const actor = enrichLeaveActorIdentity(rawActor);
+  if (!actor) return false;
+  if (actor.isSuperAdmin || actor.isAdminFinanceAssistant) return true;
+  const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
+  const assignedL1 = extractLevel1Identity(meta);
+  if (assignedL1 && isSameLeaveIdentity(actor, assignedL1)) {
+    return true;
+  }
+  const assignedFinal = extractFinalIdentity(meta);
+  if (assignedFinal && isSameLeaveIdentity(actor, assignedFinal)) {
+    return true;
+  }
+  if (
+    canActorReviewLevel1(actor, leave) ||
+    canActorRouteLevel1(actor, leave) ||
+    canActorReviewFinal(actor, leave)
+  ) {
+    return true;
+  }
+  if (isLeaveRequester(actor, leave)) {
+    return true;
+  }
+  return false;
+}
+
 export function assertCanReviewLeave(params: {
   leave: Record<string, any>;
   actor: LeaveActorIdentity;
   stage: 'level1' | 'final';
 }): void {
-  const { leave, actor, stage } = params;
+  const { leave, stage } = params;
+  const actor = enrichLeaveActorIdentity(params.actor) || params.actor;
   const display = getLeaveDisplayStatus(leave);
   if (display.statusBucket === 'Approved') {
     throw new Error('Approved leave requests cannot be edited, withdrawn, or modified.');
@@ -1968,9 +2336,19 @@ async function persistLeaveFieldsToPocketBase(
   };
 
   try {
+    const cleanBaseReason =
+      baseReasonHint !== undefined ? extractCleanLeaveReason(baseReasonHint) : undefined;
+    const embeddedReasonValue =
+      serializedCompact && cleanBaseReason !== undefined
+        ? cleanBaseReason
+          ? `${cleanBaseReason}\n\n${LEAVE_META_MARKER}${serializedCompact}`
+          : `${LEAVE_META_MARKER}${serializedCompact}`
+        : undefined;
+
     const workingPayload: Record<string, any> = sanitizeForPb({
       ...fullPayload,
       ...(serializedCompact ? { notes: serializedCompact } : {}),
+      ...(embeddedReasonValue !== undefined ? { reason: embeddedReasonValue } : {}),
     });
 
     let updatedRecord: any = null;
@@ -1997,7 +2375,7 @@ async function persistLeaveFieldsToPocketBase(
         }
       }
       if (!strippedAny) {
-        // If error didn't enumerate specific fields, strip all optional custom fields except core status/approved_by
+        // If error didn't enumerate specific fields, strip all optional custom fields except core status/approved_by/reason
         for (const optField of OPTIONAL_STRIPPABLE_LEAVE_FIELDS) {
           if (optField !== 'approved_by' && optField in workingPayload) {
             delete workingPayload[optField];
@@ -2010,7 +2388,10 @@ async function persistLeaveFieldsToPocketBase(
 
     // If core status still wasn't written (e.g. 'Cancelled' rejected by status enum), run coreFallbackPayload
     if (lastError) {
-      const retryPayload = sanitizeForPb(coreFallbackPayload);
+      const retryPayload = sanitizeForPb({
+        ...coreFallbackPayload,
+        ...(embeddedReasonValue !== undefined ? { reason: embeddedReasonValue } : {}),
+      });
       const retryRes = await safePbUpdateWithTimeout(retryPayload);
       if (!retryRes.error) {
         updatedRecord = retryRes.data;
@@ -2085,27 +2466,64 @@ export async function submitLeaveWorkflowSubmission(params: {
   const { requestRecord, requester, workingDays, attachment } = params;
   const leaveId = String(requestRecord?.id || `local_leave_${Date.now()}`).trim();
   const approverMember = 'member' in params.level1Approver ? params.level1Approver.member : null;
-  const approverId =
+  const rawApproverId =
     approverMember?.id ||
     ('id' in params.level1Approver ? params.level1Approver.id : null) ||
     null;
-  const approverUserId =
+  const rawApproverUserId =
     approverMember?.userId ||
     ('userId' in params.level1Approver ? params.level1Approver.userId : null) ||
     null;
-  const approverEmpId =
+  const rawApproverEmpId =
     approverMember?.employeeId ||
     ('employeeId' in params.level1Approver ? params.level1Approver.employeeId : null) ||
     null;
-  const approverEmail =
+  const rawApproverEmail =
     approverMember?.email ||
     ('email' in params.level1Approver ? params.level1Approver.email : null) ||
     null;
-  const approverName =
+  const rawApproverName =
     approverMember?.fullName ||
     ('label' in params.level1Approver ? params.level1Approver.label : null) ||
     ('name' in params.level1Approver ? params.level1Approver.name : null) ||
     'Designated Approver';
+
+  const matchedApproverDir = matchUnifiedDirectoryMember({
+    id: rawApproverId,
+    userId: rawApproverUserId,
+    employeeId: rawApproverEmpId,
+    email: rawApproverEmail,
+    name: rawApproverName,
+  });
+
+  const approverEmpId =
+    rawApproverEmpId ||
+    matchedApproverDir?.employeeId ||
+    matchedApproverDir?.id ||
+    rawApproverId ||
+    null;
+  const approverUserId =
+    (rawApproverUserId && isValidPocketBaseId(String(rawApproverUserId))
+      ? String(rawApproverUserId)
+      : null) ||
+    (matchedApproverDir?.userId && isValidPocketBaseId(String(matchedApproverDir.userId))
+      ? String(matchedApproverDir.userId)
+      : null) ||
+    (rawApproverId &&
+    isValidPocketBaseId(String(rawApproverId)) &&
+    rawApproverId !== rawApproverEmpId &&
+    rawApproverId !== matchedApproverDir?.employeeId
+      ? String(rawApproverId)
+      : null) ||
+    rawApproverUserId ||
+    matchedApproverDir?.userId ||
+    null;
+  const approverId = rawApproverId || approverUserId || approverEmpId || null;
+  const approverEmail = rawApproverEmail || matchedApproverDir?.email || null;
+  const approverName =
+    rawApproverName && rawApproverName !== 'Designated Approver'
+      ? rawApproverName
+      : matchedApproverDir?.fullName || rawApproverName;
 
   if (
     isSameLeaveIdentity(requester, {
@@ -2344,7 +2762,7 @@ export async function decideLeaveLevel1(params: {
 
   if (finalApprover) {
     const finalMember = 'member' in finalApprover ? finalApprover.member : null;
-    finalRecipient = {
+    const rawFinalRecipient: LeaveActorIdentity = {
       id: finalMember?.id || ('id' in finalApprover ? finalApprover.id : null),
       userId: finalMember?.userId || ('userId' in finalApprover ? finalApprover.userId : null),
       employeeId:
@@ -2357,6 +2775,7 @@ export async function decideLeaveLevel1(params: {
         ('name' in finalApprover ? finalApprover.name : null) ||
         'Final Approver',
     };
+    finalRecipient = enrichLeaveActorIdentity(rawFinalRecipient) || rawFinalRecipient;
 
     if (isSameLeaveIdentity(finalRecipient, requester)) {
       throw new Error('The requester cannot be selected as the Final Approver on their own leave request.');
@@ -2399,7 +2818,9 @@ export async function decideLeaveLevel1(params: {
     nextStage === 'awaiting_final_approval'
       ? meta.finalApproverUserId && isValidPocketBaseId(String(meta.finalApproverUserId))
         ? String(meta.finalApproverUserId)
-        : meta.finalApproverId && isValidPocketBaseId(String(meta.finalApproverId))
+        : meta.finalApproverId &&
+          isValidPocketBaseId(String(meta.finalApproverId)) &&
+          meta.finalApproverId !== meta.finalApproverEmployeeId
         ? String(meta.finalApproverId)
         : undefined
       : undefined;
@@ -2504,7 +2925,7 @@ export async function routeLevel1ApprovedLeave(params: {
   const level1Identity = extractLevel1Identity(existingMeta) || actor;
 
   const finalMember = 'member' in finalApprover ? finalApprover.member : null;
-  const finalRecipient: LeaveActorIdentity = {
+  const rawFinalRecipient: LeaveActorIdentity = {
     id: finalMember?.id || ('id' in finalApprover ? finalApprover.id : null),
     userId: finalMember?.userId || ('userId' in finalApprover ? finalApprover.userId : null),
     employeeId:
@@ -2516,6 +2937,7 @@ export async function routeLevel1ApprovedLeave(params: {
       ('name' in finalApprover ? finalApprover.name : null) ||
       'Final Approver',
   };
+  const finalRecipient = enrichLeaveActorIdentity(rawFinalRecipient) || rawFinalRecipient;
 
   if (isSameLeaveIdentity(finalRecipient, requester)) {
     throw new Error('The requester cannot be selected as the Final Approver on their own leave request.');
@@ -2543,7 +2965,9 @@ export async function routeLevel1ApprovedLeave(params: {
   const routedFinalApproverPbId =
     meta.finalApproverUserId && isValidPocketBaseId(String(meta.finalApproverUserId))
       ? String(meta.finalApproverUserId)
-      : meta.finalApproverId && isValidPocketBaseId(String(meta.finalApproverId))
+      : meta.finalApproverId &&
+        isValidPocketBaseId(String(meta.finalApproverId)) &&
+        meta.finalApproverId !== meta.finalApproverEmployeeId
       ? String(meta.finalApproverId)
       : undefined;
 
@@ -3095,7 +3519,7 @@ export async function loadUnifiedStaffDirectorySafe(
  */
 export function countPendingLeaveApprovalsForActor(
   leaveRequests: Array<Record<string, any>>,
-  actor?: (LeaveActorIdentity & {
+  rawActor?: (LeaveActorIdentity & {
     isLevel1Approver?: boolean;
     isLevel2Approver?: boolean;
     isFinalApprover?: boolean;
@@ -3106,6 +3530,7 @@ export function countPendingLeaveApprovalsForActor(
   isBroadApprover: boolean = false
 ): number {
   if (!Array.isArray(leaveRequests) || leaveRequests.length === 0) return 0;
+  const actor = enrichLeaveActorIdentity(rawActor);
   let count = 0;
   for (const rawRow of leaveRequests) {
     const leave = normalizeLeaveRecord(rawRow);
@@ -3157,7 +3582,8 @@ export function buildApproverAndRequesterLeaveNotifications(params: {
   }) | null;
   staffDirectory?: UnifiedStaffMember[];
 }): LeaveNotificationItem[] {
-  const { leaveRequests, currentActor, staffDirectory = [] } = params;
+  const { leaveRequests, staffDirectory = [] } = params;
+  const currentActor = enrichLeaveActorIdentity(params.currentActor);
   if (!Array.isArray(leaveRequests) || leaveRequests.length === 0) return [];
 
   const staffLookup = new Map<string, UnifiedStaffMember>();

@@ -8,6 +8,7 @@ import {
   isAnyFinanceAssistantUser,
   canDeleteStaffOrEmployee,
   canAccessHrManagement,
+  canAccessApprovalsNav,
   canApproveCashRequisitions,
   submitLeaveRequest,
   syncFirmUsersToHrModule,
@@ -91,6 +92,7 @@ import {
 } from '../utils/leavePolicy';
 import {
   assertCanReviewLeave,
+  buildInitialLeaveSubmissionPayload,
   canActorReviewFinal,
   checkActiveLeaveRequestRestriction,
   countPendingLeaveApprovalsForActor,
@@ -100,6 +102,7 @@ import {
   isPendingLeaveStatus,
   LEAVE_STATUS_CHANGED_EVENT,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  loadAllLeaveRequestsMerged,
   normalizeLeaveRecord,
   resolveLeaveAttachment,
   submitLeaveWorkflowSubmission,
@@ -1146,7 +1149,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 }) => {
   const { availableUsers, branches, roles, systemSettings, refreshStaffFromSupabase } = useApp();
   const configuredHolidays = systemSettings?.publicHolidays;
-  const isAuthorized = !gateForSuperAdmin || canAccessHrManagement(currentUser);
+  const isAuthorized =
+    !gateForSuperAdmin ||
+    canAccessHrManagement(currentUser) ||
+    Boolean(
+      leaveRequestsOnly &&
+        (canAccessApprovalsNav(currentUser) || canAccessApprovalsModule(currentUser as any))
+    );
   const isSuperAdmin = isSuperAdminUser(currentUser);
   const isManagingPartner = isManagingPartnerUser(currentUser);
   const canDeleteEmployees = canDeleteStaffOrEmployee(currentUser);
@@ -1282,13 +1291,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             }
           });
           // Automatically sync auth.users / firm profiles into the HR `employees` table on load
-          const [syncResult, leaveRes, leaveTypesRes, firmProfiles] = await Promise.all([
+          const [syncResult, mergedLeaves, leaveTypesRes, firmProfiles] = await Promise.all([
             syncFirmUsersToHrModule({
               fallbackUsers: currentAvailableUsers,
               skipCache: forceRefresh,
               readOnly: isFinanceAssistant || leaveRequestsOnly,
             }),
-            safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 200, cacheTtlMs: 8000, skipCache: forceRefresh }),
+            loadAllLeaveRequestsMerged(forceRefresh),
             loadLeaveTypes({ forceRefresh }),
             fetchConnectedFirmProfiles(currentAvailableUsers, forceRefresh),
           ]);
@@ -1375,9 +1384,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             setEmployees(mergedToSet);
           }
 
-          if (!leaveRes.error && Array.isArray(leaveRes.data)) {
+          if (Array.isArray(mergedLeaves)) {
             setLeaveRequests(
-              leaveRes.data.map((rawLr: any) => {
+              mergedLeaves.map((rawLr: any) => {
                 const lr = normalizeLeaveRecord(rawLr);
                 return {
                   ...lr,
@@ -1387,8 +1396,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 };
               }) as HrLeaveRequest[]
             );
-          } else if (leaveRes.error) {
-            setErrorMsg(`Leave requests notice: ${formatPocketBaseError(leaveRes.error)}`);
           } else if (syncResult.error && syncResult.upsertedCount === 0) {
             setErrorMsg(syncResult.error);
           }
@@ -2557,6 +2564,19 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim() || targetEmp.full_name || payload.name
         : payload.name || 'Staff Member';
 
+      const initialLeavePayload = buildInitialLeaveSubmissionPayload({
+        cleanReason: payload.reason.trim() || null,
+        requester: {
+          id: targetEmp?.user_id || persistedEmployeeId,
+          userId: targetEmp?.user_id || payload.userId || null,
+          employeeId: persistedEmployeeId,
+          email: targetEmp?.email || payload.email || null,
+          name: empFullName,
+        },
+        level1Approver: payload.approver,
+        workingDays: payload.workingDays,
+      });
+
       const res = await submitLeaveRequest({
         employee_id: persistedEmployeeId,
         employee_name: empFullName,
@@ -2566,7 +2586,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         leave_type: payload.leaveType,
         start_date: payload.startDate,
         end_date: payload.endDate,
-        reason: payload.reason.trim() || null,
+        reason: initialLeavePayload.embeddedReason,
+        approved_by: initialLeavePayload.approvedBy,
         status: 'Pending',
         attachmentFile: payload.attachmentFile,
         attachmentFiles: payload.attachmentFiles,

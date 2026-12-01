@@ -837,7 +837,7 @@ NOTIFY pgrst, 'reload schema';`;
                 Create staff accounts with login credentials, reassign roles or regional stations directly, and manage account status.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={isRefreshingStaff}
@@ -855,6 +855,32 @@ NOTIFY pgrst, 'reload schema';`;
                 <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingStaff ? 'animate-spin text-blue-600 dark:text-blue-400' : ''}`} />
                 <span>Sync Profiles</span>
               </button>
+
+              {!visibleUsers.some(
+                (u) => u.email.trim().toLowerCase() === BARBARA_FINANCE_ADMIN_PROFILE.email
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserName(BARBARA_FINANCE_ADMIN_PROFILE.name);
+                    setUserEmail(BARBARA_FINANCE_ADMIN_PROFILE.email);
+                    setUserRoleId(BARBARA_FINANCE_ADMIN_PROFILE.roleId);
+                    setUserRoleTitle(BARBARA_FINANCE_ADMIN_PROFILE.roleTitle);
+                    setUserBranchId(BARBARA_FINANCE_ADMIN_PROFILE.branchId);
+                    setUserIsEmployee(true);
+                    setUserIsLevel1Approver(false);
+                    setUserIsLevel2Approver(false);
+                    setUserIsFinalApprover(true);
+                    setUserPassword('');
+                    setUserError(null);
+                    setIsUserModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Provision Barbara (Finance &amp; Admin)</span>
+                </button>
+              )}
 
               <button
                 type="button"

@@ -2895,13 +2895,56 @@ async function ensureFinanceAdminUserProvisioned(options: {
         pbError = formatServerPbError(patchRes, 'Failed to update PocketBase user record.');
       }
     } else {
-      const createRes = await pbRequest<any>('/api/collections/users/records', {
+      let createRes = await pbRequest<any>('/api/collections/users/records', {
         method: 'POST',
         token,
         body: pbPayload,
       });
+      if (!createRes.ok && createRes.status === 400) {
+        const dataErrors = createRes.data?.data || {};
+        const hasPasswordOrEmailErr = Boolean(
+          dataErrors?.password || dataErrors?.passwordConfirm || dataErrors?.email
+        );
+        if (!hasPasswordOrEmailErr) {
+          const retryPayload: Record<string, any> = { ...pbPayload };
+          for (const field of SERVER_OPTIONAL_USER_FIELDS) {
+            if (dataErrors?.[field]) {
+              delete retryPayload[field];
+            }
+          }
+          if (dataErrors?.role) {
+            retryPayload.role = 'lawyer';
+          }
+          createRes = await pbRequest<any>('/api/collections/users/records', {
+            method: 'POST',
+            token,
+            body: retryPayload,
+          });
+          if (!createRes.ok && createRes.status === 400) {
+            const strippedCreatePayload: Record<string, any> = {
+              ...retryPayload,
+              role: 'lawyer',
+            };
+            for (const field of SERVER_OPTIONAL_USER_FIELDS) {
+              delete strippedCreatePayload[field];
+            }
+            createRes = await pbRequest<any>('/api/collections/users/records', {
+              method: 'POST',
+              token,
+              body: strippedCreatePayload,
+            });
+          }
+        }
+      }
       if (createRes.ok && createRes.data?.id) {
-        pbRecord = createRes.data;
+        pbRecord = {
+          ...createRes.data,
+          role: spec.role,
+          role_id: spec.roleId,
+          role_title: spec.roleTitle,
+          is_super_admin: false,
+          is_branch_admin: false,
+        };
         createdInPb = true;
       } else {
         pbError = formatServerPbError(createRes, 'Failed to create PocketBase user record.');
