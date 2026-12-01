@@ -379,20 +379,29 @@ export function mergeUnifiedStaffRecords(
 
     const hasRealUserRecord = Boolean(
       cluster.userRow?.id ||
-        cluster.fallbackRow?.id ||
+        (cluster.fallbackRow?.id &&
+          cluster.fallbackRow?.hasUserAccount !== false &&
+          cluster.fallbackRow?.has_user_account !== false &&
+          cluster.fallbackRow?.isSystemUser !== false &&
+          cluster.fallbackRow?.is_system_user !== false) ||
         isValidPocketBaseId(ov.user_id || ov.userId)
     );
+    const hasExplicitOvSys =
+      ov.has_user_account !== undefined ||
+      ov.hasUserAccount !== undefined ||
+      ov.is_system_user !== undefined ||
+      ov.isSystemUser !== undefined;
     const hasAccountFlag = Boolean(
       hasRealUserRecord ||
-        ov.has_user_account ||
-        ov.hasUserAccount ||
-        ov.is_system_user ||
-        ov.isSystemUser ||
-        e.has_user_account ||
-        e.hasUserAccount ||
-        e.is_system_user ||
-        e.isSystemUser ||
-        isValidPocketBaseId(e.user_id || e.userId)
+        (hasExplicitOvSys
+          ? Boolean(ov.has_user_account ?? ov.hasUserAccount ?? ov.is_system_user ?? ov.isSystemUser)
+          : Boolean(
+              e.has_user_account ||
+                e.hasUserAccount ||
+                e.is_system_user ||
+                e.isSystemUser ||
+                isValidPocketBaseId(e.user_id || e.userId)
+            ))
     );
 
     const isEmployeeFlag =
@@ -430,6 +439,9 @@ export function mergeUnifiedStaffRecords(
     const firstName = String(ov.first_name || e.first_name || '').trim() || split.first_name;
     const lastName = String(ov.last_name || e.last_name || '').trim() || split.last_name;
 
+    const ovUpdatedMs = Date.parse(String(ov.updated_at || ov.updatedAt || '')) || 0;
+    const userUpdatedMs = Date.parse(String(u.updatedAt || u.updated || u.updated_at || '')) || 0;
+
     const rawUserRole = String(u.role || '').trim();
     const rawUserRoleId = String(u.role_id || u.roleId || '').trim();
     const rawUserTitle = String(u.role_title || u.roleTitle || '').trim();
@@ -446,14 +458,33 @@ export function mergeUnifiedStaffRecords(
           rawUserRole.toLowerCase() !== 'user')
     );
 
+    const ovHasRole = Boolean(rawOvRole || rawOvRoleId || rawOvTitle);
+    const preferOvRole =
+      ovHasRole &&
+      (ovUpdatedMs >= userUpdatedMs - 5000 || (!userHasExplicitNonFallbackRole && !rawUserTitle));
+
     const explicitRoleTitleHint = String(
-      rawUserTitle || rawEmpTitle || rawOvTitle || ''
+      preferOvRole
+        ? (rawOvTitle || rawUserTitle || rawEmpTitle)
+        : (rawUserTitle || rawOvTitle || rawEmpTitle || '')
     ).trim();
 
+    const effectiveRawRole = preferOvRole
+      ? (rawOvRole || rawUserRole)
+      : userHasExplicitNonFallbackRole
+      ? rawUserRole
+      : (rawOvRole || e.role || rawUserRole);
+    const effectiveRawRoleId = preferOvRole
+      ? (rawOvRoleId || rawUserRoleId || e.role_id)
+      : (rawUserRoleId || rawOvRoleId || e.role_id);
+    const effectiveIsSuperAdmin = preferOvRole
+      ? Boolean(ov.is_super_admin ?? u.is_super_admin ?? u.isSuperAdmin)
+      : Boolean(u.is_super_admin ?? u.isSuperAdmin ?? ov.is_super_admin);
+
     const roleMeta = resolveCanonicalRoleMeta(
-      userHasExplicitNonFallbackRole ? rawUserRole : (rawOvRole || e.role || rawUserRole),
-      rawUserRoleId || rawOvRoleId || e.role_id,
-      Boolean(u.is_super_admin ?? u.isSuperAdmin ?? ov.is_super_admin),
+      effectiveRawRole,
+      effectiveRawRoleId,
+      effectiveIsSuperAdmin,
       email,
       explicitRoleTitleHint
     );
@@ -469,19 +500,24 @@ export function mergeUnifiedStaffRecords(
           roleMeta.roleId
         )
       : String(rawEmpTitle || rawOvTitle || '').trim() ||
-        resolveRoleDisplayTitle(e.role || ov.role, e.job_title || ov.job_title, e.role_id || ov.role_id, 'Firm Staff');
+        resolveRoleDisplayTitle(e.role || ov.role, e.job_title || ov.job_title, e.role_id || ov.role_id, 'Unassigned Role');
 
+    const preferOvBranch = Boolean(ov.branch_id || ov.branch_name) && ovUpdatedMs >= userUpdatedMs - 5000;
     const rawBranchId = String(
-      u.branch_id || u.branchId || ov.branch_id || e.branch_id || ''
+      preferOvBranch
+        ? (ov.branch_id || ov.branchId || u.branch_id || u.branchId || e.branch_id || '')
+        : (u.branch_id || u.branchId || ov.branch_id || e.branch_id || '')
     ).trim();
     const rawBranchName = String(
-      u.branch_name ||
-        u.branchName ||
-        u.branch ||
-        ov.branch_name ||
-        e.branch_name ||
-        e.branch ||
-        (isFirmOfficeBranchName(ov.department || e.department) ? (ov.department || e.department) : '')
+      preferOvBranch
+        ? (ov.branch_name || ov.branchName || u.branch_name || u.branchName || u.branch || e.branch_name || '')
+        : (u.branch_name ||
+            u.branchName ||
+            u.branch ||
+            ov.branch_name ||
+            e.branch_name ||
+            e.branch ||
+            (isFirmOfficeBranchName(ov.department || e.department) ? (ov.department || e.department) : ''))
     ).trim();
 
     const branchMeta = resolveCanonicalBranchMeta(rawBranchId, rawBranchName);
@@ -586,7 +622,9 @@ export function mergeUnifiedStaffRecords(
       createdAt: String(e.created_at || e.created || u.created_at || u.created || '').trim() || null,
       source,
     };
-  }).sort((a, b) => (a.fullName || a.email).localeCompare(b.fullName || b.email));
+  })
+  .filter((m) => !isPlaceholderFirmStaffRecord(m))
+  .sort((a, b) => (a.fullName || a.email).localeCompare(b.fullName || b.email));
 }
 
 export function unifiedMemberToUser(member: UnifiedStaffMember): User {
@@ -699,7 +737,7 @@ export async function loadUnifiedDirectory(options?: {
       const [, empRes] = await Promise.all([usersFetchPromise, employeesFetchPromise]);
       let empRows: any[] = !empRes.missingCollection && Array.isArray(empRes.data) ? empRes.data : [];
 
-      if (pbUsersCount <= 1 && typeof window !== 'undefined') {
+      if (typeof window !== 'undefined') {
         try {
           const token = pb.authStore.token || '';
           const res = await fetch('/api/profiles', {
@@ -708,14 +746,42 @@ export async function loadUnifiedDirectory(options?: {
           if (res.ok) {
             const json = await res.json().catch(() => null);
             if (Array.isArray(json?.data) && json.data.length > 0) {
-              const seen = new Set(
-                pbUsers.map((u) => String(u?.email || u?.id || '').trim().toLowerCase()).filter(Boolean)
-              );
               json.data.forEach((p: any) => {
-                const k = String(p?.email || p?.id || '').trim().toLowerCase();
-                if (k && !seen.has(k)) {
+                if (!p || isPlaceholderFirmStaffRecord(p)) return;
+                const pEmail = String(p.email || '').trim().toLowerCase();
+                const pId = String(p.id || '').trim();
+                const matchIdx = pbUsers.findIndex(
+                  (u) =>
+                    (pEmail && String(u?.email || '').trim().toLowerCase() === pEmail) ||
+                    (pId && String(u?.id || '').trim() === pId)
+                );
+                if (matchIdx >= 0) {
+                  const existingPb = pbUsers[matchIdx];
+                  const serverMs = Date.parse(String(p.updatedAt || p.updated_at || '')) || 0;
+                  const pbMs = Date.parse(String(existingPb?.updated || existingPb?.updated_at || '')) || 0;
+                  if (
+                    serverMs >= pbMs - 5000 ||
+                    (!existingPb?.role_id && p.role_id) ||
+                    (!existingPb?.role_title && p.role_title)
+                  ) {
+                    pbUsers[matchIdx] = {
+                      ...existingPb,
+                      role: p.role || existingPb.role,
+                      role_id: p.role_id || existingPb.role_id,
+                      role_title: p.role_title || existingPb.role_title,
+                      is_super_admin: p.is_super_admin ?? existingPb.is_super_admin,
+                      is_branch_admin: p.is_branch_admin ?? existingPb.is_branch_admin,
+                      branch_id: p.branch_id || existingPb.branch_id,
+                      branch_name: p.branch_name || existingPb.branch_name,
+                      branch: p.branch || existingPb.branch,
+                      is_level1_approver: p.is_level1_approver ?? existingPb.is_level1_approver,
+                      is_level2_approver: p.is_level2_approver ?? existingPb.is_level2_approver,
+                      is_final_approver: p.is_final_approver ?? existingPb.is_final_approver,
+                      updatedAt: p.updatedAt || existingPb.updatedAt,
+                    };
+                  }
+                } else if (pbUsersCount <= 1 && (pEmail || pId)) {
                   pbUsers.push(p);
-                  seen.add(k);
                 }
               });
             }

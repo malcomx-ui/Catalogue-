@@ -13,7 +13,7 @@ import {
   isPlaceholderFirmStaffName,
   isPlaceholderFirmStaffRecord,
 } from './staffEmployeeLink';
-import { readCachedUnifiedDirectory } from './staffDirectory';
+import { readCachedUnifiedDirectory, readLocalHrOverrides } from './staffDirectory';
 import { resolveCanonicalBranchMeta } from './branchRegistry';
 import {
   calculateUgandaWorkingDays,
@@ -268,7 +268,7 @@ export async function syncFirmUsersToHrModule(options?: {
       pbUsersMissingCollection = Boolean(paginatedUsersRes.missingCollection);
     }
 
-    if (pbUsersList.length <= 1 && typeof window !== 'undefined') {
+    if (typeof window !== 'undefined') {
       try {
         const token = pb.authStore.token || '';
         const res = await fetch('/api/profiles', {
@@ -276,8 +276,41 @@ export async function syncFirmUsersToHrModule(options?: {
         });
         if (res.ok) {
           const json = await res.json().catch(() => null);
-          if (Array.isArray(json?.data) && json.data.length > pbUsersList.length) {
-            pbUsersList = json.data;
+          if (Array.isArray(json?.data) && json.data.length > 0) {
+            if (pbUsersList.length <= 1) {
+              pbUsersList = json.data.filter((p: any) => !isPlaceholderFirmStaffRecord(p));
+            } else {
+              const serverByEmail = new Map<string, any>();
+              const serverById = new Map<string, any>();
+              json.data.forEach((p: any) => {
+                if (!p || isPlaceholderFirmStaffRecord(p)) return;
+                if (p.id) serverById.set(String(p.id), p);
+                const em = String(p.email || '').trim().toLowerCase();
+                if (em) serverByEmail.set(em, p);
+              });
+              pbUsersList = pbUsersList.map((pbUser: any) => {
+                const em = String(pbUser?.email || '').trim().toLowerCase();
+                const sp = (pbUser?.id ? serverById.get(String(pbUser.id)) : undefined) || (em ? serverByEmail.get(em) : undefined);
+                if (!sp) return pbUser;
+                const spMs = Date.parse(String(sp.updatedAt || sp.updated_at || '')) || 0;
+                const pbMs = Date.parse(String(pbUser.updated || pbUser.updated_at || '')) || 0;
+                if (spMs >= pbMs - 5000 || (!pbUser.role_id && sp.role_id) || (!pbUser.role_title && sp.role_title)) {
+                  return {
+                    ...pbUser,
+                    role: sp.role || pbUser.role,
+                    role_id: sp.role_id || pbUser.role_id,
+                    role_title: sp.role_title || pbUser.role_title,
+                    is_super_admin: sp.is_super_admin ?? pbUser.is_super_admin,
+                    is_branch_admin: sp.is_branch_admin ?? pbUser.is_branch_admin,
+                    branch_id: sp.branch_id || pbUser.branch_id,
+                    branch_name: sp.branch_name || pbUser.branch_name,
+                    branch: sp.branch || pbUser.branch,
+                    updatedAt: sp.updatedAt || pbUser.updatedAt,
+                  };
+                }
+                return pbUser;
+              });
+            }
           }
         }
       } catch {
@@ -348,6 +381,7 @@ export async function syncFirmUsersToHrModule(options?: {
 
     if (Array.isArray(usersRes.data)) {
       usersRes.data.forEach((p: any) => {
+        if (!p || isPlaceholderFirmStaffRecord(p)) return;
         const emailKey = String(p?.email || '').trim().toLowerCase();
         if (emailKey) {
           byEmail.set(emailKey, p);
@@ -359,6 +393,7 @@ export async function syncFirmUsersToHrModule(options?: {
 
     if (Array.isArray(options?.fallbackUsers)) {
       options.fallbackUsers.forEach((u: any) => {
+        if (!u || isPlaceholderFirmStaffRecord(u)) return;
         const emailKey = String(u?.email || '').trim().toLowerCase();
         if (emailKey && !byEmail.has(emailKey)) {
           const resolvedFullName = resolveEmployeeFullName({
@@ -379,7 +414,9 @@ export async function syncFirmUsersToHrModule(options?: {
             email: u.email,
             phone: u.phone || null,
             role: u.role,
+            role_id: u.roleId || u.role_id || null,
             role_title: u.roleTitle || u.title || null,
+            branch_id: u.branchId || u.branch_id || null,
             branch_name: u.branchName || u.branch || null,
             is_suspended: Boolean(u.isSuspended || u.isActive === false),
           });
@@ -388,8 +425,11 @@ export async function syncFirmUsersToHrModule(options?: {
     }
 
     const firmUsers = [...Array.from(byEmail.values()), ...withoutEmail];
+    const localOverrides = readLocalHrOverrides();
     const existingEmployees: HrSyncedEmployee[] = Array.isArray(existingRes.data)
-      ? existingRes.data.map((e: any) => {
+      ? existingRes.data
+          .filter((e: any) => e && !isPlaceholderFirmStaffRecord(e))
+          .map((e: any) => {
           const fallbackNames = splitUserFullName(e.full_name || e.name, e.email);
           const first_name = String(e.first_name || '').trim() || fallbackNames.first_name;
           const last_name = String(e.last_name || '').trim() || fallbackNames.last_name;
@@ -445,6 +485,7 @@ export async function syncFirmUsersToHrModule(options?: {
     const debugTrace: SyncFirmUserDebugTraceItem[] = [];
 
     for (const u of firmUsers) {
+      if (!u || isPlaceholderFirmStaffRecord(u)) continue;
       if (!isValidId(String(u?.id || '')) && !u?.email) {
         console.log('[HR Sync Debug] Skipping invalid user entry (missing valid id & email):', u);
         continue;
@@ -497,8 +538,8 @@ export async function syncFirmUsersToHrModule(options?: {
         u.full_name ||
         u.name ||
         email?.split('@')[0] ||
-        'Staff Member'
-      ).trim() || 'Staff Member';
+        'Unassigned Staff'
+      ).trim() || 'Unassigned Staff';
       const { first_name, last_name } = splitUserFullName(resolvedFullName, email);
 
       const finalFirstName = String(existing?.first_name || '').trim() || first_name;
@@ -510,19 +551,60 @@ export async function syncFirmUsersToHrModule(options?: {
         email,
       });
 
+      const ov =
+        (emailKey ? localOverrides[emailKey] : undefined) ||
+        (existing?.id ? localOverrides[String(existing.id).trim().toLowerCase()] : undefined) ||
+        (validUserId ? localOverrides[validUserId.toLowerCase()] : undefined) ||
+        {};
+      const ovUpdatedMs = Date.parse(String(ov?.updated_at || ov?.updatedAt || '')) || 0;
+      const pbUpdatedMs = Date.parse(String(u?.updatedAt || u?.updated || u?.updated_at || '')) || 0;
+      const rawUserRole = String(u?.role || '').trim();
+      const rawUserRoleId = String(u?.role_id || u?.roleId || '').trim();
+      const rawUserRoleTitle = String(u?.role_title || u?.roleTitle || u?.title || '').trim();
+      const userHasExplicitRole = Boolean(
+        rawUserRoleId ||
+          (rawUserRole && !['lawyer', 'staff', 'user'].includes(rawUserRole.toLowerCase()))
+      );
+      const ovHasRole = Boolean(ov?.role || ov?.role_id || ov?.roleId || ov?.role_title || ov?.roleTitle || ov?.job_title);
+      const preferOvRole =
+        ovHasRole && (ovUpdatedMs >= pbUpdatedMs - 5000 || (!userHasExplicitRole && !rawUserRoleTitle));
+
+      const effectiveRole = preferOvRole ? (ov.role || rawUserRole) : (rawUserRole || ov.role);
+      const effectiveRoleId = preferOvRole
+        ? (ov.role_id || ov.roleId || rawUserRoleId)
+        : (rawUserRoleId || ov.role_id || ov.roleId);
+      const effectiveRoleTitle = preferOvRole
+        ? String(ov.role_title || ov.roleTitle || ov.job_title || rawUserRoleTitle || '').trim()
+        : String(rawUserRoleTitle || ov.role_title || ov.roleTitle || ov.job_title || '').trim();
+      const effectiveIsSuper = preferOvRole
+        ? Boolean(ov.is_super_admin ?? u.is_super_admin)
+        : Boolean(u.is_super_admin ?? ov.is_super_admin);
+
       const roleMeta = resolveCanonicalRoleMeta(
-        u.role,
-        u.role_id || u.roleId,
-        Boolean(u.is_super_admin),
-        emailKey
+        effectiveRole,
+        effectiveRoleId,
+        effectiveIsSuper,
+        emailKey,
+        effectiveRoleTitle
       );
       const canonicalUserJobTitle = roleMeta.isCustom
-        ? formatHrJobTitle(roleMeta.role, u.role_title || u.title, roleMeta.roleId)
-        : roleMeta.roleTitle;
+        ? formatHrJobTitle(roleMeta.role, effectiveRoleTitle, roleMeta.roleId)
+        : resolveRoleDisplayTitle(roleMeta.role, effectiveRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
       const existingJobTrimmed = String(existing?.job_title || '').trim();
-      const resolvedJobTitle = existingJobTrimmed
-        ? resolveRoleDisplayTitle(roleMeta.role, existingJobTrimmed, roleMeta.roleId, 'Firm Staff')
+      const hasAuthoritativeUserTitle = Boolean(effectiveRoleTitle || userHasExplicitRole || preferOvRole);
+      const resolvedJobTitle = hasAuthoritativeUserTitle
+        ? canonicalUserJobTitle
+        : existingJobTrimmed
+        ? resolveRoleDisplayTitle(roleMeta.role, existingJobTrimmed, roleMeta.roleId, 'Unassigned Role')
         : canonicalUserJobTitle;
+
+      const preferOvBranch = Boolean(ov?.branch_id || ov?.branch_name) && ovUpdatedMs >= pbUpdatedMs - 5000;
+      const effectiveBranchId = preferOvBranch
+        ? (ov.branch_id || ov.branchId || u.branch_id || u.branchId || (existing as any)?.branch_id)
+        : (u.branch_id || u.branchId || ov.branch_id || (existing as any)?.branch_id);
+      const effectiveBranchName = preferOvBranch
+        ? (ov.branch_name || ov.branchName || ov.department || u.branch_name || u.branch || existing?.department || 'Kampala Central (Head Office)')
+        : (u.branch_name || u.branch || existing?.department || ov.branch_name || 'Kampala Central (Head Office)');
 
       const row: HrSyncedEmployee = {
         id: String(existing?.id || u.id || `hr-${emailKey || Date.now()}`),
@@ -534,8 +616,8 @@ export async function syncFirmUsersToHrModule(options?: {
         date_of_birth: extractDobFromRecord(existing, u),
         job_title: resolvedJobTitle,
         department: resolveCanonicalBranchMeta(
-          (u as any).branch_id || (u as any).branchId || (existing as any)?.branch_id,
-          existing?.department || u.branch_name || u.branch || 'Kampala Central (Head Office)'
+          effectiveBranchId,
+          effectiveBranchName
         ).name,
         status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
         created_at: existing?.created_at || u.created,
@@ -687,18 +769,12 @@ export async function syncFirmUsersToHrModule(options?: {
             // keep existing record intact if update blocked
           }
         }
-        const userRoleNeedsRepair =
-          !roleMeta.isCustom &&
-          (String(u?.role || '').trim() !== roleMeta.role ||
-            String(u?.role_title || u?.roleTitle || '').trim() !== roleMeta.roleTitle ||
-            String(u?.role_id || u?.roleId || '').trim() !== roleMeta.roleId);
         if (
           validUserId &&
           (String(u?.employee_id || u?.employeeId || '') !== existing.id ||
             u?.is_employee === false ||
             !u?.has_user_account ||
-            !u?.is_system_user ||
-            userRoleNeedsRepair)
+            !u?.is_system_user)
         ) {
           await pb
             .collection('users')
@@ -707,13 +783,6 @@ export async function syncFirmUsersToHrModule(options?: {
               is_employee: true,
               has_user_account: true,
               is_system_user: true,
-              ...(userRoleNeedsRepair
-                ? {
-                    role: roleMeta.role,
-                    role_id: roleMeta.roleId,
-                    role_title: roleMeta.roleTitle,
-                  }
-                : {}),
             })
             .then(() => {
               upsertedCount += 1;
@@ -782,6 +851,7 @@ export async function syncFirmUsersToHrModule(options?: {
     };
 
     existingEmployees.forEach((emp) => {
+      if (isPlaceholderFirmStaffRecord(emp)) return;
       const normalizedEmp: HrSyncedEmployee = {
         ...emp,
         date_of_birth: extractDobFromRecord(emp),
@@ -798,6 +868,7 @@ export async function syncFirmUsersToHrModule(options?: {
       }
     });
     mappedRows.forEach((row) => {
+      if (isPlaceholderFirmStaffRecord(row)) return;
       const idx = findFinalIndex(row);
       if (idx >= 0) {
         const prev = mergedFinalList[idx];
@@ -805,6 +876,8 @@ export async function syncFirmUsersToHrModule(options?: {
           ...prev,
           email: prev.email || row.email || null,
           full_name: prev.full_name || row.full_name,
+          job_title: row.job_title || prev.job_title,
+          department: row.department || prev.department,
           date_of_birth: extractDobFromRecord(prev, row),
           user_id: row.user_id || prev.user_id || null,
           is_employee: row.is_employee ?? prev.is_employee ?? true,
@@ -819,9 +892,11 @@ export async function syncFirmUsersToHrModule(options?: {
       }
     });
 
-    const finalEmployees = mergedFinalList.sort((a, b) =>
-      `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
-    );
+    const finalEmployees = mergedFinalList
+      .filter((e) => !isPlaceholderFirmStaffRecord(e))
+      .sort((a, b) =>
+        `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
+      );
 
     const syncSummary: SyncFirmUsersResult = {
       success: true,

@@ -33,6 +33,10 @@ const PLACEHOLDER_FIRM_STAFF_NAMES = new Set([
   'firm_staff',
   'firm-staff',
   'firmstaff',
+  'staff member',
+  'staff_member',
+  'staff-member',
+  'staffmember',
 ]);
 
 const PLACEHOLDER_FIRM_STAFF_EMAILS = new Set([
@@ -40,6 +44,9 @@ const PLACEHOLDER_FIRM_STAFF_EMAILS = new Set([
   'firm.staff@mkadvocates.ug',
   'firm_staff@mkadvocates.ug',
   'firmstaff@mkadvocates.ug',
+  'staff.member@mkadvocates.ug',
+  'staff_member@mkadvocates.ug',
+  'staffmember@mkadvocates.ug',
 ]);
 
 export function isPlaceholderFirmStaffName(rawName?: string | null): boolean {
@@ -51,7 +58,7 @@ export function isPlaceholderFirmStaffName(rawName?: string | null): boolean {
 }
 
 /**
- * Returns true only for non-existent synthetic/placeholder "Firm Staff" entries
+ * Returns true only for non-existent synthetic/placeholder "Firm Staff" or "Staff Member" entries
  * (never for real staff accounts that have a genuine name or real email address).
  */
 export function isPlaceholderFirmStaffRecord(record: Record<string, any> | null | undefined): boolean {
@@ -68,11 +75,11 @@ export function isPlaceholderFirmStaffRecord(record: Record<string, any> | null 
   if (PLACEHOLDER_FIRM_STAFF_NAMES.has(idClean)) return true;
   if (emailClean && PLACEHOLDER_FIRM_STAFF_EMAILS.has(emailClean)) return true;
 
-  const isNameFirmStaff =
+  const isNamePlaceholder =
     isPlaceholderFirmStaffName(fullNameClean) ||
     (!fullNameClean && isPlaceholderFirmStaffName(combinedParts));
 
-  if (isNameFirmStaff && (!emailClean || PLACEHOLDER_FIRM_STAFF_EMAILS.has(emailClean))) {
+  if (isNamePlaceholder && (!emailClean || PLACEHOLDER_FIRM_STAFF_EMAILS.has(emailClean))) {
     return true;
   }
 
@@ -508,7 +515,7 @@ export async function ensureEmployeeForUser(
     );
 
     const updatePayload: Record<string, any> = {
-      full_name: nextFullName || 'Staff Member',
+      full_name: nextFullName || safeFullName || 'Unassigned Staff',
       first_name: nextNames.first_name,
       last_name: nextNames.last_name,
       email: cleanEmail || matched.email || null,

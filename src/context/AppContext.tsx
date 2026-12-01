@@ -43,7 +43,10 @@ import {
   isValidPocketBaseId,
   escapePbFilterValue,
 } from '../lib/pocketbase';
-import { STAFF_EMPLOYEES_UPDATED_EVENT } from '../lib/staffEmployeeLink';
+import {
+  STAFF_EMPLOYEES_UPDATED_EVENT,
+  isPlaceholderFirmStaffRecord,
+} from '../lib/staffEmployeeLink';
 import { readLocalHrOverrides } from '../lib/staffDirectory';
 import {
   caseMatchesStaffMember,
@@ -1447,7 +1450,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Helper to merge freshly fetched staff without discarding existing staff when listRule restricts to self
   const mergeStaffDirectory = (prev: User[], liveStaff: User[]): User[] => {
-    const cleanLive = liveStaff.filter((u) => u && (u.email || u.id) && !isDemoLawyerName(u.name));
+    const cleanLive = liveStaff.filter(
+      (u) => u && (u.email || u.id) && !isDemoLawyerName(u.name) && !isPlaceholderFirmStaffRecord(u)
+    );
     if (cleanLive.length === 0) return prev;
 
     const enrichWithSavedPasswords = (u: User) => {
@@ -1465,7 +1470,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     // Merge authoritative live records into prev so newly created accounts are never lost
-    const next = [...prev.filter((p) => p && (p.email || p.id) && !isDemoLawyerName(p.name))];
+    const next = [
+      ...prev.filter(
+        (p) => p && (p.email || p.id) && !isDemoLawyerName(p.name) && !isPlaceholderFirmStaffRecord(p)
+      ),
+    ];
     cleanLive.forEach((fresh) => {
       const enriched = enrichWithSavedPasswords(fresh);
       const idx = next.findIndex(
@@ -1474,7 +1483,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (enriched.id && p.id === enriched.id)
       );
       if (idx >= 0) {
-        next[idx] = { ...next[idx], ...enriched };
+        const existingItem = next[idx] as User & { updatedAt?: string };
+        const existingUpdatedMs = Date.parse(String(existingItem?.updatedAt || '')) || 0;
+        const incomingUpdatedMs = Date.parse(String((enriched as any)?.updatedAt || '')) || 0;
+        const isRecentOptimisticEdit =
+          existingUpdatedMs > 0 &&
+          Date.now() - existingUpdatedMs < 15000 &&
+          (incomingUpdatedMs === 0 || incomingUpdatedMs < existingUpdatedMs);
+
+        next[idx] = isRecentOptimisticEdit
+          ? {
+              ...enriched,
+              role: existingItem.role,
+              roleId: existingItem.roleId,
+              role_id: existingItem.role_id,
+              roleTitle: existingItem.roleTitle,
+              isSuperAdmin: existingItem.isSuperAdmin,
+              isBranchAdmin: existingItem.isBranchAdmin,
+              branchId: existingItem.branchId,
+              branch_id: existingItem.branch_id,
+              branchName: existingItem.branchName,
+              branch: existingItem.branch,
+              updatedAt: existingItem.updatedAt,
+            }
+          : { ...existingItem, ...enriched };
       } else {
         next.unshift(enriched);
       }
@@ -2019,8 +2051,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             .catch(() => null);
         }
         const linkedEmpJobTitle = String(matchedEmp?.job_title || '').trim();
+        const ovUpdatedMs = Date.parse(String(ov?.updated_at || ov?.updatedAt || '')) || 0;
+        const pbUpdatedMs = Date.parse(String(freshProfile.updated || freshProfile.updated_at || '')) || 0;
         const rawPbRole = String(freshProfile.role || '').trim();
         const rawPbRoleId = String(freshProfile.role_id || '').trim();
+        const rawPbRoleTitle = String(freshProfile.role_title || '').trim();
+        const ovRole = String(ov?.role || '').trim();
+        const ovRoleId = String(ov?.role_id || ov?.roleId || '').trim();
+        const ovRoleTitle = String(ov?.role_title || ov?.roleTitle || ov?.job_title || '').trim();
         const pbHasExplicitRole = Boolean(
           rawPbRoleId ||
             (rawPbRole &&
@@ -2028,6 +2066,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               rawPbRole.toLowerCase() !== 'staff' &&
               rawPbRole.toLowerCase() !== 'user')
         );
+        const preferOvRole =
+          Boolean(ovRole || ovRoleId || ovRoleTitle) &&
+          (ovUpdatedMs >= pbUpdatedMs - 5000 || (!pbHasExplicitRole && !rawPbRoleTitle));
+        const preferOvBranch =
+          Boolean(ov?.branch_id || ov?.branch_name) &&
+          ovUpdatedMs >= pbUpdatedMs - 5000;
         const resolveProfileBool = (
           snakeKey:
             | 'has_user_account'
@@ -2058,14 +2102,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const isSysFlag = resolveProfileBool('is_system_user', 'isSystemUser', hasAccountFlag);
         const enrichedProfile = {
           ...freshProfile,
-          role: pbHasExplicitRole ? rawPbRole : (ov.role || rawPbRole),
-          role_id: rawPbRoleId || ov.role_id || undefined,
-          role_title:
-            String(freshProfile.role_title || '').trim() ||
-            String(ov.role_title || ov.job_title || '').trim() ||
-            linkedEmpJobTitle ||
-            undefined,
-          job_title: linkedEmpJobTitle || String(ov.job_title || '').trim() || undefined,
+          role: preferOvRole ? (ovRole || rawPbRole) : pbHasExplicitRole ? rawPbRole : (ovRole || rawPbRole),
+          role_id: preferOvRole ? (ovRoleId || rawPbRoleId || undefined) : (rawPbRoleId || ovRoleId || undefined),
+          role_title: preferOvRole
+            ? (ovRoleTitle || rawPbRoleTitle || linkedEmpJobTitle || undefined)
+            : (rawPbRoleTitle || ovRoleTitle || linkedEmpJobTitle || undefined),
+          ...(preferOvRole && ov?.is_super_admin !== undefined ? { is_super_admin: Boolean(ov.is_super_admin) } : {}),
+          ...(preferOvBranch
+            ? {
+                branch_id: ov.branch_id || freshProfile.branch_id,
+                branch_name: ov.branch_name || freshProfile.branch_name,
+                branch: ov.branch_name || freshProfile.branch,
+              }
+            : {}),
+          job_title: (preferOvRole ? ovRoleTitle : '') || linkedEmpJobTitle || String(ov.job_title || '').trim() || undefined,
           has_user_account: hasAccountFlag,
           is_system_user: isSysFlag,
           is_level1_approver: resolveProfileBool('is_level1_approver', 'isLevel1Approver', false),

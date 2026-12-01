@@ -708,7 +708,12 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
       ...record,
       role: 'managing_partner',
       role_id: 'role-managing-partner',
-      role_title: 'Managing Partner',
+      role_title:
+        reqTitle && !reqTitle.toLowerCase().includes('super admin')
+          ? reqTitle
+          : record?.role_title && !String(record.role_title).toLowerCase().includes('super admin')
+          ? record.role_title
+          : 'Managing Partner',
       is_super_admin: false,
     };
   }

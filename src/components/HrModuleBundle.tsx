@@ -619,24 +619,39 @@ function mergeEmployeesWithFirmProfiles(
       (emailKey ? localOverrides[emailKey] : undefined) || localOverrides[emp.id.toLowerCase()] || {};
 
     const linkedUid = emp.user_id || matchedProfile?.id || null;
-    const hasSystemAccount = Boolean(
-      matchedProfile || emp.has_user_account || emp.is_system_user || isValidPocketBaseId(linkedUid)
-    );
     const overrideAny = override as any;
-    const mergedRoleTitleCandidate =
-      overrideAny.role_title ||
-      override.job_title ||
-      emp.job_title ||
-      matchedProfile?.role_title ||
-      matchedProfile?.title ||
-      '';
+    const hasExplicitAccountOverride =
+      overrideAny.has_user_account !== undefined ||
+      overrideAny.hasUserAccount !== undefined ||
+      overrideAny.is_system_user !== undefined ||
+      overrideAny.isSystemUser !== undefined;
+    const hasSystemAccount = Boolean(
+      matchedProfile ||
+        isValidPocketBaseId(linkedUid) ||
+        (hasExplicitAccountOverride
+          ? Boolean(
+              overrideAny.has_user_account ??
+                overrideAny.hasUserAccount ??
+                overrideAny.is_system_user ??
+                overrideAny.isSystemUser
+            )
+          : Boolean(emp.has_user_account || emp.is_system_user))
+    );
+    const overrideUpdatedMs = Date.parse(String(overrideAny.updated_at || overrideAny.updatedAt || '')) || 0;
+    const empUpdatedMs = Date.parse(String((emp as any).updated || (emp as any).updated_at || '')) || 0;
+    const preferOverrideTitle = Boolean(
+      (overrideAny.role_title || overrideAny.job_title) && overrideUpdatedMs >= empUpdatedMs - 5000
+    );
+    const mergedRoleTitleCandidate = preferOverrideTitle
+      ? overrideAny.role_title || overrideAny.job_title || emp.job_title || matchedProfile?.role_title || matchedProfile?.title || ''
+      : matchedProfile?.role_title || matchedProfile?.title || emp.job_title || overrideAny.role_title || overrideAny.job_title || '';
     const resolvedMergedJobTitle = matchedProfile
       ? formatFirmRoleTitle(
           overrideAny.role || matchedProfile.role,
           mergedRoleTitleCandidate,
           overrideAny.role_id || matchedProfile.role_id
         )
-      : String(mergedRoleTitleCandidate || '').trim() || 'Firm Staff';
+      : String(mergedRoleTitleCandidate || '').trim() || 'Unassigned Role';
 
     const explicitOverrideDob = extractExplicitDobUpdate(override);
     const resolvedDob = explicitOverrideDob.present
@@ -649,10 +664,10 @@ function mergeEmployeesWithFirmProfiles(
       id: emp.id,
       date_of_birth: resolvedDob,
       job_title: resolvedMergedJobTitle,
-      user_id: linkedUid,
+      user_id: hasSystemAccount ? linkedUid : null,
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasSystemAccount,
-      is_system_user: emp.is_system_user !== undefined ? Boolean(emp.is_system_user) : hasSystemAccount,
+      is_system_user: hasSystemAccount,
       is_level1_approver: Boolean(
         override.is_level1_approver ?? emp.is_level1_approver ?? matchedProfile?.is_level1_approver
       ),
@@ -662,8 +677,8 @@ function mergeEmployeesWithFirmProfiles(
       is_final_approver: Boolean(
         override.is_final_approver ?? emp.is_final_approver ?? matchedProfile?.is_final_approver
       ),
-      source: matchedProfile || hasSystemAccount ? 'hr_synced' : 'hr_only',
-      linked_profile_id: matchedProfile?.id || linkedUid,
+      source: hasSystemAccount ? 'hr_synced' : 'hr_only',
+      linked_profile_id: hasSystemAccount ? (matchedProfile?.id || linkedUid) : null,
     };
 
     const dedupeKey = emailKey || (linkedUid ? `uid:${linkedUid}` : `id:${emp.id}`);
@@ -1314,23 +1329,31 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           const finalMerge = mergeEmployeesWithFirmProfiles(dbEmployees, firmProfiles);
           let mergedToSet = finalMerge.merged;
           if (mergedToSet.length === 0 && currentAvailableUsers.length > 0) {
-            mergedToSet = currentAvailableUsers.map((u) => ({
-              id: u.employeeId || u.id,
-              employee_id: u.employeeId || null,
-              user_id: u.userId || u.id,
-              full_name: u.name,
-              first_name: u.name.split(' ')[0] || u.name,
-              last_name: u.name.split(' ').slice(1).join(' ') || '',
-              email: u.email,
-              phone_number: (u as any).phone || (u as any).phone_number || null,
-              date_of_birth: extractDobFromRecord(u),
-              job_title: u.roleTitle || u.role,
-              department: u.branchName || 'Kampala HQ',
-              status: u.isSuspended ? 'Inactive' : 'Active',
-              is_employee: true,
-              has_user_account: true,
-              source: 'hr_synced' as const,
-            }));
+            mergedToSet = currentAvailableUsers
+              .filter((u) => u && !isPlaceholderFirmStaffRecord(u))
+              .map((u) => {
+                const hasSys = Boolean(
+                  u.hasUserAccount ?? u.has_user_account ?? u.isSystemUser ?? u.is_system_user ?? true
+                );
+                return {
+                  id: u.employeeId || u.id,
+                  employee_id: u.employeeId || null,
+                  user_id: hasSys ? (u.userId || u.id) : null,
+                  full_name: u.name,
+                  first_name: u.name.split(' ')[0] || u.name,
+                  last_name: u.name.split(' ').slice(1).join(' ') || '',
+                  email: u.email,
+                  phone_number: (u as any).phone || (u as any).phone_number || null,
+                  date_of_birth: extractDobFromRecord(u),
+                  job_title: u.roleTitle || u.role,
+                  department: u.branchName || 'Kampala HQ',
+                  status: u.isSuspended ? 'Inactive' : 'Active',
+                  is_employee: true,
+                  has_user_account: hasSys,
+                  is_system_user: hasSys,
+                  source: hasSys ? ('hr_synced' as const) : ('hr_only' as const),
+                };
+              });
           }
 
           if (mergedToSet.length > 0) {
@@ -1360,23 +1383,31 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             setEmployees(fallbackMerge.merged);
           } else if (currentAvailableUsers.length > 0 && employeesCountRef.current === 0) {
             setEmployees(
-              currentAvailableUsers.map((u) => ({
-                id: u.employeeId || u.id,
-                employee_id: u.employeeId || null,
-                user_id: u.userId || u.id,
-                full_name: u.name,
-                first_name: u.name.split(' ')[0] || u.name,
-                last_name: u.name.split(' ').slice(1).join(' ') || '',
-                email: u.email,
-                phone_number: (u as any).phone || (u as any).phone_number || null,
-                date_of_birth: extractDobFromRecord(u),
-                job_title: u.roleTitle || u.role,
-                department: u.branchName || 'Kampala HQ',
-                status: 'Active',
-                is_employee: true,
-                has_user_account: true,
-                source: 'hr_synced' as const,
-              }))
+              currentAvailableUsers
+                .filter((u) => u && !isPlaceholderFirmStaffRecord(u))
+                .map((u) => {
+                  const hasSys = Boolean(
+                    u.hasUserAccount ?? u.has_user_account ?? u.isSystemUser ?? u.is_system_user ?? true
+                  );
+                  return {
+                    id: u.employeeId || u.id,
+                    employee_id: u.employeeId || null,
+                    user_id: hasSys ? (u.userId || u.id) : null,
+                    full_name: u.name,
+                    first_name: u.name.split(' ')[0] || u.name,
+                    last_name: u.name.split(' ').slice(1).join(' ') || '',
+                    email: u.email,
+                    phone_number: (u as any).phone || (u as any).phone_number || null,
+                    date_of_birth: extractDobFromRecord(u),
+                    job_title: u.roleTitle || u.role,
+                    department: u.branchName || 'Kampala HQ',
+                    status: 'Active',
+                    is_employee: true,
+                    has_user_account: hasSys,
+                    is_system_user: hasSys,
+                    source: hasSys ? ('hr_synced' as const) : ('hr_only' as const),
+                  };
+                })
             );
           }
           setFirmProfilesCount(fallbackProfiles.length);
@@ -1550,8 +1581,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       employeeId: emp.id,
       email: emp.email,
     });
+    const matchedActiveSystemUser =
+      matchedUser && matchedUser.hasUserAccount !== false && matchedUser.isSystemUser !== false
+        ? matchedUser
+        : undefined;
     const hasLinkedAccount = Boolean(
-      emp.has_user_account || emp.is_system_user || emp.linked_profile_id || emp.user_id || matchedUser
+      emp.has_user_account ||
+        emp.is_system_user ||
+        isValidPocketBaseId(emp.linked_profile_id || emp.user_id) ||
+        matchedActiveSystemUser
     );
     const inferredRoleMeta = resolveCanonicalRoleMeta(
       matchedUser?.role,
@@ -2057,6 +2095,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:unified:directory');
 
+      const rowHasSystemAccount = Boolean(
+        effectiveHasUserAccount || (linkedUserId && isValidPocketBaseId(linkedUserId))
+      );
+
       // Patch local state in place immediately so user sees updates without waiting
       setEmployees((prev) => {
         const updatedRow: HrEmployee = {
@@ -2070,13 +2112,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           job_title: payload.job_title,
           department: payload.department,
           status: payload.status,
-          is_employee: payload.is_employee,
-          has_user_account: payload.has_user_account,
-          user_id: linkedUserId,
+          is_employee: effectiveIsEmployee,
+          has_user_account: rowHasSystemAccount,
+          is_system_user: rowHasSystemAccount,
+          user_id: rowHasSystemAccount ? linkedUserId : null,
+          linked_profile_id: rowHasSystemAccount ? linkedUserId : null,
           is_level1_approver: Boolean(payload.is_level1_approver),
           is_level2_approver: Boolean(payload.is_level2_approver),
           is_final_approver: Boolean(payload.is_final_approver),
-          source: editingEmployee ? editingEmployee.source : 'hr_synced',
+          source: rowHasSystemAccount ? 'hr_synced' : 'hr_only',
           created_at: editingEmployee?.created_at || new Date().toISOString(),
         };
         if (editingEmployee) {
@@ -2107,8 +2151,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           id: persistedEmployeeId || editingEmployee?.id,
           ...payload,
           ...roleOverrideFields,
+          has_user_account: rowHasSystemAccount,
+          is_system_user: rowHasSystemAccount,
           date_of_birth: returnedDob,
-          user_id: linkedUserId,
+          user_id: rowHasSystemAccount ? linkedUserId : null,
         });
       }
       if (persistedEmployeeId && persistedEmployeeId !== overrideKey) {
@@ -2116,14 +2162,18 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           id: persistedEmployeeId,
           job_title: payload.job_title,
           ...roleOverrideFields,
+          has_user_account: rowHasSystemAccount,
+          is_system_user: rowHasSystemAccount,
           date_of_birth: returnedDob,
-          user_id: linkedUserId,
+          user_id: rowHasSystemAccount ? linkedUserId : null,
         });
       }
-      if (linkedUserId) {
+      if (linkedUserId && rowHasSystemAccount) {
         writeLocalHrOverride(linkedUserId, {
           job_title: payload.job_title,
           ...roleOverrideFields,
+          has_user_account: true,
+          is_system_user: true,
           date_of_birth: returnedDob,
         });
       }
@@ -3101,26 +3151,42 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                               >
                                 {emp.first_name} {emp.last_name}
                               </button>
-                              {(emp.has_user_account || emp.is_system_user || emp.source === 'hr_synced' || emp.source === 'firm_profile') ? (
-                                <span
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-md text-[10px] font-medium bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/70"
-                                  title={
-                                    emp.user_id || emp.linked_profile_id
-                                      ? `Linked System User ID: ${emp.user_id || emp.linked_profile_id}`
-                                      : 'Connected firm user account'
-                                  }
-                                >
-                                  <Link2 className="w-2.5 h-2.5" />
-                                  System User
-                                </span>
-                              ) : (
-                                <span
-                                  className="inline-flex items-center px-1.5 py-0.2 rounded-md text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
-                                  title="Employee-only HR record (no system login account)"
-                                >
-                                  HR Only
-                                </span>
-                              )}
+                              {(() => {
+                                const matchedDirUser = findMatchingUser(availableUsers, {
+                                  userId: emp.user_id || emp.linked_profile_id,
+                                  employeeId: emp.id,
+                                  email: emp.email,
+                                });
+                                const isRowSystemUser = Boolean(
+                                  emp.has_user_account ||
+                                    emp.is_system_user ||
+                                    emp.source === 'firm_profile' ||
+                                    isValidPocketBaseId(emp.user_id || emp.linked_profile_id) ||
+                                    (matchedDirUser &&
+                                      matchedDirUser.hasUserAccount !== false &&
+                                      matchedDirUser.isSystemUser !== false)
+                                );
+                                return isRowSystemUser ? (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-md text-[10px] font-medium bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/70"
+                                    title={
+                                      emp.user_id || emp.linked_profile_id
+                                        ? `Linked System User ID: ${emp.user_id || emp.linked_profile_id}`
+                                        : 'Connected firm system user account'
+                                    }
+                                  >
+                                    <Link2 className="w-2.5 h-2.5" />
+                                    System User
+                                  </span>
+                                ) : (
+                                  <span
+                                    className="inline-flex items-center px-1.5 py-0.2 rounded-md text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                                    title="No System Account — HR employee without system login access"
+                                  >
+                                    Non-System User
+                                  </span>
+                                );
+                              })()}
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
                               <Mail className="w-3 h-3" />
@@ -3131,7 +3197,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="font-semibold text-slate-800 dark:text-slate-200">
-                          {emp.job_title || 'Staff Member'}
+                          {emp.job_title || 'Unassigned Role'}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
                           <Building2 className="w-3 h-3" />

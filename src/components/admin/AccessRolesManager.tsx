@@ -44,6 +44,7 @@ import {
   saveStaffInitialLeaveAllocations,
   type LeaveTypePolicy,
 } from '../../utils/leavePolicy';
+import { isPlaceholderFirmStaffRecord } from '../../lib/staffEmployeeLink';
 import { StaffWelcomeModal } from './StaffWelcomeModal';
 import { EditStaffModal } from './EditStaffModal';
 import { StatusBadge } from '../common/StatusBadge';
@@ -214,6 +215,10 @@ export const AccessRolesManager: React.FC = () => {
 
   const isSuperAdmin = isStrictSuperAdmin(getEffectiveUser(currentUser)) || userPermissions.canManageRoles;
   const canDeleteStaff = isOnlySuperAdmin(getEffectiveUser(currentUser));
+  const visibleUsers = React.useMemo(
+    () => availableUsers.filter((u) => u && !isPlaceholderFirmStaffRecord(u)),
+    [availableUsers]
+  );
 
   if (!isSuperAdmin) {
     return (
@@ -743,7 +748,7 @@ NOTIFY pgrst, 'reload schema';`;
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>Staff Directory ({availableUsers.length})</span>
+            <span>Staff Directory ({visibleUsers.length})</span>
           </button>
           <button
             onClick={() => setActiveSubTab('roles')}
@@ -878,7 +883,7 @@ NOTIFY pgrst, 'reload schema';`;
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {availableUsers.map((user) => {
+                  {visibleUsers.map((user) => {
                     const isSelf = user.id === currentUser?.id;
                     const isPrimaryOwner = user.email.toLowerCase() === 'infosightug@gmail.com';
                     const isRowUpdating = updatingUserId === user.id;
@@ -907,16 +912,6 @@ NOTIFY pgrst, 'reload schema';`;
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-1.5 flex-wrap font-semibold text-slate-900 dark:text-slate-100">
                             <span>{user.name}</span>
-                            <span
-                              className="inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/70"
-                              title={
-                                user.employeeId
-                                  ? `Linked HR Employee ID: ${user.employeeId}`
-                                  : 'Automatically synced with HR Employees directory'
-                              }
-                            >
-                              {user.employeeId ? 'HR Linked' : 'HR Sync Ready'}
-                            </span>
                             {isRowUpdating && <Loader2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 animate-spin" />}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">{user.email}</div>

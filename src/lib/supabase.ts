@@ -2516,8 +2516,11 @@ export const PocketBaseService = {
       }
     }
 
-    // If PocketBase `users` listRule restricts visibility to self (<= 1 record), also check /api/profiles and linked `employees`
-    if (pbUsersCount <= 1 && typeof window !== 'undefined') {
+    // Always check /api/profiles when available so server-persisted roles/titles/branches merge cleanly
+    // even if PocketBase users listRule omits custom fields or limits visibility to self.
+    const serverProfilesById = new Map<string, any>();
+    const serverProfilesByEmail = new Map<string, any>();
+    if (typeof window !== 'undefined') {
       try {
         const token = pb.authStore.token || '';
         const res = await fetch('/api/profiles', {
@@ -2526,14 +2529,26 @@ export const PocketBaseService = {
         if (res.ok) {
           const json = await res.json().catch(() => null);
           if (Array.isArray(json?.data)) {
-            json.data.forEach((p: any) => addRecord(p));
+            json.data.forEach((p: any) => {
+              if (!p || isPlaceholderFirmStaffRecord(p)) return;
+              if (p.id) serverProfilesById.set(String(p.id), p);
+              const pem = String(p.email || '').trim().toLowerCase();
+              if (pem) serverProfilesByEmail.set(pem, p);
+              if (pbUsersCount <= 1) {
+                addRecord(p);
+              }
+            });
           }
         }
       } catch {
         // ignore if /api/profiles unavailable in static preview
       }
+    }
 
+    // If PocketBase `users` listRule restricts visibility to self (<= 1 record), also check linked `employees`
+    if (pbUsersCount <= 1 && typeof window !== 'undefined') {
       empRows.forEach((emp: any) => {
+        if (!emp || isPlaceholderFirmStaffRecord(emp)) return;
         const hasSystemAccount = Boolean(
           emp?.has_user_account ??
             emp?.hasUserAccount ??
@@ -2564,7 +2579,7 @@ export const PocketBaseService = {
               last_name: emp.last_name,
               email: em,
             }),
-            role_title: resolveRoleDisplayTitle(emp.role, emp.job_title, emp.role_id, 'Firm Staff'),
+            role_title: resolveRoleDisplayTitle(emp.role, emp.job_title, emp.role_id, 'Unassigned Role'),
             branch_name: emp.department || 'Kampala Central (Head Office)',
             is_suspended: String(emp.status || '').toLowerCase() === 'inactive',
             employee_id: emp.id,
@@ -2576,7 +2591,7 @@ export const PocketBaseService = {
       });
     }
 
-      if (pb.authStore.isValid && pb.authStore.record) {
+    if (pb.authStore.isValid && pb.authStore.record) {
       addRecord(pb.authStore.record);
     }
 
@@ -2584,7 +2599,7 @@ export const PocketBaseService = {
     const localOverrides = readLocalHrOverrides();
     if (pbUsersCount <= 1) {
       Object.values(localOverrides).forEach((ov: any) => {
-        if (!ov || typeof ov !== 'object') return;
+        if (!ov || typeof ov !== 'object' || isPlaceholderFirmStaffRecord(ov)) return;
         const hasAccount = Boolean(
           ov.has_user_account ??
             ov.hasUserAccount ??
@@ -2647,6 +2662,9 @@ export const PocketBaseService = {
       const rawPb =
         (u.id ? rawPbById.get(String(u.id)) : undefined) ||
         (emailKey ? rawPbByEmail.get(emailKey) : undefined);
+      const serverProf =
+        (u.id ? serverProfilesById.get(String(u.id)) : undefined) ||
+        (emailKey ? serverProfilesByEmail.get(emailKey) : undefined);
       const ov =
         (emailKey ? localOverrides[emailKey] : undefined) ||
         (matchedEmp?.id ? localOverrides[String(matchedEmp.id).trim().toLowerCase()] : undefined) ||
@@ -2659,6 +2677,9 @@ export const PocketBaseService = {
         if (ov && (ov[snakeKey] !== undefined || ov[camelKey] !== undefined)) {
           return Boolean(ov[snakeKey] ?? ov[camelKey]);
         }
+        if (serverProf && (serverProf[snakeKey] !== undefined || serverProf[camelKey] !== undefined)) {
+          return Boolean(serverProf[snakeKey] ?? serverProf[camelKey]);
+        }
         if (matchedEmp && (matchedEmp[snakeKey] !== undefined || matchedEmp[camelKey] !== undefined)) {
           return Boolean(matchedEmp[snakeKey] ?? matchedEmp[camelKey]);
         }
@@ -2670,11 +2691,18 @@ export const PocketBaseService = {
       const isFinal = resolveFlag('is_final_approver', 'isFinalApprover');
       const resolvedEmpId = matchedEmp?.id ? String(matchedEmp.id) : u.employeeId || u.employee_id || null;
 
-      // Re-hydrate role & roleTitle from PocketBase users + linked employees.job_title + local overrides
-      // so roles never silently revert to 'Litigation Advocate' when PocketBase users omits role_id/role_title or uses a fallback select value.
+      // Re-hydrate role, roleTitle & branch using timestamp-aware precedence across
+      // local overrides, /api/profiles (db.users), PocketBase users, and linked employees.
+      const ovUpdatedMs = Date.parse(String(ov?.updated_at || ov?.updatedAt || '')) || 0;
+      const serverUpdatedMs = Date.parse(String(serverProf?.updatedAt || serverProf?.updated_at || '')) || 0;
+      const pbUpdatedMs = Date.parse(String(rawPb?.updated || rawPb?.updated_at || '')) || 0;
+
       const rawPbRole = String(rawPb?.role || '').trim();
       const rawPbRoleId = String(rawPb?.role_id || rawPb?.roleId || '').trim();
       const rawPbRoleTitle = String(rawPb?.role_title || rawPb?.roleTitle || '').trim();
+      const serverRole = String(serverProf?.role || '').trim();
+      const serverRoleId = String(serverProf?.role_id || serverProf?.roleId || '').trim();
+      const serverRoleTitle = String(serverProf?.role_title || serverProf?.roleTitle || '').trim();
       const empJobTitle = String(matchedEmp?.job_title || '').trim();
       const empRole = String(matchedEmp?.role || '').trim();
       const empRoleId = String(matchedEmp?.role_id || '').trim();
@@ -2689,18 +2717,55 @@ export const PocketBaseService = {
             rawPbRole.toLowerCase() !== 'staff' &&
             rawPbRole.toLowerCase() !== 'user')
       );
-      const effectiveRawRole = pbHasExplicitNonFallbackRole
+      const ovHasRole = Boolean(ovRole || ovRoleId || ovRoleTitle);
+      const serverHasRole = Boolean(serverRole || serverRoleId || serverRoleTitle);
+      const serverHasExplicitNonFallbackRole = Boolean(
+        serverRoleId ||
+          (serverRole &&
+            serverRole.toLowerCase() !== 'lawyer' &&
+            serverRole.toLowerCase() !== 'staff' &&
+            serverRole.toLowerCase() !== 'user')
+      );
+
+      const preferOvRole =
+        ovHasRole &&
+        (ovUpdatedMs >= Math.max(pbUpdatedMs, serverUpdatedMs) - 5000 ||
+          (!pbHasExplicitNonFallbackRole && !rawPbRoleTitle && !serverHasExplicitNonFallbackRole));
+      const preferServerRole =
+        !preferOvRole &&
+        serverHasRole &&
+        (serverUpdatedMs >= pbUpdatedMs - 5000 ||
+          (!pbHasExplicitNonFallbackRole && !rawPbRoleTitle) ||
+          (serverHasExplicitNonFallbackRole && !pbHasExplicitNonFallbackRole));
+
+      const effectiveRawRole = preferOvRole
+        ? (ovRole || serverRole || rawPbRole || u.role)
+        : preferServerRole
+        ? (serverRole || rawPbRole || ovRole || u.role)
+        : pbHasExplicitNonFallbackRole
         ? rawPbRole
-        : (ovRole || empRole || rawPbRole || u.role);
-      const effectiveRawRoleId =
-        rawPbRoleId || ovRoleId || empRoleId || (pbHasExplicitNonFallbackRole ? u.roleId : '');
-      const effectiveExplicitTitle =
-        rawPbRoleTitle || empJobTitle || ovRoleTitle || u.roleTitle || '';
+        : (ovRole || serverRole || empRole || rawPbRole || u.role);
+      const effectiveRawRoleId = preferOvRole
+        ? (ovRoleId || serverRoleId || rawPbRoleId || empRoleId || '')
+        : preferServerRole
+        ? (serverRoleId || rawPbRoleId || ovRoleId || empRoleId || '')
+        : (rawPbRoleId || ovRoleId || serverRoleId || empRoleId || (pbHasExplicitNonFallbackRole ? u.roleId : ''));
+      const effectiveExplicitTitle = preferOvRole
+        ? (ovRoleTitle || serverRoleTitle || rawPbRoleTitle || empJobTitle || u.roleTitle || '')
+        : preferServerRole
+        ? (serverRoleTitle || rawPbRoleTitle || ovRoleTitle || empJobTitle || u.roleTitle || '')
+        : (rawPbRoleTitle || serverRoleTitle || ovRoleTitle || empJobTitle || u.roleTitle || '');
+
+      const effectiveIsSuperFlag = preferOvRole
+        ? Boolean(ov?.is_super_admin ?? serverProf?.is_super_admin ?? rawPb?.is_super_admin ?? u.isSuperAdmin)
+        : preferServerRole
+        ? Boolean(serverProf?.is_super_admin ?? rawPb?.is_super_admin ?? ov?.is_super_admin ?? u.isSuperAdmin)
+        : Boolean(rawPb?.is_super_admin ?? serverProf?.is_super_admin ?? ov?.is_super_admin ?? u.isSuperAdmin);
 
       const hydratedRoleMeta = resolveUserRoleMeta(
         effectiveRawRole,
         effectiveRawRoleId,
-        Boolean(rawPb?.is_super_admin ?? ov?.is_super_admin ?? u.isSuperAdmin),
+        effectiveIsSuperFlag,
         u.email,
         effectiveExplicitTitle
       );
@@ -2709,6 +2774,19 @@ export const PocketBaseService = {
         effectiveExplicitTitle || hydratedRoleMeta.roleTitle,
         hydratedRoleMeta.roleId
       );
+
+      const preferOvBranch =
+        Boolean(ov?.branch_id || ov?.branch_name) &&
+        ovUpdatedMs >= Math.max(pbUpdatedMs, serverUpdatedMs) - 5000;
+      const preferServerBranch =
+        !preferOvBranch &&
+        Boolean(serverProf?.branch_id || serverProf?.branch_name) &&
+        serverUpdatedMs >= pbUpdatedMs - 5000;
+      const resolvedBranchMeta = preferOvBranch
+        ? resolveBranchMeta(ov?.branch_id || ov?.branchId || u.branchId, ov?.branch_name || ov?.branchName || u.branchName)
+        : preferServerBranch
+        ? resolveBranchMeta(serverProf?.branch_id || serverProf?.branchId || u.branchId, serverProf?.branch_name || serverProf?.branchName || u.branchName)
+        : resolveBranchMeta(u.branchId || (u as any).branch_id, u.branchName || (u as any).branch_name);
 
       const resolveSystemFlag = (
         snakeKey: 'has_user_account' | 'is_system_user',
@@ -2738,6 +2816,10 @@ export const PocketBaseService = {
         roleId: hydratedRoleMeta.roleId,
         role_id: hydratedRoleMeta.roleId,
         roleTitle: hydratedRoleTitle,
+        branchId: resolvedBranchMeta.id,
+        branch_id: resolvedBranchMeta.id,
+        branchName: resolvedBranchMeta.name,
+        branch: resolvedBranchMeta.name,
         isSuperAdmin: hydratedRoleMeta.isSuperAdmin,
         isBranchAdmin: hydratedRoleMeta.isBranchAdmin,
         employeeId: resolvedEmpId,
@@ -2757,8 +2839,9 @@ export const PocketBaseService = {
       };
     });
 
-    staffList.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
-    return staffList;
+    const filteredStaff = staffList.filter((u) => !isPlaceholderFirmStaffRecord(u));
+    filteredStaff.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
+    return filteredStaff;
   },
 
   async updateStaff(
@@ -2946,11 +3029,25 @@ export const PocketBaseService = {
         actorIsStrictSuperAdmin &&
           ((cleanNewPassword && (!isSelfAuthRecord || !cleanOldPassword)) || emailChanged)
       );
+      const shouldSyncViaServerAdmin = Boolean(
+        actorIsStrictSuperAdmin &&
+          !updates.skipApi &&
+          (needsSuperuserPrivileges ||
+            hasRoleChange ||
+            hasBranchChange ||
+            hasApproverFlagUpdate ||
+            updates.isSuspended !== undefined ||
+            updates.name !== undefined ||
+            (updates as any).full_name !== undefined ||
+            updates.roleTitle !== undefined)
+      );
 
       let updated: any = null;
+      let serverRes: { ok: boolean; profileUpdated: boolean; record: any | null; error?: string } | null = null;
+      let serverSaveNotice: string | undefined;
 
-      if (needsSuperuserPrivileges && !updates.skipApi) {
-        const serverRes = await callServerAdminUserUpdate(targetId, protectedPayload);
+      if (shouldSyncViaServerAdmin) {
+        serverRes = await callServerAdminUserUpdate(targetId, protectedPayload);
         if (serverRes.ok && serverRes.profileUpdated && serverRes.record) {
           updated = serverRes.record;
         } else if (serverRes.error && cleanNewPassword && (!isSelfAuthRecord || !cleanOldPassword)) {
@@ -2988,11 +3085,17 @@ export const PocketBaseService = {
               );
             }
           }
-          // If Super Admin hit PB 400/403 (e.g., cross-user updateRule, email, or password rule), retry via server Super Admin endpoint
-          if (!updated && actorIsStrictSuperAdmin && !updates.skipApi && (status === 400 || status === 403 || status === 404)) {
-            const serverRes = await callServerAdminUserUpdate(targetId, protectedPayload);
-            if (serverRes.ok && serverRes.profileUpdated && serverRes.record) {
-              updated = serverRes.record;
+          // If Super Admin hit PB 400/403 (e.g., cross-user updateRule, email, or schema stripping), fall back to server Super Admin / db.users record
+          if (!updated && serverRes?.ok && serverRes.record && !cleanNewPassword) {
+            updated = serverRes.record;
+            serverSaveNotice = serverRes.error || 'Saved via server admin profile store.';
+          } else if (!updated && actorIsStrictSuperAdmin && !updates.skipApi && !shouldSyncViaServerAdmin && (status === 400 || status === 403 || status === 404)) {
+            const retryServerRes = await callServerAdminUserUpdate(targetId, protectedPayload);
+            if (retryServerRes.ok && retryServerRes.profileUpdated && retryServerRes.record) {
+              updated = retryServerRes.record;
+            } else if (retryServerRes.ok && retryServerRes.record && !cleanNewPassword) {
+              updated = retryServerRes.record;
+              serverSaveNotice = retryServerRes.error || 'Saved via server admin profile store.';
             } else {
               throw primaryErr;
             }
@@ -3001,13 +3104,28 @@ export const PocketBaseService = {
           }
         }
       }
+
+      // Preserve authoritative role, role_title, admin flags, and branch fields if PocketBase returned 200 OK while stripping unconfigured custom fields
+      if (updated && actorIsStrictSuperAdmin) {
+        updated = {
+          ...updated,
+          ...(protectedPayload.role !== undefined ? { role: protectedPayload.role } : {}),
+          ...(protectedPayload.role_id !== undefined ? { role_id: protectedPayload.role_id } : {}),
+          ...(protectedPayload.role_title !== undefined ? { role_title: protectedPayload.role_title } : {}),
+          ...(protectedPayload.is_super_admin !== undefined ? { is_super_admin: protectedPayload.is_super_admin } : {}),
+          ...(protectedPayload.is_branch_admin !== undefined ? { is_branch_admin: protectedPayload.is_branch_admin } : {}),
+          ...(protectedPayload.branch_id !== undefined ? { branch_id: protectedPayload.branch_id } : {}),
+          ...(protectedPayload.branch_name !== undefined ? { branch_name: protectedPayload.branch_name, branch: protectedPayload.branch_name } : {}),
+        };
+      }
+
       let linkedEmployeeId: string | null =
         updated?.employee_id || (typeof explicitEmployeeId === 'string' ? explicitEmployeeId : null) || null;
-      let syncWarning: string | undefined;
+      let syncWarning: string | undefined = serverSaveNotice;
 
       // Always carry the authoritative requested role/role_title into employee sync so a stripped PB users response cannot revert employees.job_title
       const authoritativeRolePatch =
-        actorIsStrictSuperAdmin && hasRoleChange
+        actorIsStrictSuperAdmin && (hasRoleChange || updates.roleTitle !== undefined)
           ? {
               ...(protectedPayload.role !== undefined ? { role: protectedPayload.role } : {}),
               ...(protectedPayload.role_id !== undefined ? { role_id: protectedPayload.role_id } : {}),
@@ -3042,7 +3160,9 @@ export const PocketBaseService = {
         linkedEmployeeId = empSync.employeeId;
       }
       if (empSync.error) {
-        syncWarning = `User saved, HR employee link notice: ${empSync.error}`;
+        syncWarning = syncWarning
+          ? `${syncWarning} HR employee link notice: ${empSync.error}`
+          : `User saved, HR employee link notice: ${empSync.error}`;
       }
 
       invalidatePbCache('pb:list:users');
@@ -3051,31 +3171,63 @@ export const PocketBaseService = {
       invalidatePbCache('pb:page:employees');
       invalidatePbCache('pb:unified:directory');
 
-      if (actorIsStrictSuperAdmin && hasRoleChange && roleMeta) {
-        const persistedRoleTitle = String(
-          protectedPayload.role_title || roleMeta.roleTitle || ''
-        ).trim();
-        const roleOverride: Record<string, any> = {
-          role: protectedPayload.role || roleMeta.role,
-          role_id: protectedPayload.role_id || roleMeta.roleId,
-          role_title: persistedRoleTitle,
-          job_title: persistedRoleTitle,
-          is_super_admin: Boolean(protectedPayload.is_super_admin ?? roleMeta.isSuperAdmin),
-          is_branch_admin: Boolean(protectedPayload.is_branch_admin ?? roleMeta.isBranchAdmin),
+      if (actorIsStrictSuperAdmin && ((hasRoleChange && roleMeta) || updates.roleTitle !== undefined || hasBranchChange)) {
+        const persistedRoleTitle = roleMeta
+          ? String(protectedPayload.role_title || roleMeta.roleTitle || '').trim()
+          : String(protectedPayload.role_title || updates.roleTitle || '').trim();
+        const roleAndBranchOverride: Record<string, any> = {
+          ...(roleMeta
+            ? {
+                role: protectedPayload.role || roleMeta.role,
+                role_id: protectedPayload.role_id || roleMeta.roleId,
+                is_super_admin: Boolean(protectedPayload.is_super_admin ?? roleMeta.isSuperAdmin),
+                is_branch_admin: Boolean(protectedPayload.is_branch_admin ?? roleMeta.isBranchAdmin),
+              }
+            : {}),
+          ...(persistedRoleTitle
+            ? {
+                role_title: persistedRoleTitle,
+                job_title: persistedRoleTitle,
+              }
+            : {}),
+          ...(bMeta
+            ? {
+                branch_id: bMeta.id,
+                branch_name: bMeta.name,
+                branch: bMeta.name,
+                department: bMeta.name,
+              }
+            : {}),
         };
         const ovEmail = cleanEmail || lookupEmail || String(updated?.email || '').trim().toLowerCase();
-        if (ovEmail) writeLocalHrOverride(ovEmail, roleOverride);
-        if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, roleOverride);
-        if (targetId) writeLocalHrOverride(targetId, roleOverride);
+        if (ovEmail) writeLocalHrOverride(ovEmail, roleAndBranchOverride);
+        if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, roleAndBranchOverride);
+        if (targetId) writeLocalHrOverride(targetId, roleAndBranchOverride);
         patchCachedUnifiedDirectoryEntry(
           { id: linkedEmployeeId || targetId, employeeId: linkedEmployeeId, userId: targetId, email: ovEmail },
           {
-            role: roleOverride.role,
-            roleId: roleOverride.role_id,
-            roleTitle: persistedRoleTitle,
-            jobTitle: persistedRoleTitle,
-            isSuperAdmin: roleOverride.is_super_admin,
-            isBranchAdmin: roleOverride.is_branch_admin,
+            ...(roleAndBranchOverride.role !== undefined ? { role: roleAndBranchOverride.role } : {}),
+            ...(roleAndBranchOverride.role_id !== undefined ? { roleId: roleAndBranchOverride.role_id } : {}),
+            ...(persistedRoleTitle
+              ? {
+                  roleTitle: persistedRoleTitle,
+                  jobTitle: persistedRoleTitle,
+                }
+              : {}),
+            ...(roleAndBranchOverride.is_super_admin !== undefined
+              ? { isSuperAdmin: roleAndBranchOverride.is_super_admin }
+              : {}),
+            ...(roleAndBranchOverride.is_branch_admin !== undefined
+              ? { isBranchAdmin: roleAndBranchOverride.is_branch_admin }
+              : {}),
+            ...(bMeta
+              ? {
+                  branchId: bMeta.id,
+                  branchName: bMeta.name,
+                  branch: bMeta.name,
+                  department: bMeta.name,
+                }
+              : {}),
           }
         );
       }
@@ -4082,7 +4234,7 @@ export function mapRowToUser(u: any): User {
 
   return {
     id: String(u.id || ''),
-    name: name || (email.includes('@') ? email.split('@')[0] : 'Staff Member'),
+    name: name || (email.includes('@') ? email.split('@')[0] : 'Unassigned Staff'),
     email,
     role: roleMeta.role as any,
     roleId: roleMeta.roleId,

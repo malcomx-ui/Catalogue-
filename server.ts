@@ -178,7 +178,25 @@ async function pbPatchUserWithFallback(
     token,
     body: payload,
   });
-  if (primary.ok || primary.status !== 400) {
+  if (primary.ok) {
+    return {
+      ...primary,
+      data: primary.data
+        ? {
+            ...primary.data,
+            ...(payload.role !== undefined ? { role: payload.role } : {}),
+            ...(payload.role_id !== undefined ? { role_id: payload.role_id } : {}),
+            ...(payload.role_title !== undefined ? { role_title: payload.role_title } : {}),
+            ...(payload.is_super_admin !== undefined ? { is_super_admin: payload.is_super_admin } : {}),
+            ...(payload.is_branch_admin !== undefined ? { is_branch_admin: payload.is_branch_admin } : {}),
+            ...(payload.is_level1_approver !== undefined ? { is_level1_approver: payload.is_level1_approver } : {}),
+            ...(payload.is_level2_approver !== undefined ? { is_level2_approver: payload.is_level2_approver } : {}),
+            ...(payload.is_final_approver !== undefined ? { is_final_approver: payload.is_final_approver } : {}),
+          }
+        : primary.data,
+    };
+  }
+  if (primary.status !== 400) {
     return primary;
   }
 
@@ -1741,7 +1759,7 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
   if (rawId.startsWith('role-custom-')) {
     return {
       roleId: rawId,
-      role: 'lawyer',
+      role: rawId,
       roleTitle: cleanTitle || 'Custom Firm Role',
       isSuperAdmin: false,
       isBranchAdmin: false,
@@ -1827,6 +1845,12 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       canImportMortgages,
       isEmployee,
       is_employee,
+      isLevel1Approver,
+      is_level1_approver,
+      isLevel2Approver,
+      is_level2_approver,
+      isFinalApprover,
+      is_final_approver,
     } = req.body;
 
     const resolvedEmail = (email || '').trim().toLowerCase();
@@ -2081,6 +2105,15 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       if (isEmployee !== undefined || is_employee !== undefined) {
         pbUserPayload.is_employee = Boolean(isEmployee ?? is_employee);
       }
+      if (isLevel1Approver !== undefined || is_level1_approver !== undefined) {
+        pbUserPayload.is_level1_approver = Boolean(isLevel1Approver ?? is_level1_approver);
+      }
+      if (isLevel2Approver !== undefined || is_level2_approver !== undefined) {
+        pbUserPayload.is_level2_approver = Boolean(isLevel2Approver ?? is_level2_approver);
+      }
+      if (isFinalApprover !== undefined || is_final_approver !== undefined) {
+        pbUserPayload.is_final_approver = Boolean(isFinalApprover ?? is_final_approver);
+      }
     } else if (isSelfTarget && (mustChangePassword === false || must_change_password === false)) {
       pbUserPayload.must_change_password = false;
     }
@@ -2179,6 +2212,15 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           temporaryPassword: trimmedPassword ? undefined : u.temporaryPassword,
           mustChangePassword: finalMustChange !== undefined ? finalMustChange : u.mustChangePassword,
           advocateRollNo: advocateRollNo || advocate_roll_no || u.advocateRollNo,
+          ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
+            ? { isLevel1Approver: Boolean(isLevel1Approver ?? is_level1_approver), is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
+            : {}),
+          ...(actorIsSuperAdmin && (isLevel2Approver !== undefined || is_level2_approver !== undefined)
+            ? { isLevel2Approver: Boolean(isLevel2Approver ?? is_level2_approver), is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
+            : {}),
+          ...(actorIsSuperAdmin && (isFinalApprover !== undefined || is_final_approver !== undefined)
+            ? { isFinalApprover: Boolean(isFinalApprover ?? is_final_approver), is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
+            : {}),
           updatedAt: nowIso,
           profileSynced: profileUpdated,
         };
@@ -2204,6 +2246,15 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         password: trimmedPassword || defaultRolePassword(roleMeta.roleId),
         mustChangePassword: Boolean(finalMustChange),
         advocateRollNo: advocateRollNo || advocate_roll_no || '',
+        ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
+          ? { isLevel1Approver: Boolean(isLevel1Approver ?? is_level1_approver), is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
+          : {}),
+        ...(actorIsSuperAdmin && (isLevel2Approver !== undefined || is_level2_approver !== undefined)
+          ? { isLevel2Approver: Boolean(isLevel2Approver ?? is_level2_approver), is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
+          : {}),
+        ...(actorIsSuperAdmin && (isFinalApprover !== undefined || is_final_approver !== undefined)
+          ? { isFinalApprover: Boolean(isFinalApprover ?? is_final_approver), is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
+          : {}),
         updatedAt: nowIso,
         profileSynced: profileUpdated,
       } as any);
@@ -2223,6 +2274,15 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       is_super_admin: roleMeta.isSuperAdmin,
       is_branch_admin: roleMeta.isBranchAdmin,
       can_import_mortgages: finalCanImportMortgages,
+      ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
+        ? { is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
+        : {}),
+      ...(actorIsSuperAdmin && (isLevel2Approver !== undefined || is_level2_approver !== undefined)
+        ? { is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
+        : {}),
+      ...(actorIsSuperAdmin && (isFinalApprover !== undefined || is_final_approver !== undefined)
+        ? { is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
+        : {}),
       updated_at: nowIso,
     };
 
@@ -2241,6 +2301,15 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       canImportMortgages: finalCanImportMortgages,
       isSuspended: Boolean(isSuspended ?? is_suspended ?? existingDbUser?.isSuspended),
       advocateRollNo: advocateRollNo || advocate_roll_no || existingDbUser?.advocateRollNo || '',
+      ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
+        ? { isLevel1Approver: Boolean(isLevel1Approver ?? is_level1_approver) }
+        : {}),
+      ...(actorIsSuperAdmin && (isLevel2Approver !== undefined || is_level2_approver !== undefined)
+        ? { isLevel2Approver: Boolean(isLevel2Approver ?? is_level2_approver) }
+        : {}),
+      ...(actorIsSuperAdmin && (isFinalApprover !== undefined || is_final_approver !== undefined)
+        ? { isFinalApprover: Boolean(isFinalApprover ?? is_final_approver) }
+        : {}),
       updatedAt: nowIso,
     };
 
@@ -2788,10 +2857,10 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       if (em) mergedByEmail.set(em, { ...u, full_name: u.name });
     });
 
-    // Overlay PocketBase users records (enriched with linked employees.job_title & local DB role when PB omits optional columns)
+    // Overlay PocketBase users records (preserving newer server db.users role/branch updates if PB omitted custom fields or had older timestamp)
     pbUsers.forEach((p: any) => {
       const em = String(p.email || '').trim().toLowerCase();
-      if (!em) return;
+      if (!em || em === 'staff@mkadvocates.ug') return;
       const prev = mergedByEmail.get(em) || {};
       const matchedEmp =
         (p.id ? empByUserId.get(String(p.id)) : undefined) ||
@@ -2807,10 +2876,31 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
             rawPbRole.toLowerCase() !== 'staff' &&
             rawPbRole.toLowerCase() !== 'user')
       );
-      const effectiveRoleId = rawPbRoleId || (pbHasExplicitRole ? rawPbRole : (prev.roleId || prev.role_id || prev.role || rawPbRole));
-      const effectiveRoleTitle = rawPbRoleTitle || String(matchedEmp?.job_title || '').trim() || String(prev.roleTitle || prev.role_title || '').trim();
-      const rMeta = resolveCanonicalRole(effectiveRoleId, effectiveRoleTitle, p.is_super_admin ?? prev.isSuperAdmin, em);
-      const bMeta = resolveCanonicalBranch(p.branch_id, p.branch_name || p.branch);
+      const prevUpdatedMs = Date.parse(String(prev.updatedAt || prev.updated_at || '')) || 0;
+      const pbUpdatedMs = Date.parse(String(p.updated || p.updated_at || '')) || 0;
+      const prevHasExplicitRole = Boolean(prev.roleId || prev.role_id || prev.role);
+      const preferDbUserRole = Boolean(
+        prevHasExplicitRole &&
+          (prevUpdatedMs >= pbUpdatedMs - 5000 || !pbHasExplicitRole)
+      );
+
+      const effectiveRoleId = preferDbUserRole
+        ? (prev.roleId || prev.role_id || prev.role || rawPbRoleId || rawPbRole)
+        : (rawPbRoleId || (pbHasExplicitRole ? rawPbRole : (prev.roleId || prev.role_id || prev.role || rawPbRole)));
+      const effectiveRoleTitle = preferDbUserRole
+        ? (String(prev.roleTitle || prev.role_title || '').trim() || rawPbRoleTitle || String(matchedEmp?.job_title || '').trim())
+        : (rawPbRoleTitle || String(matchedEmp?.job_title || '').trim() || String(prev.roleTitle || prev.role_title || '').trim());
+      const effectiveIsSuper = preferDbUserRole
+        ? (prev.isSuperAdmin ?? prev.is_super_admin ?? p.is_super_admin)
+        : (p.is_super_admin ?? prev.isSuperAdmin);
+      const rMeta = resolveCanonicalRole(effectiveRoleId, effectiveRoleTitle, effectiveIsSuper, em);
+      const preferDbBranch = Boolean(
+        (prev.branchId || prev.branch_id) && prevUpdatedMs >= pbUpdatedMs - 5000
+      );
+      const bMeta = preferDbBranch
+        ? resolveCanonicalBranch(prev.branchId || prev.branch_id, prev.branchName || prev.branch_name || prev.branch)
+        : resolveCanonicalBranch(p.branch_id || prev.branchId, p.branch_name || p.branch || prev.branchName);
+
       mergedByEmail.set(em, {
         ...prev,
         ...p,
@@ -2828,8 +2918,8 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         branch: bMeta.name,
         is_super_admin: rMeta.isSuperAdmin,
         isSuperAdmin: rMeta.isSuperAdmin,
-        is_branch_admin: rMeta.isBranchAdmin,
-        isBranchAdmin: rMeta.isBranchAdmin,
+        is_branch_admin: preferDbUserRole && prev.isBranchAdmin !== undefined ? Boolean(prev.isBranchAdmin) : rMeta.isBranchAdmin,
+        isBranchAdmin: preferDbUserRole && prev.isBranchAdmin !== undefined ? Boolean(prev.isBranchAdmin) : rMeta.isBranchAdmin,
         can_import_mortgages: Boolean(
           rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em) || p.can_import_mortgages || prev.can_import_mortgages || prev.canImportMortgages
         ),
@@ -2838,6 +2928,10 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         ),
         is_suspended: p.is_suspended ?? prev.is_suspended ?? prev.isSuspended ?? false,
         advocate_roll_no: p.advocate_roll_no || prev.advocate_roll_no || prev.advocateRollNo,
+        is_level1_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isLevel1Approver !== undefined ? Boolean(prev.isLevel1Approver) : Boolean(p.is_level1_approver ?? prev.isLevel1Approver),
+        is_level2_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isLevel2Approver !== undefined ? Boolean(prev.isLevel2Approver) : Boolean(p.is_level2_approver ?? prev.isLevel2Approver),
+        is_final_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isFinalApprover !== undefined ? Boolean(prev.isFinalApprover) : Boolean(p.is_final_approver ?? prev.isFinalApprover),
+        updatedAt: prevUpdatedMs > pbUpdatedMs ? (prev.updatedAt || prev.updated_at) : (p.updated || p.updated_at || prev.updatedAt),
       });
     });
 
