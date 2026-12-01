@@ -2332,16 +2332,23 @@ const handleUserCreate = async (req: Request, res: Response) => {
 app.post('/api/auth/login', async (req: Request, res: Response) => {
   try {
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
-    const cleanPass = String(req.body?.password || '').trim();
+    const rawPass = String(req.body?.password || '');
+    const cleanPass = rawPass.trim();
 
-    if (!cleanEmail || !cleanPass) {
+    if (!cleanEmail || !rawPass) {
       return res.status(400).json({ success: false, error: 'Email and password are required.' });
     }
 
-    const pbAuth = await pbRequest<any>('/api/collections/users/auth-with-password', {
+    let pbAuth = await pbRequest<any>('/api/collections/users/auth-with-password', {
       method: 'POST',
-      body: { identity: cleanEmail, password: cleanPass },
+      body: { identity: cleanEmail, password: rawPass },
     });
+    if (!pbAuth.ok && cleanPass && cleanPass !== rawPass) {
+      pbAuth = await pbRequest<any>('/api/collections/users/auth-with-password', {
+        method: 'POST',
+        body: { identity: cleanEmail, password: cleanPass },
+      });
+    }
 
     const db = readDatabase();
     const dbUser = (db.users || []).find((u: any) => String(u.email || '').trim().toLowerCase() === cleanEmail);
@@ -2404,6 +2411,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       return res.json({
         success: true,
         token: pbAuth.data.token,
+        record: rec,
         user: userPayload,
         profile: userPayload,
       });

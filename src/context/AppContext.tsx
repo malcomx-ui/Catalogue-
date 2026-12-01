@@ -1078,16 +1078,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       pb.authStore.clear();
-      let authData: any;
+      let authData: any = null;
+      let directErr: any = null;
       try {
         authData = await pb.collection('users').authWithPassword(cleanEmail, pass);
       } catch (rawErr: any) {
-        if (cleanPass && cleanPass !== pass) {
-          authData = await pb.collection('users').authWithPassword(cleanEmail, cleanPass);
+        const rawStatus = Number(rawErr?.status ?? rawErr?.response?.code ?? 0);
+        if (rawStatus !== 0 && cleanPass && cleanPass !== pass) {
+          try {
+            authData = await pb.collection('users').authWithPassword(cleanEmail, cleanPass);
+          } catch (trimErr: any) {
+            directErr = trimErr;
+          }
         } else {
-          throw rawErr;
+          directErr = rawErr;
         }
       }
+
+      // If browser direct fetch to PocketBase failed with status 0 (network/CORS/aborted), fall back to same-origin server proxy to PocketBase
+      if (!authData && directErr) {
+        const errStatus = Number(directErr?.status ?? directErr?.response?.code ?? 0);
+        if (errStatus === 0) {
+          try {
+            const proxyRes = await fetch('/api/auth/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: cleanEmail, password: pass }),
+            });
+            const proxyJson = await proxyRes.json().catch(() => null);
+            if (proxyRes.ok && proxyJson?.success && (proxyJson.record || proxyJson.profile || proxyJson.user)) {
+              const pbRecord = proxyJson.record || proxyJson.profile || proxyJson.user;
+              if (proxyJson.token) {
+                pb.authStore.save(String(proxyJson.token), pbRecord);
+              }
+              authData = { token: proxyJson.token, record: pbRecord };
+            } else if (proxyJson?.error) {
+              return {
+                success: false,
+                error: String(proxyJson.error),
+              };
+            }
+          } catch (proxyErr: any) {
+            console.warn('[Auth Proxy Fallback Error]:', proxyErr);
+          }
+        }
+        if (!authData) {
+          throw directErr;
+        }
+      }
+
       const record: any = authData?.record;
 
       if (!record) {
@@ -1117,7 +1156,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         requirePasswordChange: Boolean(loggedInUser.mustChangePassword),
       };
     } catch (err: any) {
-      console.error('[PocketBase Auth Login Error]:', err);
+      console.warn('[PocketBase Auth Login Notice]:', err);
       return {
         success: false,
         error: formatPocketBaseError(err, 'Invalid email or password. Please verify your credentials.'),

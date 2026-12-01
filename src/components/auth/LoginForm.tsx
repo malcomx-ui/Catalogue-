@@ -31,15 +31,50 @@ export default function LoginForm({ onSuccess, redirectTo }: LoginFormProps) {
 
     try {
       pb.authStore.clear();
-      let authData: any;
+      let authData: any = null;
+      let directErr: any = null;
       try {
         authData = await pb.collection('users').authWithPassword(cleanEmail, password);
       } catch (rawErr: any) {
+        const rawStatus = Number(rawErr?.status ?? rawErr?.response?.code ?? 0);
         const trimmedPass = password.trim();
-        if (trimmedPass && trimmedPass !== password) {
-          authData = await pb.collection('users').authWithPassword(cleanEmail, trimmedPass);
+        if (rawStatus !== 0 && trimmedPass && trimmedPass !== password) {
+          try {
+            authData = await pb.collection('users').authWithPassword(cleanEmail, trimmedPass);
+          } catch (trimErr: any) {
+            directErr = trimErr;
+          }
         } else {
-          throw rawErr;
+          directErr = rawErr;
+        }
+      }
+
+      if (!authData && directErr) {
+        const errStatus = Number(directErr?.status ?? directErr?.response?.code ?? 0);
+        if (errStatus === 0) {
+          try {
+            const proxyRes = await fetch('/api/auth/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: cleanEmail, password }),
+            });
+            const proxyJson = await proxyRes.json().catch(() => null);
+            if (proxyRes.ok && proxyJson?.success && (proxyJson.record || proxyJson.profile || proxyJson.user)) {
+              const pbRecord = proxyJson.record || proxyJson.profile || proxyJson.user;
+              if (proxyJson.token) {
+                pb.authStore.save(String(proxyJson.token), pbRecord);
+              }
+              authData = { token: proxyJson.token, record: pbRecord };
+            } else if (proxyJson?.error) {
+              setErrorMsg(String(proxyJson.error));
+              return;
+            }
+          } catch {
+            // fall through to directErr formatting
+          }
+        }
+        if (!authData) {
+          throw directErr;
         }
       }
 

@@ -133,6 +133,10 @@ export function formatPocketBaseError(err: any, fallback = 'Request failed'): st
   const rawMsg = String(err?.response?.message || err?.message || '').trim();
   const dataErrors = err?.response?.data;
 
+  if (status === 0 && (err?.isAbort || !rawMsg || rawMsg === 'ClientResponseError' || rawMsg.toLowerCase().includes('something went wrong'))) {
+    return 'Unable to reach the PocketBase server right now. Please check your network connection and try again.';
+  }
+
   if (status === 400 && rawMsg.toLowerCase().includes('failed to authenticate')) {
     return 'Invalid email or password. Please verify your credentials (and confirm the account is verified in PocketBase) and try again.';
   }
