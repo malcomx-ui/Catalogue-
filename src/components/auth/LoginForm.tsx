@@ -19,7 +19,8 @@ export default function LoginForm({ onSuccess, redirectTo }: LoginFormProps) {
     e.preventDefault();
     if (submittingRef.current) return;
 
-    const cleanEmail = email.trim().toLowerCase();
+    const rawIdentifier = email.trim();
+    const cleanEmail = rawIdentifier.toLowerCase();
     if (!cleanEmail || !password) {
       setErrorMsg('Please enter your email and password.');
       return;
@@ -33,45 +34,53 @@ export default function LoginForm({ onSuccess, redirectTo }: LoginFormProps) {
       pb.authStore.clear();
       let authData: any = null;
       let directErr: any = null;
-      try {
-        authData = await pb.collection('users').authWithPassword(cleanEmail, password);
-      } catch (rawErr: any) {
-        const rawStatus = Number(rawErr?.status ?? rawErr?.response?.code ?? 0);
-        const trimmedPass = password.trim();
-        if (rawStatus !== 0 && trimmedPass && trimmedPass !== password) {
+      const trimmedPass = password.trim();
+      const emailCandidates = Array.from(new Set([cleanEmail, rawIdentifier].filter(Boolean)));
+      const passCandidates = Array.from(new Set([password, trimmedPass].filter(Boolean)));
+
+      outerLoop: for (const candidateEmail of emailCandidates) {
+        for (const candidatePass of passCandidates) {
           try {
-            authData = await pb.collection('users').authWithPassword(cleanEmail, trimmedPass);
-          } catch (trimErr: any) {
-            directErr = trimErr;
+            authData = await pb.collection('users').authWithPassword(candidateEmail, candidatePass);
+            if (authData?.record) {
+              directErr = null;
+              break outerLoop;
+            }
+          } catch (attemptErr: any) {
+            if (!directErr) {
+              directErr = attemptErr;
+            }
+            const attemptStatus = Number(attemptErr?.status ?? attemptErr?.response?.code ?? 0);
+            if (attemptStatus === 0) {
+              break outerLoop;
+            }
           }
-        } else {
-          directErr = rawErr;
         }
       }
 
       if (!authData && directErr) {
-        const errStatus = Number(directErr?.status ?? directErr?.response?.code ?? 0);
-        if (errStatus === 0) {
-          try {
-            const proxyRes = await fetch('/api/auth/login', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email: cleanEmail, password }),
-            });
-            const proxyJson = await proxyRes.json().catch(() => null);
-            if (proxyRes.ok && proxyJson?.success && (proxyJson.record || proxyJson.profile || proxyJson.user)) {
-              const pbRecord = proxyJson.record || proxyJson.profile || proxyJson.user;
-              if (proxyJson.token) {
-                pb.authStore.save(String(proxyJson.token), pbRecord);
-              }
-              authData = { token: proxyJson.token, record: pbRecord };
-            } else if (proxyJson?.error) {
-              setErrorMsg(String(proxyJson.error));
-              return;
+        try {
+          const proxyRes = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: rawIdentifier, password }),
+          });
+          const proxyJson = await proxyRes.json().catch(() => null);
+          if (proxyRes.ok && proxyJson?.success && (proxyJson.record || proxyJson.profile || proxyJson.user)) {
+            const pbRecord = proxyJson.record || proxyJson.profile || proxyJson.user;
+            if (proxyJson.token) {
+              pb.authStore.save(String(proxyJson.token), pbRecord);
             }
-          } catch {
-            // fall through to directErr formatting
+            authData = { token: proxyJson.token, record: pbRecord };
+          } else if (proxyRes.status === 403 && proxyJson?.error) {
+            setErrorMsg(String(proxyJson.error));
+            return;
+          } else if (Number(directErr?.status ?? directErr?.response?.code ?? 0) === 0 && proxyJson?.error) {
+            setErrorMsg(String(proxyJson.error));
+            return;
           }
+        } catch {
+          // fall through to directErr formatting
         }
         if (!authData) {
           throw directErr;

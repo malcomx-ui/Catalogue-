@@ -1138,9 +1138,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return loggedInUser;
   };
 
-  // Login action: authenticates directly against PocketBase `users` collection
+  // Login action: authenticates directly against PocketBase `users` collection with server proxy fallback
   const login = async (identifier: string, pass: string): Promise<{ success: boolean; error?: string; requirePasswordChange?: boolean; user?: User }> => {
-    const cleanEmail = identifier.trim().toLowerCase();
+    const rawIdentifier = identifier.trim();
+    const cleanEmail = rawIdentifier.toLowerCase();
     const cleanPass = pass.trim();
 
     if (!cleanEmail || !pass) {
@@ -1151,47 +1152,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pb.authStore.clear();
       let authData: any = null;
       let directErr: any = null;
-      try {
-        authData = await pb.collection('users').authWithPassword(cleanEmail, pass);
-      } catch (rawErr: any) {
-        const rawStatus = Number(rawErr?.status ?? rawErr?.response?.code ?? 0);
-        if (rawStatus !== 0 && cleanPass && cleanPass !== pass) {
+
+      const emailCandidates = Array.from(new Set([cleanEmail, rawIdentifier].filter(Boolean)));
+      const passCandidates = Array.from(new Set([pass, cleanPass].filter(Boolean)));
+
+      outerLoop: for (const candidateEmail of emailCandidates) {
+        for (const candidatePass of passCandidates) {
           try {
-            authData = await pb.collection('users').authWithPassword(cleanEmail, cleanPass);
-          } catch (trimErr: any) {
-            directErr = trimErr;
+            authData = await pb.collection('users').authWithPassword(candidateEmail, candidatePass);
+            if (authData?.record) {
+              directErr = null;
+              break outerLoop;
+            }
+          } catch (attemptErr: any) {
+            if (!directErr) {
+              directErr = attemptErr;
+            }
+            const attemptStatus = Number(attemptErr?.status ?? attemptErr?.response?.code ?? 0);
+            if (attemptStatus === 0) {
+              break outerLoop;
+            }
           }
-        } else {
-          directErr = rawErr;
         }
       }
 
-      // If browser direct fetch to PocketBase failed with status 0 (network/CORS/aborted), fall back to same-origin server proxy to PocketBase
+      // If direct browser PocketBase auth did not succeed (e.g., network/CORS status 0, or HTTP 400 when account/password was provisioned or reset via server store), fall back to same-origin /api/auth/login
       if (!authData && directErr) {
-        const errStatus = Number(directErr?.status ?? directErr?.response?.code ?? 0);
-        if (errStatus === 0) {
-          try {
-            const proxyRes = await fetch('/api/auth/login', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email: cleanEmail, password: pass }),
-            });
-            const proxyJson = await proxyRes.json().catch(() => null);
-            if (proxyRes.ok && proxyJson?.success && (proxyJson.record || proxyJson.profile || proxyJson.user)) {
-              const pbRecord = proxyJson.record || proxyJson.profile || proxyJson.user;
-              if (proxyJson.token) {
-                pb.authStore.save(String(proxyJson.token), pbRecord);
-              }
-              authData = { token: proxyJson.token, record: pbRecord };
-            } else if (proxyJson?.error) {
-              return {
-                success: false,
-                error: String(proxyJson.error),
-              };
+        try {
+          const proxyRes = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: rawIdentifier, password: pass }),
+          });
+          const proxyJson = await proxyRes.json().catch(() => null);
+          if (proxyRes.ok && proxyJson?.success && (proxyJson.record || proxyJson.profile || proxyJson.user)) {
+            const pbRecord = proxyJson.record || proxyJson.profile || proxyJson.user;
+            if (proxyJson.token) {
+              pb.authStore.save(String(proxyJson.token), pbRecord);
             }
-          } catch (proxyErr: any) {
-            console.warn('[Auth Proxy Fallback Error]:', proxyErr);
+            authData = { token: proxyJson.token, record: pbRecord };
+          } else if (proxyRes.status === 403 && proxyJson?.error) {
+            return {
+              success: false,
+              error: String(proxyJson.error),
+            };
+          } else if (Number(directErr?.status ?? directErr?.response?.code ?? 0) === 0 && proxyJson?.error) {
+            return {
+              success: false,
+              error: String(proxyJson.error),
+            };
           }
+        } catch (proxyErr: any) {
+          console.warn('[Auth Proxy Fallback Error]:', proxyErr);
         }
         if (!authData) {
           throw directErr;
@@ -1393,6 +1405,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async function syncActiveUserProfileFromDb() {
       try {
         if (!pb.authStore.isValid || !pb.authStore.record) {
+          const cachedProfile = getCachedUserProfile();
+          if (
+            cachedProfile &&
+            cachedProfile.email &&
+            !Boolean((cachedProfile as any).is_suspended ?? (cachedProfile as any).isSuspended)
+          ) {
+            const mappedCached = mapRowToUser(cachedProfile);
+            if (isMounted) {
+              setCurrentUser(mappedCached);
+              setIsAuthenticated(true);
+              if (!canUserViewAllBranches(mappedCached)) {
+                setSelectedBranchFilter(mappedCached.branchId);
+              }
+            }
+            void refreshStaffFromSupabase(false);
+            return;
+          }
           clearCachedUserProfile();
           if (isMounted) {
             setIsAuthenticated(false);
@@ -1629,34 +1658,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Real-time synchronization via PocketBase subscriptions & browser storage sync
   useEffect(() => {
-    if (!isSupabaseConfigured || !isAuthenticated) return;
+    if (!isSupabaseConfigured) return;
 
     let active = true;
     let lastAuthToken = pb.authStore.token || '';
-    try {
-      pb.collection('users')
-        .subscribe('*', () => {
-          if (active) refreshStaffFromSupabase(true);
-        })
-        .catch(() => {});
+    if (isAuthenticated) {
+      try {
+        pb.collection('users')
+          .subscribe('*', () => {
+            if (active) refreshStaffFromSupabase(true);
+          })
+          .catch(() => {});
 
-      pb.collection('employees')
-        .subscribe('*', () => {
-          if (active) refreshStaffFromSupabase(true);
-        })
-        .catch(() => {});
+        pb.collection('employees')
+          .subscribe('*', () => {
+            if (active) refreshStaffFromSupabase(true);
+          })
+          .catch(() => {});
 
-      pb.collection('cases')
-        .subscribe('*', () => {
-          if (active) fetchFreshDataFromSupabase({ forceRefresh: true });
-        })
-        .catch(() => {});
-    } catch {}
+        pb.collection('cases')
+          .subscribe('*', () => {
+            if (active) fetchFreshDataFromSupabase({ forceRefresh: true });
+          })
+          .catch(() => {});
+      } catch {}
+    }
 
-    const unsubAuthStore = pb.authStore.onChange((token) => {
-      if (active && pb.authStore.isValid && token && token !== lastAuthToken) {
-        lastAuthToken = token;
-        refreshStaffFromSupabase(true);
+    const unsubAuthStore = pb.authStore.onChange((token, model) => {
+      if (!active) return;
+      if (pb.authStore.isValid && model) {
+        if (!isAuthenticated) {
+          if (!Boolean((model as any).is_suspended ?? (model as any).isSuspended)) {
+            handleLoginSuccess({ user: model, profile: model });
+          }
+        } else if (token && token !== lastAuthToken) {
+          lastAuthToken = token;
+          refreshStaffFromSupabase(true);
+        }
       }
     });
 

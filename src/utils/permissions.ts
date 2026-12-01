@@ -123,18 +123,28 @@ export function isSystemAdmin(user: UserProfile | null | undefined): boolean {
   if (
     role === 'administration_finance' ||
     role === 'administration-finance' ||
+    role === 'finance_admin' ||
+    role === 'finance-admin' ||
+    role === 'finance_administration' ||
+    role === 'finance-administration' ||
     role === 'admin_finance_assistant' ||
     role === 'admin-finance-assistant' ||
     role === 'finance_assistant' ||
     role === 'finance-assistant' ||
     roleId === 'role-administration-finance' ||
     roleId === 'administration_finance' ||
+    roleId === 'role-finance-admin' ||
+    roleId === 'role_finance_admin' ||
+    roleId === 'finance_admin' ||
+    roleId === 'finance_administration' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'admin_finance_assistant' ||
     roleId === 'role-finance-assistant' ||
     roleId === 'finance_assistant' ||
     (title.includes('finance') && title.includes('assistant')) ||
-    (title.includes('finance') && title.includes('administration'))
+    (title.includes('finance') && title.includes('administration')) ||
+    title === 'finance_admin' ||
+    title === 'finance-admin'
   ) {
     return false;
   }
@@ -189,6 +199,9 @@ export function isStrictSuperAdmin(user: UserProfile | null | undefined): boolea
       'office_admin',
       'administration_finance',
       'role_administration_finance',
+      'finance_admin',
+      'role_finance_admin',
+      'finance_administration',
       'admin_finance_assistant',
       'role_admin_finance_assistant',
       'finance_assistant',
@@ -263,14 +276,24 @@ export function isAdminFinanceAssistant(user: UserProfile | null | undefined): b
   return Boolean(
     role === 'administration_finance' ||
     role === 'administration-finance' ||
+    role === 'finance_admin' ||
+    role === 'finance-admin' ||
+    role === 'finance_administration' ||
+    role === 'finance-administration' ||
     role === 'admin_finance_assistant' ||
     role === 'admin-finance-assistant' ||
     roleId === 'role-administration-finance' ||
     roleId === 'administration_finance' ||
+    roleId === 'role-finance-admin' ||
+    roleId === 'role_finance_admin' ||
+    roleId === 'finance_admin' ||
+    roleId === 'finance_administration' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'admin_finance_assistant' ||
     (title.includes('admin') && title.includes('finance') && title.includes('assistant')) ||
-    (title.includes('finance') && title.includes('administration'))
+    (title.includes('finance') && title.includes('administration')) ||
+    title === 'finance_admin' ||
+    title === 'finance-admin'
   );
 }
 

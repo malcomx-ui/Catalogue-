@@ -1652,13 +1652,20 @@ function isAdminFinanceAssistantMember(member: UnifiedStaffMember): boolean {
   const jobTitleNorm = cleanToken(member.jobTitle);
   return Boolean(
     roleNorm === 'administration_finance' ||
+      roleNorm === 'finance_admin' ||
+      roleNorm === 'finance_administration' ||
       roleIdNorm === 'role_administration_finance' ||
       roleIdNorm === 'administration_finance' ||
+      roleIdNorm === 'role_finance_admin' ||
+      roleIdNorm === 'finance_admin' ||
+      roleIdNorm === 'finance_administration' ||
       roleNorm === 'admin_finance_assistant' ||
       roleIdNorm === 'role_admin_finance_assistant' ||
       roleIdNorm === 'admin_finance_assistant' ||
       (roleTitleNorm.includes('finance') && roleTitleNorm.includes('administration')) ||
       (jobTitleNorm.includes('finance') && jobTitleNorm.includes('administration')) ||
+      roleTitleNorm === 'finance_admin' ||
+      roleTitleNorm === 'finance-admin' ||
       (roleTitleNorm.includes('admin') &&
         roleTitleNorm.includes('finance') &&
         roleTitleNorm.includes('assistant')) ||

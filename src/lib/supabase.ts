@@ -3051,14 +3051,19 @@ export const PocketBaseService = {
         if (serverRes.ok && serverRes.profileUpdated && serverRes.record) {
           updated = serverRes.record;
         } else if (serverRes.error && cleanNewPassword && (!isSelfAuthRecord || !cleanOldPassword)) {
-          // If server superuser update wasn't configured/failed for cross-user password change, try direct PB once so exact PB error is surfaced if it fails
+          // If server superuser update wasn't configured/failed for cross-user password change, try direct PB once
           try {
             updated = await writePocketBaseUserRecord(
               (p) => pb.collection('users').update(targetId, p),
               protectedPayload
             );
           } catch (directErr: any) {
-            throw new Error(serverRes.error || formatPocketBaseError(directErr));
+            if (serverRes.ok && serverRes.record) {
+              updated = serverRes.record;
+              serverSaveNotice = serverRes.error || 'Saved via server admin profile store.';
+            } else {
+              throw new Error(serverRes.error || formatPocketBaseError(directErr));
+            }
           }
         }
       }
@@ -3086,14 +3091,14 @@ export const PocketBaseService = {
             }
           }
           // If Super Admin hit PB 400/403 (e.g., cross-user updateRule, email, or schema stripping), fall back to server Super Admin / db.users record
-          if (!updated && serverRes?.ok && serverRes.record && !cleanNewPassword) {
+          if (!updated && serverRes?.ok && serverRes.record) {
             updated = serverRes.record;
             serverSaveNotice = serverRes.error || 'Saved via server admin profile store.';
           } else if (!updated && actorIsStrictSuperAdmin && !updates.skipApi && !shouldSyncViaServerAdmin && (status === 400 || status === 403 || status === 404)) {
             const retryServerRes = await callServerAdminUserUpdate(targetId, protectedPayload);
             if (retryServerRes.ok && retryServerRes.profileUpdated && retryServerRes.record) {
               updated = retryServerRes.record;
-            } else if (retryServerRes.ok && retryServerRes.record && !cleanNewPassword) {
+            } else if (retryServerRes.ok && retryServerRes.record) {
               updated = retryServerRes.record;
               serverSaveNotice = retryServerRes.error || 'Saved via server admin profile store.';
             } else {
@@ -3870,18 +3875,28 @@ export function isUserAdmin(u: any): boolean {
   if (
     role === 'administration_finance' ||
     role === 'administration-finance' ||
+    role === 'finance_admin' ||
+    role === 'finance-admin' ||
+    role === 'finance_administration' ||
+    role === 'finance-administration' ||
     role === 'admin_finance_assistant' ||
     role === 'admin-finance-assistant' ||
     role === 'finance_assistant' ||
     role === 'finance-assistant' ||
     roleId === 'role-administration-finance' ||
     roleId === 'administration_finance' ||
+    roleId === 'role-finance-admin' ||
+    roleId === 'role_finance_admin' ||
+    roleId === 'finance_admin' ||
+    roleId === 'finance_administration' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'admin_finance_assistant' ||
     roleId === 'role-finance-assistant' ||
     roleId === 'finance_assistant' ||
     (title.includes('finance') && title.includes('assistant')) ||
-    (title.includes('finance') && title.includes('administration'))
+    (title.includes('finance') && title.includes('administration')) ||
+    title === 'finance_admin' ||
+    title === 'finance-admin'
   ) {
     return false;
   }
@@ -3951,6 +3966,9 @@ export function isStrictSuperAdmin(u: any): boolean {
       'office_admin',
       'administration_finance',
       'role_administration_finance',
+      'finance_admin',
+      'role_finance_admin',
+      'finance_administration',
       'admin_finance_assistant',
       'role_admin_finance_assistant',
       'finance_assistant',
@@ -4006,6 +4024,9 @@ export function isOnlySuperAdmin(u: any): boolean {
       'office_admin',
       'administration_finance',
       'role_administration_finance',
+      'finance_admin',
+      'role_finance_admin',
+      'finance_administration',
       'admin_finance_assistant',
       'role_admin_finance_assistant',
       'finance_assistant',
@@ -4085,14 +4106,24 @@ export function isAdminFinanceAssistant(u: any): boolean {
   return Boolean(
     role === 'administration_finance' ||
       role === 'administration-finance' ||
+      role === 'finance_admin' ||
+      role === 'finance-admin' ||
+      role === 'finance_administration' ||
+      role === 'finance-administration' ||
       role === 'admin_finance_assistant' ||
       role === 'admin-finance-assistant' ||
       roleId === 'role-administration-finance' ||
       roleId === 'administration_finance' ||
+      roleId === 'role-finance-admin' ||
+      roleId === 'role_finance_admin' ||
+      roleId === 'finance_admin' ||
+      roleId === 'finance_administration' ||
       roleId === 'role-admin-finance-assistant' ||
       roleId === 'admin_finance_assistant' ||
       (title.includes('admin') && title.includes('finance') && title.includes('assistant')) ||
-      (title.includes('finance') && title.includes('administration'))
+      (title.includes('finance') && title.includes('administration')) ||
+      title === 'finance_admin' ||
+      title === 'finance-admin'
   );
 }
 

@@ -151,9 +151,17 @@ function getServerSchemaFallbackRoles(roleVal: string, titleVal: string): string
     push('lawyer');
   } else if (
     roleVal === 'administration_finance' ||
+    roleVal === 'finance_admin' ||
+    roleVal === 'finance-admin' ||
+    roleVal === 'finance_administration' ||
+    roleVal === 'finance-administration' ||
     titleVal === 'administration & finance' ||
-    titleVal === 'finance & administration'
+    titleVal === 'finance & administration' ||
+    titleVal === 'finance_administration' ||
+    titleVal === 'finance_admin'
   ) {
+    push('finance_admin');
+    push('administration_finance');
     push('admin_finance_assistant');
     push('lawyer');
   } else if (roleVal === 'finance_assistant' || titleVal === 'finance assistant') {
@@ -209,10 +217,11 @@ async function pbPatchUserWithFallback(
 
   const dataErrors = primary.data?.data || {};
   const hasRoleErr = Boolean(dataErrors?.role);
+  const hasRoleTitleErr = Boolean(dataErrors?.role_title);
   const hasPasswordOrEmailErr = Boolean(
     dataErrors?.oldPassword || dataErrors?.password || dataErrors?.passwordConfirm || dataErrors?.email
   );
-  if (hasPasswordOrEmailErr && !hasRoleErr) {
+  if (hasPasswordOrEmailErr && !hasRoleErr && !hasRoleTitleErr) {
     return primary;
   }
 
@@ -225,12 +234,21 @@ async function pbPatchUserWithFallback(
 
   const roleVal = String(payload?.role || '').trim().toLowerCase();
   const titleVal = String(payload?.role_title || '').trim().toLowerCase();
-  const fallbackRoles = hasRoleErr ? getServerSchemaFallbackRoles(roleVal, titleVal) : [];
+  const fallbackRoles =
+    hasRoleErr || hasRoleTitleErr ? getServerSchemaFallbackRoles(roleVal, titleVal) : [];
+  const isAdminFinanceTarget = fallbackRoles.includes('finance_admin') || roleVal === 'finance_admin';
+
+  if (hasRoleTitleErr && isAdminFinanceTarget) {
+    basePayload.role_title = 'finance_administration';
+  }
 
   let lastRes = primary;
   if (fallbackRoles.length > 0) {
     for (const fallbackRole of fallbackRoles) {
       const retryPayload: Record<string, any> = { ...basePayload, role: fallbackRole };
+      if (fallbackRole === 'finance_admin' && (hasRoleTitleErr || !retryPayload.role_title)) {
+        retryPayload.role_title = 'finance_administration';
+      }
       if (roleVal === 'managing_partner' || titleVal === 'managing partner') {
         retryPayload.is_super_admin = false;
       }
@@ -260,7 +278,7 @@ async function pbPatchUserWithFallback(
 
   const strippedPayload: Record<string, any> = { ...basePayload };
   if (fallbackRoles.length > 0) {
-    strippedPayload.role = fallbackRoles[fallbackRoles.length - 1];
+    strippedPayload.role = fallbackRoles[0];
   }
   for (const field of SERVER_OPTIONAL_USER_FIELDS) {
     delete strippedPayload[field];
@@ -1748,8 +1766,18 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
 
   if (
     lowerId === 'role-administration-finance' ||
+    lowerId === 'role-finance-admin' ||
+    lowerId === 'role_finance_admin' ||
     lowerId === 'administration_finance' ||
     lowerId === 'administration-finance' ||
+    lowerId === 'finance_admin' ||
+    lowerId === 'finance-admin' ||
+    lowerId === 'finance_administration' ||
+    lowerId === 'finance-administration' ||
+    clean === 'finance_admin' ||
+    clean === 'finance-admin' ||
+    clean === 'finance_administration' ||
+    clean === 'finance-administration' ||
     clean.includes('administration & finance') ||
     clean.includes('administration and finance') ||
     clean.includes('finance & administration') ||
@@ -1760,6 +1788,10 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
     lowerTitle === 'finance and administration' ||
     lowerTitle === 'firm-wide finance & administration' ||
     lowerTitle === 'firm-wide administration & finance' ||
+    lowerTitle === 'finance_admin' ||
+    lowerTitle === 'finance-admin' ||
+    lowerTitle === 'finance_administration' ||
+    lowerTitle === 'finance-administration' ||
     (lowerTitle.includes('finance') && lowerTitle.includes('administration') && !lowerTitle.includes('assistant'))
   ) {
     return {
@@ -2511,11 +2543,45 @@ const handleUserCreate = async (req: Request, res: Response) => {
 
     let pbCreatedRecord: any = null;
     let pbError: string | null = null;
-    const pbRes = await pbRequest<any>('/api/collections/users/records', {
+    let pbRes = await pbRequest<any>('/api/collections/users/records', {
       method: 'POST',
       token: bearerToken || undefined,
       body: pbCreatePayload,
     });
+    if (!pbRes.ok && pbRes.status === 400) {
+      const dataErrors = pbRes.data?.data || {};
+      const hasPasswordOrEmailErr = Boolean(
+        dataErrors?.password || dataErrors?.passwordConfirm || dataErrors?.email
+      );
+      if (!hasPasswordOrEmailErr) {
+        const fallbackRoles = getServerSchemaFallbackRoles(
+          String(pbCreatePayload.role || '').toLowerCase(),
+          String(pbCreatePayload.role_title || '').toLowerCase()
+        );
+        const retryBase: Record<string, any> = { ...pbCreatePayload };
+        for (const field of SERVER_OPTIONAL_USER_FIELDS) {
+          if (dataErrors?.[field]) {
+            delete retryBase[field];
+          }
+        }
+        if (dataErrors?.role_title && fallbackRoles.includes('finance_admin')) {
+          retryBase.role_title = 'finance_administration';
+        }
+        const rolesToTry = fallbackRoles.length > 0 ? fallbackRoles : [pbCreatePayload.role];
+        for (const fbRole of rolesToTry) {
+          const attemptBody: Record<string, any> = { ...retryBase, role: fbRole };
+          if (fbRole === 'finance_admin' && dataErrors?.role_title) {
+            attemptBody.role_title = 'finance_administration';
+          }
+          pbRes = await pbRequest<any>('/api/collections/users/records', {
+            method: 'POST',
+            token: bearerToken || undefined,
+            body: attemptBody,
+          });
+          if (pbRes.ok && pbRes.data?.id) break;
+        }
+      }
+    }
     if (pbRes.ok && pbRes.data?.id) {
       pbCreatedRecord = pbRes.data;
     } else {
@@ -2582,7 +2648,8 @@ const handleUserCreate = async (req: Request, res: Response) => {
 // Server-side PocketBase authentication proxy + central directory fallback
 app.post('/api/auth/login', async (req: Request, res: Response) => {
   try {
-    const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+    const rawIdentifier = String(req.body?.email || '').trim();
+    const cleanEmail = rawIdentifier.toLowerCase();
     const rawPass = String(req.body?.password || '');
     const cleanPass = rawPass.trim();
 
@@ -2590,15 +2657,27 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Email and password are required.' });
     }
 
-    let pbAuth = await pbRequest<any>('/api/collections/users/auth-with-password', {
-      method: 'POST',
-      body: { identity: cleanEmail, password: rawPass },
-    });
-    if (!pbAuth.ok && cleanPass && cleanPass !== rawPass) {
-      pbAuth = await pbRequest<any>('/api/collections/users/auth-with-password', {
-        method: 'POST',
-        body: { identity: cleanEmail, password: cleanPass },
-      });
+    const emailCandidates = Array.from(new Set([cleanEmail, rawIdentifier].filter(Boolean)));
+    const passCandidates = Array.from(new Set([rawPass, cleanPass].filter(Boolean)));
+
+    let pbAuth: { ok: boolean; status: number; data: any; error?: string } = {
+      ok: false,
+      status: 400,
+      data: null,
+      error: 'Invalid email or password.',
+    };
+
+    outerAuthLoop: for (const candidateEmail of emailCandidates) {
+      for (const candidatePass of passCandidates) {
+        const resAttempt = await pbRequest<any>('/api/collections/users/auth-with-password', {
+          method: 'POST',
+          body: { identity: candidateEmail, password: candidatePass },
+        });
+        pbAuth = resAttempt;
+        if (resAttempt.ok && resAttempt.data?.record) {
+          break outerAuthLoop;
+        }
+      }
     }
 
     const db = readDatabase();
@@ -2662,7 +2741,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       return res.json({
         success: true,
         token: pbAuth.data.token,
-        record: rec,
+        record: { ...rec, ...userPayload },
         user: userPayload,
         profile: userPayload,
       });
@@ -2685,7 +2764,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
     }
 
     const expectedPasswords = [dbUser?.password, dbUser?.temporaryPassword].filter((p): p is string => Boolean(p && String(p).trim()));
-    if (!expectedPasswords.includes(cleanPass)) {
+    if (!expectedPasswords.includes(rawPass) && !expectedPasswords.includes(cleanPass)) {
       return res.status(401).json({
         success: false,
         invalidCredentials: true,
@@ -2730,6 +2809,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
 
     return res.json({
       success: true,
+      record: userPayload,
       user: userPayload,
       profile: userPayload,
     });
@@ -2966,18 +3046,25 @@ async function ensureFinanceAdminUserProvisioned(options: {
               delete retryPayload[field];
             }
           }
-          if (dataErrors?.role) {
-            retryPayload.role = 'lawyer';
+          const fallbackRoles = ['finance_admin', 'admin_finance_assistant', 'lawyer'];
+          for (const fbRole of fallbackRoles) {
+            const candidateBody: Record<string, any> = {
+              ...retryPayload,
+              role: fbRole,
+              ...(fbRole === 'finance_admin' ? { role_title: 'finance_administration' } : {}),
+            };
+            createRes = await pbRequest<any>('/api/collections/users/records', {
+              method: 'POST',
+              token,
+              body: candidateBody,
+            });
+            if (createRes.ok && createRes.data?.id) break;
           }
-          createRes = await pbRequest<any>('/api/collections/users/records', {
-            method: 'POST',
-            token,
-            body: retryPayload,
-          });
           if (!createRes.ok && createRes.status === 400) {
             const strippedCreatePayload: Record<string, any> = {
               ...retryPayload,
-              role: 'lawyer',
+              role: 'finance_admin',
+              role_title: 'finance_administration',
             };
             for (const field of SERVER_OPTIONAL_USER_FIELDS) {
               delete strippedCreatePayload[field];
@@ -2987,6 +3074,14 @@ async function ensureFinanceAdminUserProvisioned(options: {
               token,
               body: strippedCreatePayload,
             });
+            if (!createRes.ok && createRes.status === 400) {
+              strippedCreatePayload.role = 'lawyer';
+              createRes = await pbRequest<any>('/api/collections/users/records', {
+                method: 'POST',
+                token,
+                body: strippedCreatePayload,
+              });
+            }
           }
         }
       }

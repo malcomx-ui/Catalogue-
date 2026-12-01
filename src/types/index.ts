@@ -99,6 +99,14 @@ const KNOWN_TITLE_OWNER_ROLE: Record<string, CanonicalUserRole> = {
   administration_finance: 'administration_finance',
   'administration-finance': 'administration_finance',
   'role-administration-finance': 'administration_finance',
+  finance_admin: 'administration_finance',
+  'finance-admin': 'administration_finance',
+  'finance admin': 'administration_finance',
+  'role-finance-admin': 'administration_finance',
+  role_finance_admin: 'administration_finance',
+  finance_administration: 'administration_finance',
+  'finance-administration': 'administration_finance',
+  'finance administration': 'administration_finance',
   // admin_finance_assistant
   'admin & finance assistant': 'admin_finance_assistant',
   admin_finance_assistant: 'admin_finance_assistant',
@@ -125,6 +133,11 @@ export const USER_ROLE_LABELS: Record<string, string> = {
   'role-advocate': CANONICAL_ROLE_TITLES.lawyer,
   'role-administration-finance': CANONICAL_ROLE_TITLES.administration_finance,
   'administration-finance': CANONICAL_ROLE_TITLES.administration_finance,
+  finance_admin: CANONICAL_ROLE_TITLES.administration_finance,
+  'finance-admin': CANONICAL_ROLE_TITLES.administration_finance,
+  'role-finance-admin': CANONICAL_ROLE_TITLES.administration_finance,
+  finance_administration: CANONICAL_ROLE_TITLES.administration_finance,
+  'finance-administration': CANONICAL_ROLE_TITLES.administration_finance,
   'role-admin-finance-assistant': CANONICAL_ROLE_TITLES.admin_finance_assistant,
   'role-finance-assistant': CANONICAL_ROLE_TITLES.finance_assistant,
   'role-clerk': CANONICAL_ROLE_TITLES.clerk,
@@ -145,6 +158,11 @@ export const USER_ROLE_BADGES: Record<string, string> = {
   advocate: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   administration_finance: 'bg-teal-100 text-teal-800 border-teal-200',
   'administration-finance': 'bg-teal-100 text-teal-800 border-teal-200',
+  finance_admin: 'bg-teal-100 text-teal-800 border-teal-200',
+  'finance-admin': 'bg-teal-100 text-teal-800 border-teal-200',
+  'role-finance-admin': 'bg-teal-100 text-teal-800 border-teal-200',
+  finance_administration: 'bg-teal-100 text-teal-800 border-teal-200',
+  'finance-administration': 'bg-teal-100 text-teal-800 border-teal-200',
   admin_finance_assistant: 'bg-teal-100 text-teal-800 border-teal-200',
   finance_assistant: 'bg-cyan-100 text-cyan-800 border-cyan-200',
   clerk: 'bg-slate-100 text-slate-800 border-slate-200',
@@ -200,6 +218,14 @@ export function resolveCanonicalRoleFromTitle(rawRoleTitle?: string | null): Can
   if (rTitle === 'role-finance-assistant') return 'finance_assistant';
   if (
     rTitle === 'role-administration-finance' ||
+    rTitle === 'role-finance-admin' ||
+    rTitle === 'role_finance_admin' ||
+    rTitle === 'finance_admin' ||
+    rTitle === 'finance-admin' ||
+    rTitle === 'finance admin' ||
+    rTitle === 'finance_administration' ||
+    rTitle === 'finance-administration' ||
+    rTitle === 'finance administration' ||
     rTitle === 'administration & finance' ||
     rTitle === 'administration and finance' ||
     rTitle === 'finance & administration' ||
@@ -298,8 +324,16 @@ export function resolveCanonicalRoleKey(
     }
     if (
       tok === 'role-administration-finance' ||
+      tok === 'role-finance-admin' ||
+      tok === 'role_finance_admin' ||
       tok === 'administration_finance' ||
       tok === 'administration-finance' ||
+      tok === 'finance_admin' ||
+      tok === 'finance-admin' ||
+      tok === 'finance admin' ||
+      tok === 'finance_administration' ||
+      tok === 'finance-administration' ||
+      tok === 'finance administration' ||
       tok === 'administration & finance' ||
       tok === 'administration and finance' ||
       tok === 'finance & administration' ||
@@ -453,8 +487,16 @@ export function resolveCanonicalRoleMeta(
           r === 'branch_admin' ||
           r === 'office_admin' ||
           r === 'role-administration-finance' ||
+          r === 'role-finance-admin' ||
+          r === 'role_finance_admin' ||
           r === 'administration_finance' ||
           r === 'administration-finance' ||
+          r === 'finance_admin' ||
+          r === 'finance-admin' ||
+          r === 'finance admin' ||
+          r === 'finance_administration' ||
+          r === 'finance-administration' ||
+          r === 'finance administration' ||
           r === 'role-admin-finance-assistant' ||
           r === 'admin_finance_assistant' ||
           r === 'admin-finance-assistant' ||
@@ -531,10 +573,24 @@ export function resolveCanonicalRoleMeta(
 
   if (
     r === 'role-administration-finance' ||
+    r === 'role-finance-admin' ||
+    r === 'role_finance_admin' ||
     r === 'administration_finance' ||
     r === 'administration-finance' ||
+    r === 'finance_admin' ||
+    r === 'finance-admin' ||
+    r === 'finance admin' ||
+    r === 'finance_administration' ||
+    r === 'finance-administration' ||
+    r === 'finance administration' ||
     rRaw === 'administration_finance' ||
     rRaw === 'administration-finance' ||
+    rRaw === 'finance_admin' ||
+    rRaw === 'finance-admin' ||
+    rRaw === 'finance admin' ||
+    rRaw === 'finance_administration' ||
+    rRaw === 'finance-administration' ||
+    rRaw === 'finance administration' ||
     rRaw === 'administration & finance' ||
     rRaw === 'administration and finance' ||
     rRaw === 'finance & administration' ||
@@ -547,7 +603,11 @@ export function resolveCanonicalRoleMeta(
     rTitle === 'finance and administration' ||
     rTitle === 'firm-wide finance & administration' ||
     rTitle === 'administration_finance' ||
-    rTitle === 'administration-finance'
+    rTitle === 'administration-finance' ||
+    rTitle === 'finance_admin' ||
+    rTitle === 'finance-admin' ||
+    rTitle === 'finance_administration' ||
+    rTitle === 'finance-administration'
   ) {
     return {
       roleId: CANONICAL_ROLE_IDS.administration_finance,

@@ -2368,15 +2368,22 @@ export function isAdminFinanceAssistantUser(
 
   return Boolean(
     normalizedRole === 'administration_finance' ||
+      normalizedRole === 'finance_admin' ||
+      normalizedRole === 'finance_administration' ||
       normalizedRoleId === 'role_administration_finance' ||
       normalizedRoleId === 'administration_finance' ||
+      normalizedRoleId === 'role_finance_admin' ||
+      normalizedRoleId === 'finance_admin' ||
+      normalizedRoleId === 'finance_administration' ||
       normalizedRole === 'admin_finance_assistant' ||
       normalizedRoleId === 'role_admin_finance_assistant' ||
       normalizedRoleId === 'admin_finance_assistant' ||
       (normalizedTitle.includes('admin') &&
         normalizedTitle.includes('finance') &&
         normalizedTitle.includes('assistant')) ||
-      (normalizedTitle.includes('finance') && normalizedTitle.includes('administration'))
+      (normalizedTitle.includes('finance') && normalizedTitle.includes('administration')) ||
+      normalizedTitle === 'finance_admin' ||
+      normalizedTitle === 'finance-admin'
   );
 }
 

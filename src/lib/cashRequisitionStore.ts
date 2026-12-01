@@ -736,15 +736,22 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
       !isManagingPartner &&
       !isFinanceAssistant &&
       (role === 'administration_finance' ||
+        role === 'finance_admin' ||
+        role === 'finance_administration' ||
         roleId === 'role_administration_finance' ||
         roleId === 'administration_finance' ||
+        roleId === 'role_finance_admin' ||
+        roleId === 'finance_admin' ||
+        roleId === 'finance_administration' ||
         role === 'admin_finance_assistant' ||
         roleId === 'role_admin_finance_assistant' ||
         roleId === 'admin_finance_assistant' ||
         (roleTitleLower.includes('admin') &&
           roleTitleLower.includes('finance') &&
           roleTitleLower.includes('assistant')) ||
-        (roleTitleLower.includes('finance') && roleTitleLower.includes('administration')))
+        (roleTitleLower.includes('finance') && roleTitleLower.includes('administration')) ||
+        roleTitleLower === 'finance_admin' ||
+        roleTitleLower === 'finance-admin')
   );
   const isPartner = Boolean(
     isManagingPartner ||

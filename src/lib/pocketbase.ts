@@ -69,6 +69,9 @@ export function isCurrentPbRecordStrictSuperAdmin(): boolean {
       'office_admin',
       'administration_finance',
       'role_administration_finance',
+      'finance_admin',
+      'role_finance_admin',
+      'finance_administration',
       'admin_finance_assistant',
       'finance_assistant',
       'team_lead',
@@ -745,18 +748,33 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
   }
   if (
     reqRoleLower === 'administration_finance' ||
+    reqRoleLower === 'finance_admin' ||
+    reqRoleLower === 'finance-admin' ||
+    reqRoleLower === 'finance_administration' ||
+    reqRoleLower === 'finance-administration' ||
     reqRoleIdLower === 'role-administration-finance' ||
+    reqRoleIdLower === 'role-finance-admin' ||
+    reqRoleIdLower === 'role_finance_admin' ||
     recTitleLower === 'administration & finance' ||
     recTitleLower === 'administration and finance' ||
     recTitleLower === 'finance & administration' ||
     recTitleLower === 'finance and administration' ||
-    recTitleLower === 'administration_finance'
+    recTitleLower === 'administration_finance' ||
+    recTitleLower === 'finance_admin' ||
+    recTitleLower === 'finance_administration' ||
+    recTitleLower === 'finance-administration'
   ) {
+    const cleanDisplayTitle =
+      reqTitle &&
+      reqTitle.toLowerCase() !== 'finance_administration' &&
+      reqTitle.toLowerCase() !== 'finance_admin'
+        ? reqTitle
+        : 'Administration & Finance';
     return {
       ...record,
       role: 'administration_finance',
       role_id: 'role-administration-finance',
-      role_title: reqTitle || record?.role_title || 'Administration & Finance',
+      role_title: cleanDisplayTitle,
       is_super_admin: false,
       is_branch_admin: false,
     };
@@ -796,11 +814,19 @@ function getSchemaFallbackRoles(rawRole: string, rawRoleId: string, rawTitle: st
 
   if (
     role === 'administration_finance' ||
+    role === 'finance_admin' ||
+    role === 'finance-admin' ||
+    role === 'finance_administration' ||
+    role === 'finance-administration' ||
     roleId === 'role-administration-finance' ||
+    roleId === 'role-finance-admin' ||
+    roleId === 'role_finance_admin' ||
     title === 'administration & finance' ||
-    title === 'finance & administration'
+    title === 'finance & administration' ||
+    title === 'finance_administration' ||
+    title === 'finance_admin'
   ) {
-    return ['admin_finance_assistant', 'lawyer'];
+    return ['finance_admin', 'administration_finance', 'admin_finance_assistant', 'lawyer'];
   }
   if (role === 'finance_assistant' || roleId === 'role-finance-assistant' || title === 'finance assistant') {
     return ['admin_finance_assistant', 'lawyer'];
@@ -852,11 +878,12 @@ export async function writePocketBaseUserRecord(
 
     const dataErrors = primaryErr?.response?.data || {};
     const hasRoleValidationError = Boolean(dataErrors?.role);
+    const hasRoleTitleValidationError = Boolean(dataErrors?.role_title);
     const hasPasswordOrAuthFieldError = Boolean(
       dataErrors?.oldPassword || dataErrors?.password || dataErrors?.passwordConfirm || dataErrors?.email
     );
     // Do not mask password/oldPassword/email errors behind role/optional-field retries
-    if (hasPasswordOrAuthFieldError && !hasRoleValidationError) {
+    if (hasPasswordOrAuthFieldError && !hasRoleValidationError && !hasRoleTitleValidationError) {
       throw primaryErr;
     }
 
@@ -864,13 +891,24 @@ export async function writePocketBaseUserRecord(
     const reqRoleId = String(payload?.role_id || '').trim();
     const reqTitle = String(payload?.role_title || '').trim();
     const fallbackRoles = getSchemaFallbackRoles(reqRole, reqRoleId, reqTitle);
+    const isAdminFinanceTarget = fallbackRoles.includes('finance_admin');
 
-    const buildRetryPayload = (overrideRole?: string, stripAllOptional: boolean = false): Record<string, any> => {
+    const buildRetryPayload = (
+      overrideRole?: string,
+      stripAllOptional: boolean = false,
+      overrideRoleTitle?: string
+    ): Record<string, any> => {
       const next: Record<string, any> = { ...payload };
       if (overrideRole) {
         next.role = overrideRole;
       }
-      if (reqTitle) {
+      if (overrideRoleTitle !== undefined) {
+        if (overrideRoleTitle) {
+          next.role_title = overrideRoleTitle;
+        } else {
+          delete next.role_title;
+        }
+      } else if (reqTitle) {
         next.role_title = reqTitle;
       }
       if (reqRoleId && !stripAllOptional && !dataErrors?.role_id) {
@@ -885,16 +923,35 @@ export async function writePocketBaseUserRecord(
     };
 
     const attempts: Record<string, any>[] = [];
-    if (hasRoleValidationError || Object.keys(dataErrors).length === 0) {
+    if (hasRoleValidationError || hasRoleTitleValidationError || Object.keys(dataErrors).length === 0) {
+      if (isAdminFinanceTarget) {
+        attempts.push(buildRetryPayload('finance_admin', false, 'finance_administration'));
+        attempts.push(buildRetryPayload('finance_admin', true, 'finance_administration'));
+      }
       fallbackRoles.forEach((fbRole) => {
-        attempts.push(buildRetryPayload(fbRole, false));
+        attempts.push(
+          buildRetryPayload(
+            fbRole,
+            false,
+            hasRoleTitleValidationError && isAdminFinanceTarget ? 'finance_administration' : undefined
+          )
+        );
       });
       fallbackRoles.forEach((fbRole) => {
-        attempts.push(buildRetryPayload(fbRole, true));
+        attempts.push(
+          buildRetryPayload(
+            fbRole,
+            true,
+            hasRoleTitleValidationError && isAdminFinanceTarget ? 'finance_administration' : undefined
+          )
+        );
       });
     }
     // Also try stripping failing optional fields without altering role (e.g. if an extra field failed validation)
     if (!hasRoleValidationError) {
+      if (hasRoleTitleValidationError && isAdminFinanceTarget) {
+        attempts.push(buildRetryPayload(undefined, false, 'finance_administration'));
+      }
       attempts.push(buildRetryPayload(undefined, false));
       attempts.push(buildRetryPayload(undefined, true));
     }
