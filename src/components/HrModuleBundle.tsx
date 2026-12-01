@@ -2792,10 +2792,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   if (leaveRequestsOnly) {
     return (
-      <div className="space-y-4 text-slate-900 dark:text-slate-100">
+      <div className="space-y-3 text-slate-900 dark:text-slate-100">
         {errorMsg && (
-          <div className="p-4 rounded-lg bg-[#FFEFEF] dark:bg-[#AA0808]/20 border border-[#F7B9B9] dark:border-[#AA0808]/40 text-xs text-[#AA0808] dark:text-[#FF7A7A] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
+          <div className="px-3.5 py-2.5 rounded-xl bg-[#FFEFEF] dark:bg-[#AA0808]/20 border border-[#F7B9B9] dark:border-[#AA0808]/40 text-xs font-medium text-[#AA0808] dark:text-[#FF7A7A] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{errorMsg}</span>
             </div>

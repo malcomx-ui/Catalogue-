@@ -32,8 +32,6 @@ import {
   Users,
   Lock,
   Banknote,
-  Bell,
-  ArrowRight,
   Monitor,
   Smartphone,
   Tablet,
@@ -138,23 +136,22 @@ export const ApprovalsQueueView: React.FC<{
 
   const generalPendingCount = approvals.filter((a) => a.status === 'Pending').length;
   const activeCashCount = cashRequisitions.filter((r) => isActivePendingCommitment(r)).length;
-  const unreadNoticeCount = cashNotifications.filter((n) => n.unread).length;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+    <div className="space-y-5 max-w-7xl mx-auto">
+      <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 pb-4 border-b border-[#E5E8EC] dark:border-[#2E3742]">
         <div>
-          <h1 className="text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight flex items-center gap-2.5">
+          <h1 className="text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight flex items-center gap-2">
             <ClipboardCheck className="w-5 h-5 text-[#0070F2] dark:text-[#4DB1FF]" />
             Approval Workflows
           </h1>
-          <p className="text-[13px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-            Review and authorize multi-level cash requisitions, leave requests, vault releases, fee notes, and urgent litigation filings.
+          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">
+            Review and authorize cash requisitions, leave requests, and chambers sign-offs.
           </p>
         </div>
 
         {/* SAP Horizon Segmented Switcher */}
-        <div className="inline-flex items-center p-0.5 bg-[#EBEEF2] dark:bg-[#171C22] rounded-md self-start overflow-x-auto max-w-full border border-[#D9DFE6] dark:border-[#2E3742]">
+        <div className="inline-flex items-center p-0.5 bg-[#EBEEF2] dark:bg-[#171C22] rounded-md self-start lg:self-auto overflow-x-auto max-w-full border border-[#D9DFE6] dark:border-[#2E3742]">
           <button
             type="button"
             onClick={() => setWorkspaceSection('all')}
@@ -164,7 +161,7 @@ export const ApprovalsQueueView: React.FC<{
                 : 'text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
             }`}
           >
-            All Workflows ({generalPendingCount + activeCashCount + livePendingLeaveCount} active)
+            All Workflows ({generalPendingCount + activeCashCount + livePendingLeaveCount})
           </button>
           <button
             type="button"
@@ -204,73 +201,54 @@ export const ApprovalsQueueView: React.FC<{
         </div>
       </div>
 
-      {/* Decision Notifications Quick Banner when on General tab */}
-      {workspaceSection === 'general' && cashNotifications.length > 0 && (
-        <div className="bg-white dark:bg-[#1D232A] border border-[#B3D7FF] dark:border-[#0070F2]/35 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <Bell className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0 mt-0.5" />
-            <div className="text-xs min-w-0">
-              <p className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                Latest Cash Requisition Notice: {cashNotifications[0].referenceCode} ·{' '}
-                {cashNotifications[0].status}
-                {unreadNoticeCount > 0 && (
-                  <span className="ml-2 text-[#0070F2] dark:text-[#4DB1FF] tabular-nums">
-                    ({unreadNoticeCount} unread)
-                  </span>
-                )}
-              </p>
-              <p className="text-[#556B82] dark:text-[#A9B7C6] mt-0.5 truncate">
-                By {cashNotifications[0].actorName} — &ldquo;{cashNotifications[0].reason}&rdquo;
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setWorkspaceSection('cash')}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline shrink-0 cursor-pointer"
-          >
-            <span>Open Cash Requisitions</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* Cash Requisition Multi-Level Approval Workflow Section */}
       {(workspaceSection === 'all' || workspaceSection === 'cash') && (
-        <CashRequisitionModule
-          compactHeader={true}
-          currentUserName={currentUserName}
-          currentUserRole={currentUserRole}
-          currentUserId={currentUserId}
-          currentUserEmail={currentUserEmail}
-          activeBranchId={activeBranchId}
-          activeBranch={activeBranch}
-          directoryUsers={directoryUsers}
-          isApprover={isApprover}
-          searchQuery={searchQuery}
-          requisitions={cashRequisitions}
-          notifications={cashNotifications}
-          onRefreshRequisitions={onRefreshRequisitions}
-          onCreateRequisition={onCreateCashRequisition}
-          onApplyDecision={onDecideCashRequisition}
-          onMarkAllNotificationsRead={onMarkAllCashNotificationsRead}
-          onMarkNotificationRead={onMarkCashNotificationRead}
-        />
+        <section className="space-y-3">
+          {workspaceSection === 'all' && (
+            <div>
+              <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
+                <Banknote className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
+                <span>Cash Requisitions</span>
+              </h2>
+              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+                Multi-level activity fund requisitions awaiting review and disbursement.
+              </p>
+            </div>
+          )}
+
+          <CashRequisitionModule
+            compactHeader={true}
+            currentUserName={currentUserName}
+            currentUserRole={currentUserRole}
+            currentUserId={currentUserId}
+            currentUserEmail={currentUserEmail}
+            activeBranchId={activeBranchId}
+            activeBranch={activeBranch}
+            directoryUsers={directoryUsers}
+            isApprover={isApprover}
+            searchQuery={searchQuery}
+            requisitions={cashRequisitions}
+            notifications={cashNotifications}
+            onRefreshRequisitions={onRefreshRequisitions}
+            onCreateRequisition={onCreateCashRequisition}
+            onApplyDecision={onDecideCashRequisition}
+            onMarkAllNotificationsRead={onMarkAllCashNotificationsRead}
+            onMarkNotificationRead={onMarkCashNotificationRead}
+          />
+        </section>
       )}
 
       {/* Leave Requests Approval Workflow Section */}
       {(workspaceSection === 'all' || workspaceSection === 'leaves') && (
-        <section className="space-y-4 pt-2">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
-                <CalendarClock className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
-                <span>Leave Requests</span>
-              </h2>
-              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
-                Review, approve, or decline staff leave applications awaiting authorization.
-              </p>
-            </div>
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
+              <span>Leave Requests</span>
+            </h2>
+            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+              Staff leave applications awaiting review and authorization.
+            </p>
           </div>
 
           <HrModuleEntry
@@ -284,13 +262,14 @@ export const ApprovalsQueueView: React.FC<{
 
       {/* General Firm Approvals Section (Vault Release, Fee Notes, Filing Clearances) */}
       {(workspaceSection === 'all' || workspaceSection === 'general') && (
-        <section className="space-y-4 pt-2">
+        <section className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                Vault Releases, Fee Notes &amp; Filing Clearances
+              <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
+                <span>Vault Releases, Fee Notes &amp; Filing Clearances</span>
               </h2>
-              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+              <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
                 Chambers operational sign-offs awaiting managing partner authorization.
               </p>
             </div>
@@ -315,7 +294,7 @@ export const ApprovalsQueueView: React.FC<{
 
           <div className="space-y-2.5">
             {visible.length === 0 ? (
-              <div className="bg-white dark:bg-[#1D232A] border border-dashed border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-8 text-center">
+              <div className="bg-white dark:bg-[#1D232A] border border-dashed border-[#D9DFE6] dark:border-[#2E3742] rounded-xl py-10 px-6 text-center shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
                 <p className="text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
                   No general approval items in this queue.
                 </p>
@@ -327,7 +306,7 @@ export const ApprovalsQueueView: React.FC<{
             visible.map((item) => (
               <div
                 key={item.id}
-                className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]"
+                className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]"
               >
                 <div className="space-y-1.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#556B82] dark:text-[#8A9DB2]">

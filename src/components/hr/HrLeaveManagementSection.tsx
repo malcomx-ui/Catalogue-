@@ -679,75 +679,73 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   return (
     <div className="space-y-4">
       {/* Sub-navigation bar inside Leave Management */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl p-2.5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSectionView('requests')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-              sectionView === 'requests'
-                ? 'bg-[#0070F2] text-white'
-                : 'text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
-            }`}
-          >
-            <CalendarClock className="w-3.5 h-3.5" />
-            <span>Requests &amp; Approvals ({leaveRequests.length})</span>
-          </button>
-
-          {!requestsOnly && (
-            <>
-              <button
-                type="button"
-                onClick={() => setSectionView('report')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  sectionView === 'report'
-                    ? 'bg-[#0070F2] text-white'
-                    : 'text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
-                }`}
-              >
-                <BarChart3 className="w-3.5 h-3.5" />
-                <span>Taken vs. Remaining Report</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSectionView('policies')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  sectionView === 'policies'
-                    ? 'bg-[#0070F2] text-white'
-                    : 'text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
-                }`}
-              >
-                <Settings2 className="w-3.5 h-3.5" />
-                <span>Leave Types &amp; Entitlements ({leaveTypes.filter((t) => t.isActive).length})</span>
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {!requestsOnly && isSuperAdmin && (
+      {!requestsOnly && (
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl p-2.5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => openAdjustBalanceModal()}
-              disabled={employees.length === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D2D3E] hover:bg-[#15222E] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+              onClick={() => setSectionView('requests')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                sectionView === 'requests'
+                  ? 'bg-[#0070F2] text-white'
+                  : 'text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
+              }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-white" />
-              <span>Adjust Staff Balance</span>
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span>Requests &amp; Approvals ({leaveRequests.length})</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => onOpenNewLeaveModal()}
-            disabled={employees.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
-          >
-            <CalendarClock className="w-3.5 h-3.5 text-white" />
-            <span>Log Leave Request</span>
-          </button>
+
+            <button
+              type="button"
+              onClick={() => setSectionView('report')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                sectionView === 'report'
+                  ? 'bg-[#0070F2] text-white'
+                  : 'text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Taken vs. Remaining Report</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSectionView('policies')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                sectionView === 'policies'
+                  ? 'bg-[#0070F2] text-white'
+                  : 'text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
+              }`}
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              <span>Leave Types &amp; Entitlements ({leaveTypes.filter((t) => t.isActive).length})</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => openAdjustBalanceModal()}
+                disabled={employees.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D2D3E] hover:bg-[#15222E] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-white" />
+                <span>Adjust Staff Balance</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onOpenNewLeaveModal()}
+              disabled={employees.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+            >
+              <CalendarClock className="w-3.5 h-3.5 text-white" />
+              <span>Log Leave Request</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* SUB-VIEW 1: REQUESTS & APPROVALS */}
       {sectionView === 'requests' && (
@@ -778,7 +776,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
               ))}
             </div>
 
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <label htmlFor="hr-requests-year" className="font-semibold text-[#556B82] dark:text-[#8A9DB2]">
                 Year:
               </label>
@@ -797,6 +795,17 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                   </option>
                 ))}
               </select>
+              {requestsOnly && (
+                <button
+                  type="button"
+                  onClick={() => onOpenNewLeaveModal()}
+                  disabled={employees.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                >
+                  <CalendarClock className="w-3.5 h-3.5 text-white" />
+                  <span>Log Leave Request</span>
+                </button>
+              )}
             </div>
           </div>
 
