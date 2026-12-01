@@ -1343,6 +1343,13 @@ export function assertCanReviewLeave(params: {
   stage: 'level1' | 'final';
 }): void {
   const { leave, actor, stage } = params;
+  const display = getLeaveDisplayStatus(leave);
+  if (display.statusBucket === 'Approved') {
+    throw new Error('Approved leave requests cannot be edited, withdrawn, or modified.');
+  }
+  if (display.statusBucket !== 'Pending') {
+    throw new Error('Only pending leave requests can be reviewed or updated.');
+  }
   if (isLeaveRequester(actor, leave)) {
     throw new Error('Self-approval is not permitted. You cannot approve or reject your own leave request.');
   }
@@ -2237,9 +2244,9 @@ export async function decideLeaveFinal(params: {
 }
 
 /**
- * Cancels / withdraws an active Pending Approval leave request (or an upcoming Approved
- * leave period by an HR/Admin actor), releasing its dates and any pending/approved
- * balance impact while preserving the historical record and reason.
+ * Withdraws an active Pending Approval leave request, releasing its dates and
+ * pending balance impact while preserving the historical record and reason.
+ * Approved leave requests cannot be withdrawn, edited, or deleted by any user.
  */
 export async function cancelLeaveRequest(params: {
   leave: Record<string, any>;
@@ -2261,22 +2268,19 @@ export async function cancelLeaveRequest(params: {
   if (display.statusBucket === 'Rejected') {
     throw new Error('A declined leave request cannot be withdrawn.');
   }
+  if (display.statusBucket === 'Approved') {
+    throw new Error(
+      'Approved leave requests cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.'
+    );
+  }
+  if (display.statusBucket !== 'Pending') {
+    throw new Error('Only pending leave requests can be withdrawn.');
+  }
 
   const isRequester = isLeaveRequester(actor, leave);
   const isAdminActor = Boolean(actor.isSuperAdmin || actor.isHrAdmin);
-  const todayIso = getCurrentEatIsoDate();
-  const endIso = String(leave?.end_date || leave?.endDate || '').trim().slice(0, 10);
 
-  if (display.statusBucket === 'Approved') {
-    if (!isAdminActor) {
-      throw new Error(
-        'Approved leave requests can only be canceled by HR or an administrator.'
-      );
-    }
-    if (endIso && endIso < todayIso) {
-      throw new Error('Completed leave periods cannot be canceled.');
-    }
-  } else if (!isRequester && !isAdminActor) {
+  if (!isRequester && !isAdminActor) {
     throw new Error('You do not have permission to withdraw this leave request.');
   }
 

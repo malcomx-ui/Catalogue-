@@ -39,6 +39,7 @@ import {
   fetchRequisitionsFromPocketBase,
   formatRequisitionMoney,
   loadLocalRequisitions,
+  normalizeRequisitionStatus,
   saveLocalRequisitions,
   updateRequisitionStatusInPocketBase,
   type ApprovalActionType,
@@ -742,6 +743,16 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
 
   const handleWithdrawPersonalRequisition = useCallback(
     async (req: CashRequisitionItem, reason: string) => {
+      const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+      if (currentStatus !== 'Pending Approval') {
+        showCleanMessage(
+          currentStatus === 'Approved'
+            ? 'Approved requisitions cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.'
+            : 'Only pending requisitions can be withdrawn.',
+          'warning'
+        );
+        return null;
+      }
       if (onWithdrawRequisition) {
         return onWithdrawRequisition(req, reason);
       }
@@ -818,6 +829,16 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
 
   const handleDecideFirmRequisition = useCallback(
     async (req: CashRequisitionItem, action: ApprovalActionType, reason: string) => {
+      const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+      if (currentStatus !== 'Pending Approval') {
+        showCleanMessage(
+          currentStatus === 'Approved'
+            ? 'Approved requisitions cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.'
+            : 'Only pending requisitions can be updated.',
+          'warning'
+        );
+        return null;
+      }
       if (onDecideRequisition) {
         return await onDecideRequisition(req, action, reason);
       }

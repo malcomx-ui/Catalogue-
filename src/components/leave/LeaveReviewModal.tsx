@@ -553,6 +553,14 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
 
   const handleWithdrawRequest = async () => {
     if (!leave) return;
+    if (displayInfo?.statusBucket !== 'Pending') {
+      setErrorMsg(
+        displayInfo?.statusBucket === 'Approved'
+          ? 'Approved leave requests cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.'
+          : 'Only pending leave requests can be withdrawn.'
+      );
+      return;
+    }
     setErrorMsg(null);
     setSuccessMsg(null);
     setSubmitting(true);

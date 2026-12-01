@@ -443,6 +443,17 @@ const MainLayout: React.FC = () => {
 
   const handleDecideCashRequisition = useCallback(
     async (req: CashRequisitionItem, action: ApprovalActionType, reason: string) => {
+      const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+      if (currentStatus !== 'Pending Approval') {
+        showCleanMessage(
+          currentStatus === 'Approved'
+            ? 'Approved requisitions cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.'
+            : 'Only pending requisitions can be updated or withdrawn.',
+          'warning'
+        );
+        return null;
+      }
+
       const cleanReason = reason.trim();
       const normalizedAction: 'Approved' | 'Declined' | 'Canceled' =
         action === 'Approved'

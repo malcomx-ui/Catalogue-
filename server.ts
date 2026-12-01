@@ -3668,18 +3668,33 @@ app.put('/api/requisitions/:id', (req: Request, res: Response) => {
     const existing: any[] = Array.isArray((db as any).requisitions) ? (db as any).requisitions : [];
     const idx = existing.findIndex((r) => String(r?.id) === id);
 
-    if (idx >= 0 && actor.hasActor && !isApproverActor(actor)) {
+    if (idx >= 0) {
       const current = existing[idx];
-      const sameEmail =
-        actor.email &&
-        current.requesterEmail &&
-        String(current.requesterEmail).toLowerCase() === actor.email.toLowerCase();
-      const sameId = actor.id && current.requesterId && String(current.requesterId) === actor.id;
-      if (!sameEmail && !sameId) {
+      const existingStatus = normalizeServerRequisitionStatus(current.status || current.stage);
+      if (existingStatus === 'Approved') {
         return res.status(403).json({
           success: false,
-          error: 'Only the requester or an approver can update this requisition.',
+          error: 'Approved requisitions cannot be edited, withdrawn, or deleted.',
         });
+      }
+      if (existingStatus !== 'Pending Approval') {
+        return res.status(403).json({
+          success: false,
+          error: `Only pending requisitions can be edited (current status: ${existingStatus}).`,
+        });
+      }
+      if (actor.hasActor && !isApproverActor(actor)) {
+        const sameEmail =
+          actor.email &&
+          current.requesterEmail &&
+          String(current.requesterEmail).toLowerCase() === actor.email.toLowerCase();
+        const sameId = actor.id && current.requesterId && String(current.requesterId) === actor.id;
+        if (!sameEmail && !sameId) {
+          return res.status(403).json({
+            success: false,
+            error: 'Only the requester or an approver can update this requisition.',
+          });
+        }
       }
     }
 
@@ -3849,10 +3864,23 @@ app.post('/api/requisitions/:id/cancel', (req: Request, res: Response) => {
 
     const current = existing[idx];
     const currentStatus = normalizeServerRequisitionStatus(current.status || current.stage);
+    if (currentStatus === 'Approved') {
+      return res.status(403).json({
+        success: false,
+        error:
+          'Approved requisitions cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.',
+      });
+    }
     if (currentStatus === 'Canceled') {
       return res.status(400).json({
         success: false,
         error: 'This requisition has already been withdrawn.',
+      });
+    }
+    if (currentStatus !== 'Pending Approval') {
+      return res.status(400).json({
+        success: false,
+        error: `Only pending requisitions can be withdrawn (current status: ${currentStatus}).`,
       });
     }
 
@@ -3904,6 +3932,26 @@ app.post('/api/requisitions/:id/cancel', (req: Request, res: Response) => {
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Failed to cancel requisition.' });
   }
+});
+
+app.delete('/api/requisitions/:id', (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const db = readDatabase();
+  const existing: any[] = Array.isArray((db as any).requisitions) ? (db as any).requisitions : [];
+  const current = existing.find((r) => String(r?.id) === id);
+  if (current) {
+    const status = normalizeServerRequisitionStatus(current.status || current.stage);
+    if (status === 'Approved') {
+      return res.status(403).json({
+        success: false,
+        error: 'Approved requisitions cannot be deleted, edited, or withdrawn.',
+      });
+    }
+  }
+  return res.status(403).json({
+    success: false,
+    error: 'Requisitions cannot be deleted. Only pending requisitions can be withdrawn.',
+  });
 });
 
 // Ensure any unmatched /api/* request returns JSON 404 before static/Vite SPA fallback

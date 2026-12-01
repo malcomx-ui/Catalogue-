@@ -1694,7 +1694,16 @@ export function applyRequisitionDecision(
     now.getMinutes()
   ).padStart(2, '0')}`;
 
+  const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
   const cleanReason = reason.trim();
+  if (currentStatus === 'Approved') {
+    throw new Error(
+      'Approved requisitions cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.'
+    );
+  }
+  if (action === 'Canceled' && currentStatus !== 'Pending Approval') {
+    throw new Error('Only pending requisitions can be withdrawn.');
+  }
   const nextStatus: RequisitionStatus =
     action === 'Approved'
       ? 'Approved'
@@ -1702,7 +1711,7 @@ export function applyRequisitionDecision(
       ? 'Canceled'
       : action === 'Declined' || action === 'Denied'
       ? 'Declined'
-      : normalizeRequisitionStatus(req.status || req.stage);
+      : currentStatus;
 
   const logLevel: 1 | 2 = req.currentLevel >= 2 ? 2 : 1;
   const newLog: ApprovalLogEntry = {
@@ -2382,6 +2391,13 @@ export async function updateRequisitionStatusInPocketBase(
   }
 
   const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+  if (currentStatus === 'Approved') {
+    return {
+      ok: false,
+      error:
+        'Approved requisitions cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.',
+    };
+  }
   if (action === 'Canceled') {
     if (currentStatus === 'Canceled') {
       return {
@@ -2389,11 +2405,43 @@ export async function updateRequisitionStatusInPocketBase(
         error: 'This requisition has already been withdrawn.',
       };
     }
+    if (currentStatus !== 'Pending Approval') {
+      return {
+        ok: false,
+        error: `Only Pending Approval requisitions can be withdrawn (current status: ${currentStatus}).`,
+      };
+    }
   } else if (currentStatus !== 'Pending Approval') {
     return {
       ok: false,
       error: `Only Pending Approval requisitions can be ${action.toLowerCase()} (current status: ${currentStatus}).`,
     };
+  }
+
+  // Verify live PocketBase status before writing so stale UI state cannot alter an approved requisition
+  try {
+    const liveRecord = await pb.collection('requisitions').getOne(req.id, { requestKey: null });
+    const liveStatus = normalizeRequisitionStatus(
+      String(liveRecord?.status ?? liveRecord?.stage ?? '')
+    );
+    if (liveStatus === 'Approved') {
+      return {
+        ok: false,
+        error:
+          'Approved requisitions cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.',
+      };
+    }
+    if (liveStatus !== 'Pending Approval') {
+      return {
+        ok: false,
+        error:
+          action === 'Canceled'
+            ? `Only Pending Approval requisitions can be withdrawn (current status: ${liveStatus}).`
+            : `Only Pending Approval requisitions can be ${action.toLowerCase()} (current status: ${liveStatus}).`,
+      };
+    }
+  } catch {
+    // Proceed to update; PocketBase will enforce record existence/auth
   }
 
   const now = new Date();

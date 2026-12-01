@@ -550,6 +550,68 @@ export async function safePbCreate<T = any>(
   }
 }
 
+function isProtectedApprovedRecord(collection: string, record: any): boolean {
+  if (!record || typeof record !== 'object') return false;
+  const statusNorm = String(record.status ?? '').trim().toLowerCase();
+  const stageNorm = String(record.workflow_stage ?? record.stage ?? '').trim().toLowerCase();
+
+  if (collection === 'leave_requests') {
+    if (stageNorm === 'approved') return true;
+    if (
+      (statusNorm === 'approved' || statusNorm === 'active' || statusNorm === 'on leave') &&
+      stageNorm !== 'level1_approved' &&
+      stageNorm !== 'awaiting_final_approval'
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (collection === 'requisitions' || collection === 'cash_requisitions') {
+    return (
+      statusNorm === 'approved' ||
+      statusNorm === 'disbursed' ||
+      stageNorm === 'approved' ||
+      stageNorm === 'disbursed'
+    );
+  }
+
+  return false;
+}
+
+async function assertNotApprovedLeaveOrRequisition(
+  collection: string,
+  id: string
+): Promise<{ blocked: boolean; error?: { status: number; message: string } }> {
+  if (
+    collection !== 'leave_requests' &&
+    collection !== 'requisitions' &&
+    collection !== 'cash_requisitions'
+  ) {
+    return { blocked: false };
+  }
+  if (!isValidPocketBaseId(id)) {
+    return { blocked: false };
+  }
+  try {
+    const existing = await pb.collection(collection).getOne(id, { requestKey: null });
+    if (isProtectedApprovedRecord(collection, existing)) {
+      const entityLabel =
+        collection === 'leave_requests' ? 'Approved leave requests' : 'Approved requisitions';
+      return {
+        blocked: true,
+        error: {
+          status: 403,
+          message: `${entityLabel} cannot be edited, withdrawn, or deleted.`,
+        },
+      };
+    }
+  } catch {
+    // If record cannot be fetched (404/network), allow normal error handling downstream
+  }
+  return { blocked: false };
+}
+
 export async function safePbUpdate<T = any>(
   collection: string,
   id: string,
@@ -557,6 +619,10 @@ export async function safePbUpdate<T = any>(
 ): Promise<{ data: T | null; error: any | null; missingCollection?: boolean }> {
   if (knownMissingCollections.has(collection)) {
     return { data: null, error: null, missingCollection: true };
+  }
+  const approvalGuard = await assertNotApprovedLeaveOrRequisition(collection, id);
+  if (approvalGuard.blocked) {
+    return { data: null, error: approvalGuard.error };
   }
   try {
     const record = await pb.collection(collection).update(id, payload);
@@ -577,6 +643,10 @@ export async function safePbDelete(
 ): Promise<{ success: boolean; error: any | null; missingCollection?: boolean }> {
   if (knownMissingCollections.has(collection)) {
     return { success: false, error: null, missingCollection: true };
+  }
+  const approvalGuard = await assertNotApprovedLeaveOrRequisition(collection, id);
+  if (approvalGuard.blocked) {
+    return { success: false, error: approvalGuard.error };
   }
   if (
     (collection === 'employees' || collection === 'users') &&

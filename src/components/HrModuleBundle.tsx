@@ -2439,6 +2439,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   };
 
   const handleLeaveDecision = async (leave: HrLeaveRequest, decision: 'Approved' | 'Rejected') => {
+    const leaveDisplay = getLeaveDisplayStatus(leave);
+    if (leaveDisplay.statusBucket !== 'Pending') {
+      showCleanMessage(
+        leaveDisplay.statusBucket === 'Approved'
+          ? 'Approved leave requests cannot be edited, withdrawn, or deleted.'
+          : 'Only pending leave requests can be updated.',
+        'warning'
+      );
+      return;
+    }
     if (decision === 'Rejected') {
       // Always route declines through LeaveReviewModal so a Decline Reason / Comment is required and validated
       setReviewingLeaveId(leave.id);

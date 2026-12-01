@@ -492,7 +492,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     useState<RequisitionStatusFilterKey>('All');
   const [withdrawingReqTarget, setWithdrawingReqTarget] = useState<{
     id: string;
-    section: 'status' | 'approved';
+    section: 'status';
   } | null>(null);
   const [withdrawReqReasonDraft, setWithdrawReqReasonDraft] = useState('');
   const [submittingWithdrawReqId, setSubmittingWithdrawReqId] = useState<string | null>(null);
@@ -1021,6 +1021,18 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   };
 
   const handleConfirmWithdrawRequisition = async (req: CashRequisitionItem) => {
+    const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+    if (currentStatus !== 'Pending Approval') {
+      showCleanMessage(
+        currentStatus === 'Approved'
+          ? 'Approved requisitions cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.'
+          : 'Only pending requisitions can be withdrawn.',
+        'warning'
+      );
+      setWithdrawingReqTarget(null);
+      setWithdrawReqReasonDraft('');
+      return;
+    }
     const reason = withdrawReqReasonDraft.trim() || 'Withdrawn by requester.';
     setSubmittingWithdrawReqId(req.id);
     try {
@@ -1579,9 +1591,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               const l2Done = normalizedStatus === 'Approved';
               const l1Denied = normalizedStatus === 'Declined' && summary.stepNumber === 1;
               const l2Denied = normalizedStatus === 'Declined' && summary.stepNumber === 2;
-              const canWithdrawThis =
-                normalizedStatus === 'Pending Approval' || normalizedStatus === 'Approved';
+              const canWithdrawThis = normalizedStatus === 'Pending Approval';
               const isWithdrawingThis =
+                canWithdrawThis &&
                 withdrawingReqTarget?.id === req.id &&
                 withdrawingReqTarget.section === 'status';
               const standardTags = Array.from(
@@ -1720,8 +1732,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                     </div>
                   )}
 
-                  {/* Inline Withdraw Confirmation (allowed at Pending, Level 1 Approved, or Approved) */}
-                  {isWithdrawingThis && (
+                  {/* Inline Withdraw Confirmation (strictly Pending Approval only) */}
+                  {canWithdrawThis && isWithdrawingThis && (
                     <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
                       <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
                         Withdraw {req.referenceCode}? It will move to Withdrawn and be excluded from active pending commitments.
@@ -2756,7 +2768,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           </div>
                         </div>
 
-                        {isWithdrawingThis && (
+                        {canWithdrawThis && isWithdrawingThis && (
                           <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
                             <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
                               Withdraw this pending leave request? Its dates and pending balance will be released immediately.
@@ -2873,9 +2885,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
                   {approvedStaffRequisitions.map((req) => {
                     const summary = getRequisitionApprovalSummary(req);
-                    const isWithdrawingThis =
-                      withdrawingReqTarget?.id === req.id &&
-                      withdrawingReqTarget.section === 'approved';
                     return (
                       <div key={`approved-${req.id}`} className="px-5 py-4 space-y-2.5">
                         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
@@ -2911,18 +2920,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
-                            {!isWithdrawingThis && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setWithdrawingReqTarget({ id: req.id, section: 'approved' });
-                                  setWithdrawReqReasonDraft('');
-                                }}
-                                className="px-2.5 py-1 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#FFF2F2] hover:border-[#F7C4C4] hover:text-[#AA0808] dark:hover:bg-rose-950/30 dark:hover:text-rose-300 text-[#556B82] dark:text-slate-300 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
-                              >
-                                Withdraw
-                              </button>
-                            )}
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#EBF8EE] dark:bg-emerald-950/50 border border-[#B7E4C0] dark:border-emerald-800/60 text-xs font-semibold text-[#188918] dark:text-emerald-300 whitespace-nowrap">
                               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                               <span>Approved</span>
@@ -2957,44 +2954,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                                 {summary.latestApproverNote.actorName}:{' '}
                               </span>
                               <span>{summary.latestApproverNote.reason}</span>
-                            </div>
-                          </div>
-                        )}
-
-                        {isWithdrawingThis && (
-                          <div className="rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#171C22] p-3 space-y-2">
-                            <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
-                              Withdraw approved requisition {req.referenceCode}?
-                            </p>
-                            <input
-                              type="text"
-                              value={withdrawReqReasonDraft}
-                              onChange={(e) => setWithdrawReqReasonDraft(e.target.value)}
-                              placeholder="Optional reason for withdrawing..."
-                              className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#374350] text-xs text-[#1D2D3E] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
-                            />
-                            <div className="flex items-center justify-end gap-2">
-                              <button
-                                type="button"
-                                disabled={submittingWithdrawReqId === req.id}
-                                onClick={() => {
-                                  setWithdrawingReqTarget(null);
-                                  setWithdrawReqReasonDraft('');
-                                }}
-                                className="h-7 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-[11px] font-semibold text-[#556B82] dark:text-slate-300 cursor-pointer"
-                              >
-                                Keep Request
-                              </button>
-                              <button
-                                type="button"
-                                disabled={submittingWithdrawReqId === req.id}
-                                onClick={() => void handleConfirmWithdrawRequisition(req)}
-                                className="h-7 px-3 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                              >
-                                {submittingWithdrawReqId === req.id
-                                  ? 'Withdrawing...'
-                                  : 'Confirm Withdraw'}
-                              </button>
                             </div>
                           </div>
                         )}

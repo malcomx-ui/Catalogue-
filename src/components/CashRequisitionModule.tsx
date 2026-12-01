@@ -401,6 +401,18 @@ export default function CashRequisitionModule({
     req: CashRequisitionItem,
     action: 'Approved' | 'Declined' | 'Canceled'
   ) {
+    const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+    if (currentStatus !== 'Pending Approval') {
+      setDecisionErrors((prev) => ({
+        ...prev,
+        [req.id]:
+          currentStatus === 'Approved'
+            ? 'Approved requisitions cannot be withdrawn, edited, or deleted. Only pending requests can be withdrawn.'
+            : `Only pending requisitions can be ${action === 'Canceled' ? 'withdrawn' : 'updated'}.`,
+      }));
+      return;
+    }
+
     const note = (decisionNotes[req.id] || '').trim();
     if (action === 'Declined' && !note) {
       setDecisionErrors((prev) => ({
