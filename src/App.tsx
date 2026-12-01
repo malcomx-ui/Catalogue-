@@ -64,6 +64,7 @@ import {
   isManagingPartnerUser,
   canAccessHrManagement,
   isPilotTesterUser,
+  canAccessApprovalsNav,
   canAccessRestrictedWorkflowNav,
   canAccessCashRequisitionsNav,
   canApproveCashRequisitions,
@@ -348,6 +349,7 @@ const MainLayout: React.FC = () => {
     void adminFinanceLeaveTick;
     return canAccessHrManagement(effectiveUser);
   }, [effectiveUser, adminFinanceLeaveTick]);
+  const canAccessApprovals = canAccessApprovalsNav(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
 
@@ -545,7 +547,7 @@ const MainLayout: React.FC = () => {
           : undefined
       }
       onOpenApprovals={() => {
-        if (canAccessRestrictedWorkflow) setActiveTab('approvals');
+        if (canAccessApprovals) setActiveTab('approvals');
       }}
       onOpenCashRequisitions={() => {
         if (canAccessCashRequisitions) {
@@ -625,7 +627,7 @@ const MainLayout: React.FC = () => {
             renderStaffDashboard()
           ))}
         {activeTab === 'approvals' &&
-          (canAccessRestrictedWorkflow ? (
+          (canAccessApprovals ? (
             <ApprovalsQueueView
               approvals={approvals}
               onDecide={handleApprovalDecision}
@@ -643,7 +645,7 @@ const MainLayout: React.FC = () => {
               activeBranchId={effectiveUser?.branchId || undefined}
               activeBranch={effectiveBranchName}
               directoryUsers={availableUsers}
-              isApprover={isCashApprover}
+              isApprover={canAccessApprovals}
               searchQuery={globalSearchQuery}
             />
           ) : (

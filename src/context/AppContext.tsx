@@ -1021,6 +1021,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       user?.user_metadata?.can_import_mortgages
     );
 
+    const hasUserAccountFlag =
+      profile?.has_user_account !== undefined
+        ? Boolean(profile.has_user_account)
+        : profile?.hasUserAccount !== undefined
+        ? Boolean(profile.hasUserAccount)
+        : user?.has_user_account !== undefined
+        ? Boolean(user.has_user_account)
+        : user?.hasUserAccount !== undefined
+        ? Boolean(user.hasUserAccount)
+        : true;
+    const isSystemUserFlag =
+      profile?.is_system_user !== undefined
+        ? Boolean(profile.is_system_user)
+        : profile?.isSystemUser !== undefined
+        ? Boolean(profile.isSystemUser)
+        : user?.is_system_user !== undefined
+        ? Boolean(user.is_system_user)
+        : user?.isSystemUser !== undefined
+        ? Boolean(user.isSystemUser)
+        : hasUserAccountFlag;
+    const isLevel1ApproverFlag = Boolean(
+      profile?.is_level1_approver ??
+        profile?.isLevel1Approver ??
+        user?.is_level1_approver ??
+        user?.isLevel1Approver
+    );
+    const isLevel2ApproverFlag = Boolean(
+      profile?.is_level2_approver ??
+        profile?.isLevel2Approver ??
+        user?.is_level2_approver ??
+        user?.isLevel2Approver
+    );
+    const isFinalApproverFlag = Boolean(
+      profile?.is_final_approver ??
+        profile?.isFinalApprover ??
+        user?.is_final_approver ??
+        user?.isFinalApprover
+    );
+
     const loggedInUser: User = {
       id: user?.id || String(profile?.id || 'user-auth'),
       email,
@@ -1043,6 +1082,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       canImportMortgages: canImportMortgagesFlag,
       mustChangePassword,
       advocateRollNo: profile?.advocate_roll_no || profile?.advocateRollNo || undefined,
+      hasUserAccount: hasUserAccountFlag,
+      has_user_account: hasUserAccountFlag,
+      isSystemUser: isSystemUserFlag,
+      is_system_user: isSystemUserFlag,
+      isLevel1Approver: isLevel1ApproverFlag,
+      is_level1_approver: isLevel1ApproverFlag,
+      isLevel2Approver: isLevel2ApproverFlag,
+      is_level2_approver: isLevel2ApproverFlag,
+      isFinalApprover: isFinalApproverFlag,
+      is_final_approver: isFinalApproverFlag,
     };
 
     setCurrentUser(loggedInUser);
@@ -1962,14 +2011,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (em ? localOverrides[em] : undefined) ||
           (freshProfile.id ? localOverrides[String(freshProfile.id).toLowerCase()] : undefined) ||
           {};
-        let linkedEmpJobTitle = '';
-        if (!freshProfile.role_title && em) {
-          const matchedEmp = await pb
+        let matchedEmp: any = null;
+        if (em) {
+          matchedEmp = await pb
             .collection('employees')
             .getFirstListItem(`email="${escapePbFilterValue(em)}"`)
             .catch(() => null);
-          linkedEmpJobTitle = String(matchedEmp?.job_title || '').trim();
         }
+        const linkedEmpJobTitle = String(matchedEmp?.job_title || '').trim();
         const rawPbRole = String(freshProfile.role || '').trim();
         const rawPbRoleId = String(freshProfile.role_id || '').trim();
         const pbHasExplicitRole = Boolean(
@@ -1979,6 +2028,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               rawPbRole.toLowerCase() !== 'staff' &&
               rawPbRole.toLowerCase() !== 'user')
         );
+        const resolveProfileBool = (
+          snakeKey:
+            | 'has_user_account'
+            | 'is_system_user'
+            | 'is_level1_approver'
+            | 'is_level2_approver'
+            | 'is_final_approver',
+          camelKey:
+            | 'hasUserAccount'
+            | 'isSystemUser'
+            | 'isLevel1Approver'
+            | 'isLevel2Approver'
+            | 'isFinalApprover',
+          fallbackVal: boolean
+        ): boolean => {
+          if (ov && (ov[snakeKey] !== undefined || ov[camelKey] !== undefined)) {
+            return Boolean(ov[snakeKey] ?? ov[camelKey]);
+          }
+          if (matchedEmp && (matchedEmp[snakeKey] !== undefined || matchedEmp[camelKey] !== undefined)) {
+            return Boolean(matchedEmp[snakeKey] ?? matchedEmp[camelKey]);
+          }
+          if (freshProfile[snakeKey] !== undefined || freshProfile[camelKey] !== undefined) {
+            return Boolean(freshProfile[snakeKey] ?? freshProfile[camelKey]);
+          }
+          return fallbackVal;
+        };
+        const hasAccountFlag = resolveProfileBool('has_user_account', 'hasUserAccount', true);
+        const isSysFlag = resolveProfileBool('is_system_user', 'isSystemUser', hasAccountFlag);
         const enrichedProfile = {
           ...freshProfile,
           role: pbHasExplicitRole ? rawPbRole : (ov.role || rawPbRole),
@@ -1989,6 +2066,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             linkedEmpJobTitle ||
             undefined,
           job_title: linkedEmpJobTitle || String(ov.job_title || '').trim() || undefined,
+          has_user_account: hasAccountFlag,
+          is_system_user: isSysFlag,
+          is_level1_approver: resolveProfileBool('is_level1_approver', 'isLevel1Approver', false),
+          is_level2_approver: resolveProfileBool('is_level2_approver', 'isLevel2Approver', false),
+          is_final_approver: resolveProfileBool('is_final_approver', 'isFinalApprover', false),
         };
         const updatedUser = mapRowToUser(enrichedProfile);
 

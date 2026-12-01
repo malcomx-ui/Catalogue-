@@ -117,7 +117,7 @@ export const ApprovalsQueueView: React.FC<{
   activeBranchId,
   activeBranch = 'Kampala Central (Head Office)',
   directoryUsers,
-  isApprover = true,
+  isApprover = false,
   searchQuery = '',
 }) => {
   const [workspaceSection, setWorkspaceSection] = useState<'all' | 'cash' | 'general'>('all');
@@ -313,24 +313,30 @@ export const ApprovalsQueueView: React.FC<{
 
                 <div className="flex items-center gap-2 shrink-0">
                   {item.status === 'Pending' ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => onDecide(item.id, 'Approved')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#188918] hover:bg-[#136E13] text-white text-xs font-semibold transition cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDecide(item.id, 'Rejected')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-white dark:bg-[#232A33] border border-[#D9DFE6] dark:border-[#374350] hover:bg-[#FFEFEF] hover:text-[#AA0808] hover:border-[#F7B9B9] text-[#1D2D3E] dark:text-[#EAECEE] text-xs font-semibold transition cursor-pointer"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        Return
-                      </button>
-                    </>
+                    isApprover ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onDecide(item.id, 'Approved')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#188918] hover:bg-[#136E13] text-white text-xs font-semibold transition cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDecide(item.id, 'Rejected')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-white dark:bg-[#232A33] border border-[#D9DFE6] dark:border-[#374350] hover:bg-[#FFEFEF] hover:text-[#AA0808] hover:border-[#F7B9B9] text-[#1D2D3E] dark:text-[#EAECEE] text-xs font-semibold transition cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          Return
+                        </button>
+                      </>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] border bg-[#FFF8EB] border-[#F4D39B] text-[#9A5B00] dark:bg-amber-950/30 dark:border-amber-800/50 dark:text-amber-300 text-xs font-semibold">
+                        Pending Authorization
+                      </span>
+                    )
                   ) : (
                     <span
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] border text-xs font-semibold ${

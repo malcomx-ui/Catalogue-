@@ -40,6 +40,7 @@ import type { CaseItem, CourtHearing } from '../../types';
 import {
   formatLeaveAttachmentSize,
   canAccessHrManagement,
+  canAccessApprovalsNav,
   isFinanceAssistantUser,
   isAdminFinanceAssistantOnLeave,
   ADMIN_FINANCE_LEAVE_UPDATED_EVENT,
@@ -398,6 +399,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   const configuredHolidays = systemSettings?.publicHolidays;
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isAdmin = !isPersonalMode && isUserAdmin(effectiveUser);
+  const canAccessApprovals = canAccessApprovalsNav(effectiveUser);
   const isOnlyFinanceAssistant = useMemo(
     () =>
       isFinanceAssistantUser(effectiveUser) ||
@@ -3370,13 +3372,15 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('approvals')}
-              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Approvals Queue
-            </button>
+            {canAccessApprovals && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('approvals')}
+                className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Approvals Queue
+              </button>
+            )}
           </div>
 
           {unifiedApprovals.length === 0 ? (

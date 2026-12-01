@@ -200,6 +200,24 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
       source?.canImportMortgages
     );
 
+    const resolveBoolFlag = (
+      camelKey: keyof User,
+      snakeKey: string,
+      fallbackVal?: boolean
+    ): boolean | undefined => {
+      if ((user as any)[camelKey] !== undefined) return Boolean((user as any)[camelKey]);
+      if ((user as any)[snakeKey] !== undefined) return Boolean((user as any)[snakeKey]);
+      if (source && (source as any)[camelKey] !== undefined) return Boolean((source as any)[camelKey]);
+      if (source && (source as any)[snakeKey] !== undefined) return Boolean((source as any)[snakeKey]);
+      return fallbackVal;
+    };
+
+    const hasUserAccountFlag = resolveBoolFlag('hasUserAccount', 'has_user_account');
+    const isSystemUserFlag = resolveBoolFlag('isSystemUser', 'is_system_user', hasUserAccountFlag);
+    const isLevel1ApproverFlag = resolveBoolFlag('isLevel1Approver', 'is_level1_approver', false);
+    const isLevel2ApproverFlag = resolveBoolFlag('isLevel2Approver', 'is_level2_approver', false);
+    const isFinalApproverFlag = resolveBoolFlag('isFinalApprover', 'is_final_approver', false);
+
     return {
       ...(source || {}),
       ...user,
@@ -220,6 +238,18 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
       isBranchAdmin,
       can_import_mortgages: canImportMortgagesFlag,
       canImportMortgages: canImportMortgagesFlag,
+      ...(hasUserAccountFlag !== undefined
+        ? { hasUserAccount: hasUserAccountFlag, has_user_account: hasUserAccountFlag }
+        : {}),
+      ...(isSystemUserFlag !== undefined
+        ? { isSystemUser: isSystemUserFlag, is_system_user: isSystemUserFlag }
+        : {}),
+      isLevel1Approver: isLevel1ApproverFlag,
+      is_level1_approver: isLevel1ApproverFlag,
+      isLevel2Approver: isLevel2ApproverFlag,
+      is_level2_approver: isLevel2ApproverFlag,
+      isFinalApprover: isFinalApproverFlag,
+      is_final_approver: isFinalApproverFlag,
     };
   }
 
@@ -2680,6 +2710,28 @@ export const PocketBaseService = {
         hydratedRoleMeta.roleId
       );
 
+      const resolveSystemFlag = (
+        snakeKey: 'has_user_account' | 'is_system_user',
+        camelKey: 'hasUserAccount' | 'isSystemUser',
+        fallbackVal: boolean = true
+      ): boolean => {
+        if (ov && (ov[snakeKey] !== undefined || ov[camelKey] !== undefined)) {
+          return Boolean(ov[snakeKey] ?? ov[camelKey]);
+        }
+        if (matchedEmp && (matchedEmp[snakeKey] !== undefined || matchedEmp[camelKey] !== undefined)) {
+          return Boolean(matchedEmp[snakeKey] ?? matchedEmp[camelKey]);
+        }
+        if (rawPb && (rawPb[snakeKey] !== undefined || rawPb[camelKey] !== undefined)) {
+          return Boolean(rawPb[snakeKey] ?? rawPb[camelKey]);
+        }
+        if ((u as any)[camelKey] !== undefined || (u as any)[snakeKey] !== undefined) {
+          return Boolean((u as any)[camelKey] ?? (u as any)[snakeKey]);
+        }
+        return fallbackVal;
+      };
+      const hasUserAccountFlag = resolveSystemFlag('has_user_account', 'hasUserAccount', true);
+      const isSystemUserFlag = resolveSystemFlag('is_system_user', 'isSystemUser', hasUserAccountFlag);
+
       staffList[idx] = {
         ...u,
         role: hydratedRoleMeta.role as any,
@@ -2692,10 +2744,10 @@ export const PocketBaseService = {
         employee_id: resolvedEmpId,
         isEmployee: true,
         is_employee: true,
-        hasUserAccount: true,
-        has_user_account: true,
-        isSystemUser: true,
-        is_system_user: true,
+        hasUserAccount: hasUserAccountFlag,
+        has_user_account: hasUserAccountFlag,
+        isSystemUser: isSystemUserFlag,
+        is_system_user: isSystemUserFlag,
         isLevel1Approver: isL1,
         is_level1_approver: isL1,
         isLevel2Approver: isL2,
@@ -4005,8 +4057,26 @@ export function mapRowToUser(u: any): User {
   );
 
   const isEmployeeFlag = true;
-  const hasUserAccountFlag = true;
-  const isSystemUserFlag = true;
+  const hasUserAccountFlag =
+    u.source === 'employee_only'
+      ? false
+      : u.has_user_account !== undefined
+      ? Boolean(u.has_user_account)
+      : u.hasUserAccount !== undefined
+      ? Boolean(u.hasUserAccount)
+      : u.is_system_user !== undefined
+      ? Boolean(u.is_system_user)
+      : u.isSystemUser !== undefined
+      ? Boolean(u.isSystemUser)
+      : true;
+  const isSystemUserFlag =
+    u.source === 'employee_only'
+      ? false
+      : u.is_system_user !== undefined
+      ? Boolean(u.is_system_user)
+      : u.isSystemUser !== undefined
+      ? Boolean(u.isSystemUser)
+      : hasUserAccountFlag;
   const linkedEmployeeId = u.employee_id || u.employeeId || null;
   const resolvedDob = extractDobFromRecord(u);
 

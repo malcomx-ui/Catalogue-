@@ -47,6 +47,7 @@ export interface UnifiedNotificationItem {
 export interface EvaluateNotificationRulesParams {
   rules?: Partial<NotificationRulesConfig> | null;
   canAccessRestrictedWorkflow: boolean;
+  canAccessApprovals?: boolean;
   canAccessCashRequisitions?: boolean;
   canApproveCashRequisitions?: boolean;
   canAccessHr?: boolean;
@@ -313,9 +314,13 @@ export function evaluateNotificationRules(
     });
   }
 
-  // 2. Restricted Pending Approval Queue Alert (RBAC-enforced)
+  // 2. Restricted Pending Approval Queue Alert (Approver-only RBAC-enforced)
+  const canViewApprovalsAlert =
+    params.canAccessApprovals !== undefined
+      ? params.canAccessApprovals
+      : params.canAccessRestrictedWorkflow;
   if (
-    params.canAccessRestrictedWorkflow &&
+    canViewApprovalsAlert &&
     rules.enableApprovalAlerts &&
     params.approvalsBadgeCount > 0
   ) {

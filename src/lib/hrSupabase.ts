@@ -21,6 +21,10 @@ import {
 } from '../utils/ugandaHolidays';
 import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
 import {
+  isSystemUserAccount,
+  canAccessApprovalsModule,
+} from '../utils/permissions';
+import {
   buildDobPersistencePayload,
   extractDobFromRecord,
 } from '../utils/dob';
@@ -63,6 +67,21 @@ export interface ActiveUser {
   branchName?: string | null;
   isSuperAdmin?: boolean;
   is_super_admin?: boolean;
+  isSuspended?: boolean;
+  is_suspended?: boolean;
+  hasUserAccount?: boolean;
+  has_user_account?: boolean;
+  isSystemUser?: boolean;
+  is_system_user?: boolean;
+  isLevel1Approver?: boolean;
+  is_level1_approver?: boolean;
+  isLevel2Approver?: boolean;
+  is_level2_approver?: boolean;
+  isFinalApprover?: boolean;
+  is_final_approver?: boolean;
+  source?: string;
+  userId?: string | null;
+  user_id?: string | null;
 }
 
 export interface HrSyncedEmployee {
@@ -2571,9 +2590,26 @@ export function canAccessHrManagement(
   return false;
 }
 
+export function isActiveSystemUser(
+  user?: (ActiveUser & { username?: string | null }) | null
+): boolean {
+  return isSystemUserAccount(user as any);
+}
+
+/**
+ * Controls visibility and route access for the Approvals module (`approvals`).
+ * Accessible ONLY to active system users who are assigned as approvers
+ * (Level 1, Level 2, or Final Approver), keeping Super Admin and Managing Partner access intact.
+ */
+export function canAccessApprovalsNav(
+  user?: (ActiveUser & { username?: string | null }) | null
+): boolean {
+  return canAccessApprovalsModule(user as any);
+}
+
 /**
  * Controls visibility and route access for the restricted rollout navigation modules:
- * Approvals, Cash Requisitions, Staff & Workflow, and Audit Trail & Security.
+ * Cash Requisitions, Staff & Workflow, and Audit Trail & Security.
  * Visible to Super Admins, Managing Partners, and `clerk.fortportal`.
  */
 export function canAccessRestrictedWorkflowNav(

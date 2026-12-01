@@ -9,6 +9,21 @@ export interface UserProfile {
   branchName?: string;
   isSuperAdmin?: boolean;
   isBranchAdmin?: boolean;
+  isSuspended?: boolean;
+  is_suspended?: boolean;
+  hasUserAccount?: boolean;
+  has_user_account?: boolean;
+  isSystemUser?: boolean;
+  is_system_user?: boolean;
+  isLevel1Approver?: boolean;
+  is_level1_approver?: boolean;
+  isLevel2Approver?: boolean;
+  is_level2_approver?: boolean;
+  isFinalApprover?: boolean;
+  is_final_approver?: boolean;
+  source?: string;
+  userId?: string | null;
+  user_id?: string | null;
   can_import_mortgages?: boolean;
   canImportMortgages?: boolean;
   permissions?: {
@@ -391,6 +406,52 @@ export function canAddCaseNote(
   if (isFinanceAssistant(user)) return false;
   if (isManagingPartner(user)) return true;
   return canModifyRecordInBranch(user, recordBranch);
+}
+
+/**
+ * Checks whether the user represents an active linked system user account
+ * (excludes employee-only records without a user account and suspended accounts).
+ */
+export function isSystemUserAccount(user: UserProfile | null | undefined): boolean {
+  if (!user) return false;
+  const hasIdentity = Boolean(
+    String(user.id || user.userId || user.user_id || user.email || '').trim()
+  );
+  if (!hasIdentity) return false;
+  if (user.isSuspended === true || user.is_suspended === true) return false;
+  if (user.source === 'employee_only') return false;
+
+  const explicitHasAccount = user.hasUserAccount ?? user.has_user_account;
+  const explicitSystemUser = user.isSystemUser ?? user.is_system_user;
+  if (explicitHasAccount === false || explicitSystemUser === false) return false;
+
+  return true;
+}
+
+/**
+ * Checks whether the user has at least one assigned workflow approver right
+ * (Level 1 Approver, Level 2 Approver, or Final Approver).
+ */
+export function hasAssignedApproverFlags(user: UserProfile | null | undefined): boolean {
+  if (!user) return false;
+  return Boolean(
+    user.isLevel1Approver ||
+      user.is_level1_approver ||
+      user.isLevel2Approver ||
+      user.is_level2_approver ||
+      user.isFinalApprover ||
+      user.is_final_approver
+  );
+}
+
+/**
+ * Restricts the Approvals module strictly to active system users who are
+ * assigned as approvers (Level 1 / Level 2 / Final Approver), while keeping
+ * Super Admin and Managing Partner executive access intact.
+ */
+export function canAccessApprovalsModule(user: UserProfile | null | undefined): boolean {
+  if (!isSystemUserAccount(user)) return false;
+  return isStrictSuperAdmin(user) || isManagingPartner(user) || hasAssignedApproverFlags(user);
 }
 
 /**
