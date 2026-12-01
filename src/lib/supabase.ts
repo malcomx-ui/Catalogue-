@@ -3665,9 +3665,9 @@ export const PocketBaseService = {
 export const BARBARA_FINANCE_ADMIN_PROFILE = {
   name: 'Barbara Nyangoma',
   email: 'barbaranyangoma@mkadvocates.ug',
-  role: 'admin_finance_assistant' as const,
-  roleId: 'role-admin-finance-assistant',
-  roleTitle: 'Finance & Administration',
+  role: 'administration_finance' as const,
+  roleId: 'role-administration-finance',
+  roleTitle: 'Administration & Finance',
   branchId: 'kla-hq',
   branchName: 'Kampala Central (Head Office)',
   isSuperAdmin: false,
@@ -3868,10 +3868,14 @@ export function isUserAdmin(u: any): boolean {
   if (explicitExecutiveOrSuper) return true;
 
   if (
+    role === 'administration_finance' ||
+    role === 'administration-finance' ||
     role === 'admin_finance_assistant' ||
     role === 'admin-finance-assistant' ||
     role === 'finance_assistant' ||
     role === 'finance-assistant' ||
+    roleId === 'role-administration-finance' ||
+    roleId === 'administration_finance' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'admin_finance_assistant' ||
     roleId === 'role-finance-assistant' ||
@@ -3945,7 +3949,10 @@ export function isStrictSuperAdmin(u: any): boolean {
       'role_partner',
       'branch_admin',
       'office_admin',
+      'administration_finance',
+      'role_administration_finance',
       'admin_finance_assistant',
+      'role_admin_finance_assistant',
       'finance_assistant',
       'team_lead',
       'lawyer',
@@ -3997,7 +4004,10 @@ export function isOnlySuperAdmin(u: any): boolean {
       'role_partner',
       'branch_admin',
       'office_admin',
+      'administration_finance',
+      'role_administration_finance',
       'admin_finance_assistant',
+      'role_admin_finance_assistant',
       'finance_assistant',
       'team_lead',
       'lawyer',
@@ -4073,8 +4083,12 @@ export function isAdminFinanceAssistant(u: any): boolean {
     return false;
   }
   return Boolean(
-    role === 'admin_finance_assistant' ||
+    role === 'administration_finance' ||
+      role === 'administration-finance' ||
+      role === 'admin_finance_assistant' ||
       role === 'admin-finance-assistant' ||
+      roleId === 'role-administration-finance' ||
+      roleId === 'administration_finance' ||
       roleId === 'role-admin-finance-assistant' ||
       roleId === 'admin_finance_assistant' ||
       (title.includes('admin') && title.includes('finance') && title.includes('assistant')) ||

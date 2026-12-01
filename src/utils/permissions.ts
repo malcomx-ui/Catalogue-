@@ -121,10 +121,14 @@ export function isSystemAdmin(user: UserProfile | null | undefined): boolean {
   }
 
   if (
+    role === 'administration_finance' ||
+    role === 'administration-finance' ||
     role === 'admin_finance_assistant' ||
     role === 'admin-finance-assistant' ||
     role === 'finance_assistant' ||
     role === 'finance-assistant' ||
+    roleId === 'role-administration-finance' ||
+    roleId === 'administration_finance' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'admin_finance_assistant' ||
     roleId === 'role-finance-assistant' ||
@@ -183,7 +187,10 @@ export function isStrictSuperAdmin(user: UserProfile | null | undefined): boolea
       'role_partner',
       'branch_admin',
       'office_admin',
+      'administration_finance',
+      'role_administration_finance',
       'admin_finance_assistant',
+      'role_admin_finance_assistant',
       'finance_assistant',
       'team_lead',
       'lawyer',
@@ -254,8 +261,12 @@ export function isAdminFinanceAssistant(user: UserProfile | null | undefined): b
     return false;
   }
   return Boolean(
+    role === 'administration_finance' ||
+    role === 'administration-finance' ||
     role === 'admin_finance_assistant' ||
     role === 'admin-finance-assistant' ||
+    roleId === 'role-administration-finance' ||
+    roleId === 'administration_finance' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'admin_finance_assistant' ||
     (title.includes('admin') && title.includes('finance') && title.includes('assistant')) ||

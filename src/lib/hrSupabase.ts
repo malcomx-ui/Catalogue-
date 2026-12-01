@@ -2205,7 +2205,10 @@ export function isSuperAdminUser(user?: ActiveUser | null): boolean {
       'role_partner',
       'branch_admin',
       'office_admin',
+      'administration_finance',
+      'role_administration_finance',
       'admin_finance_assistant',
+      'role_admin_finance_assistant',
       'finance_assistant',
       'team_lead',
       'lawyer',
@@ -2257,7 +2260,10 @@ export function canDeleteStaffOrEmployee(user?: ActiveUser | null): boolean {
       'role_partner',
       'branch_admin',
       'office_admin',
+      'administration_finance',
+      'role_administration_finance',
       'admin_finance_assistant',
+      'role_admin_finance_assistant',
       'finance_assistant',
       'team_lead',
       'lawyer',
@@ -2361,7 +2367,10 @@ export function isAdminFinanceAssistantUser(
   }
 
   return Boolean(
-    normalizedRole === 'admin_finance_assistant' ||
+    normalizedRole === 'administration_finance' ||
+      normalizedRoleId === 'role_administration_finance' ||
+      normalizedRoleId === 'administration_finance' ||
+      normalizedRole === 'admin_finance_assistant' ||
       normalizedRoleId === 'role_admin_finance_assistant' ||
       normalizedRoleId === 'admin_finance_assistant' ||
       (normalizedTitle.includes('admin') &&

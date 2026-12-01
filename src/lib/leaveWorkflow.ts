@@ -8,6 +8,7 @@ import {
 } from './pocketbase';
 import {
   loadUnifiedDirectory,
+  readCachedUnifiedDirectory,
   type UnifiedStaffMember,
 } from './staffDirectory';
 import { personNameMatchesStrict } from '../utils/staffCaseMatching';
@@ -457,7 +458,7 @@ function matchUnifiedDirectoryMember(
       .filter(Boolean)
   );
   const emailNorm = cleanToken(identity.email);
-  const nameNorm = cleanPersonName(identity.name);
+  const nameNorm = cleanToken(identity.name);
 
   if (idSet.size > 0) {
     const byId = cached.find(
@@ -555,18 +556,21 @@ export function enrichLeaveActorIdentity<T extends LeaveActorIdentity>(
 
 export function buildInitialLeaveSubmissionPayload(params: {
   reason?: string | null;
+  cleanReason?: string | null;
   requester: LeaveActorIdentity;
   level1Approver?: CleanApproverOption | UnifiedStaffMember | LeaveActorIdentity | null;
   workingDays?: number | null;
 }): {
   embeddedReason: string;
+  approvedBy: string | null;
   approvedByPbId: string | null;
   compactMeta: LeaveWorkflowMetadata | null;
 } {
-  const cleanReason = extractCleanLeaveReason(params.reason);
+  const cleanReason = extractCleanLeaveReason(params.cleanReason ?? params.reason);
   if (!params.level1Approver) {
     return {
       embeddedReason: cleanReason,
+      approvedBy: null,
       approvedByPbId: null,
       compactMeta: null,
     };
@@ -1647,9 +1651,14 @@ function isAdminFinanceAssistantMember(member: UnifiedStaffMember): boolean {
   const roleTitleNorm = cleanToken(member.roleTitle);
   const jobTitleNorm = cleanToken(member.jobTitle);
   return Boolean(
-    roleNorm === 'admin_finance_assistant' ||
+    roleNorm === 'administration_finance' ||
+      roleIdNorm === 'role_administration_finance' ||
+      roleIdNorm === 'administration_finance' ||
+      roleNorm === 'admin_finance_assistant' ||
       roleIdNorm === 'role_admin_finance_assistant' ||
       roleIdNorm === 'admin_finance_assistant' ||
+      (roleTitleNorm.includes('finance') && roleTitleNorm.includes('administration')) ||
+      (jobTitleNorm.includes('finance') && jobTitleNorm.includes('administration')) ||
       (roleTitleNorm.includes('admin') &&
         roleTitleNorm.includes('finance') &&
         roleTitleNorm.includes('assistant')) ||

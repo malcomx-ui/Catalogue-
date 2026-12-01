@@ -67,6 +67,8 @@ export function isCurrentPbRecordStrictSuperAdmin(): boolean {
       'role_partner',
       'branch_admin',
       'office_admin',
+      'administration_finance',
+      'role_administration_finance',
       'admin_finance_assistant',
       'finance_assistant',
       'team_lead',
@@ -742,6 +744,24 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
     };
   }
   if (
+    reqRoleLower === 'administration_finance' ||
+    reqRoleIdLower === 'role-administration-finance' ||
+    recTitleLower === 'administration & finance' ||
+    recTitleLower === 'administration and finance' ||
+    recTitleLower === 'finance & administration' ||
+    recTitleLower === 'finance and administration' ||
+    recTitleLower === 'administration_finance'
+  ) {
+    return {
+      ...record,
+      role: 'administration_finance',
+      role_id: 'role-administration-finance',
+      role_title: reqTitle || record?.role_title || 'Administration & Finance',
+      is_super_admin: false,
+      is_branch_admin: false,
+    };
+  }
+  if (
     reqRoleLower === 'finance_assistant' ||
     reqRoleIdLower === 'role-finance-assistant' ||
     recTitleLower === 'finance assistant' ||
@@ -774,6 +794,14 @@ function getSchemaFallbackRoles(rawRole: string, rawRoleId: string, rawTitle: st
   const roleId = rawRoleId.trim().toLowerCase();
   const title = rawTitle.trim().toLowerCase();
 
+  if (
+    role === 'administration_finance' ||
+    roleId === 'role-administration-finance' ||
+    title === 'administration & finance' ||
+    title === 'finance & administration'
+  ) {
+    return ['admin_finance_assistant', 'lawyer'];
+  }
   if (role === 'finance_assistant' || roleId === 'role-finance-assistant' || title === 'finance assistant') {
     return ['admin_finance_assistant', 'lawyer'];
   }

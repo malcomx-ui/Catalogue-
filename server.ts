@@ -149,6 +149,13 @@ function getServerSchemaFallbackRoles(roleVal: string, titleVal: string): string
     push('partner');
     push('admin');
     push('lawyer');
+  } else if (
+    roleVal === 'administration_finance' ||
+    titleVal === 'administration & finance' ||
+    titleVal === 'finance & administration'
+  ) {
+    push('admin_finance_assistant');
+    push('lawyer');
   } else if (roleVal === 'finance_assistant' || titleVal === 'finance assistant') {
     push('admin_finance_assistant');
     push('lawyer');
@@ -591,6 +598,32 @@ const DEFAULT_DATABASE = {
         canLogFileMovement: true,
         canManageDocuments: true,
         canViewFinancials: false,
+        canManageRoles: false,
+        canManageUsers: false,
+        canManageBranches: false,
+      },
+    },
+    {
+      id: 'role-administration-finance',
+      name: 'Administration & Finance',
+      description: 'Firm-wide Administration & Finance: overall firm administrator for Finance and HR across all 7 branches (Kampala, Fort Portal, Mbarara, Masindi, Masaka, Gulu, Jinja), including Employee Directory, Leave Management, eRequisition, and Finance Approvals.',
+      isSuperAdmin: false,
+      isSystem: true,
+      badgeColor: 'bg-teal-100 text-teal-800 border-teal-200',
+      permissions: {
+        canViewAllBranches: true,
+        canCreateCases: true,
+        canEditCases: true,
+        canDeleteCases: true,
+        canBulkImport: false,
+        can_import_mortgages: false,
+        canBulkExport: false,
+        canPrintCauseList: true,
+        canScheduleHearings: true,
+        canRecordOutcomes: true,
+        canLogFileMovement: true,
+        canManageDocuments: true,
+        canViewFinancials: true,
         canManageRoles: false,
         canManageUsers: false,
         canManageBranches: false,
@@ -1714,15 +1747,36 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
   }
 
   if (
+    lowerId === 'role-administration-finance' ||
+    lowerId === 'administration_finance' ||
+    lowerId === 'administration-finance' ||
+    clean.includes('administration & finance') ||
+    clean.includes('administration and finance') ||
+    clean.includes('finance & administration') ||
+    clean.includes('finance and administration') ||
+    lowerTitle === 'administration & finance' ||
+    lowerTitle === 'administration and finance' ||
+    lowerTitle === 'finance & administration' ||
+    lowerTitle === 'finance and administration' ||
+    lowerTitle === 'firm-wide finance & administration' ||
+    lowerTitle === 'firm-wide administration & finance' ||
+    (lowerTitle.includes('finance') && lowerTitle.includes('administration') && !lowerTitle.includes('assistant'))
+  ) {
+    return {
+      roleId: 'role-administration-finance',
+      role: 'administration_finance',
+      roleTitle: 'Administration & Finance',
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
+  if (
     lowerId === 'role-admin-finance-assistant' ||
     lowerId === 'admin_finance_assistant' ||
     lowerId === 'admin-finance-assistant' ||
     clean.includes('admin & finance assistant') ||
     clean.includes('admin and finance assistant') ||
-    lowerTitle === 'finance & administration' ||
-    lowerTitle === 'finance and administration' ||
-    lowerTitle === 'firm-wide finance & administration' ||
-    (lowerTitle.includes('finance') && lowerTitle.includes('administration')) ||
     (lowerTitle.includes('admin') && lowerTitle.includes('finance') && lowerTitle.includes('assistant'))
   ) {
     return {
@@ -1830,7 +1884,7 @@ function extractPasswordFromRollNo(rawRollNo?: string): { rollNo: string; passwo
 function defaultRolePassword(roleId: string): string {
   if (roleId === 'role-super-admin') return 'Admin@2026';
   if (roleId === 'role-admin') return 'Branch@2026';
-  if (roleId === 'role-admin-finance-assistant') return 'Finance@2026';
+  if (roleId === 'role-administration-finance' || roleId === 'role-admin-finance-assistant') return 'Finance@2026';
   if (roleId === 'role-clerk') return 'Clerk@2026';
   return 'Lawyer@2026';
 }
@@ -2787,9 +2841,9 @@ const FINANCE_ADMIN_ACCOUNT_SPEC = {
   name: 'Barbara Nyangoma',
   firstName: 'Barbara',
   lastName: 'Nyangoma',
-  role: 'admin_finance_assistant',
-  roleId: 'role-admin-finance-assistant',
-  roleTitle: 'Finance & Administration',
+  role: 'administration_finance',
+  roleId: 'role-administration-finance',
+  roleTitle: 'Administration & Finance',
   branchId: 'kla-hq',
   branchName: 'Kampala Central (Head Office)',
   isSuperAdmin: false,
@@ -4135,12 +4189,14 @@ function isApproverActor(actor: ReturnType<typeof resolveRequestActor>): boolean
     role === 'partner' ||
     role === 'admin' ||
     role === 'branch_admin' ||
+    role === 'administration_finance' ||
     role === 'admin_finance_assistant' ||
     role === 'finance_assistant' ||
     roleId === 'role-super-admin' ||
     roleId === 'role-superadmin' ||
     roleId === 'role-partner' ||
     roleId === 'role-admin' ||
+    roleId === 'role-administration-finance' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'role-finance'
   );

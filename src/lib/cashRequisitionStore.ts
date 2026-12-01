@@ -735,7 +735,10 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
     !isSuperAdmin &&
       !isManagingPartner &&
       !isFinanceAssistant &&
-      (role === 'admin_finance_assistant' ||
+      (role === 'administration_finance' ||
+        roleId === 'role_administration_finance' ||
+        roleId === 'administration_finance' ||
+        role === 'admin_finance_assistant' ||
         roleId === 'role_admin_finance_assistant' ||
         roleId === 'admin_finance_assistant' ||
         (roleTitleLower.includes('admin') &&

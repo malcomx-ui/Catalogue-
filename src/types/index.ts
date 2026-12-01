@@ -6,6 +6,7 @@ export type CanonicalUserRole =
   | 'team_lead'
   | 'lawyer'
   | 'clerk'
+  | 'administration_finance'
   | 'admin_finance_assistant'
   | 'finance_assistant';
 
@@ -23,6 +24,7 @@ export const CANONICAL_ROLE_TITLES: Record<CanonicalUserRole, string> = {
   team_lead: 'Regional Team Lead',
   lawyer: 'Litigation Advocate',
   clerk: 'Court & Registry Clerk',
+  administration_finance: 'Administration & Finance',
   admin_finance_assistant: 'Admin & Finance Assistant',
   finance_assistant: 'Finance Assistant',
 };
@@ -35,6 +37,7 @@ export const CANONICAL_ROLE_IDS: Record<CanonicalUserRole, string> = {
   team_lead: 'role-team-lead',
   lawyer: 'role-advocate',
   clerk: 'role-clerk',
+  administration_finance: 'role-administration-finance',
   admin_finance_assistant: 'role-admin-finance-assistant',
   finance_assistant: 'role-finance-assistant',
 };
@@ -84,12 +87,20 @@ const KNOWN_TITLE_OWNER_ROLE: Record<string, CanonicalUserRole> = {
   'court clerk': 'clerk',
   'registry clerk': 'clerk',
   clerk: 'clerk',
+  // administration_finance
+  'administration & finance': 'administration_finance',
+  'administration and finance': 'administration_finance',
+  'finance & administration': 'administration_finance',
+  'finance and administration': 'administration_finance',
+  'firm-wide finance & administration': 'administration_finance',
+  'firm wide finance & administration': 'administration_finance',
+  'firm-wide administration & finance': 'administration_finance',
+  'firm wide administration & finance': 'administration_finance',
+  administration_finance: 'administration_finance',
+  'administration-finance': 'administration_finance',
+  'role-administration-finance': 'administration_finance',
   // admin_finance_assistant
   'admin & finance assistant': 'admin_finance_assistant',
-  'finance & administration': 'admin_finance_assistant',
-  'finance and administration': 'admin_finance_assistant',
-  'firm-wide finance & administration': 'admin_finance_assistant',
-  'firm wide finance & administration': 'admin_finance_assistant',
   admin_finance_assistant: 'admin_finance_assistant',
   'admin-finance-assistant': 'admin_finance_assistant',
   // finance_assistant
@@ -112,6 +123,8 @@ export const USER_ROLE_LABELS: Record<string, string> = {
   'role-admin': CANONICAL_ROLE_TITLES.branch_admin,
   'role-team-lead': CANONICAL_ROLE_TITLES.team_lead,
   'role-advocate': CANONICAL_ROLE_TITLES.lawyer,
+  'role-administration-finance': CANONICAL_ROLE_TITLES.administration_finance,
+  'administration-finance': CANONICAL_ROLE_TITLES.administration_finance,
   'role-admin-finance-assistant': CANONICAL_ROLE_TITLES.admin_finance_assistant,
   'role-finance-assistant': CANONICAL_ROLE_TITLES.finance_assistant,
   'role-clerk': CANONICAL_ROLE_TITLES.clerk,
@@ -130,6 +143,8 @@ export const USER_ROLE_BADGES: Record<string, string> = {
   team_lead: 'bg-blue-100 text-blue-800 border-blue-200',
   lawyer: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   advocate: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+  administration_finance: 'bg-teal-100 text-teal-800 border-teal-200',
+  'administration-finance': 'bg-teal-100 text-teal-800 border-teal-200',
   admin_finance_assistant: 'bg-teal-100 text-teal-800 border-teal-200',
   finance_assistant: 'bg-cyan-100 text-cyan-800 border-cyan-200',
   clerk: 'bg-slate-100 text-slate-800 border-slate-200',
@@ -139,9 +154,10 @@ export const USER_ROLE_BADGES: Record<string, string> = {
   'role-admin': 'bg-indigo-100 text-indigo-800 border-indigo-200',
   'role-team-lead': 'bg-blue-100 text-blue-800 border-blue-200',
   'role-advocate': 'bg-emerald-100 text-emerald-800 border-emerald-200',
+  'role-administration-finance': 'bg-teal-100 text-teal-800 border-teal-200',
   'role-admin-finance-assistant': 'bg-teal-100 text-teal-800 border-teal-200',
   'role-finance-assistant': 'bg-cyan-100 text-cyan-800 border-cyan-200',
-  'role-clerk': 'bg-slate-100 text-slate-800 border-slate-200',
+  'role-clerk': 'bg-slate-100 text-slate-800 border-cyan-200',
 };
 
 export interface ResolvedRoleMeta {
@@ -183,13 +199,22 @@ export function resolveCanonicalRoleFromTitle(rawRoleTitle?: string | null): Can
   if (rTitle === 'role-partner' || rTitle === 'firm partner' || rTitle === 'senior partner') return 'partner';
   if (rTitle === 'role-finance-assistant') return 'finance_assistant';
   if (
-    rTitle === 'role-admin-finance-assistant' ||
-    rTitle === 'admin and finance assistant' ||
+    rTitle === 'role-administration-finance' ||
+    rTitle === 'administration & finance' ||
+    rTitle === 'administration and finance' ||
     rTitle === 'finance & administration' ||
     rTitle === 'finance and administration' ||
     rTitle === 'firm-wide finance & administration' ||
     rTitle === 'firm wide finance & administration' ||
-    (rTitle.includes('finance') && rTitle.includes('administration')) ||
+    rTitle === 'firm-wide administration & finance' ||
+    rTitle === 'firm wide administration & finance' ||
+    (rTitle.includes('finance') && rTitle.includes('administration') && !rTitle.includes('assistant'))
+  ) {
+    return 'administration_finance';
+  }
+  if (
+    rTitle === 'role-admin-finance-assistant' ||
+    rTitle === 'admin and finance assistant' ||
     (rTitle.includes('admin') && rTitle.includes('finance') && rTitle.includes('assistant'))
   ) {
     return 'admin_finance_assistant';
@@ -272,13 +297,23 @@ export function resolveCanonicalRoleKey(
       return 'finance_assistant';
     }
     if (
+      tok === 'role-administration-finance' ||
+      tok === 'administration_finance' ||
+      tok === 'administration-finance' ||
+      tok === 'administration & finance' ||
+      tok === 'administration and finance' ||
+      tok === 'finance & administration' ||
+      tok === 'finance and administration' ||
+      tok === 'firm-wide finance & administration' ||
+      tok === 'firm-wide administration & finance'
+    ) {
+      return 'administration_finance';
+    }
+    if (
       tok === 'role-admin-finance-assistant' ||
       tok === 'admin_finance_assistant' ||
       tok === 'admin-finance-assistant' ||
-      tok === 'admin & finance assistant' ||
-      tok === 'finance & administration' ||
-      tok === 'finance and administration' ||
-      tok === 'firm-wide finance & administration'
+      tok === 'admin & finance assistant'
     ) {
       return 'admin_finance_assistant';
     }
@@ -314,6 +349,9 @@ export function resolveCanonicalRoleKey(
   }
   if (titleKey === 'finance_assistant') {
     return 'finance_assistant';
+  }
+  if (titleKey === 'administration_finance') {
+    return 'administration_finance';
   }
 
   const idKey = checkToken(rId);
@@ -414,6 +452,9 @@ export function resolveCanonicalRoleMeta(
           r === 'role-admin' ||
           r === 'branch_admin' ||
           r === 'office_admin' ||
+          r === 'role-administration-finance' ||
+          r === 'administration_finance' ||
+          r === 'administration-finance' ||
           r === 'role-admin-finance-assistant' ||
           r === 'admin_finance_assistant' ||
           r === 'admin-finance-assistant' ||
@@ -489,34 +530,50 @@ export function resolveCanonicalRoleMeta(
   }
 
   if (
+    r === 'role-administration-finance' ||
+    r === 'administration_finance' ||
+    r === 'administration-finance' ||
+    rRaw === 'administration_finance' ||
+    rRaw === 'administration-finance' ||
+    rRaw === 'administration & finance' ||
+    rRaw === 'administration and finance' ||
+    rRaw === 'finance & administration' ||
+    rRaw === 'finance and administration' ||
+    rRaw === 'firm-wide finance & administration' ||
+    titleRole === 'administration_finance' ||
+    rTitle === 'administration & finance' ||
+    rTitle === 'administration and finance' ||
+    rTitle === 'finance & administration' ||
+    rTitle === 'finance and administration' ||
+    rTitle === 'firm-wide finance & administration' ||
+    rTitle === 'administration_finance' ||
+    rTitle === 'administration-finance'
+  ) {
+    return {
+      roleId: CANONICAL_ROLE_IDS.administration_finance,
+      role: 'administration_finance',
+      roleTitle: CANONICAL_ROLE_TITLES.administration_finance,
+      isSuperAdmin: false,
+      isBranchAdmin: false,
+    };
+  }
+
+  if (
     r === 'role-admin-finance-assistant' ||
     r === 'admin_finance_assistant' ||
     r === 'admin-finance-assistant' ||
     rRaw === 'admin_finance_assistant' ||
     rRaw === 'admin-finance-assistant' ||
     rRaw === 'admin & finance assistant' ||
-    rRaw === 'finance & administration' ||
-    rRaw === 'finance and administration' ||
-    rRaw === 'firm-wide finance & administration' ||
     titleRole === 'admin_finance_assistant' ||
     rTitle === 'admin & finance assistant' ||
-    rTitle === 'finance & administration' ||
-    rTitle === 'finance and administration' ||
-    rTitle === 'firm-wide finance & administration' ||
     rTitle === 'admin_finance_assistant' ||
     rTitle === 'admin-finance-assistant'
   ) {
-    const preservedAdminFinanceTitle =
-      trimmedTitle &&
-      (rTitle === 'finance & administration' ||
-        rTitle === 'finance and administration' ||
-        rTitle === 'firm-wide finance & administration')
-        ? trimmedTitle
-        : CANONICAL_ROLE_TITLES.admin_finance_assistant;
     return {
       roleId: CANONICAL_ROLE_IDS.admin_finance_assistant,
       role: 'admin_finance_assistant',
-      roleTitle: preservedAdminFinanceTitle,
+      roleTitle: CANONICAL_ROLE_TITLES.admin_finance_assistant,
       isSuperAdmin: false,
       isBranchAdmin: false,
     };
@@ -758,7 +815,7 @@ export interface BranchStaffMember {
   id: string;
   employeeId?: string | null;
   name: string;
-  role: 'super_admin' | 'managing_partner' | 'partner' | 'admin' | 'branch_admin' | 'team_lead' | 'lawyer' | 'office_admin' | 'admin_finance_assistant' | 'finance_assistant' | 'clerk';
+  role: 'super_admin' | 'managing_partner' | 'partner' | 'admin' | 'branch_admin' | 'team_lead' | 'lawyer' | 'office_admin' | 'administration_finance' | 'admin_finance_assistant' | 'finance_assistant' | 'clerk';
   roleTitle: string;
   email: string;
   phone?: string;
