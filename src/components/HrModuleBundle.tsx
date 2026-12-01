@@ -4,6 +4,7 @@ import {
   isSuperAdminUser,
   isManagingPartnerUser,
   isAdminFinanceAssistantUser,
+  isFinanceAssistantUser,
   isAnyFinanceAssistantUser,
   canDeleteStaffOrEmployee,
   canAccessHrManagement,
@@ -13,6 +14,7 @@ import {
   getStaffLeaveBalances,
   type StaffLeaveBalance,
 } from '../lib/hrSupabase';
+import { canAccessApprovalsModule } from '../utils/permissions';
 import CashRequisitionModule from './CashRequisitionModule';
 import {
   type ApprovalActionType,
@@ -75,6 +77,7 @@ import {
 } from '../utils/dob';
 import { calculateUgandaWorkingDays } from '../utils/ugandaHolidays';
 import {
+  calculateWorkingDaysInYear,
   findMatchingInitialAllocation,
   getCurrentEatYear,
   LEAVE_ADJUSTMENTS_UPDATED_EVENT,
@@ -88,7 +91,9 @@ import {
 } from '../utils/leavePolicy';
 import {
   assertCanReviewLeave,
+  canActorReviewFinal,
   checkActiveLeaveRequestRestriction,
+  countPendingLeaveApprovalsForActor,
   decideLeaveFinal,
   extractCleanLeaveReason,
   getLeaveDisplayStatus,
@@ -1145,6 +1150,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const isSuperAdmin = isSuperAdminUser(currentUser);
   const isManagingPartner = isManagingPartnerUser(currentUser);
   const canDeleteEmployees = canDeleteStaffOrEmployee(currentUser);
+  const isAdminFinanceAssistant = !isSuperAdmin && !isManagingPartner && isAdminFinanceAssistantUser(currentUser);
+  const isFinanceAssistantOnly = !isSuperAdmin && !isManagingPartner && isFinanceAssistantUser(currentUser);
   const isFinanceAssistant = !isSuperAdmin && !isManagingPartner && isAnyFinanceAssistantUser(currentUser);
   const canApproveRequisitions = canApproveCashRequisitions(currentUser);
   const pendingRequisitionsCount = useMemo(
@@ -1268,7 +1275,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             invalidatePbCache('pb:page:employees');
           }
 
-          void getStaffLeaveBalances().then((res) => {
+          void getStaffLeaveBalances({ configuredHolidays }).then((res) => {
             if (res.success) {
               setLeaveBalancesById(res.byEmployeeId);
               setLeaveBalancesByEmail(res.byEmail);
@@ -1500,9 +1507,42 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     [leaveRequests]
   );
 
+  const actionablePendingLeaveCount = useMemo(() => {
+    const actor = currentUser
+      ? {
+          id: currentUser.id || null,
+          userId: currentUser.id || null,
+          employeeId: currentUser.employeeId || currentUser.employee_id || null,
+          email: currentUser.email || null,
+          name: currentUser.name || null,
+          isLevel1Approver: Boolean(
+            currentUser.isLevel1Approver ?? currentUser.is_level1_approver
+          ),
+          isLevel2Approver: Boolean(
+            currentUser.isLevel2Approver ?? currentUser.is_level2_approver
+          ),
+          isFinalApprover: Boolean(
+            currentUser.isFinalApprover ?? currentUser.is_final_approver
+          ),
+          isBranchAdmin: Boolean(
+            (currentUser as any)?.isBranchAdmin ?? (currentUser as any)?.is_branch_admin
+          ),
+          isSuperAdmin,
+          isAdminFinanceAssistant,
+          branchId: currentUser.branchId || null,
+          branchName: currentUser.branchName || null,
+        }
+      : null;
+    return countPendingLeaveApprovalsForActor(
+      leaveRequests,
+      actor,
+      canAccessApprovalsModule(currentUser)
+    );
+  }, [leaveRequests, currentUser, isSuperAdmin, isAdminFinanceAssistant]);
+
   useEffect(() => {
-    onPendingLeaveCountChange?.(pendingLeaveCount);
-  }, [pendingLeaveCount, onPendingLeaveCountChange]);
+    onPendingLeaveCountChange?.(leaveRequestsOnly ? actionablePendingLeaveCount : pendingLeaveCount);
+  }, [leaveRequestsOnly, actionablePendingLeaveCount, pendingLeaveCount, onPendingLeaveCountChange]);
 
   const currentEatMonthInfo = useMemo(() => getEatDateParts(), []);
 
@@ -1544,7 +1584,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     if (typeof window === 'undefined') return;
     const handleTypesChanged = () => {
       setLeaveTypes(readCachedLeaveTypes());
-      void getStaffLeaveBalances().then((res) => {
+      void getStaffLeaveBalances({ configuredHolidays }).then((res) => {
         if (res.success) {
           setLeaveBalancesById(res.byEmployeeId);
           setLeaveBalancesByEmail(res.byEmail);
@@ -1557,7 +1597,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
       window.removeEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, handleTypesChanged);
     };
-  }, []);
+  }, [configuredHolidays]);
 
   // Employee CRUD handlers
   const openAddEmployee = () => {
@@ -2596,41 +2636,47 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       setReviewingLeaveId(leave.id);
       return;
     }
+    const targetEmp = employeeMap.get(leave.employee_id);
+    const enrichedLeave = {
+      ...leave,
+      employeeEmail: targetEmp?.email || undefined,
+      employeeName: targetEmp ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim() : undefined,
+    };
+    const actorIdentity = {
+      id: currentUser?.id || null,
+      userId: currentUser?.id || null,
+      employeeId: currentUser?.employeeId || currentUser?.employee_id || null,
+      email: currentUser?.email || null,
+      name: currentUser?.name || null,
+      isLevel1Approver: Boolean(currentUser?.isLevel1Approver ?? currentUser?.is_level1_approver),
+      isLevel2Approver: Boolean(currentUser?.isLevel2Approver ?? currentUser?.is_level2_approver),
+      isFinalApprover: Boolean(currentUser?.isFinalApprover ?? currentUser?.is_final_approver),
+      isSuperAdmin,
+      isBranchAdmin: Boolean(
+        (currentUser as any)?.isBranchAdmin ?? (currentUser as any)?.is_branch_admin
+      ),
+      isAdminFinanceAssistant,
+      branchId: currentUser?.branchId || null,
+      branchName: currentUser?.branchName || null,
+    };
+    if (
+      leaveDisplay.stage !== 'awaiting_final_approval' ||
+      !canActorReviewFinal(actorIdentity, enrichedLeave)
+    ) {
+      setReviewingLeaveId(leave.id);
+      return;
+    }
     setUpdatingLeaveId(leave.id);
     setErrorMsg(null);
     try {
-      const targetEmp = employeeMap.get(leave.employee_id);
-      const actorIdentity = {
-        id: currentUser?.id || null,
-        userId: currentUser?.id || null,
-        employeeId: currentUser?.employeeId || currentUser?.employee_id || null,
-        email: currentUser?.email || null,
-        name: currentUser?.name || null,
-        isLevel1Approver: Boolean(currentUser?.isLevel1Approver ?? currentUser?.is_level1_approver),
-        isLevel2Approver: Boolean(currentUser?.isLevel2Approver ?? currentUser?.is_level2_approver),
-        isFinalApprover: Boolean(currentUser?.isFinalApprover ?? currentUser?.is_final_approver),
-        isSuperAdmin,
-        isBranchAdmin: Boolean(
-          (currentUser as any)?.isBranchAdmin ?? (currentUser as any)?.is_branch_admin
-        ),
-        isAdminFinanceAssistant: isFinanceAssistant,
-      };
       assertCanReviewLeave({
-        leave: {
-          ...leave,
-          employeeEmail: targetEmp?.email || undefined,
-          employeeName: targetEmp ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim() : undefined,
-        },
+        leave: enrichedLeave,
         actor: actorIdentity,
         stage: 'final',
       });
 
       const updatedMeta = await decideLeaveFinal({
-        leave: {
-          ...leave,
-          employeeEmail: targetEmp?.email || undefined,
-          employeeName: targetEmp ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim() : undefined,
-        },
+        leave: enrichedLeave,
         actor: actorIdentity,
         decision,
         configuredHolidays,
@@ -2650,7 +2696,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             : item
         )
       );
-      void getStaffLeaveBalances().then((res) => {
+      void getStaffLeaveBalances({ configuredHolidays }).then((res) => {
         if (res.success) {
           setLeaveBalancesById(res.byEmployeeId);
           setLeaveBalancesByEmail(res.byEmail);
@@ -2719,29 +2765,53 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       leaveTypes.find((t) => t.code === 'annual' && t.isActive) ||
       leaveTypes.find((t) => t.code === 'annual');
     const annualEntitlement =
-      annualPolicy?.permittedDays !== undefined
+      bal?.annual_entitlement ??
+      (annualPolicy?.permittedDays !== undefined
         ? annualPolicy.permittedDays + (bal?.carry_over_days ?? 0)
-        : bal?.annual_entitlement ?? 21;
+        : 21);
+    const matchesSelectedEmp = (l: WorkspaceLeaveItem) =>
+      l.employee_id === selectedEmployee.id ||
+      (em !== '' && String(l.employeeEmail || '').trim().toLowerCase() === em);
     const usedLeaveDays =
       bal?.used_days ??
       hrWorkspaceLeaves
         .filter(
           (l) =>
-            l.employee_id === selectedEmployee.id &&
+            matchesSelectedEmp(l) &&
             l.status === 'Approved' &&
             l.leave_type.toLowerCase().includes('annual')
         )
-        .reduce((acc, l) => acc + l.days, 0);
+        .reduce(
+          (acc, l) =>
+            acc +
+            calculateWorkingDaysInYear(
+              l.start_date,
+              l.end_date,
+              currentEatYear,
+              configuredHolidays
+            ),
+          0
+        );
     const pendingLeaveDays =
       bal?.pending_days ??
       hrWorkspaceLeaves
         .filter(
           (l) =>
-            l.employee_id === selectedEmployee.id &&
+            matchesSelectedEmp(l) &&
             l.status === 'Pending' &&
             l.leave_type.toLowerCase().includes('annual')
         )
-        .reduce((acc, l) => acc + l.days, 0);
+        .reduce(
+          (acc, l) =>
+            acc +
+            calculateWorkingDaysInYear(
+              l.start_date,
+              l.end_date,
+              currentEatYear,
+              configuredHolidays
+            ),
+          0
+        );
     const otherLeaveDays = bal?.other_used_days ?? 0;
     const leaveRemaining = Math.max(0, annualEntitlement - usedLeaveDays);
     const leaveRemainingPercent =
@@ -2911,8 +2981,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   ? 'Super Admin'
                   : isManagingPartner
                   ? 'Managing Partner'
-                  : isFinanceAssistant
+                  : isAdminFinanceAssistant
                   ? 'Admin & Finance Assistant'
+                  : isFinanceAssistantOnly
+                  ? 'Finance Assistant'
                   : 'HR Manager'}
               </span>
             </div>
@@ -3023,7 +3095,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           <div className="text-2xl font-bold text-[#C35500] dark:text-[#FFAC4B] tabular-nums mt-3">
             {pendingLeaveCount}
           </div>
-          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">Awaiting partner decision</p>
+          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">Pending leave approval</p>
         </div>
 
         <div

@@ -550,10 +550,34 @@ export async function safePbCreate<T = any>(
   }
 }
 
+function extractEmbeddedLeaveStage(record: any): string {
+  const fields = [record?.workflow_meta, record?.notes, record?.reason];
+  for (const field of fields) {
+    if (typeof field !== 'string') continue;
+    const markerIdx = field.indexOf('[MK_LEAVE_META]:');
+    if (markerIdx < 0) continue;
+    try {
+      const rawJson = field.slice(markerIdx + '[MK_LEAVE_META]:'.length).trim();
+      const parsed = JSON.parse(rawJson);
+      const stage = String(parsed?.st || parsed?.workflowStage || '').trim().toLowerCase();
+      if (stage) return stage;
+    } catch {
+      // ignore malformed embedded metadata
+    }
+  }
+  return '';
+}
+
 function isProtectedApprovedRecord(collection: string, record: any): boolean {
   if (!record || typeof record !== 'object') return false;
   const statusNorm = String(record.status ?? '').trim().toLowerCase();
-  const stageNorm = String(record.workflow_stage ?? record.stage ?? '').trim().toLowerCase();
+  const embeddedStage =
+    collection === 'leave_requests' ? extractEmbeddedLeaveStage(record) : '';
+  const stageNorm = String(
+    record.workflow_stage ?? record.stage ?? embeddedStage ?? ''
+  )
+    .trim()
+    .toLowerCase();
 
   if (collection === 'leave_requests') {
     if (stageNorm === 'approved') return true;

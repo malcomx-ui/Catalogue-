@@ -3,10 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { getEffectiveUser } from '../../lib/supabase';
 import {
   pb,
-  escapePbFilterValue,
-  isCollectionKnownMissing,
   isValidPocketBaseId,
-  safePbGetFullList,
 } from '../../lib/pocketbase';
 import {
   submitLeaveRequest,
@@ -21,16 +18,23 @@ import { resolveRoleDisplayTitle } from '../../types';
 import { extractBirthDateParts, formatBirthdayCardDate } from '../../utils/dob';
 import { calculateUgandaWorkingDays } from '../../utils/ugandaHolidays';
 import {
+  LEAVE_ADJUSTMENTS_UPDATED_EVENT,
   LEAVE_SNAPSHOTS_UPDATED_EVENT,
   LEAVE_TYPES_UPDATED_EVENT,
   buildLeaveBalanceReport,
   getCurrentEatYear,
+  loadInitialLeaveAllocations,
+  loadLeaveBalanceAdjustments,
   loadLeaveTypes,
   loadLeaveYearSnapshots,
+  readCachedInitialLeaveAllocations,
+  readCachedLeaveBalanceAdjustments,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
+  type LeaveBalanceAdjustmentRecord,
   type LeaveTypePolicy,
   type LeaveYearSnapshotRecord,
+  type StaffInitialLeaveAllocationRecord,
 } from '../../utils/leavePolicy';
 import { showCleanMessage } from '../../utils/notification';
 import {
@@ -58,6 +62,7 @@ import {
   extractCleanLeaveReason,
   getLeaveDisplayStatus,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  loadAllLeaveRequestsMerged,
   normalizeLeaveRecord,
   resolveLeaveAttachment,
   submitLeaveWorkflowSubmission,
@@ -193,6 +198,12 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   const [snapshots, setSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
     readCachedLeaveYearSnapshots()
   );
+  const [initialLeaveAllocations, setInitialLeaveAllocations] = useState<
+    StaffInitialLeaveAllocationRecord[]
+  >(() => readCachedInitialLeaveAllocations());
+  const [leaveBalanceAdjustments, setLeaveBalanceAdjustments] = useState<
+    LeaveBalanceAdjustmentRecord[]
+  >(() => readCachedLeaveBalanceAdjustments());
   const [tasks, setTasks] = useState<WorkspaceTaskItem[]>(() => readLocalPersonalTasks());
   const [fallbackRequisitions, setFallbackRequisitions] = useState<CashRequisitionItem[]>(() =>
     loadLocalRequisitions()
@@ -324,28 +335,16 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
           .trim()
           .toLowerCase();
 
-        const idCandidates = Array.from(
-          new Set([empId, userId, pbAuthUserId].filter((id) => id && isValidPocketBaseId(id)))
-        );
-
-        const leaveFilter =
-          idCandidates.length > 0
-            ? idCandidates
-                .map((id) => `employee_id="${escapePbFilterValue(id)}"`)
-                .join(' || ')
-            : undefined;
-
-        const [typesRes, snapsRes, pbLeavesRes] = await Promise.all([
+        const [typesRes, snapsRes, allocsRes, adjRes, allMergedLeaves] = await Promise.all([
           loadLeaveTypes({ forceRefresh }),
           loadLeaveYearSnapshots({ employeeId: empId || undefined, forceRefresh }),
-          !isCollectionKnownMissing('leave_requests')
-            ? safePbGetFullList<any>('leave_requests', {
-                filter: leaveFilter,
-                sort: '-created',
-                pageSize: 200,
-                cacheTtlMs: forceRefresh ? 0 : 8000,
-              })
-            : Promise.resolve({ data: null, error: null, missingCollection: true }),
+          loadInitialLeaveAllocations({ forceRefresh }).catch(() =>
+            readCachedInitialLeaveAllocations()
+          ),
+          loadLeaveBalanceAdjustments({ forceRefresh }).catch(() =>
+            readCachedLeaveBalanceAdjustments()
+          ),
+          loadAllLeaveRequestsMerged(forceRefresh).catch(() => []),
         ]);
 
         if (typesRes?.policies) {
@@ -354,38 +353,88 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         if (snapsRes?.snapshots) {
           setSnapshots(snapsRes.snapshots);
         }
+        if (Array.isArray(allocsRes)) {
+          setInitialLeaveAllocations(allocsRes);
+        }
+        if (Array.isArray(adjRes)) {
+          setLeaveBalanceAdjustments(adjRes);
+        }
 
         const localAll = readLocalPersonalLeaves();
-        const idSet = new Set([empId, userId].filter(Boolean).map((v) => v.toLowerCase()));
+        const idSet = new Set(
+          [
+            empId,
+            userId,
+            pbAuthUserId,
+            effectiveUser?.id,
+            (effectiveUser as any)?.employeeId,
+            (effectiveUser as any)?.employee_id,
+            foundUnified?.id,
+            foundUnified?.employeeId,
+            foundUnified?.userId,
+          ]
+            .filter(Boolean)
+            .map((v) => String(v).trim().toLowerCase())
+        );
 
-        const isMyLeave = (lr: { employee_id?: string; employeeEmail?: string; employeeName?: string }) => {
-          const lrEmp = String(lr.employee_id || '').trim().toLowerCase();
-          const lrEmail = String(lr.employeeEmail || '').trim().toLowerCase();
-          if (lrEmp && idSet.has(lrEmp)) return true;
-          if (email && lrEmail && lrEmail === email) return true;
+        const isMyLeave = (lr: {
+          employee_id?: string;
+          employeeEmail?: string;
+          employee_email?: string;
+          requester_email?: string;
+          requester_user_id?: string;
+          requester_employee_id?: string;
+          user_id?: string;
+          requesterUserId?: string;
+          requesterEmployeeId?: string;
+        }) => {
+          const idFields = [
+            lr.employee_id,
+            lr.requester_user_id,
+            lr.requester_employee_id,
+            lr.user_id,
+            lr.requesterUserId,
+            lr.requesterEmployeeId,
+          ]
+            .map((v) => String(v || '').trim().toLowerCase())
+            .filter(Boolean);
+          if (idFields.some((v) => idSet.has(v))) return true;
+          const emailFields = [lr.employeeEmail, lr.employee_email, lr.requester_email]
+            .map((v) => String(v || '').trim().toLowerCase())
+            .filter(Boolean);
+          if (email && emailFields.some((v) => v === email)) return true;
           return false;
         };
 
-        const mappedRemote: WorkspaceLeaveItem[] = Array.isArray(pbLeavesRes?.data)
-          ? pbLeavesRes.data
-              .filter((row: any) => {
-                if (leaveFilter) return true;
-                return isMyLeave({
-                  employee_id: row.employee_id,
-                  employeeEmail: row.employee_email,
-                });
-              })
+        const mappedRemote: WorkspaceLeaveItem[] = Array.isArray(allMergedLeaves)
+          ? allMergedLeaves
               .map((rawRow: any) => {
                 const row = normalizeLeaveRecord(rawRow);
                 const display = getLeaveDisplayStatus(row);
+                return { row, display };
+              })
+              .filter(({ row, display }) =>
+                isMyLeave({
+                  employee_id: row.employee_id,
+                  employeeEmail: row.employeeEmail || row.employee_email,
+                  employee_email: row.employee_email,
+                  requester_email: row.requester_email || display.meta.requesterEmail,
+                  requester_user_id: row.requester_user_id || display.meta.requesterUserId,
+                  requester_employee_id:
+                    row.requester_employee_id || display.meta.requesterEmployeeId,
+                  user_id: row.user_id,
+                })
+              )
+              .map(({ row, display }) => {
                 const resolvedAtt = resolveLeaveAttachment(row, display.meta);
                 const rawStartDate = String(row.start_date || row.from_date || '').slice(0, 10);
                 const rawEndDate = String(row.end_date || row.return_date || '').slice(0, 10);
                 return {
+                  ...row,
                   id: String(row.id),
                   employee_id: String(row.employee_id || empId),
                   employeeName: String(row.employee_name || foundUnified?.fullName || effectiveUser?.name || ''),
-                  employeeEmail: String(row.employee_email || email),
+                  employeeEmail: String(row.employee_email || row.employeeEmail || email),
                   branchName: String(row.branch_name || foundUnified?.branchName || effectiveUser?.branchName || ''),
                   leave_type: String(row.leave_type || 'Annual Leave'),
                   start_date: rawStartDate,
@@ -449,6 +498,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
 
     const onRefresh = () => {
       setLeaveTypePolicies(readCachedLeaveTypes());
+      setInitialLeaveAllocations(readCachedInitialLeaveAllocations());
+      setLeaveBalanceAdjustments(readCachedLeaveBalanceAdjustments());
       void hydratePersonalData(true);
     };
     const onRequisitionsUpdated = () => {
@@ -459,12 +510,14 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     if (typeof window !== 'undefined') {
       window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, onRefresh);
       window.addEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onRefresh);
+      window.addEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, onRefresh);
       window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, onRefresh);
       window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onRefresh);
       window.addEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onRequisitionsUpdated);
       return () => {
         window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, onRefresh);
         window.removeEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onRefresh);
+        window.removeEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, onRefresh);
         window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, onRefresh);
         window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onRefresh);
         window.removeEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onRequisitionsUpdated);
@@ -497,6 +550,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         leaveRequests: personalLeaves,
         leaveTypes: leaveTypePolicies,
         snapshots,
+        initialAllocations: initialLeaveAllocations,
+        adjustments: leaveBalanceAdjustments,
         configuredHolidays,
       }),
     [
@@ -514,6 +569,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       personalLeaves,
       leaveTypePolicies,
       snapshots,
+      initialLeaveAllocations,
+      leaveBalanceAdjustments,
       configuredHolidays,
     ]
   );

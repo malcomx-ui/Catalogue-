@@ -47,6 +47,7 @@ import {
 import {
   checkActiveLeaveRequestRestriction,
   getLeaveDisplayStatus,
+  normalizeLeaveRecord,
 } from './leaveWorkflow';
 
 /**
@@ -1330,6 +1331,10 @@ export async function submitLeaveRequest(
       'Existing leave check timed out.'
     ).catch(() => [] as any[]);
 
+    const normalizedExistingLeaves = (existingEmployeeLeaves || []).map((lr: any) =>
+      normalizeLeaveRecord(lr)
+    );
+
     const activeRestriction = checkActiveLeaveRequestRestriction({
       requester: {
         id: resolvedEmployeeId,
@@ -1338,7 +1343,7 @@ export async function submitLeaveRequest(
         email: input.employee_email || null,
         name: input.employee_name || null,
       },
-      leaveRequests: existingEmployeeLeaves,
+      leaveRequests: normalizedExistingLeaves,
       isSelf: true,
     });
     if (activeRestriction.blocked) {
@@ -1377,7 +1382,7 @@ export async function submitLeaveRequest(
       leaveTypeName: leaveType,
       startDate,
       endDate,
-      leaveRequests: existingEmployeeLeaves.map((lr: any) => ({
+      leaveRequests: normalizedExistingLeaves.map((lr: any) => ({
         id: String(lr?.id || ''),
         employee_id: String(lr?.employee_id || ''),
         leave_type: String(lr?.leave_type || ''),
@@ -1385,7 +1390,7 @@ export async function submitLeaveRequest(
         end_date: String(lr?.end_date || ''),
         status: String(lr?.status || ''),
         workflow_stage: lr?.workflow_stage ?? null,
-        employeeEmail: lr?.employee_email ?? lr?.employeeEmail ?? null,
+        employeeEmail: lr?.employee_email ?? lr?.employeeEmail ?? lr?.requester_email ?? null,
       })),
       leaveTypes: loadedTypes?.policies,
       initialAllocations: loadedInitialAllocs,
@@ -1704,6 +1709,8 @@ export interface FetchStaffLeaveBalancesOptions {
   defaultAnnualEntitlement?: number;
   /** Optional list of employee IDs to filter results to */
   employeeIds?: string[];
+  /** Optional firm-configured public holidays to exclude from working-day counts */
+  configuredHolidays?: PublicHolidayConfig[];
 }
 
 export interface FetchStaffLeaveBalancesResult {
@@ -1751,23 +1758,30 @@ export async function getStaffLeaveBalances(
         ? validIdFilter.map((id) => `employee_id="${escapePbFilterValue(String(id).trim())}"`).join(' || ')
         : undefined;
 
-    const [leavesRes, employeesRes, usersRes, yearSnapshotsRes, priorSnapshotsRes] =
-      await Promise.all([
-        safePbGetFullList<any>('leave_requests', {
-          ...(idFilterExpr ? { filter: idFilterExpr } : {}),
-          sort: '-created',
-          pageSize: 100,
-          skipCache: true,
-        }),
-        safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
-        safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
-        loadLeaveYearSnapshots({ year: targetYear }).catch(() => ({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const })),
-        allowCarryOver
-          ? loadLeaveYearSnapshots({ year: targetYear - 1 }).catch(() => ({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const }))
-          : Promise.resolve({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const }),
-        loadInitialLeaveAllocations({ year: targetYear }).catch(() => []),
-        loadLeaveBalanceAdjustments({ year: targetYear }).catch(() => []),
-      ]);
+    const [
+      leavesRes,
+      employeesRes,
+      usersRes,
+      yearSnapshotsRes,
+      priorSnapshotsRes,
+      loadedInitialAllocations,
+      loadedAdjustments,
+    ] = await Promise.all([
+      safePbGetFullList<any>('leave_requests', {
+        ...(idFilterExpr ? { filter: idFilterExpr } : {}),
+        sort: '-created',
+        pageSize: 100,
+        skipCache: true,
+      }),
+      safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
+      safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
+      loadLeaveYearSnapshots({ year: targetYear }).catch(() => ({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const })),
+      allowCarryOver
+        ? loadLeaveYearSnapshots({ year: targetYear - 1 }).catch(() => ({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const }))
+        : Promise.resolve({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const }),
+      loadInitialLeaveAllocations({ year: targetYear }).catch(() => []),
+      loadLeaveBalanceAdjustments({ year: targetYear }).catch(() => []),
+    ]);
 
     const profilesRes = { data: usersRes.data, error: usersRes.error };
 
@@ -1873,19 +1887,43 @@ export async function getStaffLeaveBalances(
     const pendingAnnualByEmp = new Map<string, number>();
     const otherUsedByEmp = new Map<string, number>();
 
-    (leavesRes.data || []).forEach((lr: any) => {
-      if (!lr?.employee_id) return;
-      const rawEmpKey = String(lr.employee_id).trim().toLowerCase();
-      const leaveEmail = String(lr.employee_email || lr.requester_email || '').trim().toLowerCase();
+    (leavesRes.data || []).forEach((rawLr: any) => {
+      const lr = normalizeLeaveRecord(rawLr);
+      const candidateIds = [
+        lr?.employee_id,
+        lr?.requester_employee_id,
+        lr?.requester_user_id,
+      ]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      const rawEmpKey = candidateIds[0] || '';
+      const leaveEmail = String(
+        lr?.employee_email || lr?.employeeEmail || lr?.requester_email || ''
+      )
+        .trim()
+        .toLowerCase();
+      if (!rawEmpKey && !leaveEmail) return;
+
       const empKey =
-        (staffMap.has(rawEmpKey) ? rawEmpKey : null) ||
-        empKeyByUserId.get(rawEmpKey) ||
+        candidateIds.find((id) => staffMap.has(id)) ||
+        candidateIds.map((id) => empKeyByUserId.get(id)).find(Boolean) ||
         (leaveEmail ? empKeyByEmail.get(leaveEmail) : undefined) ||
         rawEmpKey;
-      if (filterIdSet && !filterIdSet.has(empKey) && !filterIdSet.has(rawEmpKey)) return;
+      if (
+        filterIdSet &&
+        !filterIdSet.has(empKey) &&
+        !candidateIds.some((id) => filterIdSet.has(id))
+      ) {
+        return;
+      }
 
       // Split cross-year spans at Dec 31 / Jan 1 so only working days inside targetYear count
-      const days = calculateWorkingDaysInYear(lr.start_date, lr.end_date, targetYear);
+      const days = calculateWorkingDaysInYear(
+        lr.start_date,
+        lr.end_date,
+        targetYear,
+        options.configuredHolidays
+      );
       if (days <= 0) return;
 
       const display = getLeaveDisplayStatus(lr);
@@ -1907,8 +1945,14 @@ export async function getStaffLeaveBalances(
     const balances: StaffLeaveBalance[] = [];
     const byEmployeeId: Record<string, StaffLeaveBalance> = {};
     const byEmail: Record<string, StaffLeaveBalance> = {};
-    const cachedInitialAllocations = readCachedInitialLeaveAllocations();
-    const cachedAdjustments = readCachedLeaveBalanceAdjustments();
+    const initialAllocationsForYear =
+      loadedInitialAllocations.length > 0
+        ? loadedInitialAllocations
+        : readCachedInitialLeaveAllocations();
+    const adjustmentsForYear =
+      loadedAdjustments.length > 0
+        ? loadedAdjustments
+        : readCachedLeaveBalanceAdjustments();
 
     staffMap.forEach((member, empKey) => {
       const archivedAnnualSnap = annualSnapshotByEmp.get(empKey);
@@ -1918,13 +1962,13 @@ export async function getStaffLeaveBalances(
 
       const memberKeys = [member.employee_id, member.email || ''].filter(Boolean);
       const initialAlloc = findMatchingInitialAllocation(
-        cachedInitialAllocations,
+        initialAllocationsForYear,
         memberKeys,
         targetYear,
         'annual'
       );
       const matchingAdjustments = getMatchingLeaveAdjustments(
-        cachedAdjustments,
+        adjustmentsForYear,
         memberKeys,
         targetYear,
         'annual'

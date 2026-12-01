@@ -1,12 +1,12 @@
 export interface UserProfile {
-  id?: string;
-  name?: string;
-  email?: string;
-  role?: string;
-  roleId?: string;
-  roleTitle?: string;
-  branchId?: string;
-  branchName?: string;
+  id?: string | null;
+  name?: string | null;
+  email?: string | null;
+  role?: string | null;
+  roleId?: string | null;
+  roleTitle?: string | null;
+  branchId?: string | null;
+  branchName?: string | null;
   isSuperAdmin?: boolean;
   isBranchAdmin?: boolean;
   isSuspended?: boolean;

@@ -46,9 +46,19 @@ import type { UnifiedStaffMember } from '../../lib/staffDirectory';
 import {
   checkLeaveBalanceWarning,
   getCurrentEatYear,
+  loadInitialLeaveAllocations,
+  loadLeaveBalanceAdjustments,
+  loadLeaveTypes,
+  loadLeaveYearSnapshots,
+  readCachedInitialLeaveAllocations,
+  readCachedLeaveBalanceAdjustments,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
+  type LeaveBalanceAdjustmentRecord,
   type LeaveReportRequestInput,
+  type LeaveTypePolicy,
+  type LeaveYearSnapshotRecord,
+  type StaffInitialLeaveAllocationRecord,
 } from '../../utils/leavePolicy';
 import { calculateUgandaLeaveBreakdown } from '../../utils/ugandaHolidays';
 import { safePbGetFullList } from '../../lib/pocketbase';
@@ -103,6 +113,16 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  const [leaveTypes, setLeaveTypes] = useState<LeaveTypePolicy[]>(() => readCachedLeaveTypes());
+  const [snapshots, setSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
+    readCachedLeaveYearSnapshots()
+  );
+  const [initialAllocations, setInitialAllocations] = useState<StaffInitialLeaveAllocationRecord[]>(
+    () => readCachedInitialLeaveAllocations()
+  );
+  const [adjustments, setAdjustments] = useState<LeaveBalanceAdjustmentRecord[]>(() =>
+    readCachedLeaveBalanceAdjustments()
+  );
   const [reviewNote, setReviewNote] = useState<string>('');
   const [rejectMode, setRejectMode] = useState<boolean>(false);
   const [withdrawReason, setWithdrawReason] = useState<string>('');
@@ -114,16 +134,25 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     const hydrate = async () => {
       setLoading(true);
       try {
-        const [dir, leavesRes, resolvedLeave] = await Promise.all([
-          loadUnifiedStaffDirectorySafe(availableUsers),
-          safePbGetFullList<any>('leave_requests', { pageSize: 150, skipCache: true }),
-          findLeaveRequestById(leaveId, initialLeave ? [initialLeave] : undefined),
-        ]);
+        const [dir, leavesRes, resolvedLeave, typesRes, snapsRes, allocList, adjList] =
+          await Promise.all([
+            loadUnifiedStaffDirectorySafe(availableUsers),
+            safePbGetFullList<any>('leave_requests', { pageSize: 150, skipCache: true }),
+            findLeaveRequestById(leaveId, initialLeave ? [initialLeave] : undefined),
+            loadLeaveTypes().catch(() => null),
+            loadLeaveYearSnapshots().catch(() => null),
+            loadInitialLeaveAllocations().catch(() => readCachedInitialLeaveAllocations()),
+            loadLeaveBalanceAdjustments().catch(() => readCachedLeaveBalanceAdjustments()),
+          ]);
         if (!active) return;
         setStaffDirectory(dir);
         setAllLeaves(
           Array.isArray(leavesRes.data) ? leavesRes.data.map(normalizeLeaveRecord) : []
         );
+        if (typesRes?.policies?.length) setLeaveTypes(typesRes.policies);
+        if (snapsRes?.snapshots) setSnapshots(snapsRes.snapshots);
+        setInitialAllocations(allocList);
+        setAdjustments(adjList);
         const targetLeave = resolvedLeave || initialLeave;
         setLeave(targetLeave ? normalizeLeaveRecord(targetLeave) : null);
       } catch (err: any) {
@@ -269,11 +298,22 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
       startDate: leave.start_date || leave.startDate,
       endDate: leave.end_date || leave.endDate,
       leaveRequests: otherLeaves,
-      leaveTypes: readCachedLeaveTypes(),
-      snapshots: readCachedLeaveYearSnapshots(),
+      leaveTypes,
+      snapshots,
+      initialAllocations,
+      adjustments,
       configuredHolidays,
     });
-  }, [leave, requesterIdentity, allLeaves, configuredHolidays]);
+  }, [
+    leave,
+    requesterIdentity,
+    allLeaves,
+    leaveTypes,
+    snapshots,
+    initialAllocations,
+    adjustments,
+    configuredHolidays,
+  ]);
 
   const activeEatYear = getCurrentEatYear();
   const activeYearBreakdown = balanceCheck?.yearBreakdowns.find((b) => b.year === activeEatYear) ||
@@ -893,33 +933,9 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
 
             {/* Approval Process (Matches MK eRequisition Approval Process layout) */}
             <section className="space-y-3 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742]">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] uppercase tracking-wider">
-                  Approval Process
-                </h3>
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold ${
-                    displayInfo.statusBucket === 'Approved'
-                      ? 'bg-[#EBF8EE] dark:bg-emerald-950/60 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
-                      : displayInfo.statusBucket === 'Rejected'
-                      ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800/60'
-                      : displayInfo.statusBucket === 'Cancelled'
-                      ? 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]'
-                      : 'bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800/60'
-                  }`}
-                >
-                  {displayInfo.statusBucket === 'Approved' ? (
-                    <CheckCircle2 className="w-3 h-3 text-[#188918]" />
-                  ) : displayInfo.statusBucket === 'Rejected' ? (
-                    <XCircle className="w-3 h-3" />
-                  ) : displayInfo.statusBucket === 'Cancelled' ? (
-                    <Clock className="w-3 h-3" />
-                  ) : (
-                    <CheckCircle2 className="w-3 h-3 text-[#188918]" />
-                  )}
-                  <span>{displayInfo.badgeLabel}</span>
-                </span>
-              </div>
+              <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] uppercase tracking-wider">
+                Approval Process
+              </h3>
 
               {/* Approver selector when Level 1 can review or route to Final Approver */}
               {!isRequesterSelf && (canReviewL1 || canRouteL1) && (
@@ -950,7 +966,10 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                       htmlFor="leave-review-approver"
                       className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
                     >
-                      <span className="text-[#AA0808] mr-0.5">*</span>Approver
+                      <span className="text-[#AA0808] mr-0.5">*</span>
+                      {routeType === 'kampala_admin_partner_proxy'
+                        ? 'Kampala Admin (Partner Proxy)'
+                        : 'Final Approver'}
                     </label>
                     <select
                       id="leave-review-approver"

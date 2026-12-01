@@ -1329,7 +1329,6 @@ function isAdminFinanceAssistantMember(member: UnifiedStaffMember): boolean {
   const jobTitleNorm = cleanToken(member.jobTitle);
   return Boolean(
     roleNorm === 'admin_finance_assistant' ||
-      roleNorm === 'finance_assistant' ||
       roleIdNorm === 'role_admin_finance_assistant' ||
       roleIdNorm === 'admin_finance_assistant' ||
       (roleTitleNorm.includes('admin') &&
@@ -1341,53 +1340,37 @@ function isAdminFinanceAssistantMember(member: UnifiedStaffMember): boolean {
   );
 }
 
-function isEligibleLeaveApproverMember(member: UnifiedStaffMember): boolean {
+function hasSystemUserApproverAccess(member: UnifiedStaffMember): boolean {
   if (!isMemberActive(member)) return false;
-  if (
-    member.isLevel1Approver ||
-    member.isLevel2Approver ||
-    member.isFinalApprover ||
-    member.isSuperAdmin ||
-    member.isBranchAdmin
-  ) {
-    return true;
+  if (!member.hasUserAccount || !member.isSystemUser || member.source === 'employee_only') {
+    return false;
   }
-  if (isAdminFinanceAssistantMember(member)) return true;
-
   const roleNorm = cleanToken(member.role).replace(/[\s-]+/g, '_');
   const roleIdNorm = cleanToken(member.roleId).replace(/[\s-]+/g, '_');
   const roleTitleNorm = cleanToken(member.roleTitle);
-  const jobTitleNorm = cleanToken(member.jobTitle);
-
+  const emailNorm = cleanToken(member.email);
   return Boolean(
-    roleNorm === 'super_admin' ||
+    member.isLevel1Approver ||
+      member.isLevel2Approver ||
+      member.isFinalApprover ||
+      member.isSuperAdmin ||
+      roleNorm === 'super_admin' ||
       roleNorm === 'superadmin' ||
       roleNorm === 'managing_partner' ||
-      roleNorm === 'partner' ||
-      roleNorm === 'branch_admin' ||
-      roleNorm === 'hr_manager' ||
-      roleNorm === 'hr_admin' ||
-      roleNorm === 'team_lead' ||
       roleIdNorm === 'role_super_admin' ||
-      roleIdNorm === 'role_partner' ||
       roleIdNorm === 'role_managing_partner' ||
-      roleIdNorm === 'role_branch_admin' ||
-      roleIdNorm === 'role_team_lead' ||
-      roleTitleNorm.includes('managing partner') ||
-      roleTitleNorm.includes('super admin') ||
-      roleTitleNorm.includes('branch admin') ||
-      roleTitleNorm.includes('hr manager') ||
-      roleTitleNorm.includes('team lead') ||
-      jobTitleNorm.includes('managing partner') ||
-      jobTitleNorm.includes('branch admin') ||
-      jobTitleNorm.includes('hr manager') ||
-      roleTitleNorm === 'partner' ||
-      jobTitleNorm === 'partner'
+      roleTitleNorm === 'managing partner' ||
+      emailNorm === 'infosightug@gmail.com' ||
+      emailNorm === 'charlesmuhumuza@mkadvocates.ug'
   );
 }
 
+function isEligibleLeaveApproverMember(member: UnifiedStaffMember): boolean {
+  return hasSystemUserApproverAccess(member);
+}
+
 export function isKampalaAdminPartnerProxyMember(member: UnifiedStaffMember): boolean {
-  if (!isMemberActive(member)) return false;
+  if (!hasSystemUserApproverAccess(member)) return false;
   const branchTokens = [
     member.branchId,
     member.branchName,
@@ -1448,8 +1431,8 @@ function dedupeApproverOptions(options: CleanApproverOption[]): CleanApproverOpt
 
 /**
  * Clean-name Level 1 approver options.
- * Includes active approvers (`isLevel1Approver`, `admin_finance_assistant`, partners,
- * super/branch admins, HR managers, team leads) and excludes the requester.
+ * Strictly includes active system users who have Approvals module access
+ * (assigned approvers, Super Admin, or Managing Partner) and excludes the requester.
  */
 export function getEligibleLevel1Approvers(
   staff: UnifiedStaffMember[],
@@ -1464,8 +1447,8 @@ export function getEligibleLevel1Approvers(
 }
 
 /**
- * Clean-name Final approver options (staff flagged as Final or Level 2 approvers,
- * Super Admins, Managing Partners / Partners, or Admin & Finance Assistants).
+ * Clean-name Final approver options (active system users with Final / Level 2 approver rights,
+ * Super Admin, or Managing Partner).
  * Strictly excludes BOTH the requester AND the Level 1 approver.
  */
 export function getEligibleFinalApprovers(
@@ -1475,15 +1458,23 @@ export function getEligibleFinalApprovers(
 ): CleanApproverOption[] {
   const raw = (staff || [])
     .filter((m) => {
-      if (!isMemberActive(m)) return false;
+      if (!hasSystemUserApproverAccess(m)) return false;
       const roleNorm = cleanToken(m.role).replace(/[\s-]+/g, '_');
+      const roleIdNorm = cleanToken(m.roleId).replace(/[\s-]+/g, '_');
+      const roleTitleNorm = cleanToken(m.roleTitle);
+      const emailNorm = cleanToken(m.email);
       return Boolean(
         m.isFinalApprover ||
           m.isLevel2Approver ||
           m.isSuperAdmin ||
-          isAdminFinanceAssistantMember(m) ||
-          roleNorm === 'partner' ||
-          roleNorm === 'managing_partner'
+          roleNorm === 'super_admin' ||
+          roleNorm === 'superadmin' ||
+          roleNorm === 'managing_partner' ||
+          roleIdNorm === 'role_super_admin' ||
+          roleIdNorm === 'role_managing_partner' ||
+          roleTitleNorm === 'managing partner' ||
+          emailNorm === 'infosightug@gmail.com' ||
+          emailNorm === 'charlesmuhumuza@mkadvocates.ug'
       );
     })
     .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
@@ -1524,12 +1515,11 @@ export function canActorReviewLevel1(
   if (isLeaveRequester(actor, leave)) return false;
   const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
   if (meta.workflowStage !== 'pending_level1') return false;
-  if (actor.isSuperAdmin || actor.isAdminFinanceAssistant) return true;
   const assignedL1 = extractLevel1Identity(meta);
   if (assignedL1) {
     return isSameLeaveIdentity(actor, assignedL1);
   }
-  return Boolean(actor.isLevel1Approver || actor.isBranchAdmin);
+  return Boolean(actor.isSuperAdmin || actor.isLevel1Approver || actor.isBranchAdmin);
 }
 
 export function canActorRouteLevel1(
@@ -1544,12 +1534,11 @@ export function canActorRouteLevel1(
   if (isLeaveRequester(actor, leave)) return false;
   const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
   if (meta.workflowStage !== 'level1_approved') return false;
-  if (actor.isSuperAdmin || actor.isAdminFinanceAssistant) return true;
   const assignedL1 = extractLevel1Identity(meta);
   if (assignedL1) {
     return isSameLeaveIdentity(actor, assignedL1);
   }
-  return Boolean(actor.isLevel1Approver);
+  return Boolean(actor.isSuperAdmin || actor.isLevel1Approver);
 }
 
 export function canActorReviewFinal(
@@ -1571,13 +1560,13 @@ export function canActorReviewFinal(
   const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
   if (meta.workflowStage !== 'awaiting_final_approval') return false;
 
-  if (actor.isSuperAdmin || actor.isAdminFinanceAssistant) return true;
   const assignedFinal = extractFinalIdentity(meta);
   if (assignedFinal) {
     return isSameLeaveIdentity(actor, assignedFinal);
   }
   return Boolean(
-    actor.isFinalApprover ||
+    actor.isSuperAdmin ||
+      actor.isFinalApprover ||
       actor.isLevel2Approver ||
       (actor.isBranchAdmin &&
         (cleanToken(actor.branchId) === 'kla-hq' ||
@@ -1599,10 +1588,29 @@ export function assertCanReviewLeave(params: {
     throw new Error('Only pending leave requests can be reviewed or updated.');
   }
   if (isLeaveRequester(actor, leave)) {
-    throw new Error('Self-approval is not permitted. You cannot approve or reject your own leave request.');
+    throw new Error('Self-approval is not permitted. You cannot approve or decline your own leave request.');
   }
-  if (stage === 'final' && isLeaveLevel1Approver(actor, leave)) {
-    throw new Error('The Level 1 approver cannot also perform Final approval on the same leave request.');
+  if (stage === 'level1') {
+    const assignedL1 = extractLevel1Identity(display.meta);
+    if (assignedL1 && !isSameLeaveIdentity(actor, assignedL1)) {
+      throw new Error(
+        `Only the assigned Level 1 approver (${assignedL1.name || assignedL1.email || 'assigned approver'}) can review or route this leave request.`
+      );
+    }
+  }
+  if (stage === 'final') {
+    if (isLeaveLevel1Approver(actor, leave)) {
+      throw new Error('The Level 1 approver cannot also perform Final approval on the same leave request.');
+    }
+    if (display.meta.workflowStage !== 'awaiting_final_approval') {
+      throw new Error('Please complete Level 1 review and route this request to a Final Approver before granting Final approval.');
+    }
+    const assignedFinal = extractFinalIdentity(display.meta);
+    if (assignedFinal && !isSameLeaveIdentity(actor, assignedFinal)) {
+      throw new Error(
+        `Only the assigned Final Approver (${assignedFinal.name || assignedFinal.email || 'assigned approver'}) can grant final decision on this leave request.`
+      );
+    }
   }
 }
 
@@ -2257,7 +2265,7 @@ export async function decideLeaveLevel1(params: {
 
   if (decision === 'Rejected') {
     if (!cleanNote) {
-      throw new Error('Please provide a reason for rejecting this leave request.');
+      throw new Error('Please provide a reason for declining this leave request.');
     }
     const meta = saveLeaveWorkflowMeta(leaveId, {
       ...existingMeta,
@@ -2618,7 +2626,7 @@ export async function decideLeaveFinal(params: {
 
   if (decision === 'Rejected') {
     if (!cleanNote) {
-      throw new Error('Please provide a reason for rejecting this leave request.');
+      throw new Error('Please provide a reason for declining this leave request.');
     }
     const meta = saveLeaveWorkflowMeta(leaveId, {
       ...existingMeta,
@@ -2811,7 +2819,7 @@ export async function cancelLeaveRequest(params: {
   const nowIso = new Date().toISOString();
   const cleanReason =
     String(reason || '').trim() ||
-    (isRequester ? 'Withdrawn by requester' : `Canceled by ${actorName}`);
+    (isRequester ? 'Withdrawn by requester' : `Withdrawn by ${actorName}`);
 
   const meta = saveLeaveWorkflowMeta(leaveId, {
     ...existingMeta,
@@ -3160,8 +3168,11 @@ export function buildApproverAndRequesterLeaveNotifications(params: {
     if (m.email) staffLookup.set(cleanToken(m.email), m);
   });
 
-  const actorCanBroadReview = Boolean(
-    currentActor?.isSuperAdmin || currentActor?.isAdminFinanceAssistant
+  const actorCanUnassignedFallback = Boolean(
+    currentActor?.isSuperAdmin ||
+      currentActor?.isLevel1Approver ||
+      currentActor?.isLevel2Approver ||
+      currentActor?.isFinalApprover
   );
   const nowMs = Date.now();
   const fourteenDaysMs = 14 * 24 * 60 * 60 * 1000;
@@ -3215,8 +3226,8 @@ export function buildApproverAndRequesterLeaveNotifications(params: {
       const isDirectTarget = Boolean(
         currentActor && l1Target && isSameLeaveIdentity(currentActor, l1Target)
       );
-      if (!l1Target && !actorCanBroadReview && !currentActor?.isLevel1Approver) continue;
-      if (l1Target && currentActor && !isDirectTarget && !actorCanBroadReview) continue;
+      if (!l1Target && !actorCanUnassignedFallback) continue;
+      if (l1Target && currentActor && !isDirectTarget) continue;
 
       const targetRecipient = l1Target || currentActor;
       if (!targetRecipient) continue;
@@ -3246,7 +3257,7 @@ export function buildApproverAndRequesterLeaveNotifications(params: {
         readByKeys: [],
         dedupeKey,
       };
-      if (!currentActor || isDirectTarget || actorCanBroadReview || isLeaveNotificationForUser(candidate, currentActor)) {
+      if (!currentActor || isDirectTarget || (!l1Target && actorCanUnassignedFallback) || isLeaveNotificationForUser(candidate, currentActor)) {
         synthesized.push(candidate);
       }
     } else if (display.stage === 'level1_approved') {
@@ -3255,7 +3266,8 @@ export function buildApproverAndRequesterLeaveNotifications(params: {
       const isDirectTarget = Boolean(
         currentActor && l1Target && isSameLeaveIdentity(currentActor, l1Target)
       );
-      if (l1Target && currentActor && !isDirectTarget && !actorCanBroadReview) continue;
+      if (!l1Target && !actorCanUnassignedFallback) continue;
+      if (l1Target && currentActor && !isDirectTarget) continue;
       const targetRecipient = l1Target || currentActor;
       if (!targetRecipient) continue;
       const dedupeKey = `l1_route::${leaveId}`;
@@ -3286,13 +3298,14 @@ export function buildApproverAndRequesterLeaveNotifications(params: {
     } else if (display.stage === 'awaiting_final_approval') {
       if (isSelfRequester) continue;
       const finalTarget = extractFinalIdentity(meta);
-      if (currentActor && isLeaveLevel1Approver(currentActor, leave) && !actorCanBroadReview) {
+      if (currentActor && isLeaveLevel1Approver(currentActor, leave)) {
         continue;
       }
       const isDirectTarget = Boolean(
         currentActor && finalTarget && isSameLeaveIdentity(currentActor, finalTarget)
       );
-      if (finalTarget && currentActor && !isDirectTarget && !actorCanBroadReview) continue;
+      if (!finalTarget && !actorCanUnassignedFallback) continue;
+      if (finalTarget && currentActor && !isDirectTarget) continue;
       const targetRecipient = finalTarget || currentActor;
       if (!targetRecipient) continue;
       const actingProxy = Boolean(meta.actingOnBehalfOfPartner);
@@ -3323,7 +3336,7 @@ export function buildApproverAndRequesterLeaveNotifications(params: {
         readByKeys: [],
         dedupeKey,
       };
-      if (!currentActor || isDirectTarget || actorCanBroadReview || isLeaveNotificationForUser(candidate, currentActor)) {
+      if (!currentActor || isDirectTarget || (!finalTarget && actorCanUnassignedFallback) || isLeaveNotificationForUser(candidate, currentActor)) {
         synthesized.push(candidate);
       }
     } else if (

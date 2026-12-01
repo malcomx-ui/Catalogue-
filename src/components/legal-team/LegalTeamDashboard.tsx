@@ -4,6 +4,7 @@ import { getEffectiveUser, isUserAdmin } from '../../lib/supabase';
 import {
   submitLeaveRequest,
   getStaffLeaveBalances,
+  isAdminFinanceAssistantUser,
   type StaffLeaveBalance,
 } from '../../lib/hrSupabase';
 import {
@@ -11,7 +12,6 @@ import {
   isValidPocketBaseId,
   safePbGetFullList,
   safePbCreate,
-  safePbUpdate,
 } from '../../lib/pocketbase';
 import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
@@ -37,14 +37,18 @@ import {
   LEAVE_ADJUSTMENTS_UPDATED_EVENT,
   LEAVE_SNAPSHOTS_UPDATED_EVENT,
   LEAVE_TYPES_UPDATED_EVENT,
+  loadInitialLeaveAllocations,
+  loadLeaveBalanceAdjustments,
   loadLeaveTypes,
   loadLeaveYearSnapshots,
   readCachedInitialLeaveAllocations,
   readCachedLeaveBalanceAdjustments,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
+  type LeaveBalanceAdjustmentRecord,
   type LeaveTypePolicy,
   type LeaveYearSnapshotRecord,
+  type StaffInitialLeaveAllocationRecord,
 } from '../../utils/leavePolicy';
 import {
   StaffMemberWorkspace,
@@ -65,6 +69,7 @@ import {
   canActorReviewLevel1,
   canActorRouteLevel1,
   checkActiveLeaveRequestRestriction,
+  decideLeaveFinal,
   extractCleanLeaveReason,
   formatLeaveExclusionsClause,
   getLeaveAssignedApproverName,
@@ -236,8 +241,8 @@ function getInitials(name?: string | null): string {
   return (parts[0] || 'MK').slice(0, 2).toUpperCase();
 }
 
-function calcCalendarDays(start: string, end: string): number {
-  return calculateUgandaWorkingDays(start, end);
+function calcCalendarDays(start: string, end: string, holidays?: any[]): number {
+  return calculateUgandaWorkingDays(start, end, holidays);
 }
 
 function getNextTaskStatus(current: TaskStatus): TaskStatus {
@@ -361,6 +366,12 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   const [leaveSnapshots, setLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
     readCachedLeaveYearSnapshots()
   );
+  const [initialLeaveAllocations, setInitialLeaveAllocations] = useState<
+    StaffInitialLeaveAllocationRecord[]
+  >(() => readCachedInitialLeaveAllocations());
+  const [leaveBalanceAdjustments, setLeaveBalanceAdjustments] = useState<
+    LeaveBalanceAdjustmentRecord[]
+  >(() => readCachedLeaveBalanceAdjustments());
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [submittingLeave, setSubmittingLeave] = useState(false);
@@ -402,16 +413,28 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   const refreshLeaveBalances = useCallback(async () => {
     setLoadingBalances(true);
     try {
-      const [res, typesRes, snapshotsRes] = await Promise.all([
-        getStaffLeaveBalances({ year: currentEatYear }),
+      const [res, typesRes, snapshotsRes, allocsRes, adjRes] = await Promise.all([
+        getStaffLeaveBalances({ year: currentEatYear, configuredHolidays }),
         loadLeaveTypes({ forceRefresh: true }),
-        loadLeaveYearSnapshots(),
+        loadLeaveYearSnapshots({ forceRefresh: true }),
+        loadInitialLeaveAllocations({ forceRefresh: true }).catch(() =>
+          readCachedInitialLeaveAllocations()
+        ),
+        loadLeaveBalanceAdjustments({ forceRefresh: true }).catch(() =>
+          readCachedLeaveBalanceAdjustments()
+        ),
       ]);
       if (typesRes?.policies) {
         setLeaveTypes(typesRes.policies);
       }
       if (snapshotsRes?.snapshots) {
         setLeaveSnapshots(snapshotsRes.snapshots);
+      }
+      if (Array.isArray(allocsRes)) {
+        setInitialLeaveAllocations(allocsRes);
+      }
+      if (Array.isArray(adjRes)) {
+        setLeaveBalanceAdjustments(adjRes);
       }
       if (res.success) {
         setFetchedLeaveBalances(res.balances);
@@ -421,13 +444,15 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     } finally {
       setLoadingBalances(false);
     }
-  }, [currentEatYear]);
+  }, [currentEatYear, configuredHolidays]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handlePolicyOrSnapshotChanged = () => {
       setLeaveTypes(readCachedLeaveTypes());
       setLeaveSnapshots(readCachedLeaveYearSnapshots());
+      setInitialLeaveAllocations(readCachedInitialLeaveAllocations());
+      setLeaveBalanceAdjustments(readCachedLeaveBalanceAdjustments());
       void refreshLeaveBalances();
     };
     window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, handlePolicyOrSnapshotChanged);
@@ -560,6 +585,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             : 'Staff Member';
           const resolvedAtt = resolveLeaveAttachment(lr);
           return {
+            ...lr,
             id: lr.id,
             collectionId: lr.collectionId ? String(lr.collectionId) : undefined,
             collectionName: lr.collectionName ? String(lr.collectionName) : 'leave_requests',
@@ -570,7 +596,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             leave_type: lr.leave_type || 'Annual Leave',
             start_date: lr.start_date,
             end_date: lr.end_date,
-            days: calcCalendarDays(lr.start_date, lr.end_date),
+            days: calcCalendarDays(lr.start_date, lr.end_date, configuredHolidays),
             reason: extractCleanLeaveReason(lr.reason),
             status:
               String(lr.status || 'Pending').toLowerCase() === 'approved'
@@ -601,7 +627,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     } catch {
       // gracefully rely on availableUsers + local storage
     }
-  }, [refreshLeaveBalances]);
+  }, [refreshLeaveBalances, configuredHolidays]);
 
   useEffect(() => {
     void loadLiveStaffMetadata();
@@ -877,13 +903,13 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         em,
       ].filter(Boolean);
       const initialAlloc = findMatchingInitialAllocation(
-        readCachedInitialLeaveAllocations(),
+        initialLeaveAllocations,
         candidateKeys,
         currentEatYear,
         'annual'
       );
       const matchingAdjustments = getMatchingLeaveAdjustments(
-        readCachedLeaveBalanceAdjustments(),
+        leaveBalanceAdjustments,
         candidateKeys,
         currentEatYear,
         'annual'
@@ -1004,6 +1030,8 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     leaveUsageByKey,
     hasCloudLeavesLoaded,
     leaveTypes,
+    initialLeaveAllocations,
+    leaveBalanceAdjustments,
     cases,
   ]);
 
@@ -1115,6 +1143,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
               (effectiveUser as any).isFinalApprover ?? (effectiveUser as any).is_final_approver
             ),
             isSuperAdmin: Boolean((effectiveUser as any).isSuperAdmin),
+            isAdminFinanceAssistant: isAdminFinanceAssistantUser(effectiveUser),
             isBranchAdmin: Boolean((effectiveUser as any).isBranchAdmin),
             branchId: effectiveUser.branchId,
             branchName: effectiveUser.branchName,
@@ -1328,6 +1357,16 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   };
 
   const handleLeaveStatusChange = async (record: LeaveRequestRecord, nextStatus: 'Approved' | 'Rejected') => {
+    const display = getLeaveDisplayStatus(record);
+    if (
+      display.stage !== 'awaiting_final_approval' ||
+      nextStatus === 'Rejected' ||
+      !canActorReviewFinal(currentActorIdentity, record)
+    ) {
+      setReviewingLeaveId(record.id);
+      return;
+    }
+
     try {
       assertCanReviewLeave({
         leave: record,
@@ -1335,25 +1374,29 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         stage: 'final',
       });
     } catch (err: any) {
-      showCleanMessage(err?.message || 'Self-approval is not permitted.', 'error');
+      showCleanMessage(err?.message || 'Only the assigned final approver can approve this request.', 'error');
       return;
     }
 
-    setLeaveRequests((prev) => prev.map((l) => (l.id === record.id ? { ...l, status: nextStatus } : l)));
-    if (record.persistedInSupabase && isValidPocketBaseId(record.id)) {
-      try {
-        await safePbUpdate('leave_requests', record.id, { status: nextStatus });
-        await refreshLeaveBalances();
-      } catch {
-        // local state already updated
-      }
+    try {
+      await decideLeaveFinal({
+        leave: record,
+        actor: currentActorIdentity || {},
+        decision: 'Approved',
+        configuredHolidays,
+      });
+    } catch (err: any) {
+      showCleanMessage(err?.message || 'Unable to finalize leave approval.', 'warning');
+      return;
     }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('mk_leave_status_changed'));
-    }
+
+    setLeaveRequests((prev) =>
+      prev.map((l) => (l.id === record.id ? { ...l, status: 'Approved' } : l))
+    );
+    await refreshLeaveBalances();
     showCleanMessage(
-      `${record.employeeName}'s ${record.leave_type} marked as ${nextStatus}.`,
-      nextStatus === 'Approved' ? 'success' : 'warning'
+      `${record.employeeName}'s ${record.leave_type} marked as Approved.`,
+      'success'
     );
   };
 
@@ -2311,6 +2354,8 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                       leaveRequests: otherLeaves,
                       leaveTypes,
                       snapshots: leaveSnapshots,
+                      initialAllocations: initialLeaveAllocations,
+                      adjustments: leaveBalanceAdjustments,
                       configuredHolidays,
                     });
                     const yearBal =
@@ -2338,8 +2383,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                       !isSelfRequest &&
                       (canActorReviewLevel1(currentActorIdentity, lr) ||
                         canActorRouteLevel1(currentActorIdentity, lr) ||
-                        canActorReviewFinal(currentActorIdentity, lr) ||
-                        isAdmin);
+                        canActorReviewFinal(currentActorIdentity, lr));
                     return (
                       <div
                         key={lr.id}

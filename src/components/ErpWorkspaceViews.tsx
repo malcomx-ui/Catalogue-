@@ -11,10 +11,11 @@ import {
 import CashRequisitionModule from './CashRequisitionModule';
 import { HrModuleEntry } from './HrModuleBundle';
 import type { ActiveUser } from '../lib/hrSupabase';
-import { safePbGetFullList } from '../lib/pocketbase';
+import { isAdminFinanceAssistantUser } from '../lib/hrSupabase';
+import { canAccessApprovalsModule } from '../utils/permissions';
 import {
-  isPendingLeaveStatus,
-  normalizeLeaveRecord,
+  countPendingLeaveApprovalsForActor,
+  loadAllLeaveRequestsMerged,
   LEAVE_STATUS_CHANGED_EVENT,
   LEAVE_WORKFLOW_UPDATED_EVENT,
 } from '../lib/leaveWorkflow';
@@ -138,21 +139,58 @@ export const ApprovalsQueueView: React.FC<{
   const [livePendingLeaveCount, setLivePendingLeaveCount] = useState<number>(0);
   const [filter, setFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected'>('ALL');
 
+  const approverActor = useMemo(
+    () =>
+      resolvedCurrentUser
+        ? {
+            id: resolvedCurrentUser.id || null,
+            userId: resolvedCurrentUser.id || null,
+            employeeId:
+              (resolvedCurrentUser as any)?.employeeId ||
+              (resolvedCurrentUser as any)?.employee_id ||
+              null,
+            email: resolvedCurrentUser.email || null,
+            name: resolvedCurrentUser.name || null,
+            isLevel1Approver: Boolean(
+              (resolvedCurrentUser as any)?.isLevel1Approver ??
+                (resolvedCurrentUser as any)?.is_level1_approver
+            ),
+            isLevel2Approver: Boolean(
+              (resolvedCurrentUser as any)?.isLevel2Approver ??
+                (resolvedCurrentUser as any)?.is_level2_approver
+            ),
+            isFinalApprover: Boolean(
+              (resolvedCurrentUser as any)?.isFinalApprover ??
+                (resolvedCurrentUser as any)?.is_final_approver
+            ),
+            isBranchAdmin: Boolean(
+              (resolvedCurrentUser as any)?.isBranchAdmin ??
+                (resolvedCurrentUser as any)?.is_branch_admin
+            ),
+            isSuperAdmin: Boolean((resolvedCurrentUser as any)?.isSuperAdmin),
+            isAdminFinanceAssistant: isAdminFinanceAssistantUser(resolvedCurrentUser),
+            branchId: (resolvedCurrentUser as any)?.branchId || null,
+            branchName: (resolvedCurrentUser as any)?.branchName || null,
+          }
+        : null,
+    [resolvedCurrentUser]
+  );
+  const canViewApprovals = useMemo(
+    () => canAccessApprovalsModule(resolvedCurrentUser),
+    [resolvedCurrentUser]
+  );
+
   useEffect(() => {
     let active = true;
     const syncPendingLeaves = async (force: boolean = false) => {
       try {
-        const res = await safePbGetFullList<any>('leave_requests', {
-          sort: '-created',
-          pageSize: 200,
-          cacheTtlMs: 8000,
-          skipCache: force,
-        });
-        if (!active || res.error || !Array.isArray(res.data)) return;
-        const count = res.data.filter((rawRow: any) => {
-          const l = normalizeLeaveRecord(rawRow);
-          return isPendingLeaveStatus(l.status, l.workflow_stage, l.id);
-        }).length;
+        const mergedLeaves = await loadAllLeaveRequestsMerged(force);
+        if (!active || !Array.isArray(mergedLeaves)) return;
+        const count = countPendingLeaveApprovalsForActor(
+          mergedLeaves,
+          approverActor,
+          canViewApprovals
+        );
         setLivePendingLeaveCount(count);
       } catch {
         // ignore initial badge fetch error
@@ -174,7 +212,7 @@ export const ApprovalsQueueView: React.FC<{
     return () => {
       active = false;
     };
-  }, []);
+  }, [approverActor, canViewApprovals]);
 
   const visible = useMemo(
     () => (filter === 'ALL' ? approvals : approvals.filter((a) => a.status === filter)),
@@ -271,16 +309,6 @@ export const ApprovalsQueueView: React.FC<{
       {/* Leave Requests Approval Workflow Section */}
       {workspaceSection === 'leaves' && (
         <section className="space-y-3">
-          <div>
-            <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
-              <CalendarClock className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
-              <span>Leave Requests</span>
-            </h2>
-            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-              Staff leave applications awaiting review and authorization.
-            </p>
-          </div>
-
           <HrModuleEntry
             currentUser={resolvedCurrentUser}
             gateForSuperAdmin={false}
@@ -316,7 +344,7 @@ export const ApprovalsQueueView: React.FC<{
                       : 'text-[#556B82] dark:text-[#A9B7C6] hover:text-[#1D2D3E] dark:hover:text-white'
                   }`}
                 >
-                  {tab === 'Pending' ? `Pending (${generalPendingCount})` : tab}
+                  {tab === 'Pending' ? `Pending (${generalPendingCount})` : tab === 'Rejected' ? 'Declined' : tab}
                 </button>
               ))}
             </div>

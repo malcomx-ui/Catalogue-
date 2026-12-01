@@ -24,9 +24,12 @@ import {
   getAvailableLeaveReportYears,
   getCurrentEatYear,
   getMatchingLeaveAdjustments,
+  loadInitialLeaveAllocations,
+  loadLeaveBalanceAdjustments,
   loadLeaveTypes,
   loadLeaveYearSnapshots,
   matchLeaveTypePolicy,
+  readCachedInitialLeaveAllocations,
   readCachedLeaveBalanceAdjustments,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
@@ -35,12 +38,14 @@ import {
   type LeaveBalanceAdjustmentRecord,
   type LeaveTypePolicy,
   type LeaveYearSnapshotRecord,
+  type StaffInitialLeaveAllocationRecord,
 } from '../../utils/leavePolicy';
 import type { CaseItem, CourtHearing } from '../../types';
 import {
   formatLeaveAttachmentSize,
   canAccessHrManagement,
   canAccessApprovalsNav,
+  isAdminFinanceAssistantUser,
   isFinanceAssistantUser,
   isAdminFinanceAssistantOnLeave,
   ADMIN_FINANCE_LEAVE_UPDATED_EVENT,
@@ -456,6 +461,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               (effectiveUser as any).isFinalApprover ?? (effectiveUser as any).is_final_approver
             ),
             isSuperAdmin: Boolean((effectiveUser as any).isSuperAdmin),
+            isAdminFinanceAssistant: isAdminFinanceAssistantUser(effectiveUser),
             isBranchAdmin: Boolean((effectiveUser as any).isBranchAdmin),
             branchId: effectiveUser.branchId,
             branchName: effectiveUser.branchName,
@@ -481,6 +487,12 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       (s) => s.employee_id.trim().toLowerCase() === staff.id.trim().toLowerCase()
     )
   );
+  const [initialLeaveAllocations, setInitialLeaveAllocations] = useState<
+    StaffInitialLeaveAllocationRecord[]
+  >(() => readCachedInitialLeaveAllocations());
+  const [leaveBalanceAdjustments, setLeaveBalanceAdjustments] = useState<
+    LeaveBalanceAdjustmentRecord[]
+  >(() => readCachedLeaveBalanceAdjustments());
   const [adjustmentsTick, setAdjustmentsTick] = useState(0);
   const [isAdjustModalOpen, setIsAdjustModalOpen] = useState(false);
   const [adjustLeaveTypeCode, setAdjustLeaveTypeCode] = useState('annual');
@@ -504,9 +516,15 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   useEffect(() => {
     let active = true;
     const hydrateLeaveConfig = async (forceRefresh = false) => {
-      const [typesRes, snapsRes] = await Promise.all([
+      const [typesRes, snapsRes, allocsRes, adjRes] = await Promise.all([
         loadLeaveTypes({ forceRefresh }),
         loadLeaveYearSnapshots({ employeeId: staff.id, forceRefresh }),
+        loadInitialLeaveAllocations({ forceRefresh }).catch(() =>
+          readCachedInitialLeaveAllocations()
+        ),
+        loadLeaveBalanceAdjustments({ forceRefresh }).catch(() =>
+          readCachedLeaveBalanceAdjustments()
+        ),
       ]);
       if (!active) return;
       if (typesRes?.policies?.length) {
@@ -515,11 +533,19 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       if (snapsRes?.snapshots) {
         setStaffSnapshots(snapsRes.snapshots);
       }
+      if (Array.isArray(allocsRes)) {
+        setInitialLeaveAllocations(allocsRes);
+      }
+      if (Array.isArray(adjRes)) {
+        setLeaveBalanceAdjustments(adjRes);
+      }
     };
     void hydrateLeaveConfig(false);
 
     const handleTypesChanged = () => {
       setLeaveTypePolicies(readCachedLeaveTypes());
+      setInitialLeaveAllocations(readCachedInitialLeaveAllocations());
+      setLeaveBalanceAdjustments(readCachedLeaveBalanceAdjustments());
       setAdjustmentsTick((v) => v + 1);
       void hydrateLeaveConfig(true);
     };
@@ -528,7 +554,10 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       void hydrateLeaveConfig(true);
     };
     const handleAdjustmentsChanged = () => {
+      setInitialLeaveAllocations(readCachedInitialLeaveAllocations());
+      setLeaveBalanceAdjustments(readCachedLeaveBalanceAdjustments());
       setAdjustmentsTick((v) => v + 1);
+      void hydrateLeaveConfig(true);
     };
     const handleWorkflowChanged = () => {
       setLeaveWorkflowTick((v) => v + 1);
@@ -862,6 +891,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         leaveRequests: staffLeaves,
         leaveTypes: leaveTypePolicies,
         snapshots: staffSnapshots,
+        initialAllocations: initialLeaveAllocations,
+        adjustments: leaveBalanceAdjustments,
         configuredHolidays,
       });
       const matchedBalanceRow =
@@ -876,8 +907,12 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         configuredHolidays
       );
       const daysInPrimaryYear = splitByYear[primaryYear] ?? workingDays;
+      const totalPendingImpact =
+        display.statusBucket === 'Pending'
+          ? Math.max(daysInPrimaryYear, matchedBalanceRow?.pendingDays ?? 0)
+          : matchedBalanceRow?.pendingDays ?? 0;
       const projectedRemainingDays = matchedBalanceRow
-        ? Math.max(0, matchedBalanceRow.remainingDays - daysInPrimaryYear)
+        ? Math.max(0, matchedBalanceRow.remainingDays - totalPendingImpact)
         : null;
       const updatedRemainingDays = matchedBalanceRow
         ? Math.max(0, matchedBalanceRow.remainingDays)
@@ -1206,6 +1241,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       leaveRequests: staffLeaves,
       leaveTypes: leaveTypePolicies,
       snapshots: staffSnapshots,
+      initialAllocations: initialLeaveAllocations,
+      adjustments: leaveBalanceAdjustments,
       configuredHolidays,
     });
   }, [
@@ -1221,6 +1258,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     staffLeaves,
     leaveTypePolicies,
     staffSnapshots,
+    initialLeaveAllocations,
+    leaveBalanceAdjustments,
     configuredHolidays,
   ]);
 
@@ -1230,11 +1269,11 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       Boolean
     );
     return getMatchingLeaveAdjustments(
-      readCachedLeaveBalanceAdjustments(),
+      leaveBalanceAdjustments,
       candidateKeys,
       selectedLeaveYear
     );
-  }, [adjustmentsTick, staff.id, staff.employeeId, staff.userId, staff.email, selectedLeaveYear]);
+  }, [adjustmentsTick, leaveBalanceAdjustments, staff.id, staff.employeeId, staff.userId, staff.email, selectedLeaveYear]);
 
   const selectedYearAnnualRow = useMemo(
     () =>
@@ -2329,21 +2368,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* Concise HRIS Employee Leave Balance Summary Statement */}
-              <div className="px-4 py-3 rounded-lg bg-[#F5F9FF] dark:bg-[#17212E] border border-[#CFE3FC] dark:border-[#263B54]">
-                <p className="text-xs sm:text-[13px] leading-relaxed text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
-                  <strong className="font-bold">Annual Leave:</strong>{' '}
-                  <strong className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
-                    {displayedRemaining} day{displayedRemaining === 1 ? '' : 's'} available
-                  </strong>
-                  {' · '}
-                  <strong className="font-semibold text-[#C35500] dark:text-amber-300">
-                    {displayedPending} day{displayedPending === 1 ? '' : 's'} pending
-                  </strong>
-                </p>
-              </div>
-
-              {/* Clear Top Summary: Available Balance, Pending Days, Remaining After Pending */}
+              {/* Top Summary: Available Balance, Pending Days, Remaining After Pending */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div className="p-4 rounded-lg bg-[#EBF5FF]/70 dark:bg-[#0070F2]/10 border border-[#B3D7FF] dark:border-[#0070F2]/30">
                   <div className="flex items-center justify-between gap-2">
@@ -2550,8 +2575,12 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           : row.leaveTypeName.toLowerCase() === lr.leave_type.toLowerCase()
                       ) || null;
                     const daysInSelectedYear = splitByYear[selectedLeaveYear] ?? workingDays;
+                    const totalPendingImpact =
+                      display.statusBucket === 'Pending'
+                        ? Math.max(daysInSelectedYear, matchedBalanceRow?.pendingDays ?? 0)
+                        : matchedBalanceRow?.pendingDays ?? 0;
                     const projectedRemainingDays = matchedBalanceRow
-                      ? Math.max(0, matchedBalanceRow.remainingDays - daysInSelectedYear)
+                      ? Math.max(0, matchedBalanceRow.remainingDays - totalPendingImpact)
                       : null;
                     const updatedRemainingDays = matchedBalanceRow
                       ? Math.max(0, matchedBalanceRow.remainingDays)
@@ -2655,6 +2684,19 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           </div>
 
                           <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (onOpenLeaveReview) {
+                                  onOpenLeaveReview(lr);
+                                } else {
+                                  setInternalReviewingLeave(lr);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#EBF5FF] hover:border-[#B3D7FF] hover:text-[#0070F2] dark:hover:bg-[#0070F2]/15 dark:hover:text-[#4DB1FF] text-[#1D2D3E] dark:text-slate-200 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                            >
+                              View
+                            </button>
                             {canWithdrawThis && !isWithdrawingThis && (
                               <button
                                 type="button"
@@ -3096,6 +3138,17 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
             </div>
           </section>
         )}
+        {internalReviewingLeave && (
+          <LeaveReviewModal
+            leaveId={internalReviewingLeave.id}
+            initialLeave={internalReviewingLeave}
+            onClose={() => setInternalReviewingLeave(null)}
+            onDecisionComplete={() => {
+              setLeaveWorkflowTick((v) => v + 1);
+              setInternalReviewingLeave(null);
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -3426,9 +3479,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                     !isSelfLeave &&
                     (canActorReviewLevel1(currentActorIdentity, item.rawLeave) ||
                       canActorRouteLevel1(currentActorIdentity, item.rawLeave) ||
-                      canActorReviewFinal(currentActorIdentity, item.rawLeave) ||
-                      isAdmin ||
-                      Boolean(onOpenLeaveReview))
+                      canActorReviewFinal(currentActorIdentity, item.rawLeave))
                 );
                 const canDecideWorkflow = Boolean(
                   item.kind === 'workflow' &&
@@ -3515,7 +3566,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-rose-50 hover:text-rose-700 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
                           >
                             <XCircle className="w-3.5 h-3.5" />
-                            Reject
+                            Decline
                           </button>
                         </>
                       ) : (

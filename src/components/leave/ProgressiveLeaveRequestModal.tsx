@@ -17,20 +17,27 @@ import {
 import type { PublicHolidayConfig } from '../../utils/ugandaHolidays';
 import { calculateUgandaLeaveBreakdown } from '../../utils/ugandaHolidays';
 import {
+  LEAVE_ADJUSTMENTS_UPDATED_EVENT,
   LEAVE_TYPES_UPDATED_EVENT,
   buildLeaveBalanceReport,
   checkLeaveBalanceWarning,
   getCurrentEatIsoDate,
   getCurrentEatYear,
+  loadInitialLeaveAllocations,
+  loadLeaveBalanceAdjustments,
   loadLeaveTypes,
   matchLeaveTypePolicy,
+  readCachedInitialLeaveAllocations,
+  readCachedLeaveBalanceAdjustments,
   readCachedLeaveTypes,
   sanitizeSharedLeaveTypes,
   validateLeaveDatesCurrentForward,
+  type LeaveBalanceAdjustmentRecord,
   type LeaveBalanceCheckResult,
   type LeaveReportRequestInput,
   type LeaveTypePolicy,
   type LeaveYearSnapshotRecord,
+  type StaffInitialLeaveAllocationRecord,
 } from '../../utils/leavePolicy';
 import {
   formatLeaveAttachmentSize,
@@ -190,6 +197,13 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     )
   );
 
+  const [sharedInitialAllocations, setSharedInitialAllocations] = useState<
+    StaffInitialLeaveAllocationRecord[]
+  >(() => readCachedInitialLeaveAllocations());
+  const [sharedAdjustments, setSharedAdjustments] = useState<
+    LeaveBalanceAdjustmentRecord[]
+  >(() => readCachedLeaveBalanceAdjustments());
+
   useEffect(() => {
     if (Array.isArray(leaveTypes) && leaveTypes.length > 0) {
       setSharedLeaveTypes(sanitizeSharedLeaveTypes(leaveTypes));
@@ -201,8 +215,16 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
     const syncSharedTypes = () => setSharedLeaveTypes(readCachedLeaveTypes());
+    const syncSharedAdjustments = () => {
+      setSharedInitialAllocations(readCachedInitialLeaveAllocations());
+      setSharedAdjustments(readCachedLeaveBalanceAdjustments());
+    };
     window.addEventListener(LEAVE_TYPES_UPDATED_EVENT, syncSharedTypes);
-    return () => window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, syncSharedTypes);
+    window.addEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, syncSharedAdjustments);
+    return () => {
+      window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, syncSharedTypes);
+      window.removeEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, syncSharedAdjustments);
+    };
   }, [isOpen]);
 
   const safeLeaveTypes = useMemo(
@@ -273,9 +295,24 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     wasOpenRef.current = true;
 
     let cancelled = false;
-    void loadLeaveTypes({ forceRefresh: true }).then((res) => {
-      if (!cancelled && res?.policies?.length) {
-        setSharedLeaveTypes(sanitizeSharedLeaveTypes(res.policies));
+    void Promise.all([
+      loadLeaveTypes({ forceRefresh: true }).catch(() => null),
+      loadInitialLeaveAllocations({ forceRefresh: true }).catch(() =>
+        readCachedInitialLeaveAllocations()
+      ),
+      loadLeaveBalanceAdjustments({ forceRefresh: true }).catch(() =>
+        readCachedLeaveBalanceAdjustments()
+      ),
+    ]).then(([typesRes, allocs, adjs]) => {
+      if (cancelled) return;
+      if (typesRes?.policies?.length) {
+        setSharedLeaveTypes(sanitizeSharedLeaveTypes(typesRes.policies));
+      }
+      if (Array.isArray(allocs)) {
+        setSharedInitialAllocations(allocs);
+      }
+      if (Array.isArray(adjs)) {
+        setSharedAdjustments(adjs);
       }
     });
 
@@ -384,6 +421,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       leaveRequests: safeLeaveRequests,
       leaveTypes: safeLeaveTypes,
       snapshots: safeSnapshots,
+      initialAllocations: sharedInitialAllocations,
+      adjustments: sharedAdjustments,
       configuredHolidays,
     });
   }, [
@@ -392,6 +431,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     safeLeaveRequests,
     safeLeaveTypes,
     safeSnapshots,
+    sharedInitialAllocations,
+    sharedAdjustments,
     configuredHolidays,
   ]);
 
@@ -448,6 +489,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       leaveRequests: safeLeaveRequests,
       leaveTypes: safeLeaveTypes,
       snapshots: safeSnapshots,
+      initialAllocations: sharedInitialAllocations,
+      adjustments: sharedAdjustments,
       configuredHolidays,
     });
   }, [
@@ -461,6 +504,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     safeLeaveRequests,
     safeLeaveTypes,
     safeSnapshots,
+    sharedInitialAllocations,
+    sharedAdjustments,
     configuredHolidays,
   ]);
 
@@ -1431,7 +1476,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     >
                       {step3Complete ? (
                         <>
-                          <CheckCircle2 className="w-3 h-3 text-[#188918]" />
+                          <Clock className="w-3 h-3 text-[#C35500] dark:text-amber-300" />
                           <span>Pending Approval</span>
                         </>
                       ) : (
@@ -1448,7 +1493,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                       htmlFor="progressive-leave-approver"
                       className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
                     >
-                      <span className="text-[#AA0808] mr-0.5">*</span>Approver
+                      <span className="text-[#AA0808] mr-0.5">*</span>Level 1 / Initial Approver
                     </label>
                     <select
                       id="progressive-leave-approver"

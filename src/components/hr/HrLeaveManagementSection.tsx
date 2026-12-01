@@ -61,6 +61,9 @@ import { showCleanMessage } from '../../utils/notification';
 import { useApp } from '../../context/AppContext';
 import {
   buildHrisLeaveStatusMessage,
+  canActorReviewFinal,
+  canActorReviewLevel1,
+  canActorRouteLevel1,
   extractCleanLeaveReason,
   formatLeaveExclusionsClause,
   getLeaveAssignedApproverName,
@@ -163,9 +166,24 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
             employeeId: currentUser.employeeId || currentUser.employee_id || null,
             email: currentUser.email,
             name: currentUser.name,
+            isLevel1Approver: Boolean(
+              currentUser.isLevel1Approver ?? (currentUser as any).is_level1_approver
+            ),
+            isLevel2Approver: Boolean(
+              currentUser.isLevel2Approver ?? (currentUser as any).is_level2_approver
+            ),
+            isFinalApprover: Boolean(
+              currentUser.isFinalApprover ?? (currentUser as any).is_final_approver
+            ),
+            isBranchAdmin: Boolean(
+              currentUser.isBranchAdmin ?? (currentUser as any).is_branch_admin
+            ),
+            isSuperAdmin,
+            branchId: currentUser.branchId || null,
+            branchName: currentUser.branchName || null,
           }
         : null,
-    [currentUser]
+    [currentUser, isSuperAdmin]
   );
   const [workflowTick, setWorkflowTick] = useState(0);
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
@@ -901,8 +919,11 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                             : r.leaveTypeName.toLowerCase() === leave.leave_type.toLowerCase())
                       ) || null;
                     const daysInPrimaryYear = splitYears[primaryYear] ?? days;
+                    const totalPendingImpact = isPending
+                      ? Math.max(daysInPrimaryYear, empBalanceRow?.pendingDays ?? 0)
+                      : empBalanceRow?.pendingDays ?? 0;
                     const projectedRemainingDays = empBalanceRow
-                      ? Math.max(0, empBalanceRow.remainingDays - daysInPrimaryYear)
+                      ? Math.max(0, empBalanceRow.remainingDays - totalPendingImpact)
                       : null;
                     const updatedRemainingDays = empBalanceRow
                       ? Math.max(0, empBalanceRow.remainingDays)
@@ -917,11 +938,20 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                       cancellationReason:
                         display.meta.cancellationReason || leave.cancellation_reason || null,
                     });
-                    const isSelfRequest = isLeaveRequester(currentActor, {
+                    const leaveForIdentity = {
                       ...leave,
                       employeeEmail: emp?.email || undefined,
                       employeeName: emp ? `${emp.first_name} ${emp.last_name}` : undefined,
-                    });
+                    };
+                    const isSelfRequest = isLeaveRequester(currentActor, leaveForIdentity);
+                    const canReviewThisLeave = Boolean(
+                      isPending &&
+                        !isSelfRequest &&
+                        currentActor &&
+                        (canActorReviewLevel1(currentActor, leaveForIdentity) ||
+                          canActorRouteLevel1(currentActor, leaveForIdentity) ||
+                          canActorReviewFinal(currentActor, leaveForIdentity))
+                    );
 
                     return (
                       <tr
@@ -1045,36 +1075,42 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                                 Your Request
                               </span>
                             )
-                          ) : isPending && onReviewLeave ? (
-                            <button
-                              type="button"
-                              onClick={() => onReviewLeave(leave)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-[11px] font-semibold transition cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>{display.stage === 'level1_approved' ? 'Route / Review' : 'Review'}</span>
-                            </button>
-                          ) : isPending ? (
-                            <div className="inline-flex items-center gap-1.5">
+                          ) : isPending && canReviewThisLeave ? (
+                            onReviewLeave ? (
                               <button
                                 type="button"
-                                disabled={updatingLeaveId === leave.id}
-                                onClick={() => onLeaveDecision(leave, 'Approved')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition disabled:opacity-50 cursor-pointer"
+                                onClick={() => onReviewLeave(leave)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-[11px] font-semibold transition cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Approve</span>
+                                <span>{display.stage === 'level1_approved' ? 'Route / Review' : 'Review'}</span>
                               </button>
-                              <button
-                                type="button"
-                                disabled={updatingLeaveId === leave.id}
-                                onClick={() => onLeaveDecision(leave, 'Rejected')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition disabled:opacity-50 cursor-pointer"
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                                <span>Decline</span>
-                              </button>
-                            </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={updatingLeaveId === leave.id}
+                                  onClick={() => onLeaveDecision(leave, 'Approved')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition disabled:opacity-50 cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Approve</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={updatingLeaveId === leave.id}
+                                  onClick={() => onLeaveDecision(leave, 'Rejected')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition disabled:opacity-50 cursor-pointer"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  <span>Decline</span>
+                                </button>
+                              </div>
+                            )
+                          ) : isPending ? (
+                            <span className="text-[11px] text-slate-400 font-medium">
+                              {approverName ? `With ${approverName}` : 'Pending Approval'}
+                            </span>
                           ) : (
                             <span className="text-[11px] text-slate-400 font-medium">
                               {display.statusBucket === 'Cancelled' ? 'Withdrawn' : 'Reviewed'}
@@ -1204,7 +1240,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 {filteredTotals.pending}
               </p>
               <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                Awaiting partner review
+                Awaiting approval
               </p>
             </div>
 

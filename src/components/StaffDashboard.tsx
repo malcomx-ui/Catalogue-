@@ -34,6 +34,8 @@ import { UPCOMING_BIRTHDAYS_WINDOW_DAYS } from '../utils/dob';
 import {
   getCurrentEatYear,
   LEAVE_TYPES_UPDATED_EVENT,
+  loadInitialLeaveAllocations,
+  loadLeaveBalanceAdjustments,
   loadLeaveTypes,
   loadLeaveYearSnapshots,
   readCachedLeaveTypes,
@@ -1163,9 +1165,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     void loadLeaveTypes({ forceRefresh: true }).then((res) => {
       if (res?.policies?.length) setLeaveTypePolicies(res.policies);
     });
-    void loadLeaveYearSnapshots().then((res) => {
+    void loadLeaveYearSnapshots({ forceRefresh: true }).then((res) => {
       if (res?.snapshots) setMyLeaveSnapshots(res.snapshots);
     });
+    void loadInitialLeaveAllocations({ forceRefresh: true });
+    void loadLeaveBalanceAdjustments({ forceRefresh: true });
     loadMyLeaveHistory();
   }, [activeModal, availableUsers, loadMyLeaveHistory]);
 

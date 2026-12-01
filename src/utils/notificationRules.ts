@@ -338,7 +338,7 @@ export function evaluateNotificationRules(
         subtitle: ln.subtitle,
         body: ln.body,
         timestampLabel: ln.createdAt ? ln.createdAt.slice(0, 10) : todayIso,
-        targetTab: 'my_workspace',
+        targetTab: isReviewNeeded && params.canAccessApprovals ? 'approvals' : 'my_workspace',
         leaveRequestId: ln.leaveRequestId,
         leaveNotificationId: ln.id,
         leaveNotificationType: ln.type,
