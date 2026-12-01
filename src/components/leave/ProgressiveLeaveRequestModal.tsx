@@ -4,11 +4,14 @@ import {
   AlertTriangle,
   CalendarDays,
   CheckCircle2,
+  Clock,
   FileText,
   Loader2,
   Lock,
   Trash2,
   UploadCloud,
+  User,
+  UserCheck,
   X,
 } from 'lucide-react';
 import type { PublicHolidayConfig } from '../../utils/ugandaHolidays';
@@ -573,6 +576,55 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       (!requireReason || reason.trim().length > 0) &&
       !fileError
   );
+
+  // Read-only visual metadata for the Approval Process timeline (uses existing workflow directory data)
+  const requesterDirectoryEntry = activeRequester
+    ? safeDirectory.find(
+        (m) =>
+          (activeRequester.userId && m.userId === activeRequester.userId) ||
+          (activeRequester.employeeId && m.employeeId === activeRequester.employeeId) ||
+          (activeRequester.email &&
+            m.email &&
+            m.email.toLowerCase() === activeRequester.email.toLowerCase())
+      ) || null
+    : null;
+  const requesterLocationLabel =
+    requesterDirectoryEntry?.branchName ||
+    activeRequester?.department ||
+    activeRequester?.jobTitle ||
+    null;
+  const chosenApproverRoleNorm = String(chosenApprover?.member.role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const chosenApproverIsFinal = Boolean(
+    chosenApprover?.member.isFinalApprover ||
+      chosenApprover?.member.isSuperAdmin ||
+      chosenApproverRoleNorm === 'managing_partner' ||
+      chosenApproverRoleNorm === 'partner'
+  );
+  const chosenApproverRoleLabel =
+    chosenApprover?.member.roleTitle ||
+    chosenApprover?.member.jobTitle ||
+    (chosenApproverIsFinal ? 'Final Approver' : 'Designated Approver');
+  const ccPartnerMember =
+    safeDirectory.find((m) => {
+      const roleNorm = String(m.role || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[\s-]+/g, '_');
+      const titleNorm = String(m.roleTitle || m.jobTitle || '')
+        .trim()
+        .toLowerCase();
+      return (
+        roleNorm === 'managing_partner' ||
+        roleNorm === 'partner' ||
+        titleNorm.includes('managing partner')
+      );
+    }) || null;
+  const approvalMissingLabels: string[] = [];
+  if (requireReason && !reason.trim()) approvalMissingLabels.push('Handover Notes / Reason');
+  if (!chosenApprover) approvalMissingLabels.push('Approver');
 
   const primaryExceededBreakdown =
     balanceCheck.yearBreakdowns.find((b) => b.exceedsBy > 0) || null;
@@ -1294,92 +1346,148 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                   />
                 </div>
 
-                <div>
-                  <label className="block font-semibold text-[#1D2D3E] dark:text-slate-200 mb-1.5">
-                    Approver <span className="text-rose-500">*</span>
-                  </label>
-                  <select
-                    required
-                    value={approverId}
-                    onChange={(e) => {
-                      setApproverId(e.target.value);
-                      setSubmitError(null);
-                    }}
-                    className="w-full h-10 px-3 rounded-md bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2]"
-                  >
-                    <option value="">Select approver...</option>
-                    {eligibleApprovers.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                  {eligibleApprovers.length === 0 && (
-                    <p className="text-[11px] text-[#C35500] dark:text-amber-300 mt-1">
-                      No eligible approver is configured yet. Contact HR or an administrator.
-                    </p>
+                {/* Approval Process (Matches MK eRequisition Approval Process layout) */}
+                <div className="space-y-3 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742]">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] uppercase tracking-wider">
+                      Approval Process
+                    </h4>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold ${
+                        step3Complete
+                          ? 'bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800/60'
+                          : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]'
+                      }`}
+                    >
+                      {step3Complete ? (
+                        <>
+                          <CheckCircle2 className="w-3 h-3 text-[#188918]" />
+                          <span>Pending Approval</span>
+                        </>
+                      ) : (
+                        <>
+                          <Clock className="w-3 h-3" />
+                          <span>Pending Required Fields</span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="progressive-leave-approver"
+                      className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                    >
+                      <span className="text-[#AA0808] mr-0.5">*</span>Approver
+                    </label>
+                    <select
+                      id="progressive-leave-approver"
+                      required
+                      value={approverId}
+                      onChange={(e) => {
+                        setApproverId(e.target.value);
+                        setSubmitError(null);
+                      }}
+                      className="w-full px-3 py-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] text-sm text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-[#8A9DB2] focus:outline-none focus:ring-2 focus:ring-[#3370FF]/25 focus:border-[#3370FF] transition"
+                    >
+                      <option value="">Select approver...</option>
+                      {eligibleApprovers.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    {eligibleApprovers.length === 0 && (
+                      <p className="text-[11px] text-[#C35500] dark:text-amber-300 mt-1">
+                        No eligible approver is configured yet. Contact HR or an administrator.
+                      </p>
+                    )}
+                  </div>
+
+                  {!chosenApprover ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {approvalMissingLabels.map((label) => (
+                        <span
+                          key={label}
+                          className="inline-flex items-center px-2 py-0.5 rounded bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[11px] font-medium text-[#556B82] dark:text-[#A9B7C6]"
+                        >
+                          {label}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <ol className="relative border-l-2 border-[#D0D7DE] dark:border-[#394553] ml-2.5 pl-4 space-y-3">
+                      {/* Node 1: Requester / Submitter */}
+                      <li className="relative">
+                        <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#3370FF] text-white flex items-center justify-center">
+                          <User className="w-2.5 h-2.5" />
+                        </span>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                              {activeRequester?.name || 'Staff Member'}
+                            </div>
+                            <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                              Requester
+                              {requesterLocationLabel ? ` · ${requesterLocationLabel}` : ''}
+                              {startDate && endDate
+                                ? ` · ${
+                                    startDate === endDate
+                                      ? formatReviewDate(startDate)
+                                      : `${formatReviewDate(startDate)} – ${formatReviewDate(endDate)}`
+                                  }`
+                                : ''}
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-semibold text-[#188918] dark:text-emerald-400 shrink-0">
+                            Submit
+                          </span>
+                        </div>
+                      </li>
+
+                      {/* Node 2: Selected Approver */}
+                      <li className="relative">
+                        <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#F59E0B] text-white flex items-center justify-center">
+                          <UserCheck className="w-2.5 h-2.5" />
+                        </span>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                              {chosenApprover.label}
+                            </div>
+                            <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                              {chosenApproverIsFinal ? 'Final Review' : 'Level 1 Review'} ·{' '}
+                              {chosenApproverRoleLabel}
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-semibold text-[#C35500] dark:text-amber-300 shrink-0">
+                            {chosenApproverIsFinal ? 'Final Approver' : 'Level 1 Approver'}
+                          </span>
+                        </div>
+                      </li>
+
+                      {/* Node 3: Firm Partner / Managing Partner in Copy (CC) */}
+                      <li className="relative">
+                        <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#0F766E] text-white flex items-center justify-center text-[9px] font-bold">
+                          CC
+                        </span>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                              {ccPartnerMember?.fullName || 'Managing Partner (Firm Partner)'}
+                            </div>
+                            <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                              {ccPartnerMember?.roleTitle || 'Firm Partner'} in Copy (CC) on leave workflow
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400 shrink-0">
+                            In Copy (CC)
+                          </span>
+                        </div>
+                      </li>
+                    </ol>
                   )}
                 </div>
-
-                {chosenApprover && (
-                  <div className="rounded-lg border border-[#CFE3FC] dark:border-[#263B54] bg-[#F5F9FF] dark:bg-[#17212E] p-3.5 space-y-2.5">
-                    <p className="text-xs leading-relaxed text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
-                      <strong className="text-[#0057D2] dark:text-[#4DB1FF]">
-                        Review Leave Request:
-                      </strong>{' '}
-                      <strong>
-                        {dateBreakdown.workingDays} day
-                        {dateBreakdown.workingDays === 1 ? '' : 's'} requested
-                      </strong>{' '}
-                      {startDate === endDate
-                        ? `on ${formatReviewDate(startDate)}`
-                        : `from ${formatReviewDate(startDate)} to ${formatReviewDate(endDate)}`}
-                      {excludedSummaryClause && (
-                        <span className="text-[#475467] dark:text-slate-300">
-                          {excludedSummaryClause}
-                        </span>
-                      )}
-                      . Projected balance after approval:{' '}
-                      <strong>
-                        {remainingAfterApproval} day
-                        {remainingAfterApproval === 1 ? '' : 's'}
-                      </strong>
-                      . Routing to{' '}
-                      <strong>{chosenApprover.label}</strong> for approval.
-                    </p>
-
-                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 pt-2 border-t border-[#D9E6F7] dark:border-[#2A3B4F] text-[11px]">
-                      <div>
-                        <dt className="text-[#556B82] dark:text-[#8A9DB2] font-medium">
-                          Leave Type
-                        </dt>
-                        <dd className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                          {selectedPolicy?.name || leaveType}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-[#556B82] dark:text-[#8A9DB2] font-medium">
-                          Assigned Approver
-                        </dt>
-                        <dd className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                          {chosenApprover.label}
-                        </dd>
-                      </div>
-                      <div className="sm:col-span-2">
-                        <dt className="text-[#556B82] dark:text-[#8A9DB2] font-medium">
-                          Handover Notes / Reason
-                        </dt>
-                        <dd className="text-[#1D2D3E] dark:text-[#EAECEE] whitespace-pre-wrap break-words">
-                          {reason.trim()
-                            ? reason.trim()
-                            : requireReason
-                            ? 'Required before submission'
-                            : 'None provided'}
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
-                )}
                 </div>
               </section>
             )}

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useApp } from '../context/AppContext';
-import { getEffectiveUser } from '../lib/supabase';
+import { getEffectiveUser, isManagingPartnerUser } from '../lib/supabase';
 import {
   isSuperAdminUser,
   canAccessHrManagement,
@@ -385,10 +385,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     addDocument,
     addProgressiveNote,
     systemSettings,
+    userPermissions,
   } = useApp();
 
   const effectiveUser = useMemo(() => getEffectiveUser(propUser || ctxUser), [propUser, ctxUser]);
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
+  const isManagingPartnerRole = isManagingPartnerUser(effectiveUser);
+  const canCreateNewCase = Boolean(userPermissions?.canCreateCases && !isManagingPartnerRole);
   const isOnlyFinanceAssistant = isFinanceAssistantUser(effectiveUser);
   const canAccessHr = canAccessHrManagement(effectiveUser);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
@@ -1388,6 +1391,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   };
 
   const triggerNewCase = () => {
+    if (!canCreateNewCase) {
+      showCleanMessage(
+        'Read-Only Case Access: Managing Partner can view all cases, add case notes, and export case lists, but cannot create new cases.',
+        'warning'
+      );
+      return;
+    }
     if (onOpenNewCase) onOpenNewCase();
     else setIsNewCaseModalOpen(true);
   };
@@ -1539,7 +1549,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {!isOnlyFinanceAssistant && (
+          {!isOnlyFinanceAssistant && canCreateNewCase && (
             <button
               type="button"
               onClick={triggerNewCase}
@@ -1833,14 +1843,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
                     No upcoming hearing dates scheduled for {activeBranchLabel}.
                   </p>
-                  <button
-                    type="button"
-                    onClick={triggerNewCase}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>New Case File</span>
-                  </button>
+                  {canCreateNewCase && (
+                    <button
+                      type="button"
+                      onClick={triggerNewCase}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>New Case File</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <table className="w-full text-left border-collapse">

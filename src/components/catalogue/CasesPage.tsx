@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { mapRowToCase, canUserModifyCase, resolveBranchId } from '../../lib/supabase';
+import { mapRowToCase, canUserModifyCase, resolveBranchId, isManagingPartnerUser } from '../../lib/supabase';
 import { useApp } from '../../context/AppContext';
 import { Lock, CheckCircle2, Search, Eye, Edit3 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
@@ -234,7 +234,9 @@ export default function CasesPage({ userSession }: CasesPageProps) {
                               label: canModify ? 'Edit Matter' : 'Edit (View Only)',
                               icon: <Edit3 className="w-3.5 h-3.5" />,
                               disabled: !canModify,
-                              disabledReason: 'Branch custody isolation: View-only outside assigned branch.',
+                              disabledReason: isManagingPartnerUser(effectiveUser)
+                                ? 'Read-Only Case Access: Managing Partner can inspect cases, add notes, and export lists, but cannot edit cases.'
+                                : 'Branch custody isolation: View-only outside assigned branch.',
                               onClick: () => setSelectedCase?.(mapRowToCase(c)),
                             },
                           ]}

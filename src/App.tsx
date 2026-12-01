@@ -95,6 +95,7 @@ const MainLayout: React.FC = () => {
     currentUser,
     availableUsers,
     systemSettings,
+    userPermissions,
   } = useApp();
 
   const [isFirstLoginModalOpen, setIsFirstLoginModalOpen] = useState(false);
@@ -527,7 +528,11 @@ const MainLayout: React.FC = () => {
       searchQuery={globalSearchQuery}
       onSearchChange={setGlobalSearchQuery}
       pendingApprovalsCount={pendingApprovalsCount}
-      onOpenNewCase={() => setIsNewCaseModalOpen(true)}
+      onOpenNewCase={
+        userPermissions.canCreateCases && !isManagingPartner
+          ? () => setIsNewCaseModalOpen(true)
+          : undefined
+      }
       onOpenApprovals={() => {
         if (canAccessRestrictedWorkflow) setActiveTab('approvals');
       }}

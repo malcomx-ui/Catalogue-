@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CaseItem } from '../../types';
-import { canUserModifyCase, getEffectiveUser, isUserAdmin } from '../../lib/supabase';
+import { canUserModifyCase, getEffectiveUser, isUserAdmin, isManagingPartnerUser } from '../../lib/supabase';
 import CasesPage from './CasesPage';
 import {
   Search,
@@ -49,6 +49,7 @@ export const CaseList: React.FC = () => {
     setSearchQuery,
     userPermissions,
     currentUser,
+    exportCatalogueToCsv,
   } = useApp();
 
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -56,7 +57,8 @@ export const CaseList: React.FC = () => {
   const [viewMode, setViewMode] = useState<'table' | 'cards' | 'directory'>('table');
 
   const effectiveUser = React.useMemo(() => getEffectiveUser(currentUser), [currentUser]);
-  const isGlobalAdmin = isUserAdmin(effectiveUser);
+  const isManagingPartnerRole = isManagingPartnerUser(effectiveUser);
+  const isGlobalAdmin = isUserAdmin(effectiveUser) && !isManagingPartnerRole;
   const activeFilterBranchObj = React.useMemo(
     () => (selectedBranchFilter !== 'all' ? branches.find((b) => b.id === selectedBranchFilter) : undefined),
     [selectedBranchFilter, branches]
@@ -236,6 +238,19 @@ export const CaseList: React.FC = () => {
             </button>
           </div>
 
+          {/* Export CSV - Super Admin & Managing Partner */}
+          {userPermissions.canBulkExport && (
+            <button
+              type="button"
+              onClick={exportCatalogueToCsv}
+              className="flex items-center gap-1.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors shadow-2xs min-h-[34px] cursor-pointer"
+              title="Export visible case list to CSV"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Export CSV</span>
+            </button>
+          )}
+
           {/* Import Excel - Strictly Super Admin Only */}
           {userPermissions.canBulkImport && (
             <button
@@ -249,7 +264,7 @@ export const CaseList: React.FC = () => {
           )}
 
           {/* Add Case - Disabled when viewing an external branch for branch-restricted roles */}
-          {userPermissions.canCreateCases && (
+          {userPermissions.canCreateCases && !isManagingPartnerRole && (
             <button
               onClick={() => setIsNewCaseModalOpen(true)}
               disabled={!canAddInCurrentView}
@@ -611,7 +626,7 @@ export const CaseList: React.FC = () => {
                               <div className="text-[10px] text-slate-400 font-sans tabular-nums">{caseItem.firmRefNumber}</div>
                             )}
                           </>
-                        ) : (
+                        ) : canModifyRow ? (
                           <div
                             onClick={(e) => {
                               e.stopPropagation();
@@ -623,6 +638,10 @@ export const CaseList: React.FC = () => {
                             <Plus className="w-2.5 h-2.5" />
                             <span>Enter MK File No.</span>
                           </div>
+                        ) : (
+                          <span className="text-[11px] italic text-slate-400 dark:text-slate-500">
+                            No MK File No.
+                          </span>
                         )}
                       </td>
 
@@ -651,7 +670,11 @@ export const CaseList: React.FC = () => {
                               size="xs"
                               showDot={false}
                               label="View Only"
-                              title="Branch custody isolation: View only outside your assigned branch"
+                              title={
+                                isManagingPartnerRole
+                                  ? 'Executive read-only case access (case notes and CSV export enabled)'
+                                  : 'Branch custody isolation: View only outside your assigned branch'
+                              }
                             />
                           )}
                         </div>
@@ -729,7 +752,9 @@ export const CaseList: React.FC = () => {
                               label: canModifyRow ? 'Edit / Update Matter' : 'Edit (View Only)',
                               icon: <Edit3 className="w-3.5 h-3.5" />,
                               disabled: !canModifyRow,
-                              disabledReason: `View-Only: Mutations restricted to ${effectiveUser?.branchName || currentUser?.branchName || 'your assigned branch'}`,
+                              disabledReason: isManagingPartnerRole
+                                ? 'Read-Only Case Access: Managing Partner can inspect cases, add notes, and export lists, but cannot edit cases.'
+                                : `View-Only: Mutations restricted to ${effectiveUser?.branchName || currentUser?.branchName || 'your assigned branch'}`,
                               onClick: () => setSelectedCase(caseItem),
                             },
                             ...(fileRef
@@ -819,9 +844,13 @@ export const CaseList: React.FC = () => {
                       <span className="font-mono tabular-nums text-xs font-semibold text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 rounded-full">
                         {caseItem.case_number || caseItem.suitNumber}
                       </span>
-                    ) : (
+                    ) : canUserModifyCase(effectiveUser, caseItem) ? (
                       <span className="text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-2.5 py-0.5 rounded-full border border-amber-200/80 dark:border-amber-800/60 inline-flex items-center gap-1 shadow-2xs">
                         <Plus className="w-2.5 h-2.5" /> Enter MK File No.
+                      </span>
+                    ) : (
+                      <span className="text-[11px] italic text-slate-400 dark:text-slate-500">
+                        No MK File No.
                       </span>
                     )}
                     {caseItem.suit_no && (
@@ -837,7 +866,11 @@ export const CaseList: React.FC = () => {
                         size="xs"
                         showDot={false}
                         label="View Only"
-                        title="Branch custody isolation: View only outside your assigned branch"
+                        title={
+                          isManagingPartnerRole
+                            ? 'Executive read-only case access (case notes and CSV export enabled)'
+                            : 'Branch custody isolation: View only outside your assigned branch'
+                        }
                       />
                     )}
                     <StatusBadge size="xs" status={caseItem.status || 'Active'} />

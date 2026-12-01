@@ -16,6 +16,7 @@ import { UgxCurrencyIcon } from '../common/UgxCurrencyIcon';
 import {
   getEffectiveUser,
   isUserAdmin,
+  isManagingPartnerUser,
   canUserModifyCase,
   resolveBranchId,
 } from '../../lib/supabase';
@@ -64,7 +65,8 @@ export const NewCaseModal: React.FC = () => {
   } = useApp();
 
   const effectiveUser = getEffectiveUser(currentUser);
-  const isAdminOrSuper = isUserAdmin(effectiveUser);
+  const isManagingPartnerRole = isManagingPartnerUser(effectiveUser);
+  const isAdminOrSuper = isUserAdmin(effectiveUser) && !isManagingPartnerRole;
 
   const hqBranch =
     branches.find((b) => b.id === 'kla-hq' || b.isHeadquarters) ||
@@ -176,7 +178,7 @@ export const NewCaseModal: React.FC = () => {
     }));
   }, []);
 
-  if (!isNewCaseModalOpen) return null;
+  if (!isNewCaseModalOpen || isManagingPartnerRole || !userPermissions?.canCreateCases) return null;
 
   const hasActiveBranches = Array.isArray(branches) && branches.length > 0;
   const activeBranchRecord = isAdminOrSuper
@@ -246,6 +248,14 @@ export const NewCaseModal: React.FC = () => {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+
+    if (isManagingPartnerRole || !userPermissions?.canCreateCases) {
+      const msg =
+        'Read-Only Case Access: Managing Partner can view all cases, add case notes, and export case lists, but cannot create new cases.';
+      setError(msg);
+      showCleanMessage(msg, 'warning');
+      return;
+    }
 
     let finalCaseNumber = form.case_number.trim();
     if (!finalCaseNumber && systemSettings?.features?.enableCaseAutoNumbering) {

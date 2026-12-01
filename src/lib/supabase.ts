@@ -3534,7 +3534,7 @@ export function canUserAddCaseNote(u: any, caseItem: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !caseItem) return false;
   if (isFinanceAssistant(effective)) return false;
-  if (isManagingPartner(effective)) return true;
+  if (isManagingPartnerUser(effective)) return true;
   return canUserModifyCase(effective, caseItem);
 }
 
@@ -3740,7 +3740,7 @@ function normalizeComparableBranchName(val?: string | null): string {
 export function canUserModifyCase(u: any, caseItem: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !caseItem) return false;
-  if (isFinanceAssistant(effective) || isManagingPartner(effective)) return false;
+  if (isFinanceAssistant(effective) || isManagingPartnerUser(effective)) return false;
 
   if (isUserAdmin(effective)) {
     return true;

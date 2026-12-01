@@ -52,8 +52,10 @@ import {
   parseCaseMetadata,
   resolveBranchId,
   canUserModifyCase,
+  canUserAddCaseNote,
   getEffectiveUser,
   isUserAdmin,
+  isManagingPartnerUser,
   isFinanceAssistant,
 } from '../../lib/supabase';
 import { resolveCaseBranchForSave, DEFAULT_HQ_BRANCH_NAME } from '../../services/caseService';
@@ -864,8 +866,9 @@ export const CaseDetailModal: React.FC = () => {
 
   const handleTransferSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isUserAdmin(getEffectiveUser(currentUser))) {
-      showCleanMessage('Permission Denied: Only Firm / Super Administrators can transfer cases between branches.', 'warning');
+    const effective = getEffectiveUser(currentUser);
+    if (!isUserAdmin(effective) || isManagingPartnerUser(effective) || !userPermissions?.canEditCases) {
+      showCleanMessage('Permission Denied: Only Super Administrators can transfer cases between branches.', 'warning');
       return;
     }
     if (!targetBranchId || !transferReason.trim()) return;
@@ -992,7 +995,7 @@ export const CaseDetailModal: React.FC = () => {
 
   const handleProgressiveNoteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canUserModifyCase(getEffectiveUser(currentUser), selectedCase)) {
+    if (!canUserAddCaseNote(getEffectiveUser(currentUser), selectedCase)) {
       showCleanMessage('View-Only Access: You can only add notes for cases in your assigned branch.', 'warning');
       return;
     }
@@ -1021,7 +1024,7 @@ export const CaseDetailModal: React.FC = () => {
 
   const handleQuickNoteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canUserModifyCase(getEffectiveUser(currentUser), selectedCase)) {
+    if (!canUserAddCaseNote(getEffectiveUser(currentUser), selectedCase)) {
       showCleanMessage('View-Only Access: You can only add notes for cases in your assigned branch.', 'warning');
       return;
     }
@@ -1068,7 +1071,9 @@ export const CaseDetailModal: React.FC = () => {
   if (isFinanceAssistant(effectiveUserForEdit)) {
     return null;
   }
+  const isManagingPartnerRole = isManagingPartnerUser(effectiveUserForEdit);
   const canModifyThisCase = canUserModifyCase(effectiveUserForEdit, selectedCase);
+  const canAddNotesToCase = canUserAddCaseNote(effectiveUserForEdit, selectedCase);
   const isBranchStaffUser = !isUserAdmin(effectiveUserForEdit);
 
   return (
@@ -1119,7 +1124,11 @@ export const CaseDetailModal: React.FC = () => {
             {!canModifyThisCase && (
               <span className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/60 px-2.5 py-1 rounded-full font-medium flex items-center gap-1.5 shadow-2xs">
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                <span>View Only · Assigned Branch: {effectiveUserForEdit?.branchName || currentUser?.branchName || 'Restricted'}</span>
+                <span>
+                  {isManagingPartnerRole
+                    ? 'View Only · Executive Oversight (Notes & Export Enabled)'
+                    : `View Only · Assigned Branch: ${effectiveUserForEdit?.branchName || currentUser?.branchName || 'Restricted'}`}
+                </span>
               </span>
             )}
 
@@ -1200,7 +1209,7 @@ export const CaseDetailModal: React.FC = () => {
         </div>
 
         {/* Edit Form Mode */}
-        {isEditing ? (
+        {isEditing && canModifyThisCase && userPermissions?.canEditCases ? (
           <form onSubmit={handleEditSubmit} className="p-6 overflow-y-auto space-y-6 text-xs flex-1">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
               <span className="font-bold text-slate-900 dark:text-slate-100 text-sm">Edit Case Record</span>
@@ -1645,7 +1654,9 @@ export const CaseDetailModal: React.FC = () => {
                   { id: 'movement', label: `File Movement (${(selectedCase.fileMovementHistory || []).length})` },
                   { id: 'hearings', label: `Hearings (${caseHearings.length})` },
                   { id: 'documents', label: `Documents (${caseDocs.length})` },
-                  ...(isUserAdmin(effectiveUserForEdit) ? [{ id: 'transfer', label: 'Branch Transfer' }] : []),
+                  ...(isUserAdmin(effectiveUserForEdit) && !isManagingPartnerRole && userPermissions?.canEditCases
+                    ? [{ id: 'transfer', label: 'Branch Transfer' }]
+                    : []),
                 ].map((tab) => (
                   <button
                     key={tab.id}
@@ -1664,58 +1675,62 @@ export const CaseDetailModal: React.FC = () => {
               <div className="flex items-center gap-1.5 pb-2">
                 <button
                   type="button"
-                  disabled={!canModifyThisCase}
+                  disabled={!canAddNotesToCase}
                   onClick={() => {
-                    if (!canModifyThisCase) return;
+                    if (!canAddNotesToCase) return;
                     setActiveTab('notes');
                     setIsAddingNote(true);
                   }}
                   className="text-xs px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 rounded-lg font-medium transition-colors flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed"
-                  title={canModifyThisCase ? 'Add progressive note to continuous case trail' : 'View-Only: Disabled outside your assigned branch'}
+                  title={canAddNotesToCase ? 'Add progressive note to continuous case trail' : 'View-Only: Disabled outside your assigned branch'}
                 >
                   <StickyNote className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                   <span>+ Note</span>
                 </button>
-                <button
-                  type="button"
-                  disabled={!canModifyThisCase}
-                  onClick={() => {
-                    if (!canModifyThisCase) return;
-                    setActiveTab('movement');
-                    setIsRecordingMovement(true);
-                  }}
-                  className="text-xs px-2.5 py-1 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 rounded-lg font-medium transition-colors flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed"
-                  title={canModifyThisCase ? 'Record physical file transfer / movement' : 'View-Only: Disabled outside your assigned branch'}
-                >
-                  <ArrowRightLeft className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-                  <span>+ Move File</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!canModifyThisCase}
-                  onClick={() => {
-                    if (!canModifyThisCase) return;
-                    setIsSchedulingHearing(true);
-                  }}
-                  title={canModifyThisCase ? 'Schedule Hearing' : 'View-Only: Disabled outside your assigned branch'}
-                  className="text-xs px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg font-medium transition-colors flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  <Calendar className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" />
-                  <span>Schedule Hearing</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!canModifyThisCase}
-                  onClick={() => {
-                    if (!canModifyThisCase) return;
-                    setIsUploadingDoc(true);
-                  }}
-                  title={canModifyThisCase ? 'Upload File' : 'View-Only: Disabled outside your assigned branch'}
-                  className="text-xs px-2.5 py-1 bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 text-white dark:text-slate-950 rounded-lg font-medium transition-colors flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Upload File</span>
-                </button>
+                {!isManagingPartnerRole && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!canModifyThisCase}
+                      onClick={() => {
+                        if (!canModifyThisCase) return;
+                        setActiveTab('movement');
+                        setIsRecordingMovement(true);
+                      }}
+                      className="text-xs px-2.5 py-1 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 rounded-lg font-medium transition-colors flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed"
+                      title={canModifyThisCase ? 'Record physical file transfer / movement' : 'View-Only: Disabled outside your assigned branch'}
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                      <span>+ Move File</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canModifyThisCase}
+                      onClick={() => {
+                        if (!canModifyThisCase) return;
+                        setIsSchedulingHearing(true);
+                      }}
+                      title={canModifyThisCase ? 'Schedule Hearing' : 'View-Only: Disabled outside your assigned branch'}
+                      className="text-xs px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg font-medium transition-colors flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <Calendar className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" />
+                      <span>Schedule Hearing</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canModifyThisCase}
+                      onClick={() => {
+                        if (!canModifyThisCase) return;
+                        setIsUploadingDoc(true);
+                      }}
+                      title={canModifyThisCase ? 'Upload File' : 'View-Only: Disabled outside your assigned branch'}
+                      className="text-xs px-2.5 py-1 bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 text-white dark:text-slate-950 rounded-lg font-medium transition-colors flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload File</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -2031,7 +2046,7 @@ export const CaseDetailModal: React.FC = () => {
                         </div>
 
                         {/* Quick Add Note Form */}
-                        {canModifyThisCase && (
+                        {canAddNotesToCase && (
                           <form onSubmit={handleQuickNoteSubmit} className="mb-2.5 bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-2">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-sm text-[#556B82] dark:text-[#8A9DB2] font-medium">Quick progressive update:</span>
@@ -2159,7 +2174,7 @@ export const CaseDetailModal: React.FC = () => {
                       </p>
                     </div>
 
-                    {canModifyThisCase && (
+                    {canAddNotesToCase && (
                       <button
                         type="button"
                         onClick={() => setIsAddingNote(!isAddingNote)}
@@ -2313,7 +2328,7 @@ export const CaseDetailModal: React.FC = () => {
                           <p className="text-[11px] text-slate-400 max-w-md mx-auto">
                             Progressive tracking lets advocates capture quick updates, client instructions, witness briefings, or court rulings on the go.
                           </p>
-                          {canModifyThisCase && (
+                          {canAddNotesToCase && (
                             <button
                               type="button"
                               onClick={() => {

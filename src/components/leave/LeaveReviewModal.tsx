@@ -3,11 +3,13 @@ import {
   X,
   CheckCircle2,
   XCircle,
+  Clock,
   Send,
   CalendarDays,
   AlertTriangle,
   ShieldAlert,
   Loader2,
+  User,
   UserCheck,
   Paperclip,
   ExternalLink,
@@ -332,6 +334,81 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
   }, [leave, dateBreakdown, activeYearBreakdown, requesterIdentity, displayInfo]);
 
   const selectedRouteOption = activeRouteOptions.find((o) => o.id === selectedFinalApproverId) || null;
+
+  // Read-only visual metadata for the eRequisition-style Approval Process timeline
+  const approvalTimelineMeta = useMemo(() => {
+    const findStaff = (identity?: {
+      id?: string | null;
+      userId?: string | null;
+      employeeId?: string | null;
+      email?: string | null;
+      name?: string | null;
+    } | null) => {
+      if (!identity) return null;
+      return (
+        staffDirectory.find(
+          (m) =>
+            (identity.userId && m.userId === identity.userId) ||
+            (identity.employeeId && m.employeeId === identity.employeeId) ||
+            (identity.id && m.id === identity.id) ||
+            (identity.email &&
+              m.email &&
+              m.email.toLowerCase() === identity.email.toLowerCase()) ||
+            (identity.name &&
+              m.fullName &&
+              m.fullName.toLowerCase() === identity.name.toLowerCase())
+        ) || null
+      );
+    };
+
+    const requesterMember = findStaff(requesterIdentity);
+    const level1Member = displayInfo
+      ? findStaff({
+          id: displayInfo.meta.level1ApproverId,
+          userId: displayInfo.meta.level1ApproverUserId,
+          employeeId: displayInfo.meta.level1ApproverEmployeeId,
+          email: displayInfo.meta.level1ApproverEmail,
+          name: displayInfo.meta.level1ApproverName,
+        })
+      : null;
+    const finalMember = selectedRouteOption?.member
+      ? selectedRouteOption.member
+      : displayInfo
+      ? findStaff({
+          id: displayInfo.meta.finalApproverId,
+          userId: displayInfo.meta.finalApproverUserId,
+          employeeId: displayInfo.meta.finalApproverEmployeeId,
+          email: displayInfo.meta.finalApproverEmail,
+          name: displayInfo.meta.finalApproverName,
+        })
+      : null;
+    const ccPartnerMember =
+      staffDirectory.find((m) => {
+        const roleNorm = String(m.role || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[\s-]+/g, '_');
+        const titleNorm = String(m.roleTitle || m.jobTitle || '')
+          .trim()
+          .toLowerCase();
+        return (
+          roleNorm === 'managing_partner' ||
+          roleNorm === 'partner' ||
+          titleNorm.includes('managing partner')
+        );
+      }) || null;
+
+    return {
+      requesterLocation:
+        requesterMember?.branchName || requesterMember?.department || requesterMember?.jobTitle || null,
+      level1Role:
+        level1Member?.roleTitle || level1Member?.jobTitle || 'Designated Level 1 Approver',
+      finalRole:
+        finalMember?.roleTitle || finalMember?.jobTitle || 'Final Sign-Off Approver',
+      ccPartnerName: ccPartnerMember?.fullName || 'Managing Partner (Firm Partner)',
+      ccPartnerSubtitle: `${ccPartnerMember?.roleTitle || 'Firm Partner'} in Copy (CC) on leave workflow`,
+    };
+  }, [staffDirectory, requesterIdentity, displayInfo, selectedRouteOption]);
 
   const handleLevel1Approve = async () => {
     if (!leave) return;
@@ -801,23 +878,41 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                 </div>
               )}
 
-            {/* Level 1 Review or Routing Controls */}
-            {!isRequesterSelf && (canReviewL1 || canRouteL1) && (
-              <div className="border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-bold text-[#1D2D3E] dark:text-white">
-                  <UserCheck className="w-4 h-4 text-[#0070F2]" />
-                  <span>
-                    {canRouteL1 ? 'Forward Request for Final Sign-Off' : 'Review & Route Leave Request'}
-                  </span>
-                </div>
+            {/* Approval Process (Matches MK eRequisition Approval Process layout) */}
+            <section className="space-y-3 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742]">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] uppercase tracking-wider">
+                  Approval Process
+                </h3>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold ${
+                    displayInfo.statusBucket === 'Approved'
+                      ? 'bg-[#EBF8EE] dark:bg-emerald-950/60 text-[#188918] dark:text-emerald-300 border-[#B7E4C0] dark:border-emerald-800/60'
+                      : displayInfo.statusBucket === 'Rejected'
+                      ? 'bg-[#FFEFEF] dark:bg-rose-950/60 text-[#AA0808] dark:text-rose-300 border-[#F7B9B9] dark:border-rose-800/60'
+                      : displayInfo.statusBucket === 'Cancelled'
+                      ? 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]'
+                      : 'bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800/60'
+                  }`}
+                >
+                  {displayInfo.statusBucket === 'Approved' ? (
+                    <CheckCircle2 className="w-3 h-3 text-[#188918]" />
+                  ) : displayInfo.statusBucket === 'Rejected' ? (
+                    <XCircle className="w-3 h-3" />
+                  ) : displayInfo.statusBucket === 'Cancelled' ? (
+                    <Clock className="w-3 h-3" />
+                  ) : (
+                    <CheckCircle2 className="w-3 h-3 text-[#188918]" />
+                  )}
+                  <span>{displayInfo.badgeLabel}</span>
+                </span>
+              </div>
 
-                {/* Final Route Selection */}
-                <div className="space-y-2">
-                  <label className="block text-[11px] font-semibold text-[#556B82] dark:text-slate-300">
-                    Route Destination {canReviewL1 ? '(optional now, or approve then route)' : '*'}
-                  </label>
+              {/* Approver selector when Level 1 can review or route to Final Approver */}
+              {!isRequesterSelf && (canReviewL1 || canRouteL1) && (
+                <div className="space-y-2.5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <label className="flex items-center gap-2 p-2 rounded border border-[#D9DFE6] dark:border-[#2E3742] cursor-pointer text-[11px]">
+                    <label className="flex items-center gap-2 p-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] cursor-pointer text-[11px] font-medium text-[#1D2D3E] dark:text-[#EAECEE]">
                       <input
                         type="radio"
                         name="leave_final_route"
@@ -826,7 +921,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                       />
                       <span>Final Approver</span>
                     </label>
-                    <label className="flex items-center gap-2 p-2 rounded border border-[#D9DFE6] dark:border-[#2E3742] cursor-pointer text-[11px]">
+                    <label className="flex items-center gap-2 p-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] cursor-pointer text-[11px] font-medium text-[#1D2D3E] dark:text-[#EAECEE]">
                       <input
                         type="radio"
                         name="leave_final_route"
@@ -838,13 +933,17 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-[#556B82] dark:text-slate-300 mb-1">
-                      Select Recipient
+                    <label
+                      htmlFor="leave-review-approver"
+                      className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                    >
+                      <span className="text-[#AA0808] mr-0.5">*</span>Approver
                     </label>
                     <select
+                      id="leave-review-approver"
                       value={selectedFinalApproverId}
                       onChange={(e) => setSelectedFinalApproverId(e.target.value)}
-                      className="w-full bg-white dark:bg-slate-800 border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg px-3 py-2 text-xs text-[#1D2D3E] dark:text-white"
+                      className="w-full px-3 py-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] text-sm text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-[#8A9DB2] focus:outline-none focus:ring-2 focus:ring-[#3370FF]/25 focus:border-[#3370FF] transition"
                     >
                       <option value="">Select staff member...</option>
                       {activeRouteOptions.map((opt) => (
@@ -860,8 +959,247 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                     )}
                   </div>
                 </div>
+              )}
 
-                {canReviewL1 && (
+              {/* Vertical Workflow Timeline */}
+              {(() => {
+                const l1Name = displayInfo.meta.level1ApproverName || null;
+                const l1Decision = displayInfo.meta.level1Decision || null;
+                const finalName =
+                  selectedRouteOption?.label || displayInfo.meta.finalApproverName || null;
+                const finalDecision = displayInfo.meta.finalDecision || null;
+                const showFinalRow = Boolean(
+                  finalName ||
+                    displayInfo.stage === 'level1_approved' ||
+                    displayInfo.stage === 'awaiting_final_approval'
+                );
+                const isProxyRoute = Boolean(
+                  displayInfo.meta.actingOnBehalfOfPartner ||
+                    (selectedRouteOption && routeType === 'kampala_admin_partner_proxy')
+                );
+
+                return (
+                  <ol className="relative border-l-2 border-[#D0D7DE] dark:border-[#394553] ml-2.5 pl-4 space-y-3">
+                    {/* Node 1: Requester / Submitter */}
+                    <li className="relative">
+                      <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#3370FF] text-white flex items-center justify-center">
+                        <User className="w-2.5 h-2.5" />
+                      </span>
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div>
+                          <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                            {reviewSummaryParts.employeeName}
+                          </div>
+                          <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                            Requester
+                            {approvalTimelineMeta.requesterLocation
+                              ? ` · ${approvalTimelineMeta.requesterLocation}`
+                              : ''}
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-semibold text-[#188918] dark:text-emerald-400 shrink-0">
+                          Submit
+                        </span>
+                      </div>
+                    </li>
+
+                    {/* Node 2: Level 1 Approver */}
+                    {(l1Name || displayInfo.stage === 'pending_level1') && (
+                      <li className="relative">
+                        <span
+                          className={`absolute -left-[23px] top-0.5 w-4 h-4 rounded-full text-white flex items-center justify-center ${
+                            l1Decision === 'Approved'
+                              ? 'bg-[#188918]'
+                              : l1Decision === 'Rejected'
+                              ? 'bg-[#AA0808]'
+                              : 'bg-[#F59E0B]'
+                          }`}
+                        >
+                          {l1Decision === 'Approved' ? (
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                          ) : l1Decision === 'Rejected' ? (
+                            <XCircle className="w-2.5 h-2.5" />
+                          ) : (
+                            <UserCheck className="w-2.5 h-2.5" />
+                          )}
+                        </span>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                              {l1Name || 'Assigned Approver'}
+                            </div>
+                            <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                              Level 1 Review · {approvalTimelineMeta.level1Role}
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-semibold shrink-0 ${
+                              l1Decision === 'Approved'
+                                ? 'text-[#188918] dark:text-emerald-400'
+                                : l1Decision === 'Rejected'
+                                ? 'text-[#AA0808] dark:text-rose-400'
+                                : 'text-[#C35500] dark:text-amber-300'
+                            }`}
+                          >
+                            {l1Decision === 'Approved'
+                              ? 'Level 1 Approved'
+                              : l1Decision === 'Rejected'
+                              ? 'Declined'
+                              : 'Level 1 Approver'}
+                          </span>
+                        </div>
+                      </li>
+                    )}
+
+                    {/* Node 3: Final Approver */}
+                    {showFinalRow && (
+                      <li className="relative">
+                        <span
+                          className={`absolute -left-[23px] top-0.5 w-4 h-4 rounded-full text-white flex items-center justify-center ${
+                            finalDecision === 'Approved' || displayInfo.stage === 'approved'
+                              ? 'bg-[#188918]'
+                              : finalDecision === 'Rejected'
+                              ? 'bg-[#AA0808]'
+                              : 'bg-[#F59E0B]'
+                          }`}
+                        >
+                          {finalDecision === 'Approved' || displayInfo.stage === 'approved' ? (
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                          ) : finalDecision === 'Rejected' ? (
+                            <XCircle className="w-2.5 h-2.5" />
+                          ) : (
+                            <UserCheck className="w-2.5 h-2.5" />
+                          )}
+                        </span>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                              {finalName || 'Pending Final Approver Selection'}
+                            </div>
+                            <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                              {isProxyRoute
+                                ? 'Acting on Behalf of Partner'
+                                : approvalTimelineMeta.finalRole}
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-semibold shrink-0 ${
+                              finalDecision === 'Approved' || displayInfo.stage === 'approved'
+                                ? 'text-[#188918] dark:text-emerald-400'
+                                : finalDecision === 'Rejected'
+                                ? 'text-[#AA0808] dark:text-rose-400'
+                                : 'text-[#C35500] dark:text-amber-300'
+                            }`}
+                          >
+                            {finalDecision === 'Approved' || displayInfo.stage === 'approved'
+                              ? 'Approved'
+                              : finalDecision === 'Rejected'
+                              ? 'Declined'
+                              : 'Final Approver'}
+                          </span>
+                        </div>
+                      </li>
+                    )}
+
+                    {/* Node 4: Firm Partner Kept in Copy (CC) */}
+                    <li className="relative">
+                      <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#0F766E] text-white flex items-center justify-center text-[9px] font-bold">
+                        CC
+                      </span>
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div>
+                          <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                            {approvalTimelineMeta.ccPartnerName}
+                          </div>
+                          <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                            {approvalTimelineMeta.ccPartnerSubtitle}
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400 shrink-0">
+                          In Copy (CC)
+                        </span>
+                      </div>
+                    </li>
+                  </ol>
+                );
+              })()}
+
+              {/* Level 1 Review or Routing Action Controls */}
+              {!isRequesterSelf && (canReviewL1 || canRouteL1) && (
+                <div className="space-y-3 pt-1">
+                  {canReviewL1 && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#556B82] dark:text-slate-300 mb-1">
+                        {rejectMode
+                          ? 'Comment / Reason for Declining (Required) *'
+                          : 'Comment / Reason for Declining (Required if declining)'}
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={reviewNote}
+                        onChange={(e) => {
+                          setReviewNote(e.target.value);
+                          if (errorMsg) setErrorMsg(null);
+                        }}
+                        placeholder={
+                          rejectMode
+                            ? 'Enter the reason for declining this leave request...'
+                            : 'Add an optional approval comment, or enter a reason if declining...'
+                        }
+                        className={`w-full bg-white dark:bg-slate-800 border rounded-lg px-3 py-2 text-xs text-[#1D2D3E] dark:text-white ${
+                          rejectMode && !reviewNote.trim()
+                            ? 'border-rose-400 dark:border-rose-700 focus:outline-none focus:ring-2 focus:ring-rose-500/25'
+                            : 'border-[#D9DFE6] dark:border-[#2E3742]'
+                        }`}
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    {canReviewL1 && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleReject('level1')}
+                          className={`px-3.5 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                            rejectMode
+                              ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                              : 'border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                          }`}
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>{rejectMode ? 'Confirm Decline' : 'Decline'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleLevel1Approve()}
+                          className="px-4 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{selectedRouteOption ? 'Approve & Route' : 'Approve'}</span>
+                        </button>
+                      </>
+                    )}
+                    {canRouteL1 && (
+                      <button
+                        type="button"
+                        disabled={submitting || !selectedRouteOption}
+                        onClick={() => void handleRouteToFinal()}
+                        className="px-4 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Send for Final Decision</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Final Approval Action Controls */}
+              {!isRequesterSelf && !isSameAsLevel1 && canReviewFinal && (
+                <div className="space-y-3 pt-1">
                   <div>
                     <label className="block text-[11px] font-semibold text-[#556B82] dark:text-slate-300 mb-1">
                       {rejectMode
@@ -887,114 +1225,34 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                       }`}
                     />
                   </div>
-                )}
 
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                  {canReviewL1 && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() => void handleReject('level1')}
-                        className={`px-3.5 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
-                          rejectMode
-                            ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                            : 'border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                        }`}
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        <span>{rejectMode ? 'Confirm Decline' : 'Decline'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() => void handleLevel1Approve()}
-                        className="px-4 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{selectedRouteOption ? 'Approve & Route' : 'Approve'}</span>
-                      </button>
-                    </>
-                  )}
-                  {canRouteL1 && (
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                     <button
                       type="button"
-                      disabled={submitting || !selectedRouteOption}
-                      onClick={() => void handleRouteToFinal()}
-                      className="px-4 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      disabled={submitting}
+                      onClick={() => void handleReject('final')}
+                      className={`px-3.5 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                        rejectMode
+                          ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                          : 'border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                      }`}
                     >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Send for Final Decision</span>
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>{rejectMode ? 'Confirm Decline' : 'Decline'}</span>
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleFinalApprove()}
+                      className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Approve</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
-
-            {/* Final Approval Controls */}
-            {!isRequesterSelf && !isSameAsLevel1 && canReviewFinal && (
-              <div className="border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-3.5 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-bold text-[#1D2D3E] dark:text-white">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span>
-                    {displayInfo.meta.actingOnBehalfOfPartner
-                      ? 'Final Sign-Off (Acting on Behalf of Partner)'
-                      : 'Final Leave Decision'}
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#556B82] dark:text-slate-300 mb-1">
-                    {rejectMode
-                      ? 'Comment / Reason for Declining (Required) *'
-                      : 'Comment / Reason for Declining (Required if declining)'}
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={reviewNote}
-                    onChange={(e) => {
-                      setReviewNote(e.target.value);
-                      if (errorMsg) setErrorMsg(null);
-                    }}
-                    placeholder={
-                      rejectMode
-                        ? 'Enter the reason for declining this leave request...'
-                        : 'Add an optional approval comment, or enter a reason if declining...'
-                    }
-                    className={`w-full bg-white dark:bg-slate-800 border rounded-lg px-3 py-2 text-xs text-[#1D2D3E] dark:text-white ${
-                      rejectMode && !reviewNote.trim()
-                        ? 'border-rose-400 dark:border-rose-700 focus:outline-none focus:ring-2 focus:ring-rose-500/25'
-                        : 'border-[#D9DFE6] dark:border-[#2E3742]'
-                    }`}
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => void handleReject('final')}
-                    className={`px-3.5 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
-                      rejectMode
-                        ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                        : 'border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                    }`}
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    <span>{rejectMode ? 'Confirm Decline' : 'Decline'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => void handleFinalApprove()}
-                    className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Approve</span>
-                  </button>
-                </div>
-              </div>
-            )}
+              )}
+            </section>
           </div>
         )}
       </div>

@@ -153,6 +153,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     cases,
     hearings,
     systemSettings,
+    userPermissions,
     logout,
   } = useApp();
 
@@ -528,9 +529,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     ];
 
     if (!isOnlyFinanceAssistant) {
-      practiceItems.push(
-        { id: 'cases', label: 'Cases & Matters', icon: Briefcase, tab: 'catalogue' },
-        {
+      practiceItems.push({ id: 'cases', label: 'Cases & Matters', icon: Briefcase, tab: 'catalogue' });
+      if (userPermissions.canCreateCases && !isManagingPartner) {
+        practiceItems.push({
           id: 'litigation_form',
           label: 'Litigation Form',
           icon: FilePlus2,
@@ -538,9 +539,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             setActiveTab('catalogue');
             setIsNewCaseModalOpen(true);
           },
-        },
-        { id: 'calendar', label: 'Calendar & Deadlines', icon: Calendar, tab: 'causelist' }
-      );
+        });
+      }
+      practiceItems.push({ id: 'calendar', label: 'Calendar & Deadlines', icon: Calendar, tab: 'causelist' });
     }
 
     if (isSuperAdmin || isManagingPartner) {
@@ -649,6 +650,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     isSuperAdmin,
     isManagingPartner,
     isOnlyFinanceAssistant,
+    userPermissions.canCreateCases,
     approvalsBadgeCount,
     cashRequisitionsBadgeCount,
     messengerBadgeCount,
