@@ -35,6 +35,8 @@ import {
   ensureUserForEmployee,
   findMatchingUser,
   emitStaffEmployeesUpdated,
+  isPlaceholderFirmStaffName,
+  isPlaceholderFirmStaffRecord,
   STAFF_EMPLOYEES_UPDATED_EVENT,
 } from '../lib/staffEmployeeLink';
 import { useApp } from '../context/AppContext';
@@ -322,7 +324,8 @@ function writeLocalHrOverride(key: string, patch: Partial<HrEmployee>): void {
 }
 
 function splitStaffName(rawName?: string | null, email?: string | null): { first_name: string; last_name: string } {
-  const cleaned = String(rawName || '').trim();
+  const cleanedRaw = String(rawName || '').trim();
+  const cleaned = isPlaceholderFirmStaffName(cleanedRaw) ? '' : cleanedRaw;
   if (cleaned) {
     const spaceParts = cleaned.split(/\s+/).filter(Boolean);
     if (spaceParts.length >= 2) {
@@ -339,14 +342,17 @@ function splitStaffName(rawName?: string | null, email?: string | null): { first
         last_name: dotParts.slice(1).map(cap).join(' '),
       };
     }
-    return { first_name: cleaned, last_name: 'Staff' };
+    return { first_name: cleaned, last_name: '' };
   }
-  const emailUser = String(email || '').split('@')[0] || 'Staff';
+  const emailUser = String(email || '').trim().split('@')[0] || '';
   const parts = emailUser.split(/[._-]+/).filter(Boolean);
   const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  if (parts.length === 0) {
+    return { first_name: '', last_name: '' };
+  }
   return {
-    first_name: cap(parts[0] || 'Firm'),
-    last_name: parts.length > 1 ? parts.slice(1).map(cap).join(' ') : 'Member',
+    first_name: cap(parts[0]),
+    last_name: parts.length > 1 ? parts.slice(1).map(cap).join(' ') : '',
   };
 }
 
@@ -386,10 +392,14 @@ function resolveHrFullName(input: {
 }): string {
   const combined = `${String(input.first_name || '').trim()} ${String(input.last_name || '').trim()}`.trim();
   const emailUsername = String(input.email || '').trim().split('@')[0] || '';
-  const resolved = String(
-    input.full_name || input.name || combined || emailUsername || 'Staff Member'
-  ).trim();
-  return resolved || 'Staff Member';
+  const candidates = [input.full_name, input.name, combined, emailUsername];
+  for (const candidate of candidates) {
+    const clean = String(candidate || '').trim();
+    if (clean && !isPlaceholderFirmStaffName(clean)) {
+      return clean;
+    }
+  }
+  return 'Staff Member';
 }
 
 function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
@@ -578,6 +588,7 @@ function mergeEmployeesWithFirmProfiles(
   const dedupedMap = new Map<string, HrEmployee>();
 
   dbEmployees.forEach((emp) => {
+    if (isPlaceholderFirmStaffRecord(emp)) return;
     const emailKey = String(emp.email || '').trim().toLowerCase();
     const matchedProfile =
       (emp.user_id ? profileById.get(String(emp.user_id)) : undefined) ||
@@ -642,6 +653,7 @@ function mergeEmployeesWithFirmProfiles(
 
   const unsyncedProfiles: RawFirmUserProfile[] = [];
   firmProfiles.forEach((profile) => {
+    if (isPlaceholderFirmStaffRecord(profile)) return;
     const emailKey = String(profile.email || '').trim().toLowerCase();
     const alreadyMatched =
       (emailKey && matchedProfileKeys.has(emailKey)) || matchedProfileKeys.has(profile.id);
@@ -2338,7 +2350,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
     const empNameForCheck = targetEmp
       ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim() || targetEmp.full_name || payload.name
-      : payload.name || 'Firm Staff';
+      : payload.name || 'Staff Member';
     const isSelfTarget = Boolean(
       currentUser?.email &&
         (targetEmp?.email || payload.email) &&
@@ -2385,7 +2397,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       const empFullName = targetEmp
         ? `${targetEmp.first_name} ${targetEmp.last_name}`.trim() || targetEmp.full_name || payload.name
-        : payload.name || 'Firm Staff';
+        : payload.name || 'Staff Member';
 
       const res = await submitLeaveRequest({
         employee_id: persistedEmployeeId,
@@ -2534,7 +2546,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const byId = new Map(employees.map((e) => [e.id, e]));
     return leaveRequests.map((lr) => {
       const emp = byId.get(lr.employee_id);
-      const fullName = emp ? `${emp.first_name} ${emp.last_name}`.trim() : 'Firm Staff';
+      const fullName = emp
+        ? `${emp.first_name} ${emp.last_name}`.trim() || emp.full_name || 'Staff Member'
+        : 'Staff Member';
       const display = getLeaveDisplayStatus(lr);
       const resolvedAtt = resolveLeaveAttachment(lr, display.meta);
       return {
@@ -2629,8 +2643,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         selectedEmployee.linked_profile_id ||
         matchedLinkedUser?.id ||
         undefined,
-      name: fullName || 'Firm Staff',
-      email: selectedEmployee.email || 'staff@mkadvocates.ug',
+      name: fullName || selectedEmployee.email?.split('@')[0] || 'Staff Member',
+      email: selectedEmployee.email || '',
       phone: selectedEmployee.phone_number || undefined,
       roleTitle: resolvedEmployeeRoleTitle,
       role: matchedLinkedUser?.role || selectedEmployee.job_title || 'lawyer',

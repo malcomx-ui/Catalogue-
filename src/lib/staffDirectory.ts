@@ -13,6 +13,7 @@ import {
   formatPocketBaseError,
 } from './pocketbase';
 import {
+  isPlaceholderFirmStaffRecord,
   reconcileUserEmployeeLinks,
   resolveSafeFullName,
   splitFullNameSafe,
@@ -298,7 +299,7 @@ export function mergeUnifiedStaffRecords(
 
   // 1. Live PocketBase `users` records
   (usersRows || []).forEach((u) => {
-    if (!u) return;
+    if (!u || isPlaceholderFirmStaffRecord(u)) return;
     const email = String(u.email || '').trim().toLowerCase();
     const uid = String(u.id || u.user_id || u.userId || '').trim();
     const empId = String(u.employee_id || u.employeeId || '').trim();
@@ -309,7 +310,7 @@ export function mergeUnifiedStaffRecords(
 
   // 2. Live PocketBase `employees` records
   (employeesRows || []).forEach((e) => {
-    if (!e) return;
+    if (!e || isPlaceholderFirmStaffRecord(e)) return;
     const email = String(e.email || '').trim().toLowerCase();
     const empId = String(e.id || '').trim();
     const uid = String(e.user_id || e.userId || e.linked_profile_id || '').trim();
@@ -320,7 +321,7 @@ export function mergeUnifiedStaffRecords(
 
   // 3. Fallback AppContext users (e.g. if PocketBase listRule limited `users` to self)
   (options?.fallbackUsers || []).forEach((f) => {
-    if (!f) return;
+    if (!f || isPlaceholderFirmStaffRecord(f)) return;
     const email = String(f.email || '').trim().toLowerCase();
     const uid = String(f.userId || f.user_id || f.id || '').trim();
     const empId = String(f.employeeId || f.employee_id || '').trim();
@@ -332,7 +333,7 @@ export function mergeUnifiedStaffRecords(
   // 4. Local HR overrides
   const overrides = options?.localOverrides ?? readLocalHrOverrides();
   Object.entries(overrides).forEach(([rawKey, ov]) => {
-    if (!ov || typeof ov !== 'object') return;
+    if (!ov || typeof ov !== 'object' || isPlaceholderFirmStaffRecord(ov)) return;
     const keyLower = rawKey.trim().toLowerCase();
     const email = String(ov.email || (keyLower.includes('@') ? keyLower : '')).trim().toLowerCase();
     const uid = String(ov.user_id || ov.userId || '').trim();

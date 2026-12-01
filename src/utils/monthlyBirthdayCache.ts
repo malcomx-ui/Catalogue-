@@ -4,6 +4,7 @@ import {
   type UnifiedStaffMember,
 } from '../lib/staffDirectory';
 import { isValidPocketBaseId } from '../lib/pocketbase';
+import { isPlaceholderFirmStaffRecord } from '../lib/staffEmployeeLink';
 import {
   extractBirthDateParts,
   extractDobFromRecord,
@@ -471,8 +472,9 @@ export function computeUpcomingStaffBirthdaysWithinDays(
   });
 
   (sources.fallbackUsers || []).forEach((u) => {
-    if (!u) return;
-    const fullName = String(u.name || u.full_name || u.email || 'Firm Staff').trim();
+    if (!u || isPlaceholderFirmStaffRecord(u)) return;
+    const fullName = String(u.name || u.full_name || u.email || '').trim();
+    if (!fullName) return;
     const parts = fullName.split(/\s+/).filter(Boolean);
     const employeeId = u.employeeId || u.employee_id || null;
     const userId = u.userId || u.user_id || u.id || null;
@@ -556,14 +558,14 @@ export function patchMonthlyStaffBirthdaysCacheFromEmployee(
   const parsedDob = parseBirthMonthDay(resolvedDob);
   const eligible = isStaffEligibleForBirthdayList(employee.status, employee.isSuspended);
 
-  if (eligible && parsedDob && isBirthDateInMonth(parsedDob, currentMonth, now)) {
+  if (eligible && parsedDob && isBirthDateInMonth(parsedDob, currentMonth, now) && !isPlaceholderFirmStaffRecord(employee)) {
     const existingItem = current.items.find(matchesItem);
     const fullName =
       String(employee.fullName || '').trim() ||
       `${String(employee.firstName || '').trim()} ${String(employee.lastName || '').trim()}`.trim() ||
       existingItem?.fullName ||
-      targetEmail ||
-      'Firm Staff';
+      targetEmail;
+    if (!fullName) return writeMonthlyStaffBirthdaysCache(remaining, now);
     const nameParts = fullName.split(/\s+/).filter(Boolean);
     const firstName = String(employee.firstName || '').trim() || existingItem?.firstName || nameParts[0] || fullName;
     const lastName =

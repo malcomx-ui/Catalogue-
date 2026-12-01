@@ -10,6 +10,8 @@ import {
 import {
   findMatchingEmployee,
   emitStaffEmployeesUpdated,
+  isPlaceholderFirmStaffName,
+  isPlaceholderFirmStaffRecord,
 } from './staffEmployeeLink';
 import { readCachedUnifiedDirectory } from './staffDirectory';
 import { resolveCanonicalBranchMeta } from './branchRegistry';
@@ -138,14 +140,19 @@ export function resolveEmployeeFullName(options: {
 }): string {
   const combined = `${String(options.first_name || '').trim()} ${String(options.last_name || '').trim()}`.trim();
   const emailUsername = String(options.email || '').trim().split('@')[0] || '';
-  const resolved = String(
-    options.full_name || options.name || combined || emailUsername || 'Staff Member'
-  ).trim();
-  return resolved || 'Staff Member';
+  const candidates = [options.full_name, options.name, combined, emailUsername];
+  for (const candidate of candidates) {
+    const clean = String(candidate || '').trim();
+    if (clean && !isPlaceholderFirmStaffName(clean)) {
+      return clean;
+    }
+  }
+  return 'Staff Member';
 }
 
 function splitUserFullName(rawName?: string | null, email?: string | null): { first_name: string; last_name: string } {
-  const cleaned = String(rawName || '').trim();
+  const cleanedRaw = String(rawName || '').trim();
+  const cleaned = isPlaceholderFirmStaffName(cleanedRaw) ? '' : cleanedRaw;
   if (cleaned) {
     const spaceParts = cleaned.split(/\s+/).filter(Boolean);
     if (spaceParts.length >= 2) {
@@ -162,15 +169,18 @@ function splitUserFullName(rawName?: string | null, email?: string | null): { fi
         last_name: dotParts.slice(1).map(cap).join(' '),
       };
     }
-    return { first_name: cleaned, last_name: 'Staff' };
+    return { first_name: cleaned, last_name: '' };
   }
 
-  const emailPrefix = String(email || '').split('@')[0] || 'Firm';
+  const emailPrefix = String(email || '').trim().split('@')[0] || '';
   const parts = emailPrefix.split(/[._-]+/).filter(Boolean);
   const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  if (parts.length === 0) {
+    return { first_name: '', last_name: '' };
+  }
   return {
-    first_name: cap(parts[0] || 'Firm'),
-    last_name: parts.length > 1 ? parts.slice(1).map(cap).join(' ') : 'Member',
+    first_name: cap(parts[0]),
+    last_name: parts.length > 1 ? parts.slice(1).map(cap).join(' ') : '',
   };
 }
 
@@ -1714,6 +1724,7 @@ export async function getStaffLeaveBalances(
 
     const profilesByEmail = new Map<string, any>();
     (profilesRes.data || []).forEach((p: any) => {
+      if (isPlaceholderFirmStaffRecord(p)) return;
       const em = String(p?.email || '').trim().toLowerCase();
       if (em) profilesByEmail.set(em, p);
       if (!p?.id) return;
@@ -1732,8 +1743,11 @@ export async function getStaffLeaveBalances(
       });
     });
 
+    const empKeyByUserId = new Map<string, string>();
+    const empKeyByEmail = new Map<string, string>();
+
     (employeesRes.data || []).forEach((emp: any) => {
-      if (!emp?.id) return;
+      if (!emp?.id || isPlaceholderFirmStaffRecord(emp)) return;
       const key = String(emp.id).trim().toLowerCase();
       if (filterIdSet && !filterIdSet.has(key)) return;
       const em = String(emp.email || '').trim().toLowerCase();
@@ -1755,6 +1769,9 @@ export async function getStaffLeaveBalances(
           : String(emp.job_title || '').trim() || existing?.job_title || null,
         department: emp.department || existing?.department || null,
       });
+      if (em) empKeyByEmail.set(em, key);
+      const linkedUid = String(emp.user_id || emp.userId || matchedProfile?.id || '').trim().toLowerCase();
+      if (linkedUid) empKeyByUserId.set(linkedUid, key);
     });
 
     // Aggregate approved annual, pending annual, and approved non-annual leave days per employee_id
@@ -1764,8 +1781,14 @@ export async function getStaffLeaveBalances(
 
     (leavesRes.data || []).forEach((lr: any) => {
       if (!lr?.employee_id) return;
-      const empKey = String(lr.employee_id).trim().toLowerCase();
-      if (filterIdSet && !filterIdSet.has(empKey)) return;
+      const rawEmpKey = String(lr.employee_id).trim().toLowerCase();
+      const leaveEmail = String(lr.employee_email || lr.requester_email || '').trim().toLowerCase();
+      const empKey =
+        (staffMap.has(rawEmpKey) ? rawEmpKey : null) ||
+        empKeyByUserId.get(rawEmpKey) ||
+        (leaveEmail ? empKeyByEmail.get(leaveEmail) : undefined) ||
+        rawEmpKey;
+      if (filterIdSet && !filterIdSet.has(empKey) && !filterIdSet.has(rawEmpKey)) return;
 
       // Split cross-year spans at Dec 31 / Jan 1 so only working days inside targetYear count
       const days = calculateWorkingDaysInYear(lr.start_date, lr.end_date, targetYear);
@@ -1784,15 +1807,7 @@ export async function getStaffLeaveBalances(
         pendingAnnualByEmp.set(empKey, (pendingAnnualByEmp.get(empKey) || 0) + days);
       }
 
-      if (!staffMap.has(empKey)) {
-        staffMap.set(empKey, {
-          employee_id: String(lr.employee_id),
-          email: null,
-          full_name: 'Firm Staff',
-          job_title: null,
-          department: null,
-        });
-      }
+      // Do not fabricate a phantom "Firm Staff" staffMap entry for orphaned/unmatched leave_requests
     });
 
     const balances: StaffLeaveBalance[] = [];

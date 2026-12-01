@@ -15,6 +15,8 @@ import {
 } from '../../lib/pocketbase';
 import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
+  isPlaceholderFirmStaffName,
+  isPlaceholderFirmStaffRecord,
   resolveSafeFullName,
 } from '../../lib/staffEmployeeLink';
 import { resolveRoleDisplayTitle } from '../../types';
@@ -531,13 +533,17 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
 
       if (!leavesRes.error && Array.isArray(leavesRes.data) && leavesRes.data.length > 0) {
         const empById = new Map<string, any>();
-        (employeesRes.data || []).forEach((e: any) => empById.set(e.id, e));
+        (employeesRes.data || []).forEach((e: any) => {
+          if (e?.id) empById.set(e.id, e);
+          if (e?.user_id) empById.set(e.user_id, e);
+        });
         (profilesRes.data || []).forEach((p: any) => {
-          if (!empById.has(p.id)) empById.set(p.id, p);
+          if (p?.id && !empById.has(p.id)) empById.set(p.id, p);
         });
 
         const cloudLeaves: LeaveRequestRecord[] = leavesRes.data.map((lr: any) => {
           const matched = empById.get(lr.employee_id);
+          const fallbackLrName = String(lr.employee_name || lr.requester_name || '').trim();
           const name = matched
             ? resolveSafeFullName({
                 full_name: matched.full_name,
@@ -546,15 +552,17 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                 last_name: matched.last_name,
                 email: matched.email,
               })
-            : 'Firm Staff';
+            : fallbackLrName && !isPlaceholderFirmStaffName(fallbackLrName)
+            ? fallbackLrName
+            : 'Staff Member';
           const resolvedAtt = resolveLeaveAttachment(lr);
           return {
             id: lr.id,
             collectionId: lr.collectionId ? String(lr.collectionId) : undefined,
             collectionName: lr.collectionName ? String(lr.collectionName) : 'leave_requests',
             employee_id: lr.employee_id,
-            employeeName: name || 'Firm Staff',
-            employeeEmail: matched?.email || '',
+            employeeName: name || 'Staff Member',
+            employeeEmail: matched?.email || lr.employee_email || '',
             branchName: matched?.branch_name || matched?.branch || 'Kampala Central (Head Office)',
             leave_type: lr.leave_type || 'Annual Leave',
             start_date: lr.start_date,
@@ -669,6 +677,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     const noEmail: any[] = [];
 
     supabaseProfiles.forEach((p) => {
+      if (isPlaceholderFirmStaffRecord(p)) return;
       const em = String(p?.email || '').trim().toLowerCase();
       if (em) {
         byEmail.set(em, {
@@ -695,6 +704,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     });
 
     availableUsers.forEach((u) => {
+      if (isPlaceholderFirmStaffRecord(u)) return;
       const em = String(u?.email || '').trim().toLowerCase();
       if (em && !byEmail.has(em)) {
         byEmail.set(em, {
@@ -711,19 +721,27 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       }
     });
 
-    // Ensure any employees fetched via fetchStaffLeaveBalances are included even if not in profiles
+    // Ensure any real employees fetched via fetchStaffLeaveBalances are included even if not in profiles
     const seenIds = new Set<string>([
       ...Array.from(byEmail.values()).map((v) => String(v.id || '').toLowerCase()),
       ...noEmail.map((v) => String(v.id || '').toLowerCase()),
     ]);
     fetchedLeaveBalances.forEach((bal) => {
+      if (isPlaceholderFirmStaffRecord(bal)) return;
       const em = String(bal.email || '').trim().toLowerCase();
       const idKey = String(bal.employee_id || '').trim().toLowerCase();
+      const cleanBalName = String(bal.full_name || '').trim();
+      if (!em && (!cleanBalName || isPlaceholderFirmStaffName(cleanBalName))) return;
       if (em && byEmail.has(em)) return;
       if (idKey && seenIds.has(idKey)) return;
       const entry = {
         id: bal.employee_id,
-        name: bal.full_name || (em ? em.split('@')[0] : 'Firm Staff'),
+        name:
+          cleanBalName && !isPlaceholderFirmStaffName(cleanBalName)
+            ? cleanBalName
+            : em
+            ? em.split('@')[0]
+            : 'Staff Member',
         email: bal.email || '',
         role: 'lawyer',
         roleTitle: resolveRoleDisplayTitle(undefined, bal.job_title, undefined, 'Firm Staff'),
@@ -744,7 +762,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     if (currentEmail && !byEmail.has(currentEmail)) {
       byEmail.set(currentEmail, {
         id: effectiveUser?.id || 'current-user',
-        name: effectiveUser?.name || 'Firm Staff',
+        name: resolveSafeFullName({ name: effectiveUser?.name, email: effectiveUser?.email }),
         email: effectiveUser?.email,
         role: effectiveUser?.role || 'lawyer',
         roleTitle: resolveRoleDisplayTitle(
@@ -880,8 +898,8 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         id: idStr,
         employeeId: resolvedEmpId,
         userId: resolvedUid,
-        name: u.name || 'Firm Staff',
-        email: u.email || 'staff@mkadvocates.ug',
+        name: u.name || (u.email ? String(u.email).split('@')[0] : 'Staff Member'),
+        email: u.email || '',
         phone,
         role: u.role || 'lawyer',
         roleTitle: resolveRoleDisplayTitle(u.role, u.roleTitle, u.roleId),

@@ -28,6 +28,57 @@ export function emitStaffEmployeesUpdated(detail?: {
   }
 }
 
+const PLACEHOLDER_FIRM_STAFF_NAMES = new Set([
+  'firm staff',
+  'firm_staff',
+  'firm-staff',
+  'firmstaff',
+]);
+
+const PLACEHOLDER_FIRM_STAFF_EMAILS = new Set([
+  'staff@mkadvocates.ug',
+  'firm.staff@mkadvocates.ug',
+  'firm_staff@mkadvocates.ug',
+  'firmstaff@mkadvocates.ug',
+]);
+
+export function isPlaceholderFirmStaffName(rawName?: string | null): boolean {
+  const clean = String(rawName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  return Boolean(clean && PLACEHOLDER_FIRM_STAFF_NAMES.has(clean));
+}
+
+/**
+ * Returns true only for non-existent synthetic/placeholder "Firm Staff" entries
+ * (never for real staff accounts that have a genuine name or real email address).
+ */
+export function isPlaceholderFirmStaffRecord(record: Record<string, any> | null | undefined): boolean {
+  if (!record || typeof record !== 'object') return false;
+  const idClean = String(record.id || record.employee_id || record.employeeId || '')
+    .trim()
+    .toLowerCase();
+  const emailClean = String(record.email || '').trim().toLowerCase();
+  const fullNameClean = String(record.full_name || record.fullName || record.name || '').trim();
+  const combinedParts = `${String(record.first_name || record.firstName || '').trim()} ${String(
+    record.last_name || record.lastName || ''
+  ).trim()}`.trim();
+
+  if (PLACEHOLDER_FIRM_STAFF_NAMES.has(idClean)) return true;
+  if (emailClean && PLACEHOLDER_FIRM_STAFF_EMAILS.has(emailClean)) return true;
+
+  const isNameFirmStaff =
+    isPlaceholderFirmStaffName(fullNameClean) ||
+    (!fullNameClean && isPlaceholderFirmStaffName(combinedParts));
+
+  if (isNameFirmStaff && (!emailClean || PLACEHOLDER_FIRM_STAFF_EMAILS.has(emailClean))) {
+    return true;
+  }
+
+  return false;
+}
+
 export function resolveSafeFullName(input: {
   full_name?: string | null;
   name?: string | null;
@@ -37,17 +88,22 @@ export function resolveSafeFullName(input: {
 }): string {
   const combined = `${String(input.first_name || '').trim()} ${String(input.last_name || '').trim()}`.trim();
   const emailUsername = String(input.email || '').trim().split('@')[0] || '';
-  const resolved = String(
-    input.full_name || input.name || combined || emailUsername || 'Staff Member'
-  ).trim();
-  return resolved || 'Staff Member';
+  const candidates = [input.full_name, input.name, combined, emailUsername];
+  for (const candidate of candidates) {
+    const clean = String(candidate || '').trim();
+    if (clean && !isPlaceholderFirmStaffName(clean)) {
+      return clean;
+    }
+  }
+  return 'Staff Member';
 }
 
 export function splitFullNameSafe(
   rawName?: string | null,
   email?: string | null
 ): { first_name: string; last_name: string } {
-  const cleaned = String(rawName || '').trim();
+  const cleanedRaw = String(rawName || '').trim();
+  const cleaned = isPlaceholderFirmStaffName(cleanedRaw) ? '' : cleanedRaw;
   if (cleaned) {
     const spaceParts = cleaned.split(/\s+/).filter(Boolean);
     if (spaceParts.length >= 2) {
@@ -64,15 +120,18 @@ export function splitFullNameSafe(
         last_name: dotParts.slice(1).map(cap).join(' '),
       };
     }
-    return { first_name: cleaned, last_name: 'Staff' };
+    return { first_name: cleaned, last_name: '' };
   }
 
-  const emailPrefix = String(email || '').split('@')[0] || 'Firm';
+  const emailPrefix = String(email || '').trim().split('@')[0] || '';
   const parts = emailPrefix.split(/[._-]+/).filter(Boolean);
   const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  if (parts.length === 0) {
+    return { first_name: '', last_name: '' };
+  }
   return {
-    first_name: cap(parts[0] || 'Firm'),
-    last_name: parts.length > 1 ? parts.slice(1).map(cap).join(' ') : 'Member',
+    first_name: cap(parts[0]),
+    last_name: parts.length > 1 ? parts.slice(1).map(cap).join(' ') : '',
   };
 }
 

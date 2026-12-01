@@ -2739,19 +2739,27 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
     let upsertedCount = 0;
     for (const u of candidateUsers) {
       const email = String(u?.email || '').trim().toLowerCase();
-      if (!email || empByEmail.has(email)) continue;
-      const resolvedFullName = (
-        String(u?.full_name || u?.name || email.split('@')[0] || 'Staff Member').trim() ||
-        'Staff Member'
-      );
+      const rawName = String(u?.full_name || u?.name || '').trim();
+      const rawNameNorm = rawName.toLowerCase().replace(/\s+/g, ' ');
+      if (
+        !email ||
+        empByEmail.has(email) ||
+        email === 'staff@mkadvocates.ug' ||
+        rawNameNorm === 'firm staff' ||
+        rawNameNorm === 'firm_staff'
+      ) {
+        continue;
+      }
+      const emailUser = email.split('@')[0] || '';
+      const resolvedFullName = rawName || emailUser || 'Staff Member';
       const parts = resolvedFullName.split(/\s+/).filter(Boolean);
       const created = await pbRequest('/api/collections/employees/records', {
         method: 'POST',
         token: bearerToken || undefined,
         body: {
           full_name: resolvedFullName,
-          first_name: parts[0] || 'Firm',
-          last_name: parts.slice(1).join(' ') || 'Staff',
+          first_name: parts[0] || emailUser || '',
+          last_name: parts.slice(1).join(' ') || '',
           email,
           job_title: u?.role_title || u?.roleTitle || u?.role || 'Firm Staff',
           department: u?.branch_name || u?.branchName || u?.branch || 'Kampala Central (Head Office)',

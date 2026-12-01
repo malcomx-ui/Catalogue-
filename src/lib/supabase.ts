@@ -28,6 +28,7 @@ import {
   ensureEmployeeForUser,
   reconcileUserEmployeeLinks,
   findMatchingEmployee,
+  isPlaceholderFirmStaffRecord,
   resolveSafeFullName,
   emitStaffEmployeesUpdated,
 } from './staffEmployeeLink';
@@ -2418,8 +2419,9 @@ export const PocketBaseService = {
     }
 
     const addRecord = (row: any) => {
-      if (!row) return;
+      if (!row || isPlaceholderFirmStaffRecord(row)) return;
       const user = mapRowToUser(row);
+      if (isPlaceholderFirmStaffRecord(user)) return;
       const email = user.email.toLowerCase();
       if (!email && !user.id) return;
       const existingIndex = staffList.findIndex(
