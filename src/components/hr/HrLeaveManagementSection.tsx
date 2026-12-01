@@ -448,20 +448,6 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
     });
   }, [leaveAdjustments, reportYear, reportLeaveTypeCode, reportSearch]);
 
-  const filteredTotals = useMemo(() => {
-    return filteredReportRows.reduce(
-      (acc, r) => {
-        acc.entitlement += r.totalEntitlement;
-        acc.approved += r.approvedDays;
-        acc.pending += r.pendingDays;
-        acc.remaining += r.remainingDays;
-        if (r.exceedsLimit) acc.overLimit += 1;
-        return acc;
-      },
-      { entitlement: 0, approved: 0, pending: 0, remaining: 0, overLimit: 0 }
-    );
-  }, [filteredReportRows]);
-
   const selectedAdjustmentRow = useMemo((): EmployeeLeaveTypeBalanceRow | null => {
     if (!adjustForm.employeeId || !adjustForm.leaveTypeCode) return null;
     return (
@@ -1203,59 +1189,6 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                 <Download className="w-3.5 h-3.5" />
                 <span>Export CSV</span>
               </button>
-            </div>
-          </div>
-
-          {/* Summary KPI Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
-                Permitted Days ({reportYear})
-              </p>
-              <p className="text-2xl font-bold text-[#1D2D3E] dark:text-white tabular-nums mt-1.5">
-                {filteredTotals.entitlement}
-              </p>
-              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                Across {filteredReportRows.length} staff-category rows
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
-                Approved Taken
-              </p>
-              <p className="text-2xl font-bold text-[#188918] dark:text-[#4CD964] tabular-nums mt-1.5">
-                {filteredTotals.approved}
-              </p>
-              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                Working days deducted in {reportYear}
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
-                Pending Approval
-              </p>
-              <p className="text-2xl font-bold text-[#C35500] dark:text-[#FFAC4B] tabular-nums mt-1.5">
-                {filteredTotals.pending}
-              </p>
-              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                Awaiting approval
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
-                Remaining Balance
-              </p>
-              <p className="text-2xl font-bold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums mt-1.5">
-                {filteredTotals.remaining}
-              </p>
-              <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                {filteredTotals.overLimit > 0
-                  ? `${filteredTotals.overLimit} over-limit alert(s)`
-                  : 'All balances within policy'}
-              </p>
             </div>
           </div>
 
