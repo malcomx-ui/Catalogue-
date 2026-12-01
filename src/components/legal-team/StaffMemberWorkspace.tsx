@@ -2031,33 +2031,34 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     return (
       <div className="space-y-5 max-w-7xl mx-auto">
         {/* PERSONAL HEADER CARD (Strictly Personal — No HR Admin or System Settings) */}
-        <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 sm:p-6 space-y-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
-            <div className="flex items-start sm:items-center gap-4 min-w-0">
+        <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+          {/* Top Row: Identity & Primary Actions */}
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 md:gap-6">
+            <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0 flex-1">
               {staff.avatarUrl ? (
                 <img
                   src={staff.avatarUrl}
                   alt={staff.name}
                   referrerPolicy="no-referrer"
-                  className="w-16 h-16 rounded-lg object-cover shrink-0 border border-[#D9DFE6] dark:border-[#2E3742]"
+                  className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl object-cover shrink-0 border border-[#D9DFE6] dark:border-[#2E3742]"
                 />
               ) : (
-                <div className="w-16 h-16 rounded-lg bg-[#1B2A38] border border-[#2B3E50] text-[#4DB1FF] font-bold text-lg flex items-center justify-center shrink-0">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-[#1B2A38] border border-[#2B3E50] text-[#4DB1FF] font-bold text-base sm:text-lg flex items-center justify-center shrink-0">
                   {getInitials(staff.name)}
                 </div>
               )}
 
-              <div className="min-w-0 space-y-1">
+              <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                  <h1 className="text-xl sm:text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight truncate">
+                  <h1 className="text-xl sm:text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight leading-tight truncate max-w-full">
                     {staff.name}
                   </h1>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#B3D7FF] dark:border-[#0070F2]/40 text-[#0057D2] dark:text-[#4DB1FF] text-[11px] font-semibold">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#B3D7FF] dark:border-[#0070F2]/40 text-[#0057D2] dark:text-[#4DB1FF] text-[11px] font-semibold whitespace-nowrap shrink-0">
                     <UserCircle2 className="w-3 h-3 shrink-0" />
                     <span>My Workspace</span>
                   </span>
                   <span
-                    className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                    className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap shrink-0 ${
                       staff.isActive
                         ? 'text-[#188918] dark:text-[#4CD964]'
                         : 'text-[#556B82] dark:text-[#8A9DB2]'
@@ -2068,18 +2069,18 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-[#556B82] dark:text-[#8A9DB2]">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-[#556B82] dark:text-[#8A9DB2] leading-snug">
                   <span className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">{staff.roleTitle}</span>
-                  <span aria-hidden="true" className="text-[#D9DFE6] dark:text-[#2E3742]">
+                  <span aria-hidden="true" className="text-[#BCC6D2] dark:text-[#3E4C59]">
                     ·
                   </span>
-                  <span className="inline-flex items-center gap-1">
+                  <span className="inline-flex items-center gap-1.5">
                     <Building2 className="w-3.5 h-3.5 text-[#556B82] dark:text-[#8A9DB2] shrink-0" />
                     <span>{staff.branchName}</span>
                   </span>
                   {staff.department && staff.department !== staff.branchName && (
                     <>
-                      <span aria-hidden="true" className="text-[#D9DFE6] dark:text-[#2E3742]">
+                      <span aria-hidden="true" className="text-[#BCC6D2] dark:text-[#3E4C59]">
                         ·
                       </span>
                       <span>{staff.department}</span>
@@ -2087,15 +2088,15 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-[#556B82] dark:text-[#8A9DB2]">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#556B82] dark:text-[#8A9DB2]">
                   {staff.email && (
-                    <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
                       <Mail className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">{staff.email}</span>
                     </span>
                   )}
                   {staff.phone && (
-                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums whitespace-nowrap">
                       <Phone className="w-3.5 h-3.5 shrink-0" />
                       <span>{staff.phone}</span>
                     </span>
@@ -2104,85 +2105,88 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row items-stretch sm:items-center gap-3 pt-4 lg:pt-0 border-t lg:border-t-0 border-[#E5E8EC] dark:border-[#2E3742] shrink-0">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setPersonalWorkspaceTab('requisitions')}
-                  className="text-left px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] hover:border-[#0070F2] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px] transition cursor-pointer"
-                >
-                  <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">Requisitions</p>
-                  <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
-                    {requisitionCounts.total}
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPersonalWorkspaceTab('cases')}
-                  className="text-left px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] hover:border-[#0070F2] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px] transition cursor-pointer"
-                >
-                  <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
-                    {isOnlyFinanceAssistant ? 'Firm Matters' : 'My Cases'}
-                  </p>
-                  <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
-                    {isOnlyFinanceAssistant ? firmWideCaseStatistics.totalMatters : staffCases.length}
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPersonalWorkspaceTab(isOnlyFinanceAssistant ? 'requisitions' : 'cases')
-                  }
-                  className="text-left px-3 py-2 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] hover:border-[#0070F2] border border-[#D9DFE6] dark:border-[#2E3742] min-w-[96px] transition cursor-pointer"
-                >
-                  <p className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2]">
-                    {isOnlyFinanceAssistant ? 'Firm Queue' : 'Court Dates'}
-                  </p>
-                  <p className="text-lg font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-0.5 tabular-nums">
-                    {isOnlyFinanceAssistant
-                      ? firmRequisitionCommitments.counts['Pending Approval']
-                      : upcomingHearings.length}
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPersonalWorkspaceTab('leaves')}
-                  className="text-left px-3 py-2 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/15 hover:border-[#0070F2] border border-[#B3D7FF] dark:border-[#0070F2]/30 min-w-[96px] transition cursor-pointer"
-                >
-                  <p className="text-[11px] font-medium text-[#0070F2] dark:text-[#4DB1FF]">Leave Left</p>
-                  <p className={`text-lg font-bold mt-0.5 tabular-nums ${leaveAccentColor}`}>
-                    {displayedRemaining}d
-                  </p>
-                </button>
-              </div>
+            <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:flex sm:flex-wrap md:flex-nowrap items-center gap-2.5 w-full md:w-auto shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsNewRequisitionOpen((v) => !v)}
+                className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-md bg-white dark:bg-[#171C22] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/20 border border-[#0070F2] text-[#0070F2] dark:text-[#4DB1FF] text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+              >
+                <Banknote className="w-4 h-4 shrink-0" />
+                <span>{isNewRequisitionOpen ? 'Close eRequisition' : '+ New eRequisition'}</span>
+              </button>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onApplyLeave && (
                 <button
                   type="button"
-                  onClick={() => setIsNewRequisitionOpen((v) => !v)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-md bg-white dark:bg-[#171C22] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/20 border border-[#0070F2] text-[#0070F2] dark:text-[#4DB1FF] text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                  disabled={activeLeaveRestriction.blocked}
+                  title={activeLeaveRestriction.message || undefined}
+                  onClick={() => {
+                    if (activeLeaveRestriction.blocked) return;
+                    onApplyLeave(staff.id);
+                  }}
+                  className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Banknote className="w-4 h-4 shrink-0" />
-                  <span>{isNewRequisitionOpen ? 'Close eRequisition' : '+ New eRequisition'}</span>
+                  <CalendarDays className="w-4 h-4 shrink-0" />
+                  <span>Request Leave</span>
                 </button>
-
-                {onApplyLeave && (
-                  <button
-                    type="button"
-                    disabled={activeLeaveRestriction.blocked}
-                    title={activeLeaveRestriction.message || undefined}
-                    onClick={() => {
-                      if (activeLeaveRestriction.blocked) return;
-                      onApplyLeave(staff.id);
-                    }}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <CalendarDays className="w-4 h-4 shrink-0" />
-                    <span>Request Leave</span>
-                  </button>
-                )}
-              </div>
+              )}
             </div>
+          </div>
+
+          {/* Metric Summary Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 pt-4 border-t border-[#E5E8EC] dark:border-[#2E3742]">
+            <button
+              type="button"
+              onClick={() => setPersonalWorkspaceTab('requisitions')}
+              className="flex flex-col justify-between text-left px-3.5 py-3 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] hover:border-[#0070F2] border border-[#D9DFE6] dark:border-[#2E3742] transition cursor-pointer"
+            >
+              <p className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] truncate">
+                Requisitions
+              </p>
+              <p className="text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 leading-none tabular-nums">
+                {requisitionCounts.total}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPersonalWorkspaceTab('cases')}
+              className="flex flex-col justify-between text-left px-3.5 py-3 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] hover:border-[#0070F2] border border-[#D9DFE6] dark:border-[#2E3742] transition cursor-pointer"
+            >
+              <p className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] truncate">
+                {isOnlyFinanceAssistant ? 'Firm Matters' : 'My Cases'}
+              </p>
+              <p className="text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 leading-none tabular-nums">
+                {isOnlyFinanceAssistant ? firmWideCaseStatistics.totalMatters : staffCases.length}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setPersonalWorkspaceTab(isOnlyFinanceAssistant ? 'requisitions' : 'cases')
+              }
+              className="flex flex-col justify-between text-left px-3.5 py-3 rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] hover:border-[#0070F2] border border-[#D9DFE6] dark:border-[#2E3742] transition cursor-pointer"
+            >
+              <p className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] truncate">
+                {isOnlyFinanceAssistant ? 'Firm Queue' : 'Court Dates'}
+              </p>
+              <p className="text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 leading-none tabular-nums">
+                {isOnlyFinanceAssistant
+                  ? firmRequisitionCommitments.counts['Pending Approval']
+                  : upcomingHearings.length}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPersonalWorkspaceTab('leaves')}
+              className="flex flex-col justify-between text-left px-3.5 py-3 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/15 hover:border-[#0070F2] border border-[#B3D7FF] dark:border-[#0070F2]/30 transition cursor-pointer"
+            >
+              <p className="text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] truncate">
+                Leave Left
+              </p>
+              <p className={`text-xl font-bold mt-1.5 leading-none tabular-nums ${leaveAccentColor}`}>
+                {displayedRemaining}d
+              </p>
+            </button>
           </div>
 
           {/* CLEAN WORKSPACE NAVIGATION TABS */}
