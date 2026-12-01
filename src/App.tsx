@@ -96,6 +96,7 @@ const MainLayout: React.FC = () => {
   const {
     activeTab,
     setActiveTab,
+    navigateToRoute,
     isAuthenticated,
     isCpanelMigrationModalOpen,
     setIsCpanelMigrationModalOpen,
@@ -609,6 +610,32 @@ const MainLayout: React.FC = () => {
   // If user is not authenticated, display firm-branded secure portal login screen
   if (!isAuthenticated) {
     return <LoginScreen />;
+  }
+
+  // Block dashboard entry until first-login password setup completes
+  const mustForceFirstLoginPasswordChange = Boolean(
+    isAuthenticated && (effectiveUser?.mustChangePassword || currentUser.mustChangePassword)
+  );
+  if (mustForceFirstLoginPasswordChange) {
+    return (
+      <>
+        <FirstLoginPasswordModal
+          isOpen={true}
+          enforced={true}
+          onClose={() => {
+            setIsFirstLoginModalOpen(false);
+            if (
+              isAdminFinanceAssistantUser(effectiveUser) ||
+              isOnlyFinanceAssistant ||
+              (canOpenHr && !isSuperAdmin && !isManagingPartner)
+            ) {
+              navigateToRoute('hr', { branchId: 'all' });
+            }
+          }}
+        />
+        <NotificationToast />
+      </>
+    );
   }
 
   const renderStaffDashboard = () => (

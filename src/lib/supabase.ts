@@ -3662,6 +3662,127 @@ export const PocketBaseService = {
   },
 };
 
+export const BARBARA_FINANCE_ADMIN_PROFILE = {
+  name: 'Barbara Nyangoma',
+  email: 'barbaranyangoma@mkadvocates.ug',
+  role: 'admin_finance_assistant' as const,
+  roleId: 'role-admin-finance-assistant',
+  roleTitle: 'Finance & Administration',
+  branchId: 'kla-hq',
+  branchName: 'Kampala Central (Head Office)',
+  isSuperAdmin: false,
+  isBranchAdmin: false,
+  isFinalApprover: true,
+  mustChangePassword: true,
+} as const;
+
+export async function provisionFinanceAdminAccount(options: {
+  temporaryPassword: string;
+  mustChangePassword?: boolean;
+  skipApi?: boolean;
+}): Promise<{
+  success: boolean;
+  userId?: string | null;
+  created?: boolean;
+  error?: string;
+  warning?: string;
+}> {
+  const actor = getEffectiveUser();
+  if (!isStrictSuperAdmin(actor)) {
+    return {
+      success: false,
+      error: 'Restricted: Only Super Administrators can provision the Finance & Administration account.',
+    };
+  }
+
+  const tempPass = String(options?.temporaryPassword || '').trim();
+  if (tempPass.length < 8) {
+    return {
+      success: false,
+      error: 'Temporary password must be at least 8 characters long.',
+    };
+  }
+
+  const mustChange = options?.mustChangePassword !== false;
+  const spec = BARBARA_FINANCE_ADMIN_PROFILE;
+
+  if (!options?.skipApi) {
+    try {
+      const token = pb.authStore.token || '';
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const resp = await fetch('/api/users/provision-finance-admin', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          temporaryPassword: tempPass,
+          mustChangePassword: mustChange,
+        }),
+      });
+      const json = await resp.json().catch(() => null);
+      if (resp.ok && json?.success && json?.profileSynced && json?.user?.id) {
+        invalidatePbCache('pb:list:users');
+        invalidatePbCache('pb:page:users');
+        invalidatePbCache('pb:list:employees');
+        invalidatePbCache('pb:page:employees');
+        invalidatePbCache('pb:unified:directory');
+        emitStaffEmployeesUpdated({
+          source: 'provisionFinanceAdminAccount',
+          userId: String(json.user.id),
+        });
+        return {
+          success: true,
+          userId: String(json.user.id),
+          created: Boolean(json.created),
+        };
+      }
+    } catch {
+      // Fall back to direct PocketBase client write
+    }
+  }
+
+  const insertResult = await PocketBaseService.insertStaff({
+    id: `user-finance-admin-barbara`,
+    name: spec.name,
+    email: spec.email,
+    role: spec.role,
+    roleId: spec.roleId,
+    roleTitle: spec.roleTitle,
+    branchId: spec.branchId,
+    branchName: spec.branchName,
+    isSuperAdmin: false,
+    isBranchAdmin: false,
+    can_import_mortgages: false,
+    canImportMortgages: false,
+    isSuspended: false,
+    password: tempPass,
+    temporaryPassword: tempPass,
+    mustChangePassword: mustChange,
+    isEmployee: true,
+    is_employee: true,
+    hasUserAccount: true,
+    has_user_account: true,
+    isSystemUser: true,
+    is_system_user: true,
+    isFinalApprover: true,
+    is_final_approver: true,
+  });
+
+  if (!insertResult.success) {
+    return {
+      success: false,
+      error: insertResult.error || 'Failed to provision PocketBase user record.',
+    };
+  }
+
+  return {
+    success: true,
+    userId: insertResult.data?.id ? String(insertResult.data.id) : null,
+    created: true,
+    warning: insertResult.warning,
+  };
+}
+
 export const SupabaseService = PocketBaseService;
 
 export async function handleSaveStaff(
@@ -3755,7 +3876,8 @@ export function isUserAdmin(u: any): boolean {
     roleId === 'admin_finance_assistant' ||
     roleId === 'role-finance-assistant' ||
     roleId === 'finance_assistant' ||
-    (title.includes('finance') && title.includes('assistant'))
+    (title.includes('finance') && title.includes('assistant')) ||
+    (title.includes('finance') && title.includes('administration'))
   ) {
     return false;
   }
@@ -3955,7 +4077,8 @@ export function isAdminFinanceAssistant(u: any): boolean {
       role === 'admin-finance-assistant' ||
       roleId === 'role-admin-finance-assistant' ||
       roleId === 'admin_finance_assistant' ||
-      (title.includes('admin') && title.includes('finance') && title.includes('assistant'))
+      (title.includes('admin') && title.includes('finance') && title.includes('assistant')) ||
+      (title.includes('finance') && title.includes('administration'))
   );
 }
 

@@ -740,7 +740,8 @@ function normalizeRequisitionApproverCandidate(u: ApproverDirectoryCandidate) {
         roleId === 'admin_finance_assistant' ||
         (roleTitleLower.includes('admin') &&
           roleTitleLower.includes('finance') &&
-          roleTitleLower.includes('assistant')))
+          roleTitleLower.includes('assistant')) ||
+        (roleTitleLower.includes('finance') && roleTitleLower.includes('administration')))
   );
   const isPartner = Boolean(
     isManagingPartner ||

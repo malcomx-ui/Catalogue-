@@ -1,6 +1,16 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { cacheUserProfile } from '../../lib/supabase';
+import {
+  cacheUserProfile,
+  canUserViewAllBranches,
+  isAdminFinanceAssistant,
+  isFinanceAssistant,
+} from '../../lib/supabase';
+import {
+  canAccessHrManagement,
+  isManagingPartnerUser,
+  isSuperAdminUser,
+} from '../../lib/hrSupabase';
 import { resolveRoleDisplayTitle } from '../../types';
 import { pb, formatPocketBaseError } from '../../lib/pocketbase';
 import {
@@ -12,20 +22,22 @@ import {
   AlertCircle,
   Building2,
   Shield,
-  ArrowRight,
+  LogOut,
   X,
 } from 'lucide-react';
 
 interface FirstLoginPasswordModalProps {
   isOpen: boolean;
   onClose: () => void;
+  enforced?: boolean;
 }
 
 export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = ({
   isOpen,
   onClose,
+  enforced = false,
 }) => {
-  const { currentUser, setCurrentUser, updateUserPassword } = useApp();
+  const { currentUser, setCurrentUser, updateUserPassword, navigateToRoute, logout } = useApp();
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [password, setPassword] = useState('');
@@ -36,6 +48,12 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
   const [success, setSuccess] = useState(false);
 
   if (!isOpen) return null;
+
+  const isEnforced = Boolean(enforced || currentUser.mustChangePassword);
+  const hasFirmWideScope = canUserViewAllBranches(currentUser);
+  const branchScopeLabel = hasFirmWideScope
+    ? 'All Firm Branches (7 Offices)'
+    : currentUser.branchName;
 
   const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,6 +73,10 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
       setError('Password must be at least 8 characters long.');
       return;
     }
+    if (cleanPass === cleanCurrent) {
+      setError('New password must be different from your temporary password.');
+      return;
+    }
     if (cleanPass !== confirmPassword.trim()) {
       setError('Passwords do not match. Please verify both fields.');
       return;
@@ -71,14 +93,26 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
       const updatedUser = {
         ...currentUser,
         mustChangePassword: false,
+        temporaryPassword: undefined,
       };
       setCurrentUser(updatedUser);
       cacheUserProfile(updatedUser);
 
+      const shouldOpenHrFinanceAllBranches = Boolean(
+        isAdminFinanceAssistant(updatedUser) ||
+          isFinanceAssistant(updatedUser) ||
+          (canAccessHrManagement(updatedUser) &&
+            !isSuperAdminUser(updatedUser) &&
+            !isManagingPartnerUser(updatedUser))
+      );
+
       setSuccess(true);
       setTimeout(() => {
+        if (shouldOpenHrFinanceAllBranches) {
+          navigateToRoute('hr', { branchId: 'all' });
+        }
         onClose();
-      }, 1200);
+      }, 900);
     } catch (err: any) {
       setError(formatPocketBaseError(err, 'Failed to update password. Please try again.'));
     } finally {
@@ -87,23 +121,29 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
   };
 
   const handleSkip = () => {
-    // Optionally skip for now, preserving full navigation and permissions
+    if (isEnforced) return;
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-2xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto font-sans animate-in fade-in duration-200">
+    <div
+      className={`fixed inset-0 z-50 ${
+        isEnforced ? 'bg-slate-950/90 backdrop-blur-sm' : 'bg-slate-900/60 backdrop-blur-2xs'
+      } flex items-center justify-center p-3 sm:p-4 overflow-y-auto font-sans animate-in fade-in duration-200`}
+    >
       <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 p-5 text-white relative">
-          <button
-            type="button"
-            onClick={handleSkip}
-            className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg transition-colors cursor-pointer"
-            title="Skip for now"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          {!isEnforced && (
+            <button
+              type="button"
+              onClick={handleSkip}
+              className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg transition-colors cursor-pointer"
+              title="Skip for now"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
 
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-amber-400 shrink-0">
@@ -111,18 +151,23 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
             </div>
             <div>
               <span className="text-[10px] uppercase font-bold tracking-wider text-amber-300 bg-amber-500/10 px-2.5 py-0.5 rounded-full border border-amber-400/20">
-                Security Notice
+                {isEnforced ? 'Mandatory Security Setup' : 'Security Notice'}
               </span>
-              <h2 className="text-base sm:text-lg font-bold mt-1">First-Time Login Setup</h2>
+              <h2 className="text-base sm:text-lg font-bold mt-1">
+                {isEnforced ? 'Set Your New Password' : 'First-Time Login Setup'}
+              </h2>
             </div>
           </div>
 
           <p className="text-xs text-slate-300 mt-2 leading-relaxed">
-            Welcome, <strong>{currentUser.name}</strong>. Your account was provisioned with temporary credentials. You can set a private, permanent password now or continue to your dashboard.
+            Welcome, <strong>{currentUser.name}</strong>.{' '}
+            {isEnforced
+              ? 'Please replace your temporary password with a private password before accessing your workspace.'
+              : 'Your account was provisioned with temporary credentials. You can set a private, permanent password now or continue to your dashboard.'}
           </p>
         </div>
 
-        {/* Assigned Access Profile Card (Demonstrating Preserved Role & Branch) */}
+        {/* Assigned Access Profile Card */}
         <div className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800 px-5 py-3 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <Shield className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -133,7 +178,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
 
           <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 shrink-0">
             <Building2 className="w-3.5 h-3.5 text-slate-400" />
-            <span className="truncate">{currentUser.branchName}</span>
+            <span className="truncate">{branchScopeLabel}</span>
           </div>
         </div>
 
@@ -144,9 +189,13 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
               <div className="w-12 h-12 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-6 h-6" />
               </div>
-              <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">Password Updated Successfully</h3>
+              <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                Password Updated Successfully
+              </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Your credentials are secure. Launching your workstation workspace...
+                {isAdminFinanceAssistant(currentUser) || isFinanceAssistant(currentUser)
+                  ? 'Opening Firm-Wide Finance & HR across all branches...'
+                  : 'Your credentials are secure. Launching your workspace...'}
               </p>
             </div>
           ) : (
@@ -166,7 +215,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
                   type={showPassword ? 'text' : 'password'}
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder="Enter your current sign-in password"
+                  placeholder="Enter your temporary sign-in password"
                   className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                   required
                 />
@@ -216,16 +265,27 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
                   className="w-full sm:flex-1 py-2.5 px-4 bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white rounded-md text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Lock className="w-3.5 h-3.5" />
-                  <span>{loading ? 'Securing Password...' : 'Save & Secure Account'}</span>
+                  <span>{loading ? 'Securing Password...' : 'Save Password & Continue'}</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleSkip}
-                  className="w-full sm:w-auto py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  Continue to Portal
-                </button>
+                {isEnforced ? (
+                  <button
+                    type="button"
+                    onClick={logout}
+                    className="w-full sm:w-auto py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign Out</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSkip}
+                    className="w-full sm:w-auto py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    Continue to Portal
+                  </button>
+                )}
               </div>
             </form>
           )}
@@ -234,3 +294,4 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
     </div>
   );
 };
+

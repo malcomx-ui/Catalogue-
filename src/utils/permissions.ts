@@ -129,7 +129,8 @@ export function isSystemAdmin(user: UserProfile | null | undefined): boolean {
     roleId === 'admin_finance_assistant' ||
     roleId === 'role-finance-assistant' ||
     roleId === 'finance_assistant' ||
-    (title.includes('finance') && title.includes('assistant'))
+    (title.includes('finance') && title.includes('assistant')) ||
+    (title.includes('finance') && title.includes('administration'))
   ) {
     return false;
   }
@@ -257,7 +258,8 @@ export function isAdminFinanceAssistant(user: UserProfile | null | undefined): b
     role === 'admin-finance-assistant' ||
     roleId === 'role-admin-finance-assistant' ||
     roleId === 'admin_finance_assistant' ||
-    (title.includes('admin') && title.includes('finance') && title.includes('assistant'))
+    (title.includes('admin') && title.includes('finance') && title.includes('assistant')) ||
+    (title.includes('finance') && title.includes('administration'))
   );
 }
 

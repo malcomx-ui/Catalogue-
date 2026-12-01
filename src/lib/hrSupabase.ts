@@ -2304,7 +2304,8 @@ export function isAdminFinanceAssistantUser(
       normalizedRoleId === 'admin_finance_assistant' ||
       (normalizedTitle.includes('admin') &&
         normalizedTitle.includes('finance') &&
-        normalizedTitle.includes('assistant'))
+        normalizedTitle.includes('assistant')) ||
+      (normalizedTitle.includes('finance') && normalizedTitle.includes('administration'))
   );
 }
 

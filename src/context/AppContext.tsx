@@ -1103,10 +1103,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const currentPath =
       typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') : '';
     const stayOnMyWorkspace = currentPath === '/my-workspace';
-    const nextTab = stayOnMyWorkspace ? 'my_workspace' : 'dashboard';
-    const nextPath = stayOnMyWorkspace ? '/my-workspace' : '/dashboard';
+    const isFirmWideFinanceAdmin =
+      isAdminFinanceAssistant(loggedInUser) || isFinanceAssistant(loggedInUser);
+    const nextTab = stayOnMyWorkspace
+      ? 'my_workspace'
+      : !loggedInUser.mustChangePassword && isFirmWideFinanceAdmin
+      ? 'hr'
+      : 'dashboard';
+    const nextPath =
+      nextTab === 'my_workspace' ? '/my-workspace' : nextTab === 'hr' ? '/hr' : '/dashboard';
 
-    // Redirect immediately to workspace/dashboard and apply branch viewing scope
+    // Redirect immediately to workspace/dashboard/hr and apply branch viewing scope
     setActiveTab(nextTab);
     if (canUserViewAllBranches(loggedInUser)) {
       setSelectedBranchFilter('all');
@@ -2196,7 +2203,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       email: cleanEmail,
       role: (isCustomAssigned ? assignedRole.id : roleMeta.role) as any,
       roleId: isCustomAssigned ? assignedRole.id : roleMeta.roleId,
-      roleTitle: isCustomAssigned ? assignedRole.name : roleMeta.roleTitle,
+      roleTitle: isCustomAssigned
+        ? assignedRole.name
+        : String(userData.roleTitle || '').trim() || roleMeta.roleTitle,
       branchId: branchMeta.id,
       branchName: branchMeta.name,
       isSuperAdmin: isCustomAssigned ? false : roleMeta.isSuperAdmin,
@@ -2633,27 +2642,120 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     oldPassword?: string
   ): Promise<{ success: boolean; error?: string }> => {
     const cleanPass = String(newPass || '').trim();
+    const cleanOldPass = String(oldPassword || '').trim();
     if (!cleanPass || cleanPass.length < 8) {
       return { success: false, error: 'Password must be at least 8 characters long.' };
+    }
+    if (cleanOldPass && cleanPass === cleanOldPass) {
+      return {
+        success: false,
+        error: 'New password must be different from your current / temporary password.',
+      };
     }
 
     const target =
       availableUsers.find((u) => u.id === userId || u.userId === userId) ||
       (currentUser.id === userId || pb.authStore.record?.id === userId ? currentUser : undefined);
-    const targetEmail = String(target?.email || pb.authStore.record?.email || '').trim().toLowerCase();
+    const targetEmail = String(target?.email || pb.authStore.record?.email || currentUser.email || '')
+      .trim()
+      .toLowerCase();
+    const isSelf = Boolean(
+      (pb.authStore.record?.id && pb.authStore.record.id === userId) ||
+        (currentUser.id && currentUser.id === userId) ||
+        (targetEmail && currentUser.email?.toLowerCase() === targetEmail)
+    );
 
-    const updateRes = await SupabaseService.updateStaff(userId, {
+    let updateRes = await SupabaseService.updateStaff(userId, {
       previousEmail: targetEmail || undefined,
       password: cleanPass,
-      ...(oldPassword ? ({ oldPassword: oldPassword.trim() } as any) : {}),
+      ...(cleanOldPass ? ({ oldPassword: cleanOldPass } as any) : {}),
       mustChangePassword: false,
     });
+
+    if (!updateRes.success && pb.authStore.token) {
+      try {
+        const proxyRes = await fetch('/api/auth/update-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${pb.authStore.token}`,
+          },
+          body: JSON.stringify({
+            userId,
+            email: targetEmail || undefined,
+            password: cleanPass,
+            ...(cleanOldPass ? { oldPassword: cleanOldPass } : {}),
+          }),
+        });
+        const proxyJson = await proxyRes.json().catch(() => null);
+        if (proxyRes.ok && proxyJson?.success) {
+          updateRes = { success: true };
+        } else if (proxyJson?.error) {
+          updateRes = { success: false, error: String(proxyJson.error) };
+        }
+      } catch {
+        // retain updateRes error
+      }
+    }
 
     if (!updateRes.success) {
       return {
         success: false,
         error: updateRes.error || 'Failed to update password in PocketBase.',
       };
+    }
+
+    // Changing a PocketBase password rotates tokenKey and invalidates the old session token;
+    // immediately re-authenticate self so subsequent requests and reloads stay authenticated.
+    if (isSelf && targetEmail) {
+      let refreshedRecord: any = null;
+      try {
+        const reauth = await pb.collection('users').authWithPassword(targetEmail, cleanPass);
+        refreshedRecord = reauth?.record || pb.authStore.record;
+      } catch (reauthErr: any) {
+        const errStatus = Number(reauthErr?.status ?? reauthErr?.response?.code ?? 0);
+        if (errStatus === 0) {
+          try {
+            const loginRes = await fetch('/api/auth/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: targetEmail, password: cleanPass }),
+            });
+            const loginJson = await loginRes.json().catch(() => null);
+            if (loginRes.ok && loginJson?.success && loginJson.token && (loginJson.record || loginJson.profile)) {
+              refreshedRecord = loginJson.record || loginJson.profile;
+              pb.authStore.save(String(loginJson.token), refreshedRecord);
+            }
+          } catch {
+            // ignore reauth proxy error
+          }
+        }
+      }
+
+      if (refreshedRecord?.id && Boolean(refreshedRecord.must_change_password ?? refreshedRecord.mustChangePassword)) {
+        try {
+          const patched = await pb.collection('users').update(String(refreshedRecord.id), {
+            must_change_password: false,
+          });
+          if (patched && pb.authStore.token) {
+            pb.authStore.save(pb.authStore.token, patched);
+          }
+        } catch {
+          // ignore if already cleared server-side
+        }
+      }
+    }
+
+    if (isSelf) {
+      setCurrentUser((prev) => {
+        const updated: User = {
+          ...prev,
+          mustChangePassword: false,
+          temporaryPassword: undefined,
+        };
+        cacheUserProfile(updated);
+        return updated;
+      });
     }
 
     setAvailableUsers((prev) => {
@@ -2664,10 +2766,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             mustChangePassword: false,
             temporaryPassword: undefined,
           };
-          if (currentUser.id === u.id || (targetEmail && currentUser.email?.toLowerCase() === targetEmail)) {
-            setCurrentUser(updated);
-            cacheUserProfile(updated);
-          }
           return updated;
         }
         return u;

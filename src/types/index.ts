@@ -86,6 +86,10 @@ const KNOWN_TITLE_OWNER_ROLE: Record<string, CanonicalUserRole> = {
   clerk: 'clerk',
   // admin_finance_assistant
   'admin & finance assistant': 'admin_finance_assistant',
+  'finance & administration': 'admin_finance_assistant',
+  'finance and administration': 'admin_finance_assistant',
+  'firm-wide finance & administration': 'admin_finance_assistant',
+  'firm wide finance & administration': 'admin_finance_assistant',
   admin_finance_assistant: 'admin_finance_assistant',
   'admin-finance-assistant': 'admin_finance_assistant',
   // finance_assistant
@@ -181,6 +185,11 @@ export function resolveCanonicalRoleFromTitle(rawRoleTitle?: string | null): Can
   if (
     rTitle === 'role-admin-finance-assistant' ||
     rTitle === 'admin and finance assistant' ||
+    rTitle === 'finance & administration' ||
+    rTitle === 'finance and administration' ||
+    rTitle === 'firm-wide finance & administration' ||
+    rTitle === 'firm wide finance & administration' ||
+    (rTitle.includes('finance') && rTitle.includes('administration')) ||
     (rTitle.includes('admin') && rTitle.includes('finance') && rTitle.includes('assistant'))
   ) {
     return 'admin_finance_assistant';
@@ -266,7 +275,10 @@ export function resolveCanonicalRoleKey(
       tok === 'role-admin-finance-assistant' ||
       tok === 'admin_finance_assistant' ||
       tok === 'admin-finance-assistant' ||
-      tok === 'admin & finance assistant'
+      tok === 'admin & finance assistant' ||
+      tok === 'finance & administration' ||
+      tok === 'finance and administration' ||
+      tok === 'firm-wide finance & administration'
     ) {
       return 'admin_finance_assistant';
     }
@@ -483,15 +495,28 @@ export function resolveCanonicalRoleMeta(
     rRaw === 'admin_finance_assistant' ||
     rRaw === 'admin-finance-assistant' ||
     rRaw === 'admin & finance assistant' ||
-    (canInferFromTitle && titleRole === 'admin_finance_assistant') ||
+    rRaw === 'finance & administration' ||
+    rRaw === 'finance and administration' ||
+    rRaw === 'firm-wide finance & administration' ||
+    titleRole === 'admin_finance_assistant' ||
     rTitle === 'admin & finance assistant' ||
+    rTitle === 'finance & administration' ||
+    rTitle === 'finance and administration' ||
+    rTitle === 'firm-wide finance & administration' ||
     rTitle === 'admin_finance_assistant' ||
     rTitle === 'admin-finance-assistant'
   ) {
+    const preservedAdminFinanceTitle =
+      trimmedTitle &&
+      (rTitle === 'finance & administration' ||
+        rTitle === 'finance and administration' ||
+        rTitle === 'firm-wide finance & administration')
+        ? trimmedTitle
+        : CANONICAL_ROLE_TITLES.admin_finance_assistant;
     return {
       roleId: CANONICAL_ROLE_IDS.admin_finance_assistant,
       role: 'admin_finance_assistant',
-      roleTitle: CANONICAL_ROLE_TITLES.admin_finance_assistant,
+      roleTitle: preservedAdminFinanceTitle,
       isSuperAdmin: false,
       isBranchAdmin: false,
     };

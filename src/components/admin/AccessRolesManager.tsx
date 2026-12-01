@@ -7,6 +7,7 @@ import {
   resolveUserRoleMeta,
   resolveBranchId,
   resolveBranchMeta,
+  BARBARA_FINANCE_ADMIN_PROFILE,
 } from '../../lib/supabase';
 import { pb, pocketbaseUrl } from '../../lib/pocketbase';
 import {
@@ -164,6 +165,7 @@ export const AccessRolesManager: React.FC = () => {
   const [userRoleId, setUserRoleId] = useState(
     roles.find((r) => r.id === 'role-advocate')?.id || 'role-advocate'
   );
+  const [userRoleTitle, setUserRoleTitle] = useState('');
   const [userBranchId, setUserBranchId] = useState(branches[0]?.id || 'kla-hq');
   const [userRollNo, setUserRollNo] = useState('');
   const [userIsEmployee, setUserIsEmployee] = useState(true);
@@ -362,15 +364,19 @@ export const AccessRolesManager: React.FC = () => {
         userRoleId,
         userRoleId,
         selectedRole?.isSuperAdmin,
-        userEmail
+        userEmail,
+        userRoleTitle || undefined
       );
       const result = await addUser({
         name: userName.trim(),
         email: userEmail.trim(),
         password: userPassword.trim(),
+        mustChangePassword: true,
         roleId: isCustomRole ? userRoleId : roleMeta.roleId,
         role: (isCustomRole ? userRoleId : roleMeta.role) as any,
-        roleTitle: isCustomRole ? (selectedRole?.name || roleMeta.roleTitle) : roleMeta.roleTitle,
+        roleTitle: isCustomRole
+          ? selectedRole?.name || roleMeta.roleTitle
+          : userRoleTitle.trim() || roleMeta.roleTitle,
         isSuperAdmin: isCustomRole ? false : roleMeta.isSuperAdmin,
         isBranchAdmin: isCustomRole ? false : roleMeta.isBranchAdmin,
         branchId: resolvedBranchMeta.id,
@@ -432,6 +438,7 @@ export const AccessRolesManager: React.FC = () => {
         setUserName('');
         setUserEmail('');
         setUserRollNo('');
+        setUserRoleTitle('');
         setUserPassword('MK@Law2026');
         setUserIsEmployee(true);
         setUserIsLevel1Approver(false);
@@ -1434,6 +1441,31 @@ NOTIFY pgrst, 'reload schema';`;
 
             <form onSubmit={handleCreateUser} className="p-4 sm:p-5 overflow-y-auto text-xs">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-3 py-2">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Standard PocketBase user account with mandatory password change on first self-login.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserName(BARBARA_FINANCE_ADMIN_PROFILE.name);
+                      setUserEmail(BARBARA_FINANCE_ADMIN_PROFILE.email);
+                      setUserRoleId(BARBARA_FINANCE_ADMIN_PROFILE.roleId);
+                      setUserRoleTitle(BARBARA_FINANCE_ADMIN_PROFILE.roleTitle);
+                      setUserBranchId(BARBARA_FINANCE_ADMIN_PROFILE.branchId);
+                      setUserIsEmployee(true);
+                      setUserIsLevel1Approver(false);
+                      setUserIsLevel2Approver(false);
+                      setUserIsFinalApprover(true);
+                      setUserPassword('');
+                      setUserError(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer shrink-0"
+                  >
+                    Fill Finance &amp; Admin (Barbara)
+                  </button>
+                </div>
+
                 {userError && (
                   <div className="md:col-span-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />

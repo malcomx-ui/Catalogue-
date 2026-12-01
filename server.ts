@@ -1719,6 +1719,10 @@ function resolveCanonicalRole(roleId?: string, roleTitle?: string, isSuper?: boo
     lowerId === 'admin-finance-assistant' ||
     clean.includes('admin & finance assistant') ||
     clean.includes('admin and finance assistant') ||
+    lowerTitle === 'finance & administration' ||
+    lowerTitle === 'finance and administration' ||
+    lowerTitle === 'firm-wide finance & administration' ||
+    (lowerTitle.includes('finance') && lowerTitle.includes('administration')) ||
     (lowerTitle.includes('admin') && lowerTitle.includes('finance') && lowerTitle.includes('assistant'))
   ) {
     return {
@@ -2775,6 +2779,298 @@ app.post('/api/auth/update-password', async (req: Request, res: Response) => {
     return res.json({ success: true, message: 'Password updated successfully in PocketBase.' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Password update failed.' });
+  }
+});
+
+const FINANCE_ADMIN_ACCOUNT_SPEC = {
+  email: 'barbaranyangoma@mkadvocates.ug',
+  name: 'Barbara Nyangoma',
+  firstName: 'Barbara',
+  lastName: 'Nyangoma',
+  role: 'admin_finance_assistant',
+  roleId: 'role-admin-finance-assistant',
+  roleTitle: 'Finance & Administration',
+  branchId: 'kla-hq',
+  branchName: 'Kampala Central (Head Office)',
+  isSuperAdmin: false,
+  isBranchAdmin: false,
+  isFinalApprover: true,
+} as const;
+
+async function ensureFinanceAdminUserProvisioned(options: {
+  temporaryPassword?: string;
+  mustChangePassword?: boolean;
+  token?: string | null;
+  onlyIfMissing?: boolean;
+}): Promise<{
+  success: boolean;
+  created: boolean;
+  profileSynced: boolean;
+  user?: Record<string, any>;
+  error?: string;
+}> {
+  const token = String(options.token || '').trim();
+  const tempPass = String(options.temporaryPassword || '').trim();
+  const mustChange = options.mustChangePassword !== false;
+  const spec = FINANCE_ADMIN_ACCOUNT_SPEC;
+
+  let existingPbUser: any = null;
+  if (token) {
+    const existingList = await pbListCollection<any>('users', token, {
+      filter: `email="${escapePbFilter(spec.email)}"`,
+      perPage: '10',
+    });
+    existingPbUser =
+      existingList.find((u: any) => String(u.email || '').trim().toLowerCase() === spec.email) || null;
+  }
+
+  if (existingPbUser?.id && options.onlyIfMissing) {
+    return {
+      success: true,
+      created: false,
+      profileSynced: true,
+      user: {
+        id: String(existingPbUser.id),
+        email: spec.email,
+        name: spec.name,
+        role: spec.role,
+        roleId: spec.roleId,
+        roleTitle: existingPbUser.role_title || spec.roleTitle,
+        branchId: existingPbUser.branch_id || spec.branchId,
+        branchName: existingPbUser.branch_name || spec.branchName,
+        isSuperAdmin: false,
+        isBranchAdmin: false,
+        isFinalApprover: true,
+        mustChangePassword: Boolean(existingPbUser.must_change_password),
+      },
+    };
+  }
+
+  if (!existingPbUser?.id && tempPass.length < 8) {
+    return {
+      success: false,
+      created: false,
+      profileSynced: false,
+      error: 'A temporary password of at least 8 characters is required to provision the PocketBase account.',
+    };
+  }
+
+  const pbPayload: Record<string, any> = {
+    email: spec.email,
+    emailVisibility: true,
+    verified: true,
+    name: spec.name,
+    full_name: spec.name,
+    role: spec.role,
+    role_id: spec.roleId,
+    role_title: spec.roleTitle,
+    branch: spec.branchName,
+    branch_name: spec.branchName,
+    branch_id: spec.branchId,
+    is_super_admin: false,
+    is_branch_admin: false,
+    can_import_mortgages: false,
+    is_suspended: false,
+    is_employee: true,
+    has_user_account: true,
+    is_system_user: true,
+    is_final_approver: true,
+    must_change_password: mustChange,
+  };
+  if (tempPass.length >= 8) {
+    pbPayload.password = tempPass;
+    pbPayload.passwordConfirm = tempPass;
+  }
+
+  let pbRecord: any = existingPbUser;
+  let pbError: string | undefined;
+  let createdInPb = false;
+
+  if (token) {
+    if (existingPbUser?.id) {
+      const patchRes = await pbPatchUserWithFallback(String(existingPbUser.id), token, pbPayload);
+      if (patchRes.ok && patchRes.data) {
+        pbRecord = patchRes.data;
+      } else {
+        pbError = formatServerPbError(patchRes, 'Failed to update PocketBase user record.');
+      }
+    } else {
+      const createRes = await pbRequest<any>('/api/collections/users/records', {
+        method: 'POST',
+        token,
+        body: pbPayload,
+      });
+      if (createRes.ok && createRes.data?.id) {
+        pbRecord = createRes.data;
+        createdInPb = true;
+      } else {
+        pbError = formatServerPbError(createRes, 'Failed to create PocketBase user record.');
+      }
+    }
+
+    // Ensure matching HR employee record exists and is linked to the standard PocketBase user
+    if (pbRecord?.id) {
+      const empList = await pbListCollection<any>('employees', token, {
+        filter: `email="${escapePbFilter(spec.email)}"`,
+        perPage: '10',
+      });
+      const existingEmp =
+        empList.find((e: any) => String(e.email || '').trim().toLowerCase() === spec.email) || null;
+      const empPayload = {
+        first_name: spec.firstName,
+        last_name: spec.lastName,
+        full_name: spec.name,
+        email: spec.email,
+        job_title: spec.roleTitle,
+        department: spec.branchName,
+        status: 'Active',
+        user_id: String(pbRecord.id),
+        is_employee: true,
+        has_user_account: true,
+        is_system_user: true,
+        is_final_approver: true,
+      };
+      if (existingEmp?.id) {
+        await pbRequest(`/api/collections/employees/records/${encodeURIComponent(existingEmp.id)}`, {
+          method: 'PATCH',
+          token,
+          body: empPayload,
+        }).catch(() => null);
+      } else {
+        await pbRequest('/api/collections/employees/records', {
+          method: 'POST',
+          token,
+          body: empPayload,
+        }).catch(() => null);
+      }
+    }
+  }
+
+  const finalId = String(pbRecord?.id || randomUUID());
+  const nowIso = new Date().toISOString();
+  const db = readDatabase();
+  const nextDbUser = {
+    id: finalId,
+    name: spec.name,
+    email: spec.email,
+    role: spec.role,
+    roleId: spec.roleId,
+    roleTitle: spec.roleTitle,
+    branchId: spec.branchId,
+    branchName: spec.branchName,
+    isSuperAdmin: false,
+    isBranchAdmin: false,
+    can_import_mortgages: false,
+    canImportMortgages: false,
+    isSuspended: false,
+    isFinalApprover: true,
+    is_final_approver: true,
+    mustChangePassword: mustChange,
+    ...(tempPass.length >= 8 ? { password: tempPass, temporaryPassword: tempPass } : {}),
+    updatedAt: nowIso,
+    profileSynced: Boolean(pbRecord?.id),
+  };
+
+  const existingIdx = (db.users || []).findIndex(
+    (u: any) => String(u.email || '').trim().toLowerCase() === spec.email
+  );
+  if (existingIdx >= 0) {
+    db.users[existingIdx] = { ...db.users[existingIdx], ...nextDbUser };
+  } else {
+    db.users = [nextDbUser, ...(db.users || [])];
+  }
+  writeDatabase(db);
+
+  const sanitizedUser = {
+    id: finalId,
+    name: spec.name,
+    email: spec.email,
+    role: spec.role,
+    roleId: spec.roleId,
+    roleTitle: spec.roleTitle,
+    branchId: spec.branchId,
+    branchName: spec.branchName,
+    isSuperAdmin: false,
+    isBranchAdmin: false,
+    isFinalApprover: true,
+    mustChangePassword: mustChange,
+    profileSynced: Boolean(pbRecord?.id),
+  };
+
+  return {
+    success: Boolean(pbRecord?.id || !token),
+    created: createdInPb,
+    profileSynced: Boolean(pbRecord?.id),
+    user: sanitizedUser,
+    error: pbError,
+  };
+}
+
+app.post('/api/users/provision-finance-admin', async (req: Request, res: Response) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (!verifiedPbActor) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required to provision the Finance & Administration account.',
+      });
+    }
+
+    const actorRole = resolveCanonicalRole(
+      verifiedPbActor.role_id || verifiedPbActor.role,
+      verifiedPbActor.role_title,
+      verifiedPbActor.is_super_admin,
+      verifiedPbActor.email
+    );
+    if (!actorRole.isSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'Restricted: Only Super Administrators can provision system user accounts.',
+      });
+    }
+
+    const requestedTempPassword = String(
+      req.body?.temporaryPassword || req.body?.password || process.env.BARBARA_TEMP_PASSWORD || ''
+    ).trim();
+    if (requestedTempPassword.length < 8) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please provide a temporary password of at least 8 characters.',
+      });
+    }
+
+    const suToken = await getPbSuperuserToken();
+    const effectiveToken = suToken || bearerToken;
+    const result = await ensureFinanceAdminUserProvisioned({
+      temporaryPassword: requestedTempPassword,
+      mustChangePassword: req.body?.mustChangePassword !== false,
+      token: effectiveToken,
+      onlyIfMissing: false,
+    });
+
+    if (!result.success && !result.profileSynced) {
+      return res.status(400).json({
+        success: false,
+        profileSynced: false,
+        error: result.error || 'Failed to provision PocketBase user record.',
+      });
+    }
+
+    return res.json({
+      success: true,
+      created: result.created,
+      profileSynced: result.profileSynced,
+      user: result.user,
+      message: result.profileSynced
+        ? 'Finance & Administration user record provisioned in PocketBase.'
+        : 'Finance & Administration record saved in central directory.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to provision Finance & Administration user.',
+    });
   }
 });
 
@@ -4270,6 +4566,20 @@ async function start() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[MK Central Core] Server running on http://0.0.0.0:${PORT}`);
+    const bootstrapTempPassword = String(
+      process.env.BARBARA_TEMP_PASSWORD || process.env.FINANCE_ADMIN_TEMP_PASSWORD || ''
+    ).trim();
+    if (bootstrapTempPassword.length >= 8) {
+      void getPbSuperuserToken().then((suToken) => {
+        if (!suToken) return;
+        return ensureFinanceAdminUserProvisioned({
+          temporaryPassword: bootstrapTempPassword,
+          mustChangePassword: true,
+          token: suToken,
+          onlyIfMissing: true,
+        });
+      }).catch(() => null);
+    }
   });
 }
 
