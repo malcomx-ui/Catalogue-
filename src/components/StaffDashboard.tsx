@@ -351,6 +351,11 @@ function isCaseInactive(c: CaseItem): boolean {
   );
 }
 
+function isCaseAtExecution(c: CaseItem): boolean {
+  const s = normalizeCaseDisposition(c.status);
+  return s === 'at execution' || s.includes('at execution') || s === 'execution' || s.includes('execution');
+}
+
 function matchesBranchRecord(
   recordBranchId?: string | null,
   recordBranchName?: string | null,
@@ -608,6 +613,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     let pendingCount = 0;
     let activePendingCount = 0;
     let inactivePendingCount = 0;
+    let atExecutionPendingCount = 0;
     let accomplishedCount = 0;
     let concludedCount = 0;
     let closedCount = 0;
@@ -619,7 +625,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         else if (isCaseClosedByClient(c)) closedCount += 1;
       } else {
         pendingCount += 1;
-        if (isCaseInactive(c)) inactivePendingCount += 1;
+        if (isCaseAtExecution(c)) atExecutionPendingCount += 1;
+        else if (isCaseInactive(c)) inactivePendingCount += 1;
         else activePendingCount += 1;
       }
     });
@@ -630,6 +637,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       pendingCases: pendingCount,
       activePendingCases: activePendingCount,
       inactivePendingCases: inactivePendingCount,
+      atExecutionPendingCases: atExecutionPendingCount,
       accomplishedCases: accomplishedCount,
       concludedCases: concludedCount,
       closedCases: closedCount,
@@ -1723,13 +1731,17 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             </span>
           </div>
 
-          <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px] tabular-nums">
+          <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 text-[11px] tabular-nums">
             <span className="font-semibold text-[#188918] dark:text-emerald-400">
               Active: {kpiMetrics.activePendingCases}
             </span>
             <span aria-hidden="true" className="text-[#C5CED7]">·</span>
             <span className="font-semibold text-[#C35500] dark:text-amber-300">
               Inactive: {kpiMetrics.inactivePendingCases}
+            </span>
+            <span aria-hidden="true" className="text-[#C5CED7]">·</span>
+            <span className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+              At Execution: {kpiMetrics.atExecutionPendingCases}
             </span>
           </div>
         </button>
