@@ -299,19 +299,37 @@ function isCaseClosed(c: CaseItem): boolean {
   );
 }
 
-function isCaseConcluded(c: CaseItem): boolean {
-  const s = String(c.status || '').trim().toLowerCase();
-  const stage = String(c.stage || '').trim().toLowerCase();
-  if (s === 'closed' || s === 'archived') return false;
-  return (
-    s === 'concluded' ||
-    s === 'disposed' ||
-    s === 'completed' ||
-    s.includes('concluded') ||
-    s.includes('disposed') ||
-    s.includes('judgment') ||
-    stage.includes('concluded') ||
-    stage.includes('disposed')
+function normalizeCaseDisposition(value?: unknown): string {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+function isCaseConcludedByJudgment(c: CaseItem): boolean {
+  const candidates = [
+    c.closure_reason,
+    (c as any).closureReason,
+    c.status,
+  ].map(normalizeCaseDisposition);
+  return candidates.some(
+    (text) =>
+      text === 'closed by judgment' ||
+      text === 'closed by judgement' ||
+      text.includes('closed by judgment') ||
+      text.includes('closed by judgement')
+  );
+}
+
+function isCaseClosedByClient(c: CaseItem): boolean {
+  const candidates = [
+    c.closure_reason,
+    (c as any).closureReason,
+    c.status,
+  ].map(normalizeCaseDisposition);
+  return candidates.some(
+    (text) => text === 'closed by client' || text.includes('closed by client')
   );
 }
 
@@ -597,8 +615,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     searchMatchedCases.forEach((c) => {
       if (isCaseClosed(c)) {
         accomplishedCount += 1;
-        if (isCaseConcluded(c)) concludedCount += 1;
-        else closedCount += 1;
+        if (isCaseConcludedByJudgment(c)) concludedCount += 1;
+        else if (isCaseClosedByClient(c)) closedCount += 1;
       } else {
         pendingCount += 1;
         if (isCaseInactive(c)) inactivePendingCount += 1;
