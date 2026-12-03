@@ -1116,11 +1116,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     return () => window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
   }, []);
 
-  const loadMyLeaveHistory = useCallback(() => {
+  const loadMyLeaveHistory = useCallback((forceRefresh: boolean = false) => {
     void safePbGetFullList<any>('leave_requests', {
       sort: '-created',
       pageSize: 150,
       cacheTtlMs: 8000,
+      skipCache: forceRefresh,
     }).then((res) => {
       const remote = !res.error && Array.isArray(res.data)
         ? res.data.map(normalizeLeaveRecord)
@@ -1146,14 +1147,27 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   }, []);
 
   useEffect(() => {
-    loadMyLeaveHistory();
+    loadMyLeaveHistory(leaveRefreshKey > 0);
     if (typeof window === 'undefined') return;
-    const handleRefresh = () => loadMyLeaveHistory();
+    const handleRefresh = () => loadMyLeaveHistory(true);
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        loadMyLeaveHistory(true);
+      }
+    };
     window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleRefresh);
     window.addEventListener('mk_leave_status_changed', handleRefresh);
+    window.addEventListener('focus', handleRefresh);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
     return () => {
       window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleRefresh);
       window.removeEventListener('mk_leave_status_changed', handleRefresh);
+      window.removeEventListener('focus', handleRefresh);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
     };
   }, [loadMyLeaveHistory, leaveRefreshKey]);
 

@@ -373,9 +373,17 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     const onWindowFocus = () => {
       void refreshLeaveAlerts(true);
     };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void refreshLeaveAlerts(true);
+      }
+    };
     window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveChanged);
     window.addEventListener(LEAVE_STATUS_CHANGED_EVENT, onLeaveChanged);
     window.addEventListener('focus', onWindowFocus);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     const interval = window.setInterval(() => {
       void refreshLeaveAlerts(true);
     }, 30000);
@@ -383,6 +391,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onLeaveChanged);
       window.removeEventListener(LEAVE_STATUS_CHANGED_EVENT, onLeaveChanged);
       window.removeEventListener('focus', onWindowFocus);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       window.clearInterval(interval);
     };
   }, [refreshLeaveAlerts]);

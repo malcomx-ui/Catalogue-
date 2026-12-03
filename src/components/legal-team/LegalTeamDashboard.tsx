@@ -31,6 +31,7 @@ import {
   calculateWorkingDaysInYear,
   checkLeaveBalanceWarning,
   findMatchingInitialAllocation,
+  getCurrentEatIsoDate,
   getCurrentEatYear,
   getMatchingLeaveAdjustments,
   isAnnualLeaveType,
@@ -74,8 +75,11 @@ import {
   formatLeaveExclusionsClause,
   getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
+  isLeaveFullyApproved,
   isLeaveRequester,
+  LEAVE_STATUS_CHANGED_EVENT,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  normalizeLeaveCalendarDate,
   normalizeLeaveRecord,
   resolveLeaveAttachment,
   submitLeaveWorkflowSubmission,
@@ -174,6 +178,7 @@ interface StaffMemberCardData {
   branchName: string;
   avatarUrl?: string;
   isActive: boolean;
+  statusLabel?: string;
   isCurrentUser: boolean;
   assignedCasesCount: number;
   annualEntitlement: number;
@@ -584,6 +589,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             ? fallbackLrName
             : 'Staff Member';
           const resolvedAtt = resolveLeaveAttachment(lr);
+          const displayStatus = getLeaveDisplayStatus(lr);
+          const normalizedStart = normalizeLeaveCalendarDate(lr.start_date) || lr.start_date;
+          const normalizedEnd = normalizeLeaveCalendarDate(lr.end_date) || normalizedStart;
           return {
             ...lr,
             id: lr.id,
@@ -591,19 +599,14 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             collectionName: lr.collectionName ? String(lr.collectionName) : 'leave_requests',
             employee_id: lr.employee_id,
             employeeName: name || 'Staff Member',
-            employeeEmail: matched?.email || lr.employee_email || '',
+            employeeEmail: matched?.email || lr.employee_email || displayStatus.meta.requesterEmail || '',
             branchName: matched?.branch_name || matched?.branch || 'Kampala Central (Head Office)',
             leave_type: lr.leave_type || 'Annual Leave',
-            start_date: lr.start_date,
-            end_date: lr.end_date,
-            days: calcCalendarDays(lr.start_date, lr.end_date, configuredHolidays),
+            start_date: normalizedStart,
+            end_date: normalizedEnd,
+            days: calcCalendarDays(normalizedStart, normalizedEnd, configuredHolidays),
             reason: extractCleanLeaveReason(lr.reason),
-            status:
-              String(lr.status || 'Pending').toLowerCase() === 'approved'
-                ? 'Approved'
-                : String(lr.status || 'Pending').toLowerCase() === 'rejected'
-                ? 'Rejected'
-                : 'Pending',
+            status: displayStatus.statusBucket,
             created_at: lr.created_at || new Date().toISOString(),
             persistedInSupabase: true,
             supporting_document: lr.supporting_document ?? null,
@@ -639,11 +642,26 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       setWorkflowTick((v) => v + 1);
       void loadLiveStaffMetadata();
     };
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        handleWorkflowChanged();
+      }
+    };
     window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffChange);
     window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
+    window.addEventListener(LEAVE_STATUS_CHANGED_EVENT, handleWorkflowChanged);
+    window.addEventListener('focus', handleWorkflowChanged);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
     return () => {
       window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffChange);
       window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
+      window.removeEventListener(LEAVE_STATUS_CHANGED_EVENT, handleWorkflowChanged);
+      window.removeEventListener('focus', handleWorkflowChanged);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [loadLiveStaffMetadata]);
 
@@ -988,6 +1006,41 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         })
       ).length;
 
+      const todayIso = getCurrentEatIsoDate();
+      const staffKeySet = new Set(
+        [idStr, resolvedEmpId, resolvedUid, em]
+          .filter(Boolean)
+          .map((v) => String(v).trim().toLowerCase())
+      );
+      const isCurrentlyOnApprovedLeave = leaveRequests.some((lr) => {
+        if (!isLeaveFullyApproved(lr)) return false;
+        const startIso = normalizeLeaveCalendarDate(lr.start_date);
+        const endIso = normalizeLeaveCalendarDate(lr.end_date) || startIso;
+        if (!startIso || !endIso || startIso > todayIso || endIso < todayIso) return false;
+        const lrKeys = [
+          lr.employee_id,
+          lr.employeeEmail,
+          (lr as any).requester_employee_id,
+          (lr as any).requester_user_id,
+          (lr as any).requester_email,
+        ]
+          .filter(Boolean)
+          .map((v) => String(v).trim().toLowerCase());
+        return lrKeys.some((k) => staffKeySet.has(k));
+      });
+      const matchedUnifiedForStatus =
+        (em ? unifiedByEmail.get(em) : undefined) ||
+        unifiedById.get(idStr);
+      const unifiedStatusNorm = String(matchedUnifiedForStatus?.status || '').trim().toLowerCase();
+      const statusLabel =
+        isCurrentlyOnApprovedLeave ||
+        unifiedStatusNorm === 'on_leave' ||
+        unifiedStatusNorm === 'on leave'
+          ? 'On Leave'
+          : isActive
+          ? 'Active Staff'
+          : 'Inactive';
+
       return {
         id: idStr,
         employeeId: resolvedEmpId,
@@ -1001,6 +1054,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         branchName: u.branchName || 'Kampala Central (Head Office)',
         avatarUrl: u.avatarUrl,
         isActive,
+        statusLabel,
         isCurrentUser: isSelf,
         assignedCasesCount,
         annualEntitlement,
@@ -1028,6 +1082,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     leaveBalancesById,
     leaveBalancesByEmail,
     leaveUsageByKey,
+    leaveRequests,
     hasCloudLeavesLoaded,
     leaveTypes,
     initialLeaveAllocations,
@@ -1493,6 +1548,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       branchName: selectedStaff.branchName,
       avatarUrl: selectedStaff.avatarUrl,
       isActive: selectedStaff.isActive,
+      statusLabel: selectedStaff.statusLabel,
       isCurrentUser: selectedStaff.isCurrentUser,
       annualEntitlement: selectedStaff.annualEntitlement,
       usedLeaveDays: selectedStaff.usedLeaveDays,

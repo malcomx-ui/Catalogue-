@@ -22,6 +22,7 @@ import {
   LEAVE_SNAPSHOTS_UPDATED_EVENT,
   LEAVE_TYPES_UPDATED_EVENT,
   buildLeaveBalanceReport,
+  getCurrentEatIsoDate,
   getCurrentEatYear,
   loadInitialLeaveAllocations,
   loadLeaveBalanceAdjustments,
@@ -62,8 +63,11 @@ import {
   checkActiveLeaveRequestRestriction,
   extractCleanLeaveReason,
   getLeaveDisplayStatus,
+  isLeaveFullyApproved,
+  LEAVE_STATUS_CHANGED_EVENT,
   LEAVE_WORKFLOW_UPDATED_EVENT,
   loadAllLeaveRequestsMerged,
+  normalizeLeaveCalendarDate,
   normalizeLeaveRecord,
   resolveLeaveAttachment,
   submitLeaveWorkflowSubmission,
@@ -503,6 +507,11 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       setLeaveBalanceAdjustments(readCachedLeaveBalanceAdjustments());
       void hydratePersonalData(true);
     };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        onRefresh();
+      }
+    };
     const onRequisitionsUpdated = () => {
       if (!Array.isArray(controlledRequisitions)) {
         setFallbackRequisitions(loadLocalRequisitions());
@@ -514,14 +523,24 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       window.addEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, onRefresh);
       window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, onRefresh);
       window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onRefresh);
+      window.addEventListener(LEAVE_STATUS_CHANGED_EVENT, onRefresh);
+      window.addEventListener('focus', onRefresh);
       window.addEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onRequisitionsUpdated);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
       return () => {
         window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, onRefresh);
         window.removeEventListener(LEAVE_SNAPSHOTS_UPDATED_EVENT, onRefresh);
         window.removeEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, onRefresh);
         window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, onRefresh);
         window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, onRefresh);
+        window.removeEventListener(LEAVE_STATUS_CHANGED_EVENT, onRefresh);
+        window.removeEventListener('focus', onRefresh);
         window.removeEventListener(CASH_REQUISITIONS_UPDATED_EVENT, onRequisitionsUpdated);
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
       };
     }
     return undefined;
@@ -629,6 +648,15 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       )
     );
 
+    const todayIso = getCurrentEatIsoDate();
+    const hasActiveApprovedLeave = personalLeaves.some((lr) => {
+      if (!isLeaveFullyApproved(lr)) return false;
+      const startIso = normalizeLeaveCalendarDate(lr.start_date);
+      const endIso = normalizeLeaveCalendarDate(lr.end_date) || startIso;
+      return Boolean(startIso && endIso && startIso <= todayIso && endIso >= todayIso);
+    });
+    const unifiedStatusNorm = String(matchedUnified?.status || '').trim().toLowerCase();
+
     return {
       id: resolvedEmployeeId || resolvedUserId || resolvedEmail || 'me',
       employeeId: resolvedEmployeeId || undefined,
@@ -644,7 +672,12 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       department: matchedUnified?.department || undefined,
       avatarUrl: matchedUnified?.avatarUrl || (matchedUserRecord as any)?.avatarUrl || undefined,
       isActive: matchedUnified ? !matchedUnified.isSuspended && matchedUnified.status !== 'inactive' : true,
-      statusLabel: matchedUnified?.status === 'on_leave' ? 'On Leave' : 'Active Staff',
+      statusLabel:
+        hasActiveApprovedLeave ||
+        unifiedStatusNorm === 'on_leave' ||
+        unifiedStatusNorm === 'on leave'
+          ? 'On Leave'
+          : 'Active Staff',
       isCurrentUser: true,
       annualEntitlement,
       usedLeaveDays,
@@ -669,6 +702,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
     resolvedEmail,
     resolvedName,
     resolvedBranchName,
+    personalLeaves,
   ]);
 
   const handleCycleTaskStatus = useCallback((taskId: string) => {

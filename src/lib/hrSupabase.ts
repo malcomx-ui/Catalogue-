@@ -47,6 +47,8 @@ import {
 import {
   checkActiveLeaveRequestRestriction,
   getLeaveDisplayStatus,
+  isLeaveFullyApproved,
+  normalizeLeaveCalendarDate,
   normalizeLeaveRecord,
 } from './leaveWorkflow';
 
@@ -2556,18 +2558,14 @@ export function isAdminFinanceAssistantOnLeave(options?: {
     }
   }
 
-  for (const req of candidateLeaves) {
-    if (!req) continue;
+  for (const rawReq of candidateLeaves) {
+    if (!rawReq) continue;
+    const req = normalizeLeaveRecord(rawReq);
     const display = getLeaveDisplayStatus(req);
-    const rawStatus = String(req.status || display.statusBucket || '').trim().toLowerCase();
-    const isApproved =
-      display.statusBucket === 'Approved' ||
-      rawStatus === 'approved' ||
-      rawStatus === 'final approved';
-    if (!isApproved) continue;
+    if (!isLeaveFullyApproved(req)) continue;
 
-    const startDate = String(req.start_date || req.startDate || '').slice(0, 10);
-    const endDate = String(req.end_date || req.endDate || startDate || '').slice(0, 10);
+    const startDate = normalizeLeaveCalendarDate(req.start_date || req.startDate);
+    const endDate = normalizeLeaveCalendarDate(req.end_date || req.endDate) || startDate;
     if (!startDate || !endDate) continue;
     if (todayIso < startDate || todayIso > endDate) continue;
 
@@ -2635,7 +2633,7 @@ export async function syncAdminFinanceLeaveStatusFromPocketBase(): Promise<{
     const [usersRes, empsRes, leavesRes] = await Promise.all([
       safePbGetFullList<any>('users', { sort: '-created' }),
       safePbGetFullList<any>('employees', { sort: '-created' }),
-      safePbGetFullList<any>('leave_requests', { sort: '-created' }),
+      safePbGetFullList<any>('leave_requests', { sort: '-created', skipCache: true }),
     ]);
 
     const allUsers = Array.isArray(usersRes.data) ? usersRes.data : [];
@@ -2697,18 +2695,14 @@ export async function syncAdminFinanceLeaveStatusFromPocketBase(): Promise<{
     });
 
     const todayIso = getTodayEatIsoDate();
-    for (const req of allLeaves) {
-      if (!req) continue;
+    for (const rawReq of allLeaves) {
+      if (!rawReq) continue;
+      const req = normalizeLeaveRecord(rawReq);
       const display = getLeaveDisplayStatus(req);
-      const rawStatus = String(req.status || '').trim().toLowerCase();
-      const isApproved =
-        display.statusBucket === 'Approved' ||
-        rawStatus === 'approved' ||
-        rawStatus === 'final approved';
-      if (!isApproved) continue;
+      if (!isLeaveFullyApproved(req)) continue;
 
-      const startDate = String(req.start_date || req.startDate || '').slice(0, 10);
-      const endDate = String(req.end_date || req.endDate || startDate || '').slice(0, 10);
+      const startDate = normalizeLeaveCalendarDate(req.start_date || req.startDate);
+      const endDate = normalizeLeaveCalendarDate(req.end_date || req.endDate) || startDate;
       if (!startDate || !endDate) continue;
       if (todayIso < startDate || todayIso > endDate) continue;
 

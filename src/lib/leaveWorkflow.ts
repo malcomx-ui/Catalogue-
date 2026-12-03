@@ -13,6 +13,7 @@ import {
 } from './staffDirectory';
 import { personNameMatchesStrict } from '../utils/staffCaseMatching';
 import { getCurrentEatIsoDate } from '../utils/leavePolicy';
+import { extractBirthDateParts, formatCalendarIsoDate } from '../utils/dob';
 import {
   calculateUgandaWorkingDays,
   getNextWorkingReturnDate,
@@ -149,6 +150,19 @@ const LOCAL_LEAVES_STORAGE_KEYS = [
 
 function cleanToken(v?: string | null): string {
   return String(v || '').trim().toLowerCase();
+}
+
+/**
+ * Extracts a canonical calendar `YYYY-MM-DD` string from date-only strings,
+ * PocketBase timestamps, or `Date` values without UTC timezone day-shift bugs.
+ */
+export function normalizeLeaveCalendarDate(raw?: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  const parts = extractBirthDateParts(raw);
+  const iso = formatCalendarIsoDate(parts);
+  if (iso) return iso;
+  const fallback = String(raw).trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(fallback) ? fallback : '';
 }
 
 export function extractCleanLeaveReason(rawReason?: string | null): string {
@@ -403,7 +417,11 @@ export function inferStageFromRow(
   // 2. Explicit terminal PocketBase row statuses take precedence over stale local pending cache
   if (
     rowStage === 'approved' ||
-    ((rawStatus === 'approved' || rawStatus === 'active' || rawStatus === 'on leave') &&
+    ((rawStatus === 'approved' ||
+      rawStatus === 'final approved' ||
+      rawStatus === 'final_approved' ||
+      rawStatus === 'active' ||
+      rawStatus === 'on leave') &&
       rowStage !== 'level1_approved' &&
       rowStage !== 'awaiting_final_approval')
   ) {
@@ -1035,7 +1053,11 @@ export function isApprovedLeaveStatus(
   const rowStage = cleanToken(workflowStage);
   if (rowStage === 'approved') return true;
   if (
-    (s === 'approved' || s === 'active' || s === 'on leave') &&
+    (s === 'approved' ||
+      s === 'final approved' ||
+      s === 'final_approved' ||
+      s === 'active' ||
+      s === 'on leave') &&
     rowStage !== 'level1_approved' &&
     rowStage !== 'awaiting_final_approval'
   ) {
@@ -1053,6 +1075,16 @@ export function isApprovedLeaveStatus(
     return false;
   }
   return false;
+}
+
+/**
+ * Evaluates whether a leave request row is fully approved by normalizing embedded
+ * `[MK_LEAVE_META]:` metadata, `workflow_stage`, and `status` together.
+ */
+export function isLeaveFullyApproved(row?: Record<string, any> | null): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const normalized = normalizeLeaveRecord(row);
+  return getLeaveDisplayStatus(normalized).statusBucket === 'Approved';
 }
 
 export function isRejectedLeaveStatus(
@@ -3352,17 +3384,19 @@ export function syncStartedLeaveNotifications(params?: {
   }
 
   const seenLeaveIds = new Set<string>();
-  candidates.forEach((row) => {
+  candidates.forEach((rawRow) => {
+    const row = normalizeLeaveRecord(rawRow);
     const leaveId = String(row?.id || '').trim();
     if (!leaveId || seenLeaveIds.has(leaveId)) return;
     seenLeaveIds.add(leaveId);
 
-    const meta = getLeaveWorkflowMeta(leaveId, row);
-    if (!isApprovedLeaveStatus(row?.status, meta.workflowStage, leaveId)) return;
+    const display = getLeaveDisplayStatus(row);
+    const meta = display.meta;
+    if (display.statusBucket !== 'Approved') return;
 
-    const startDate = String(row?.start_date || row?.startDate || '').trim().slice(0, 10);
-    const endDate = String(row?.end_date || row?.endDate || '').trim().slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    const startDate = normalizeLeaveCalendarDate(row?.start_date || row?.startDate);
+    const endDate = normalizeLeaveCalendarDate(row?.end_date || row?.endDate) || startDate;
+    if (!startDate || !endDate) {
       return;
     }
 

@@ -4,9 +4,17 @@ import { safePbGetFullList } from '../lib/pocketbase';
 import { STAFF_EMPLOYEES_UPDATED_EVENT } from '../lib/staffEmployeeLink';
 import { loadUnifiedDirectory } from '../lib/staffDirectory';
 import { resolveRoleDisplayTitle } from '../types';
+import { extractBirthDateParts } from '../utils/dob';
 import { getNextWorkingReturnDate } from '../utils/ugandaHolidays';
 import { getCurrentEatIsoDate } from '../utils/leavePolicy';
-import { isApprovedLeaveStatus as isFinalApprovedLeaveStatus } from '../lib/leaveWorkflow';
+import {
+  LEAVE_WORKFLOW_META_STORAGE_KEY,
+  LEAVE_WORKFLOW_UPDATED_EVENT,
+  getLeaveDisplayStatus,
+  isLeaveFullyApproved,
+  normalizeLeaveCalendarDate,
+  normalizeLeaveRecord,
+} from '../lib/leaveWorkflow';
 import { useApp } from '../context/AppContext';
 
 const STAFF_ON_LEAVE_SNAPSHOT_KEY = 'mk_staff_on_leave_snapshot_v1';
@@ -68,29 +76,27 @@ function getTodayIso(): string {
   return getCurrentEatIsoDate();
 }
 
-function parseIsoToMidnight(iso?: string | null): Date | null {
-  if (!iso) return null;
-  const clean = String(iso).trim().slice(0, 10);
-  const parts = clean.split('-').map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
-  const dt = new Date(parts[0], parts[1] - 1, parts[2]);
-  return Number.isNaN(dt.getTime()) ? null : dt;
+function parseIsoToUtcMs(iso?: string | null): number | null {
+  const parts = extractBirthDateParts(iso);
+  if (!parts) return null;
+  return Date.UTC(parts.year, parts.month - 1, parts.day);
 }
 
 function diffCalendarDays(fromIso: string, toIso: string): number | null {
-  const from = parseIsoToMidnight(fromIso);
-  const to = parseIsoToMidnight(toIso);
-  if (!from || !to) return null;
-  return Math.round((to.getTime() - from.getTime()) / (1000 * 60 * 60 * 24));
+  const fromMs = parseIsoToUtcMs(fromIso);
+  const toMs = parseIsoToUtcMs(toIso);
+  if (fromMs === null || toMs === null) return null;
+  return Math.round((toMs - fromMs) / (1000 * 60 * 60 * 24));
 }
 
 function formatReadableDate(iso?: string | null): string {
-  const dt = parseIsoToMidnight(iso);
-  if (!dt) return 'TBD';
-  return dt.toLocaleDateString('en-GB', {
+  const utcMs = parseIsoToUtcMs(iso);
+  if (utcMs === null) return 'TBD';
+  return new Date(utcMs).toLocaleDateString('en-GB', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'UTC',
   });
 }
 
@@ -100,10 +106,6 @@ function getInitials(name?: string | null): string {
   const parts = cleaned.split(/\s+/).filter(Boolean);
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
-}
-
-function isApprovedLeaveStatus(row: Record<string, any>): boolean {
-  return isFinalApprovedLeaveStatus(row?.status, row?.workflow_stage, row?.id);
 }
 
 export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
@@ -129,8 +131,8 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
       const [leavesRes, unifiedStaff] = await Promise.all([
         safePbGetFullList<any>('leave_requests', {
           sort: '-created',
-          pageSize: 100,
-          cacheTtlMs: 45000,
+          pageSize: 200,
+          cacheTtlMs: 5000,
           skipCache: forceRefresh,
         }),
         loadUnifiedDirectory({
@@ -146,8 +148,14 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
         if (b?.id && b?.name) branchMap.set(b.id.toLowerCase(), b.name);
       });
 
-      const userById = new Map<string, { name: string; role: string; rawRole?: string | null; rawRoleId?: string | null; branch: string }>();
-      const userByEmail = new Map<string, { name: string; role: string; rawRole?: string | null; rawRoleId?: string | null; branch: string }>();
+      const userById = new Map<
+        string,
+        { name: string; role: string; rawRole?: string | null; rawRoleId?: string | null; branch: string }
+      >();
+      const userByEmail = new Map<
+        string,
+        { name: string; role: string; rawRole?: string | null; rawRoleId?: string | null; branch: string }
+      >();
 
       (availableUsersRef.current || []).forEach((u) => {
         const entry = {
@@ -161,6 +169,9 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
             'Firm-Wide',
         };
         if (u.id) userById.set(String(u.id).trim().toLowerCase(), entry);
+        if ((u as any).employeeId) {
+          userById.set(String((u as any).employeeId).trim().toLowerCase(), entry);
+        }
         if (u.email) userByEmail.set(String(u.email).trim().toLowerCase(), entry);
       });
 
@@ -183,18 +194,26 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
       });
 
       const resolveStaffMeta = (
-        employeeId?: string | null,
-        employeeEmail?: string | null,
+        candidateIds: Array<string | null | undefined>,
+        candidateEmails: Array<string | null | undefined>,
         fallbackName?: string | null,
         fallbackBranch?: string | null
       ) => {
-        const idKey = String(employeeId || '').trim().toLowerCase();
-        const emailKey = String(employeeEmail || '').trim().toLowerCase();
-        const fromEmp = idKey ? empById.get(idKey) : undefined;
-        const fromUser =
-          (idKey ? userById.get(idKey) : undefined) ||
-          (emailKey ? userByEmail.get(emailKey) : undefined);
-        const meta = fromEmp || fromUser;
+        let meta: { name: string; role: string; branch: string } | undefined;
+        for (const rawId of candidateIds) {
+          const idKey = String(rawId || '').trim().toLowerCase();
+          if (!idKey) continue;
+          meta = empById.get(idKey) || userById.get(idKey);
+          if (meta) break;
+        }
+        if (!meta) {
+          for (const rawEmail of candidateEmails) {
+            const emailKey = String(rawEmail || '').trim().toLowerCase();
+            if (!emailKey) continue;
+            meta = userByEmail.get(emailKey);
+            if (meta) break;
+          }
+        }
         return {
           name: meta?.name || String(fallbackName || '').trim() || 'Firm Staff',
           role: meta?.role || 'Firm Staff',
@@ -205,44 +224,110 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
         };
       };
 
+      const seenRowIds = new Set<string>();
       const seenKeys = new Set<string>();
       const collected: StaffOnLeaveRecord[] = [];
-      const activeEmployeeIds = new Set<string>();
+      const activeEmployeeKeys = new Set<string>();
 
-      const ingestLeaveRow = (row: Record<string, any>) => {
-        if (!isApprovedLeaveStatus(row)) return;
-        const startIso = String(row.start_date || row.startDate || '').trim().slice(0, 10);
-        const endIso = String(row.end_date || row.endDate || '').trim().slice(0, 10);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) {
-          return;
-        }
+      const ingestLeaveRow = (rawRow: Record<string, any>) => {
+        if (!rawRow || typeof rawRow !== 'object') return;
+        const row = normalizeLeaveRecord(rawRow);
+        if (!isLeaveFullyApproved(row)) return;
 
-        // Include every approved leave that has not yet ended (both currently away and approved upcoming)
+        const startIso = normalizeLeaveCalendarDate(
+          row.start_date || row.startDate || row.from_date
+        );
+        const endIso =
+          normalizeLeaveCalendarDate(row.end_date || row.endDate) || startIso;
+        if (!startIso || !endIso) return;
+
+        // Include every fully approved leave that has not yet ended (active window + approved upcoming)
         if (endIso < todayIso) return;
+
+        const rowId = String(row.id || '').trim();
+        if (rowId && seenRowIds.has(rowId)) return;
+
+        const display = getLeaveDisplayStatus(row);
+        const expandedEmp =
+          row.expand?.employee_id && typeof row.expand.employee_id === 'object'
+            ? row.expand.employee_id
+            : null;
+
+        const candidateIds = [
+          row.employee_id,
+          row.employeeId,
+          row.requester_employee_id,
+          display.meta.requesterEmployeeId,
+          row.requester_user_id,
+          display.meta.requesterUserId,
+          row.user_id,
+          expandedEmp?.id,
+          expandedEmp?.user_id,
+        ];
+        const candidateEmails = [
+          row.employee_email,
+          row.employeeEmail,
+          row.requester_email,
+          display.meta.requesterEmail,
+          expandedEmp?.email,
+        ];
+        const expandedName = expandedEmp
+          ? String(
+              expandedEmp.full_name ||
+                expandedEmp.name ||
+                `${expandedEmp.first_name || ''} ${expandedEmp.last_name || ''}`
+            ).trim()
+          : '';
+        const fallbackName =
+          row.employee_name ||
+          row.employeeName ||
+          row.requester_name ||
+          display.meta.requesterName ||
+          expandedName ||
+          null;
+        const fallbackBranch =
+          row.branch_name ||
+          row.branchName ||
+          expandedEmp?.branch_name ||
+          expandedEmp?.department ||
+          null;
+        const leaveTypeRaw = row.leave_type || row.leaveType || 'Leave';
+
+        const meta = resolveStaffMeta(
+          candidateIds,
+          candidateEmails,
+          fallbackName,
+          fallbackBranch
+        );
+        const primaryPersonKey =
+          candidateEmails.map((v) => String(v || '').trim().toLowerCase()).find(Boolean) ||
+          candidateIds.map((v) => String(v || '').trim().toLowerCase()).find(Boolean) ||
+          meta.name.toLowerCase();
+        const dedupeKey = `${primaryPersonKey}|${startIso}|${endIso}`;
+        if (seenKeys.has(dedupeKey)) return;
+        seenKeys.add(dedupeKey);
+        if (rowId) seenRowIds.add(rowId);
 
         const isCurrentlyAway = startIso <= todayIso && endIso >= todayIso;
         const daysUntilStart = diffCalendarDays(todayIso, startIso);
 
-        const employeeId = row.employee_id || row.employeeId || null;
-        const employeeEmail = row.employee_email || row.employeeEmail || null;
-        const fallbackName = row.employee_name || row.employeeName || null;
-        const fallbackBranch = row.branch_name || row.branchName || null;
-        const leaveTypeRaw = row.leave_type || row.leaveType || 'Leave';
-
-        const meta = resolveStaffMeta(employeeId, employeeEmail, fallbackName, fallbackBranch);
-        const dedupeKey = `${String(employeeId || meta.name).toLowerCase()}|${startIso}|${endIso}`;
-        if (seenKeys.has(dedupeKey)) return;
-        seenKeys.add(dedupeKey);
-
-        if (isCurrentlyAway && employeeId) {
-          activeEmployeeIds.add(String(employeeId).trim().toLowerCase());
+        if (isCurrentlyAway) {
+          candidateIds.forEach((v) => {
+            const k = String(v || '').trim().toLowerCase();
+            if (k) activeEmployeeKeys.add(k);
+          });
+          candidateEmails.forEach((v) => {
+            const k = String(v || '').trim().toLowerCase();
+            if (k) activeEmployeeKeys.add(k);
+          });
+          if (meta.name) activeEmployeeKeys.add(meta.name.trim().toLowerCase());
         }
 
         const returnDate = getNextWorkingReturnDate(endIso);
         const daysUntilReturn = returnDate ? diffCalendarDays(todayIso, returnDate) : null;
 
         collected.push({
-          id: String(row.id || dedupeKey),
+          id: rowId || dedupeKey,
           employeeName: meta.name,
           roleTitle: meta.role,
           branchName: meta.branch,
@@ -256,12 +341,17 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
         });
       };
 
-      // 1. Live Supabase `leave_requests` (firm-wide)
+      // 1. Live PocketBase `leave_requests` (firm-wide authoritative source)
+      const remoteRecordIds = new Set<string>();
       if (!leavesRes.error && Array.isArray(leavesRes.data)) {
-        leavesRes.data.forEach((lr: any) => ingestLeaveRow(lr));
+        leavesRes.data.forEach((lr: any) => {
+          const id = String(lr?.id || '').trim();
+          if (id) remoteRecordIds.add(id);
+          ingestLeaveRow(lr);
+        });
       }
 
-      // 2. Merge any approved local records (fallback / offline sync)
+      // 2. Merge any unsynced local records (fallback / offline sync only for IDs not in PocketBase)
       if (typeof window !== 'undefined') {
         LOCAL_LEAVES_STORAGE_KEYS.forEach((storageKey) => {
           try {
@@ -269,44 +359,51 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
             if (!raw) return;
             const parsed = JSON.parse(raw);
             if (!Array.isArray(parsed)) return;
-            parsed.forEach((item: any) => ingestLeaveRow(item));
+            parsed.forEach((item: any) => {
+              const id = String(item?.id || '').trim();
+              if (id && remoteRecordIds.has(id)) return;
+              ingestLeaveRow(item);
+            });
           } catch {
             // ignore storage parse issues
           }
         });
       }
 
-      // 3. Also include HR `employees` explicitly marked status = 'On Leave' without an active leave_requests row
-      empById.forEach((emp, empId) => {
-        if (emp.status.toLowerCase() === 'on leave' && !activeEmployeeIds.has(empId)) {
-          const alreadyByName = collected.some(
-            (r) => r.isCurrentlyAway && r.employeeName.toLowerCase() === emp.name.toLowerCase()
-          );
-          if (!alreadyByName) {
-            collected.push({
-              id: `emp-on-leave-${empId}`,
-              employeeName: emp.name,
-              roleTitle: emp.role,
-              branchName: emp.branch,
-              leaveType: 'On Leave',
-              startDate: todayIso,
-              endDate: '',
-              returnDate: null,
-              isCurrentlyAway: true,
-              daysUntilReturn: null,
-              daysUntilStart: 0,
-            });
-          }
-        }
+      // 3. Also include HR `employees` explicitly marked status = 'On Leave' / 'on_leave' without an active leave_requests row
+      unifiedStaff.forEach((m) => {
+        const statusNorm = String(m.status || '').trim().toLowerCase();
+        if (statusNorm !== 'on leave' && statusNorm !== 'on_leave') return;
+        const memberKeys = [m.employeeId, m.id, m.userId, m.email, m.fullName]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean);
+        if (memberKeys.some((k) => activeEmployeeKeys.has(k))) return;
+
+        memberKeys.forEach((k) => activeEmployeeKeys.add(k));
+        collected.push({
+          id: `emp-on-leave-${m.employeeId || m.id}`,
+          employeeName: m.fullName || m.email || 'Firm Staff',
+          roleTitle: m.roleTitle || m.jobTitle || 'Legal Staff',
+          branchName: m.branchName || m.department || 'Firm-Wide',
+          leaveType: 'On Leave',
+          startDate: todayIso,
+          endDate: '',
+          returnDate: null,
+          isCurrentlyAway: true,
+          daysUntilReturn: null,
+          daysUntilStart: 0,
+        });
       });
 
-      // Sort: currently away first (soonest return date first), then upcoming approved (soonest start date first)
+      // Sort: currently away first (soonest end/return date first), then upcoming approved (soonest start date first)
       collected.sort((a, b) => {
         if (a.isCurrentlyAway !== b.isCurrentlyAway) {
           return a.isCurrentlyAway ? -1 : 1;
         }
         if (a.isCurrentlyAway) {
-          return (a.returnDate || '9999-12-31').localeCompare(b.returnDate || '9999-12-31');
+          return (a.endDate || a.returnDate || '9999-12-31').localeCompare(
+            b.endDate || b.returnDate || '9999-12-31'
+          );
         }
         return a.startDate.localeCompare(b.startDate);
       });
@@ -321,26 +418,49 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
   }, []);
 
   useEffect(() => {
-    void loadFirmWideLeaves(refreshKey > 0);
-  }, [loadFirmWideLeaves, refreshKey]);
+    void loadFirmWideLeaves(true);
+  }, [loadFirmWideLeaves, refreshKey, availableUsers.length, branches.length]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleLeaveChange = () => {
       void loadFirmWideLeaves(true);
     };
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key && LOCAL_LEAVES_STORAGE_KEYS.includes(event.key)) {
-        void loadFirmWideLeaves(false);
+    const handleFocus = () => {
+      void loadFirmWideLeaves(true);
+    };
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadFirmWideLeaves(true);
       }
     };
+    const handleStorage = (event: StorageEvent) => {
+      if (
+        event.key &&
+        (LOCAL_LEAVES_STORAGE_KEYS.includes(event.key) ||
+          event.key === LEAVE_WORKFLOW_META_STORAGE_KEY ||
+          event.key === STAFF_ON_LEAVE_SNAPSHOT_KEY)
+      ) {
+        void loadFirmWideLeaves(true);
+      }
+    };
+    window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleLeaveChange);
     window.addEventListener(LEAVE_STATUS_CHANGED_EVENT, handleLeaveChange);
     window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleLeaveChange);
+    window.addEventListener('focus', handleFocus);
     window.addEventListener('storage', handleStorage);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
     return () => {
+      window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleLeaveChange);
       window.removeEventListener(LEAVE_STATUS_CHANGED_EVENT, handleLeaveChange);
       window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleLeaveChange);
+      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('storage', handleStorage);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [loadFirmWideLeaves]);
 
@@ -402,13 +522,21 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E5E8EC] dark:border-[#2E3742] tabular-nums">
+        <div className="grid grid-cols-3 gap-2 pt-1 border-t border-[#E5E8EC] dark:border-[#2E3742] tabular-nums">
           <div>
             <p className="text-[9px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-500">
               From Date
             </p>
             <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
               {formatReadableDate(rec.startDate)}
+            </p>
+          </div>
+          <div>
+            <p className="text-[9px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-500">
+              Leave Ends
+            </p>
+            <p className="text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200">
+              {formatReadableDate(rec.endDate)}
             </p>
           </div>
           <div>
@@ -443,7 +571,7 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
           </span>
           <button
             type="button"
-            onClick={() => void loadFirmWideLeaves()}
+            onClick={() => void loadFirmWideLeaves(true)}
             disabled={loading}
             title="Refresh firm-wide leave status"
             aria-label="Refresh firm-wide leave status"
@@ -466,7 +594,7 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
             All firm staff are currently on duty
           </p>
           <p className="text-[11px] text-[#556B82] dark:text-slate-400">
-            Approved staff leaves will appear here with leave type, from date, and return date.
+            Approved staff leaves will appear here with leave type, from date, leave end date, and return date.
           </p>
         </div>
       ) : (
