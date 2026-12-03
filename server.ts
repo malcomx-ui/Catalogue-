@@ -4852,6 +4852,230 @@ function pbRelayRecordVisibleToUser(
   return false;
 }
 
+const SERVER_GENERIC_APPROVER_NAMES = new Set([
+  'managing partner',
+  'assigned approver',
+  'approver',
+  'final approver',
+  'firm partner',
+  'senior approver',
+]);
+
+function pbRelayRecordRequestedByUser(
+  raw: Record<string, any>,
+  userIds: Set<string>,
+  userEmails: Set<string>,
+  userNames: Set<string>
+): boolean {
+  const expand = raw?.expand && typeof raw.expand === 'object' ? raw.expand : {};
+  const notesMeta = parsePbRelayNotesMeta(raw?.notes);
+  const reqIds = new Set<string>();
+  const reqEmails = new Set<string>();
+  const reqNames = new Set<string>();
+
+  const addId = (v: unknown) => {
+    if (Array.isArray(v)) {
+      v.forEach(addId);
+      return;
+    }
+    if (v && typeof v === 'object') {
+      const obj = v as Record<string, unknown>;
+      if (obj.id !== undefined) addId(obj.id);
+      if (obj.employee_id !== undefined) addId(obj.employee_id);
+      if (obj.employeeId !== undefined) addId(obj.employeeId);
+      return;
+    }
+    const clean = String(v || '').trim();
+    if (clean) reqIds.add(clean);
+  };
+  const addEmail = (v: unknown) => {
+    if (Array.isArray(v)) {
+      v.forEach(addEmail);
+      return;
+    }
+    const str = String(v || '').trim().toLowerCase();
+    const match = str.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/);
+    if (match) reqEmails.add(match[0]);
+  };
+  const addName = (v: unknown) => {
+    if (Array.isArray(v)) {
+      v.forEach(addName);
+      return;
+    }
+    addEmail(v);
+    const norm = normalizePbRelayName(v);
+    if (norm && norm.length >= 3) reqNames.add(norm);
+  };
+
+  addId(raw?.requested_by_id);
+  addId(raw?.requester_id);
+  addId(raw?.requesterId);
+  addId(raw?.requester_employee_id);
+  addId(raw?.requesterEmployeeId);
+  addId(raw?.requester);
+  addId(raw?.user_id);
+  addId(raw?.created_by);
+  addId(expand?.requested_by_id?.id);
+  addId(expand?.requested_by_id?.employee_id);
+  addEmail(raw?.requester_email);
+  addEmail(raw?.requesterEmail);
+  addEmail(expand?.requested_by_id?.email);
+  addName(raw?.requested_by_name);
+  addName(raw?.requesterName);
+  addName(raw?.requester_name);
+  addName(expand?.requested_by_id?.name);
+  addName(expand?.requested_by_id?.full_name);
+
+  if (notesMeta) {
+    addId(notesMeta.requesterId);
+    addId(notesMeta.requesterEmployeeId);
+    addEmail(notesMeta.requesterEmail);
+    addName(notesMeta.requesterName);
+  }
+
+  for (const id of userIds) {
+    if (reqIds.has(id)) return true;
+  }
+  for (const email of userEmails) {
+    if (reqEmails.has(email)) return true;
+  }
+  for (const name of userNames) {
+    if (reqNames.has(name)) return true;
+  }
+  return false;
+}
+
+function pbRelayRecordAssignedToApprover(
+  raw: Record<string, any>,
+  userIds: Set<string>,
+  userEmails: Set<string>,
+  userNames: Set<string>,
+  userRoles: Set<string>
+): boolean {
+  if (pbRelayRecordRequestedByUser(raw, userIds, userEmails, userNames)) {
+    return false;
+  }
+
+  const expand = raw?.expand && typeof raw.expand === 'object' ? raw.expand : {};
+  const notesMeta = parsePbRelayNotesMeta(raw?.notes);
+  const assignedIds = new Set<string>();
+  const assignedEmails = new Set<string>();
+  const assignedNames = new Set<string>();
+  const assignedRoles = new Set<string>();
+
+  const addId = (v: unknown) => {
+    if (Array.isArray(v)) {
+      v.forEach(addId);
+      return;
+    }
+    if (v && typeof v === 'object') {
+      const obj = v as Record<string, unknown>;
+      if (obj.id !== undefined) addId(obj.id);
+      if (obj.employee_id !== undefined) addId(obj.employee_id);
+      if (obj.employeeId !== undefined) addId(obj.employeeId);
+      return;
+    }
+    const clean = String(v || '').trim();
+    if (clean) assignedIds.add(clean);
+  };
+  const addEmail = (v: unknown) => {
+    if (Array.isArray(v)) {
+      v.forEach(addEmail);
+      return;
+    }
+    const str = String(v || '').trim().toLowerCase();
+    const match = str.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/);
+    if (match) assignedEmails.add(match[0]);
+  };
+  const addName = (v: unknown) => {
+    if (Array.isArray(v)) {
+      v.forEach(addName);
+      return;
+    }
+    addEmail(v);
+    const norm = normalizePbRelayName(v);
+    if (norm && norm.length >= 3 && !SERVER_GENERIC_APPROVER_NAMES.has(norm)) {
+      assignedNames.add(norm);
+    }
+  };
+  const addRole = (v: unknown) => {
+    const norm = normalizePbRelayRole(v);
+    if (norm) assignedRoles.add(norm);
+  };
+
+  addId(raw?.approved_by);
+  addId(raw?.approver);
+  addId(raw?.approver_id);
+  addId(raw?.assigned_approver_id);
+  addId(raw?.assignedApproverId);
+  addId(raw?.assigned_approver_employee_id);
+  addId(raw?.assignedApproverEmployeeId);
+  addId(expand?.approved_by?.id);
+  addId(expand?.approved_by?.employee_id);
+  addEmail(raw?.approver_email);
+  addEmail(raw?.assigned_approver_email);
+  addEmail(raw?.assignedApproverEmail);
+  addEmail(expand?.approved_by?.email);
+  addName(raw?.approver_name);
+  addName(raw?.assigned_approver_name);
+  addName(raw?.assignedApproverName);
+  addName(expand?.approved_by?.name);
+  addName(expand?.approved_by?.full_name);
+  addRole(raw?.assigned_approver_role);
+  addRole(raw?.assignedApproverRole);
+  addRole(raw?.approver_role);
+
+  const inspectSteps = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    list.forEach((entry: any) => {
+      if (!entry || typeof entry !== 'object') return;
+      addId(entry.approverId);
+      addId(entry.approver_id);
+      addId(entry.userId);
+      addId(entry.employeeId);
+      addEmail(entry.approverEmail);
+      addEmail(entry.approver_email);
+      addEmail(entry.email);
+      addName(entry.approverName);
+      addName(entry.approver_name);
+      addRole(entry.approverRole);
+      addRole(entry.approver_role);
+    });
+  };
+  inspectSteps(raw?.steps);
+  inspectSteps(raw?.approval_steps);
+  inspectSteps(raw?.approvalSteps);
+
+  if (notesMeta) {
+    addId(notesMeta.assignedApproverId);
+    addId(notesMeta.assignedApproverEmployeeId);
+    addEmail(notesMeta.assignedApproverEmail);
+    addName(notesMeta.assignedApproverName);
+    addRole(notesMeta.assignedApproverRole);
+    inspectSteps(notesMeta.steps);
+    inspectSteps(notesMeta.approvalSteps);
+  }
+
+  for (const id of userIds) {
+    if (assignedIds.has(id)) return true;
+  }
+  for (const email of userEmails) {
+    if (assignedEmails.has(email)) return true;
+  }
+  for (const name of userNames) {
+    if (assignedNames.has(name)) return true;
+  }
+
+  const hasSpecificPerson =
+    assignedIds.size > 0 || assignedEmails.size > 0 || assignedNames.size > 0;
+  if (!hasSpecificPerson && assignedRoles.size > 0) {
+    for (const r of userRoles) {
+      if (assignedRoles.has(r)) return true;
+    }
+  }
+  return false;
+}
+
 app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
   try {
     const token = extractBearerToken(req);
@@ -4877,9 +5101,7 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
 
     const pbAuthToken = pbSuperuserToken || token;
     let broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser, db);
-    const employeePromise = !broadVisibility
-      ? resolvePbEmployeeForRequisitionRelay(verifiedUser, pbAuthToken)
-      : Promise.resolve(null);
+    const employeePromise = resolvePbEmployeeForRequisitionRelay(verifiedUser, pbAuthToken);
 
     const byId = new Map<string, any>();
     const mergePbItems = (items: any[]) => {
@@ -5037,9 +5259,6 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
 
     res.setHeader('Cache-Control', 'no-store');
     const allItems = Array.from(byId.values());
-    if (broadVisibility) {
-      return res.json({ success: true, items: allItems });
-    }
 
     const userIds = new Set<string>(
       [
@@ -5056,7 +5275,7 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
         .filter(Boolean)
     );
     const userEmails = new Set<string>(
-      [verifiedUser?.email, matchedDbUser?.email]
+      [verifiedUser?.email, matchedDbUser?.email, matchedPbEmployee?.email]
         .map((v) => String(v || '').trim().toLowerCase())
         .filter(Boolean)
     );
@@ -5066,6 +5285,8 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
         verifiedUser?.full_name,
         matchedDbUser?.name,
         matchedDbUser?.fullName,
+        matchedPbEmployee?.full_name,
+        matchedPbEmployee?.name,
       ]
         .map((v) => normalizePbRelayName(v))
         .filter((v) => v.length >= 3)
@@ -5087,14 +5308,53 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
         matchedDbUser?.title,
         matchedDbUser?.jobTitle,
         matchedDbUser?.job_title,
+        matchedPbEmployee?.role,
+        matchedPbEmployee?.role_id,
+        matchedPbEmployee?.role_title,
+        matchedPbEmployee?.title,
+        matchedPbEmployee?.job_title,
       ]
         .map((v) => normalizePbRelayRole(v))
         .filter(Boolean)
     );
 
-    const scopedItems = allItems.filter((item) =>
-      pbRelayRecordVisibleToUser(item, userIds, userEmails, userNames, userRoles)
+    const isAnyApprover = Boolean(
+      broadVisibility ||
+        verifiedUser?.is_final_approver ||
+        verifiedUser?.is_level1_approver ||
+        verifiedUser?.is_level2_approver ||
+        verifiedUser?.is_branch_admin ||
+        matchedDbUser?.isFinalApprover ||
+        matchedDbUser?.isLevel1Approver ||
+        matchedDbUser?.isLevel2Approver ||
+        matchedDbUser?.isBranchAdmin ||
+        matchedPbEmployee?.is_final_approver ||
+        matchedPbEmployee?.is_level1_approver ||
+        matchedPbEmployee?.is_level2_approver ||
+        matchedPbEmployee?.is_branch_admin ||
+        allItems.some((item) =>
+          pbRelayRecordAssignedToApprover(item, userIds, userEmails, userNames, userRoles)
+        )
     );
+
+    const scopedItems = allItems.filter((item) => {
+      const notesMeta = parsePbRelayNotesMeta(item?.notes);
+      const itemStatus = normalizeServerRequisitionStatus(
+        item?.status || item?.stage || notesMeta?.status || notesMeta?.stage
+      );
+      if (itemStatus === 'Pending Approval') {
+        return (
+          pbRelayRecordRequestedByUser(item, userIds, userEmails, userNames) ||
+          pbRelayRecordAssignedToApprover(item, userIds, userEmails, userNames, userRoles)
+        );
+      }
+      if (itemStatus === 'Approved') {
+        if (isAnyApprover) return true;
+        return pbRelayRecordVisibleToUser(item, userIds, userEmails, userNames, userRoles);
+      }
+      if (broadVisibility) return true;
+      return pbRelayRecordVisibleToUser(item, userIds, userEmails, userNames, userRoles);
+    });
 
     return res.json({ success: true, items: scopedItems });
   } catch (err: any) {

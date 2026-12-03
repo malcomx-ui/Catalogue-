@@ -4472,6 +4472,189 @@ export function isUserInRequisitionApprovalProcess(
   return false;
 }
 
+const GENERIC_APPROVER_PLACEHOLDER_NAMES = new Set([
+  'managing partner',
+  'assigned approver',
+  'approver',
+  'final approver',
+  'firm partner',
+  'senior approver',
+]);
+
+/**
+ * Returns true ONLY when the requisition's assigned approver (approved_by / assignedApprover* /
+ * approval step approver) matches the signed-in actor across user ID, employee/staff ID, email,
+ * or normalized approver identifier — excluding CC-only / notified-only recipients and enforcing
+ * self-approval protection.
+ */
+export function isRequisitionAssignedToApprover(
+  req: CashRequisitionItem,
+  actor?: RequisitionApprovalActor | null
+): boolean {
+  if (!actor) return false;
+
+  const actorIdentity = expandRequisitionIdentity(
+    {
+      ids: [actor.id, actor.userId, actor.employeeId],
+      emails: [actor.email],
+      names: [actor.name],
+      roles: [actor.role, actor.roleId, actor.roleTitle],
+    },
+    actor.directoryUsers
+  );
+
+  if (
+    actorIdentity.ids.size === 0 &&
+    actorIdentity.emails.size === 0 &&
+    actorIdentity.names.length === 0 &&
+    actorIdentity.roles.size === 0
+  ) {
+    return false;
+  }
+
+  // Self-approval protection: a requester can never match as their own pending approver
+  const requesterIdentity = expandRequisitionIdentity(
+    {
+      ids: [req.requesterId],
+      emails: [req.requesterEmail],
+      names: [req.requesterName],
+    },
+    actor.directoryUsers
+  );
+  if (identitiesOverlap(actorIdentity, requesterIdentity)) {
+    return false;
+  }
+
+  const rawReq = req as any;
+  const notesMeta =
+    rawReq?.notes !== undefined && rawReq?.notes !== null
+      ? parseRequisitionNotesMeta(rawReq.notes).meta
+      : null;
+  const expandedApprover = extractExpandedRecord(
+    rawReq?.expand?.approved_by ?? rawReq?.expand?.approver
+  );
+
+  const rawSteps = [
+    ...(Array.isArray(rawReq?.steps) ? rawReq.steps : []),
+    ...(Array.isArray(req.approvalSteps) ? req.approvalSteps : []),
+    ...(Array.isArray(rawReq?.approval_steps) ? rawReq.approval_steps : []),
+    ...(Array.isArray(notesMeta?.steps) ? notesMeta.steps : []),
+    ...(Array.isArray(notesMeta?.approvalSteps) ? notesMeta.approvalSteps : []),
+  ];
+
+  const assignedIds: Array<string | null | undefined> = [
+    req.assignedApproverId,
+    notesMeta?.assignedApproverId,
+    extractPbRelationId(rawReq?.approved_by),
+    extractPbRelationId(rawReq?.approver),
+    rawReq?.approver_id,
+    rawReq?.assigned_approver_id,
+    expandedApprover?.id,
+    expandedApprover?.employee_id,
+    ...rawSteps.flatMap((step: any) => [
+      step?.approverId,
+      step?.approver_id,
+      step?.userId,
+      step?.employeeId,
+    ]),
+  ];
+  const assignedEmails: Array<string | null | undefined> = [
+    req.assignedApproverEmail,
+    notesMeta?.assignedApproverEmail,
+    rawReq?.approver_email,
+    rawReq?.assigned_approver_email,
+    expandedApprover?.email,
+    ...rawSteps.flatMap((step: any) => [step?.approverEmail, step?.approver_email, step?.email]),
+  ];
+  const rawAssignedNames: Array<string | null | undefined> = [
+    req.assignedApproverName,
+    notesMeta?.assignedApproverName,
+    rawReq?.approver_name,
+    rawReq?.assigned_approver_name,
+    expandedApprover?.name,
+    expandedApprover?.full_name,
+    ...rawSteps.flatMap((step: any) => [step?.approverName, step?.approver_name]),
+  ];
+  const specificAssignedNames = rawAssignedNames.filter((n) => {
+    const clean = String(n || '').trim().toLowerCase();
+    return Boolean(clean) && !GENERIC_APPROVER_PLACEHOLDER_NAMES.has(clean);
+  });
+  const assignedRoles: Array<string | null | undefined> = [
+    req.assignedApproverRole,
+    notesMeta?.assignedApproverRole,
+    rawReq?.approver_role,
+    rawReq?.assigned_approver_role,
+    expandedApprover?.role_title,
+    expandedApprover?.role,
+    ...rawSteps.map((step: any) => step?.approverRole || step?.approver_role),
+  ];
+
+  const assignedIdentity = expandRequisitionIdentity(
+    {
+      ids: assignedIds,
+      emails: assignedEmails,
+      names: specificAssignedNames,
+      roles: assignedRoles,
+    },
+    actor.directoryUsers
+  );
+
+  if (identitiesOverlap(actorIdentity, assignedIdentity)) {
+    return true;
+  }
+
+  // Only fall back to role-based assignment when NO specific person is pinned on the requisition
+  const hasSpecificPerson =
+    assignedIdentity.ids.size > 0 ||
+    assignedIdentity.emails.size > 0 ||
+    assignedIdentity.names.length > 0;
+  if (!hasSpecificPerson && assignedIdentity.roles.size > 0 && actorIdentity.roles.size > 0) {
+    for (const roleKey of assignedIdentity.roles) {
+      if (actorIdentity.roles.has(roleKey)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Approver queue visibility rule for cash requisitions:
+ * - Pending Approval: visible ONLY when assigned to the signed-in approver.
+ * - Approved: visible to ALL approvers for accountability.
+ * - Declined / Canceled: visible to broad-visibility approvers or involved approvers.
+ */
+export function isRequisitionVisibleInApproverQueue(
+  req: CashRequisitionItem,
+  actor?: RequisitionApprovalActor | null
+): boolean {
+  if (!actor) return false;
+  const status = resolveRequisitionItemStatus(req);
+  if (status === 'Pending Approval') {
+    return isRequisitionAssignedToApprover(req, actor);
+  }
+
+  const isApprover = Boolean(
+    actor.isApproverRole ||
+      hasRequisitionSuperAdminParityAccess(actor, actor.directoryUsers) ||
+      hasFinanceAdminRequisitionAccess(actor, actor.directoryUsers)
+  );
+  if (status === 'Approved') {
+    return (
+      isApprover ||
+      isRequisitionAssignedToApprover(req, actor) ||
+      isUserInRequisitionApprovalProcess(req, actor)
+    );
+  }
+
+  return (
+    isApprover ||
+    isRequisitionAssignedToApprover(req, actor) ||
+    isUserInRequisitionApprovalProcess(req, actor)
+  );
+}
+
 export function canUserApproveRequisition(
   req: CashRequisitionItem,
   actor?: RequisitionApprovalActor | null
@@ -4502,6 +4685,10 @@ export function canUserApproveRequisition(
 
   if (identitiesOverlap(actorIdentity, requesterIdentity)) {
     return false;
+  }
+
+  if (isRequisitionAssignedToApprover(req, actor)) {
+    return true;
   }
 
   if (

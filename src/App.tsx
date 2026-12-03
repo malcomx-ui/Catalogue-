@@ -33,6 +33,7 @@ import {
   fetchRequisitionsFromPocketBase,
   createRequisitionInPocketBase,
   updateRequisitionStatusInPocketBase,
+  isRequisitionAssignedToApprover,
   isUserInRequisitionApprovalProcess,
   hasRequisitionSuperAdminParityAccess,
 } from './lib/cashRequisitionStore';
@@ -491,11 +492,9 @@ const MainLayout: React.FC = () => {
       cashRequisitions.filter(
         (r) =>
           resolveRequisitionItemStatus(r) === 'Pending Approval' &&
-          (isCashApprover ||
-            hasNativeApprovalsAccess ||
-            isUserInRequisitionApprovalProcess(r, currentRequisitionActor))
+          isRequisitionAssignedToApprover(r, currentRequisitionActor)
       ).length,
-    [cashRequisitions, isCashApprover, hasNativeApprovalsAccess, currentRequisitionActor]
+    [cashRequisitions, currentRequisitionActor]
   );
 
   const generalPendingApprovalsCount = useMemo(

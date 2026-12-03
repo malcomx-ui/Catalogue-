@@ -72,6 +72,7 @@ import {
   formatRequisitionMoney,
   getRequisitionApprovalSummary,
   hasRequisitionSuperAdminParityAccess,
+  isRequisitionAssignedToApprover,
   isUserInRequisitionApprovalProcess,
   loadLocalRequisitions,
   matchesRequisitionStatusFilter,
@@ -1147,8 +1148,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         (req) =>
           resolveRequisitionItemStatus(req) === 'Pending Approval' &&
           !requisitionBelongsToStaff(req, requisitionStaffIdentity) &&
-          (isUserInRequisitionApprovalProcess(req, currentRequisitionApprovalActor) ||
-            (isCashApprover && canUserApproveRequisition(req, currentRequisitionApprovalActor)))
+          isRequisitionAssignedToApprover(req, currentRequisitionApprovalActor)
       )
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   }, [
@@ -1157,7 +1157,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     requisitions,
     requisitionStaffIdentity,
     currentRequisitionApprovalActor,
-    isCashApprover,
   ]);
 
   const canAccessApprovals = hasBaseApprovalsAccess || assignedPendingRequisitions.length > 0;

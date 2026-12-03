@@ -53,6 +53,8 @@ import {
   buildSubmissionRequisitionNotification,
   canUserApproveRequisition,
   hasRequisitionSuperAdminParityAccess,
+  isRequisitionVisibleInApproverQueue,
+  requisitionBelongsToStaff,
   fetchRequisitionsFromPocketBase,
   createRequisitionInPocketBase,
   updateRequisitionStatusInPocketBase,
@@ -176,10 +178,53 @@ export default function CashRequisitionModule({
     ]
   );
 
+  const cardApprovalActor = useMemo(
+    () => ({
+      id: currentUserId || pbAuthRecord?.id,
+      userId: currentUserId || pbAuthRecord?.id,
+      employeeId: currentUserEmployeeId || pbAuthRecord?.employee_id,
+      email: currentUserEmail || pbAuthRecord?.email,
+      name: currentUserName || pbAuthRecord?.name || pbAuthRecord?.full_name,
+      role: currentUserRawRole || pbAuthRecord?.role || currentUserRole,
+      roleId: currentUserRoleId || pbAuthRecord?.role_id,
+      roleTitle: currentUserRole,
+      isApproverRole: effectiveIsApprover,
+      directoryUsers,
+    }),
+    [
+      currentUserId,
+      currentUserEmployeeId,
+      currentUserEmail,
+      currentUserName,
+      currentUserRawRole,
+      currentUserRoleId,
+      currentUserRole,
+      effectiveIsApprover,
+      pbAuthRecord,
+      directoryUsers,
+    ]
+  );
+
+  const scopedRequisitions = useMemo(
+    () =>
+      requisitions.filter(
+        (item) =>
+          isRequisitionVisibleInApproverQueue(item, cardApprovalActor) ||
+          requisitionBelongsToStaff(item, {
+            id: cardApprovalActor.id,
+            userId: cardApprovalActor.userId,
+            employeeId: cardApprovalActor.employeeId,
+            email: cardApprovalActor.email,
+            name: cardApprovalActor.name,
+          })
+      ),
+    [requisitions, cardApprovalActor]
+  );
+
   const currentYear = useMemo(() => new Date().getFullYear(), []);
   const availableYears = useMemo(
-    () => getAvailableRequisitionYears(requisitions, currentYear),
-    [requisitions, currentYear]
+    () => getAvailableRequisitionYears(scopedRequisitions, currentYear),
+    [scopedRequisitions, currentYear]
   );
 
   const [sectionView, setSectionView] = useState<RequisitionSectionView>(
@@ -231,33 +276,6 @@ export default function CashRequisitionModule({
     saveLocalNotifications(localNotifications);
   }, [externalNotifications, localNotifications]);
 
-  const cardApprovalActor = useMemo(
-    () => ({
-      id: currentUserId || pbAuthRecord?.id,
-      userId: currentUserId || pbAuthRecord?.id,
-      employeeId: currentUserEmployeeId || pbAuthRecord?.employee_id,
-      email: currentUserEmail || pbAuthRecord?.email,
-      name: currentUserName || pbAuthRecord?.name || pbAuthRecord?.full_name,
-      role: currentUserRawRole || pbAuthRecord?.role || currentUserRole,
-      roleId: currentUserRoleId || pbAuthRecord?.role_id,
-      roleTitle: currentUserRole,
-      isApproverRole: effectiveIsApprover,
-      directoryUsers,
-    }),
-    [
-      currentUserId,
-      currentUserEmployeeId,
-      currentUserEmail,
-      currentUserName,
-      currentUserRawRole,
-      currentUserRoleId,
-      currentUserRole,
-      effectiveIsApprover,
-      pbAuthRecord,
-      directoryUsers,
-    ]
-  );
-
   useEffect(() => {
     if (isControlled) return;
     let active = true;
@@ -286,7 +304,7 @@ export default function CashRequisitionModule({
   const combinedSearch = (localSearch || searchQuery || '').trim().toLowerCase();
 
   const yearAndSearchRequisitions = useMemo(() => {
-    return requisitions.filter((item) => {
+    return scopedRequisitions.filter((item) => {
       if (!doesRequisitionMatchYear(item, requestsYearFilter)) return false;
       if (!combinedSearch) return true;
       const normalized = resolveRequisitionItemStatus(item);
@@ -311,7 +329,7 @@ export default function CashRequisitionModule({
         .toLowerCase();
       return haystack.includes(combinedSearch);
     });
-  }, [requisitions, requestsYearFilter, combinedSearch]);
+  }, [scopedRequisitions, requestsYearFilter, combinedSearch]);
 
   const statusFilterCounts = useMemo(
     () => computeRequisitionCommitments(yearAndSearchRequisitions).counts,
@@ -326,8 +344,8 @@ export default function CashRequisitionModule({
 
   // Report sub-view scoped by reportYear + optional search/standard item
   const reportYearRequisitions = useMemo(
-    () => requisitions.filter((item) => doesRequisitionMatchYear(item, reportYear)),
-    [requisitions, reportYear]
+    () => scopedRequisitions.filter((item) => doesRequisitionMatchYear(item, reportYear)),
+    [scopedRequisitions, reportYear]
   );
 
   const filteredReportRequisitions = useMemo(() => {

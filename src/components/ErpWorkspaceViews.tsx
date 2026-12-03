@@ -25,10 +25,9 @@ import {
   LEAVE_WORKFLOW_UPDATED_EVENT,
 } from '../lib/leaveWorkflow';
 import {
-  canUserApproveRequisition,
   hasRequisitionSuperAdminParityAccess,
   isActivePendingCommitment,
-  isUserInRequisitionApprovalProcess,
+  isRequisitionVisibleInApproverQueue,
   type ApproverDirectoryCandidate,
   type ApprovalActionType,
   type CashRequisitionItem,
@@ -354,13 +353,10 @@ export const ApprovalsQueueView: React.FC<{
     ]
   );
   const visibleCashRequisitions = useMemo(() => {
-    if (hasBroadRequisitionVisibility) return cashRequisitions;
-    return cashRequisitions.filter(
-      (r) =>
-        isUserInRequisitionApprovalProcess(r, cashApprovalActor) ||
-        canUserApproveRequisition(r, cashApprovalActor)
+    return cashRequisitions.filter((r) =>
+      isRequisitionVisibleInApproverQueue(r, cashApprovalActor)
     );
-  }, [hasBroadRequisitionVisibility, cashRequisitions, cashApprovalActor]);
+  }, [cashRequisitions, cashApprovalActor]);
 
   const generalPendingCount = approvals.filter((a) => a.status === 'Pending').length;
   const activeCashCount = visibleCashRequisitions.filter((r) => isActivePendingCommitment(r)).length;
