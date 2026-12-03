@@ -4289,11 +4289,34 @@ function generateServerReqReferenceCode(existing: any[]): string {
   return `REQ-${year}-${String(maxNum + 1).padStart(3, '0')}`;
 }
 
+function isFinanceAdminRequisitionRoleServer(val: unknown): boolean {
+  const clean = String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^role\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return false;
+  const tokens = new Set(clean.split(' '));
+  if (!tokens.has('finance')) return false;
+  return tokens.has('assistant') || tokens.has('admin') || tokens.has('administration');
+}
+
 function isApproverActor(actor: ReturnType<typeof resolveRequestActor>): boolean {
   if (!actor.hasActor) return true;
   if (actor.isSuperAdmin) return true;
   const role = String(actor.role || '').toLowerCase();
   const roleId = String(actor.roleId || '').toLowerCase();
+  if (
+    isFinanceAdminRequisitionRoleServer(actor.role) ||
+    isFinanceAdminRequisitionRoleServer(actor.roleId) ||
+    isFinanceAdminRequisitionRoleServer((actor as any).roleTitle)
+  ) {
+    return true;
+  }
   return (
     role === 'managing_partner' ||
     role === 'super_admin' ||
@@ -4310,6 +4333,7 @@ function isApproverActor(actor: ReturnType<typeof resolveRequestActor>): boolean
     roleId === 'role-admin' ||
     roleId === 'role-administration-finance' ||
     roleId === 'role-admin-finance-assistant' ||
+    roleId === 'role-finance-assistant' ||
     roleId === 'role-finance'
   );
 }
@@ -4392,9 +4416,11 @@ function shouldReplacePbRelayRecord(existing: any, incoming: any): boolean {
 
 function hasBroadRequisitionRelayVisibility(
   pbUser: Record<string, any>,
-  matchedDbUser?: Record<string, any> | null
+  matchedDbUser?: Record<string, any> | null,
+  db?: Record<string, any> | null,
+  matchedPbEmployee?: Record<string, any> | null
 ): boolean {
-  const emails = [pbUser?.email, matchedDbUser?.email]
+  const emails = [pbUser?.email, matchedDbUser?.email, matchedPbEmployee?.email]
     .map((v) => String(v || '').trim().toLowerCase())
     .filter(Boolean);
   if (emails.includes('infosightug@gmail.com')) return true;
@@ -4416,22 +4442,104 @@ function hasBroadRequisitionRelayVisibility(
     matchedDbUser?.isLevel2Approver,
     matchedDbUser?.isFinalApprover,
     matchedDbUser?.isBranchAdmin,
+    matchedPbEmployee?.is_super_admin,
+    matchedPbEmployee?.isSuperAdmin,
+    matchedPbEmployee?.is_level1_approver,
+    matchedPbEmployee?.is_level2_approver,
+    matchedPbEmployee?.is_final_approver,
+    matchedPbEmployee?.is_branch_admin,
   ];
   if (boolFlags.some(Boolean)) return true;
 
-  const roles = [
+  const rawRoleValues: unknown[] = [
     pbUser?.role,
     pbUser?.role_id,
     pbUser?.roleId,
+    pbUser?.role_title,
+    pbUser?.roleTitle,
     pbUser?.title,
     pbUser?.position,
     pbUser?.job_title,
+    pbUser?.jobTitle,
     matchedDbUser?.role,
     matchedDbUser?.roleId,
+    matchedDbUser?.role_id,
+    matchedDbUser?.roleTitle,
+    matchedDbUser?.role_title,
     matchedDbUser?.title,
-  ]
-    .map((v) => normalizePbRelayRole(v))
-    .filter(Boolean);
+    matchedDbUser?.position,
+    matchedDbUser?.jobTitle,
+    matchedDbUser?.job_title,
+    matchedPbEmployee?.role,
+    matchedPbEmployee?.role_id,
+    matchedPbEmployee?.roleId,
+    matchedPbEmployee?.role_title,
+    matchedPbEmployee?.roleTitle,
+    matchedPbEmployee?.title,
+    matchedPbEmployee?.position,
+    matchedPbEmployee?.job_title,
+    matchedPbEmployee?.jobTitle,
+  ];
+
+  // Resolve any custom or system role name from db.roles if roleId is present
+  const dbRoles = Array.isArray((db as any)?.roles) ? (db as any).roles : [];
+  if (dbRoles.length > 0) {
+    const candidateRoleIds = new Set(
+      [
+        pbUser?.role_id,
+        pbUser?.roleId,
+        matchedDbUser?.roleId,
+        matchedDbUser?.role_id,
+        matchedPbEmployee?.role_id,
+        matchedPbEmployee?.roleId,
+      ]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    if (candidateRoleIds.size > 0) {
+      dbRoles.forEach((roleRec: any) => {
+        const rid = String(roleRec?.id || '').trim().toLowerCase();
+        if (rid && candidateRoleIds.has(rid)) {
+          rawRoleValues.push(roleRec?.id, roleRec?.name, roleRec?.role, roleRec?.title);
+        }
+      });
+    }
+  }
+
+  // Check linked local db.employees if present
+  const dbEmployees = Array.isArray((db as any)?.employees) ? (db as any).employees : [];
+  if (dbEmployees.length > 0) {
+    const userIdSet = new Set(
+      [pbUser?.id, pbUser?.employee_id, pbUser?.employeeId, matchedDbUser?.id, matchedDbUser?.employeeId]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+    );
+    dbEmployees.forEach((emp: any) => {
+      const empEmail = String(emp?.email || '').trim().toLowerCase();
+      const empIds = [emp?.id, emp?.user_id, emp?.userId, emp?.employee_id, emp?.employeeId]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      if (empIds.some((id) => userIdSet.has(id)) || (empEmail && emails.includes(empEmail))) {
+        rawRoleValues.push(
+          emp?.role,
+          emp?.role_id,
+          emp?.roleId,
+          emp?.role_title,
+          emp?.roleTitle,
+          emp?.title,
+          emp?.position,
+          emp?.job_title,
+          emp?.jobTitle
+        );
+      }
+    });
+  }
+
+  if (rawRoleValues.some((v) => isFinanceAdminRequisitionRoleServer(v))) {
+    return true;
+  }
+
+  const roles = rawRoleValues.map((v) => normalizePbRelayRole(v)).filter(Boolean);
 
   const broadRoleSet = new Set([
     'super_admin',
@@ -4443,14 +4551,54 @@ function hasBroadRequisitionRelayVisibility(
     'admin',
     'branch_admin',
     'administration_finance',
+    'administration_and_finance',
+    'finance_administration',
+    'finance_and_administration',
+    'finance_admin',
+    'admin_finance',
     'admin_finance_assistant',
     'admin_and_finance_assistant',
     'administration_and_finance_assistant',
+    'finance_and_administration_assistant',
+    'finance_administration_assistant',
+    'finance_and_admin_assistant',
+    'finance_admin_assistant',
     'finance_assistant',
     'finance',
     'approver',
   ]);
   return roles.some((r) => broadRoleSet.has(r) || r.includes('partner') || r.includes('super_admin'));
+}
+
+async function resolvePbEmployeeForRequisitionRelay(
+  pbUser: Record<string, any>,
+  pbAuthToken: string
+): Promise<Record<string, any> | null> {
+  const userId = String(pbUser?.id || '').trim();
+  const email = String(pbUser?.email || '').trim().toLowerCase();
+  const clauses: string[] = [];
+  if (userId) {
+    const safeId = userId.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    clauses.push(`user_id="${safeId}"`);
+  }
+  if (email) {
+    const safeEmail = email.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    clauses.push(`email="${safeEmail}"`);
+  }
+  if (clauses.length === 0) return null;
+  try {
+    const filter = encodeURIComponent(clauses.join(' || '));
+    const empRes = await pbRequest<any>(
+      `/api/collections/employees/records?perPage=5&filter=${filter}`,
+      { method: 'GET', token: pbAuthToken }
+    );
+    if (empRes.ok && Array.isArray(empRes.data?.items) && empRes.data.items.length > 0) {
+      return empRes.data.items[0];
+    }
+  } catch {
+    // non-blocking fallback
+  }
+  return null;
 }
 
 function pbRelayRecordVisibleToUser(
@@ -4656,8 +4804,19 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
         (verifiedEmailLower && String(u?.email || '').trim().toLowerCase() === verifiedEmailLower)
     );
 
-    const broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser);
     const pbAuthToken = (await getPbSuperuserToken()) || token;
+    let broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser, db);
+    if (!broadVisibility) {
+      const matchedPbEmployee = await resolvePbEmployeeForRequisitionRelay(verifiedUser, pbAuthToken);
+      if (matchedPbEmployee) {
+        broadVisibility = hasBroadRequisitionRelayVisibility(
+          verifiedUser,
+          matchedDbUser,
+          db,
+          matchedPbEmployee
+        );
+      }
+    }
 
     const byId = new Map<string, any>();
     const queryAttempts = [
@@ -4740,11 +4899,19 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
       [
         verifiedUser?.role,
         verifiedUser?.role_id,
+        verifiedUser?.role_title,
+        verifiedUser?.roleTitle,
         verifiedUser?.title,
         verifiedUser?.position,
+        verifiedUser?.job_title,
+        verifiedUser?.jobTitle,
         matchedDbUser?.role,
         matchedDbUser?.roleId,
+        matchedDbUser?.roleTitle,
+        matchedDbUser?.role_title,
         matchedDbUser?.title,
+        matchedDbUser?.jobTitle,
+        matchedDbUser?.job_title,
       ]
         .map((v) => normalizePbRelayRole(v))
         .filter(Boolean)
@@ -4791,7 +4958,19 @@ app.post('/api/requisitions/pb/sync', async (req: Request, res: Response) => {
         String(u?.id || '').trim() === String(verifiedUser.id).trim() ||
         (verifiedEmailLower && String(u?.email || '').trim().toLowerCase() === verifiedEmailLower)
     );
-    const broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser);
+    let broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser, db);
+    if (!broadVisibility) {
+      const pbSyncToken = (await getPbSuperuserToken()) || token;
+      const matchedPbEmployee = await resolvePbEmployeeForRequisitionRelay(verifiedUser, pbSyncToken);
+      if (matchedPbEmployee) {
+        broadVisibility = hasBroadRequisitionRelayVisibility(
+          verifiedUser,
+          matchedDbUser,
+          db,
+          matchedPbEmployee
+        );
+      }
+    }
 
     const userIds = new Set<string>(
       [
@@ -4824,11 +5003,19 @@ app.post('/api/requisitions/pb/sync', async (req: Request, res: Response) => {
       [
         verifiedUser?.role,
         verifiedUser?.role_id,
+        verifiedUser?.role_title,
+        verifiedUser?.roleTitle,
         verifiedUser?.title,
         verifiedUser?.position,
+        verifiedUser?.job_title,
+        verifiedUser?.jobTitle,
         matchedDbUser?.role,
         matchedDbUser?.roleId,
+        matchedDbUser?.roleTitle,
+        matchedDbUser?.role_title,
         matchedDbUser?.title,
+        matchedDbUser?.jobTitle,
+        matchedDbUser?.job_title,
       ]
         .map((v) => normalizePbRelayRole(v))
         .filter(Boolean)
@@ -4923,13 +5110,23 @@ app.post('/api/requisitions/pb/:id/decision', async (req: Request, res: Response
         String(u?.id || '').trim() === String(verifiedUser.id).trim() ||
         (verifiedEmailLower && String(u?.email || '').trim().toLowerCase() === verifiedEmailLower)
     );
-    const broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser);
-
     const existingList: any[] = Array.isArray((db as any).requisitions)
       ? [...(db as any).requisitions]
       : [];
     const idx = existingList.findIndex((r: any) => String(r?.id || '').trim() === reqId);
     const pbAuthToken = (await getPbSuperuserToken()) || token;
+    let broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser, db);
+    if (!broadVisibility) {
+      const matchedPbEmployee = await resolvePbEmployeeForRequisitionRelay(verifiedUser, pbAuthToken);
+      if (matchedPbEmployee) {
+        broadVisibility = hasBroadRequisitionRelayVisibility(
+          verifiedUser,
+          matchedDbUser,
+          db,
+          matchedPbEmployee
+        );
+      }
+    }
 
     let currentRecord: any = idx >= 0 ? existingList[idx] : null;
     if (!currentRecord) {
@@ -4986,11 +5183,19 @@ app.post('/api/requisitions/pb/:id/decision', async (req: Request, res: Response
       [
         verifiedUser?.role,
         verifiedUser?.role_id,
+        verifiedUser?.role_title,
+        verifiedUser?.roleTitle,
         verifiedUser?.title,
         verifiedUser?.position,
+        verifiedUser?.job_title,
+        verifiedUser?.jobTitle,
         matchedDbUser?.role,
         matchedDbUser?.roleId,
+        matchedDbUser?.roleTitle,
+        matchedDbUser?.role_title,
         matchedDbUser?.title,
+        matchedDbUser?.jobTitle,
+        matchedDbUser?.job_title,
       ]
         .map((v) => normalizePbRelayRole(v))
         .filter(Boolean)

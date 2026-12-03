@@ -16,6 +16,7 @@ import {
   syncAdminFinanceLeaveStatusFromPocketBase,
 } from '../lib/hrSupabase';
 import {
+  hasFinanceAdminRequisitionAccess,
   isUserInRequisitionApprovalProcess,
   synthesizePendingRequisitionNotifications,
   type CashRequisitionItem,
@@ -203,7 +204,42 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   }, [effectiveUser, adminFinanceLeaveTick]);
   const isAdmin = isUserAdmin(effectiveUser);
   const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
-  const canApproveRequisitions = canApproveCashRequisitions(effectiveUser);
+  const canApproveRequisitions = Boolean(
+    canApproveCashRequisitions(effectiveUser) ||
+      hasFinanceAdminRequisitionAccess(
+        {
+          id: effectiveUser?.id || pbAuthRecord?.id || null,
+          userId:
+            (effectiveUser as any)?.userId || effectiveUser?.id || pbAuthRecord?.id || null,
+          employeeId:
+            (effectiveUser as any)?.employeeId ||
+            (effectiveUser as any)?.employee_id ||
+            pbAuthRecord?.employee_id ||
+            null,
+          email: effectiveUser?.email || pbAuthRecord?.email || null,
+          name: effectiveUser?.name || pbAuthRecord?.name || pbAuthRecord?.full_name || null,
+          role: effectiveUser?.role || pbAuthRecord?.role || null,
+          roleId:
+            (effectiveUser as any)?.roleId ||
+            (effectiveUser as any)?.role_id ||
+            pbAuthRecord?.role_id ||
+            null,
+          roleTitle:
+            (effectiveUser as any)?.roleTitle ||
+            (effectiveUser as any)?.role_title ||
+            pbAuthRecord?.role_title ||
+            (effectiveUser as any)?.title ||
+            pbAuthRecord?.title ||
+            null,
+          jobTitle:
+            (effectiveUser as any)?.jobTitle ||
+            (effectiveUser as any)?.job_title ||
+            pbAuthRecord?.job_title ||
+            null,
+        },
+        availableUsers
+      )
+  );
   const hasRequisitionApprovalItems = useMemo(
     () =>
       cashRequisitions.some((r) =>

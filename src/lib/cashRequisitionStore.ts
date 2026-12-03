@@ -3543,6 +3543,139 @@ const GENERIC_REQUISITION_PERSON_LABELS = new Set([
   'authorised staff',
 ]);
 
+export function isFinanceAdminRequisitionRole(value?: string | null): boolean {
+  const clean = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^role\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return false;
+
+  const tokens = new Set(clean.split(' '));
+  if (!tokens.has('finance')) return false;
+
+  const hasAssistant = tokens.has('assistant');
+  const hasAdmin = tokens.has('admin') || tokens.has('administration');
+  return hasAssistant || hasAdmin;
+}
+
+export function hasFinanceAdminRequisitionAccess(
+  user?: {
+    id?: string | null;
+    userId?: string | null;
+    user_id?: string | null;
+    employeeId?: string | null;
+    employee_id?: string | null;
+    email?: string | null;
+    name?: string | null;
+    role?: string | null;
+    roleId?: string | null;
+    role_id?: string | null;
+    roleTitle?: string | null;
+    role_title?: string | null;
+    title?: string | null;
+    jobTitle?: string | null;
+    job_title?: string | null;
+    position?: string | null;
+  } | null,
+  directoryUsers?: ApproverDirectoryCandidate[]
+): boolean {
+  if (!user) return false;
+
+  const directValues = [
+    user.role,
+    user.roleId,
+    user.role_id,
+    user.roleTitle,
+    user.role_title,
+    user.title,
+    user.jobTitle,
+    user.job_title,
+    user.position,
+  ];
+  if (directValues.some((v) => isFinanceAdminRequisitionRole(v))) {
+    return true;
+  }
+
+  const seedIds = new Set(
+    [user.id, user.userId, user.user_id, user.employeeId, user.employee_id]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const seedEmail = String(user.email || '').trim().toLowerCase();
+
+  const authRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+  if (authRecord) {
+    const authIds = [authRecord.id, authRecord.employee_id, authRecord.employeeId]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    const authEmail = String(authRecord.email || '').trim().toLowerCase();
+    const matchesAuth =
+      authIds.some((id) => seedIds.has(id)) || Boolean(seedEmail && authEmail && seedEmail === authEmail);
+    if (matchesAuth) {
+      const authValues = [
+        authRecord.role,
+        authRecord.role_id,
+        authRecord.roleId,
+        authRecord.role_title,
+        authRecord.roleTitle,
+        authRecord.title,
+        authRecord.job_title,
+        authRecord.jobTitle,
+        authRecord.position,
+      ];
+      if (authValues.some((v) => isFinanceAdminRequisitionRole(v))) {
+        return true;
+      }
+    }
+  }
+
+  if (seedIds.size > 0 || seedEmail) {
+    for (const u of directoryUsers || []) {
+      if (!u) continue;
+      const uIds = [u.id, u.userId, u.user_id, (u as any).employeeId, (u as any).employee_id]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      const uEmail = String(u.email || '').trim().toLowerCase();
+      if (uIds.some((id) => seedIds.has(id)) || (seedEmail && uEmail && seedEmail === uEmail)) {
+        const uValues = [
+          u.role,
+          u.roleId,
+          u.role_id,
+          u.roleTitle,
+          u.role_title,
+          (u as any).title,
+          (u as any).jobTitle,
+          (u as any).job_title,
+        ];
+        if (uValues.some((v) => isFinanceAdminRequisitionRole(v))) {
+          return true;
+        }
+      }
+    }
+
+    for (const m of readCachedUnifiedDirectory() || []) {
+      if (!m) continue;
+      const mIds = [m.id, m.userId, m.employeeId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      const mEmail = String(m.email || '').trim().toLowerCase();
+      if (mIds.some((id) => seedIds.has(id)) || (seedEmail && mEmail && seedEmail === mEmail)) {
+        const mValues = [m.role, m.roleId, m.roleTitle, m.jobTitle];
+        if (mValues.some((v) => isFinanceAdminRequisitionRole(v))) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
 function normalizeRequisitionRoleKey(val?: string | null): string {
   const clean = String(val || '')
     .trim()
@@ -3988,7 +4121,9 @@ export function canUserApproveRequisition(
     return false;
   }
 
-  if (actor.isApproverRole) return true;
+  if (actor.isApproverRole || hasFinanceAdminRequisitionAccess(actor, actor.directoryUsers)) {
+    return true;
+  }
 
   return isUserInRequisitionApprovalProcess(req, actor);
 }

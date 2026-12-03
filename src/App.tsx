@@ -34,6 +34,7 @@ import {
   createRequisitionInPocketBase,
   updateRequisitionStatusInPocketBase,
   isUserInRequisitionApprovalProcess,
+  hasFinanceAdminRequisitionAccess,
 } from './lib/cashRequisitionStore';
 import { CaseList } from './components/catalogue/CaseList';
 import { CaseDetailModal } from './components/catalogue/CaseDetailModal';
@@ -378,13 +379,50 @@ const MainLayout: React.FC = () => {
     void adminFinanceLeaveTick;
     return canAccessHrManagement(effectiveUser);
   }, [effectiveUser, adminFinanceLeaveTick]);
+  const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+  const hasFinanceAdminRequisitionRole = useMemo(
+    () =>
+      hasFinanceAdminRequisitionAccess(
+        {
+          id: effectiveUser?.id || pbAuthRecord?.id || null,
+          userId: (effectiveUser as any)?.userId || effectiveUser?.id || pbAuthRecord?.id || null,
+          employeeId:
+            (effectiveUser as any)?.employeeId ||
+            (effectiveUser as any)?.employee_id ||
+            pbAuthRecord?.employee_id ||
+            null,
+          email: effectiveUser?.email || pbAuthRecord?.email || null,
+          name: effectiveUser?.name || pbAuthRecord?.name || pbAuthRecord?.full_name || null,
+          role: effectiveUser?.role || pbAuthRecord?.role || null,
+          roleId:
+            (effectiveUser as any)?.roleId ||
+            (effectiveUser as any)?.role_id ||
+            pbAuthRecord?.role_id ||
+            null,
+          roleTitle:
+            (effectiveUser as any)?.roleTitle ||
+            (effectiveUser as any)?.role_title ||
+            pbAuthRecord?.role_title ||
+            (effectiveUser as any)?.title ||
+            pbAuthRecord?.title ||
+            null,
+          jobTitle:
+            (effectiveUser as any)?.jobTitle ||
+            (effectiveUser as any)?.job_title ||
+            pbAuthRecord?.job_title ||
+            null,
+        },
+        availableUsers
+      ),
+    [effectiveUser, pbAuthRecord, availableUsers]
+  );
   const isCashApprover = Boolean(
     isSuperAdmin ||
       isPilotTesterUser(effectiveUser) ||
       isPartnerOrSuperadmin ||
-      canApproveCashRequisitions(effectiveUser)
+      canApproveCashRequisitions(effectiveUser) ||
+      hasFinanceAdminRequisitionRole
   );
-  const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
   const currentRequisitionActor = useMemo(
     () => ({
       id: effectiveUser?.id || pbAuthRecord?.id || null,

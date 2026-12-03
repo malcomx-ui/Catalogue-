@@ -52,6 +52,7 @@ import {
   applyRequisitionDecision,
   buildSubmissionRequisitionNotification,
   canUserApproveRequisition,
+  hasFinanceAdminRequisitionAccess,
   fetchRequisitionsFromPocketBase,
   createRequisitionInPocketBase,
   updateRequisitionStatusInPocketBase,
@@ -139,6 +140,40 @@ export default function CashRequisitionModule({
 
   const requisitions = isControlled ? externalRequisitions! : localRequisitions;
   const notifications = externalNotifications ?? localNotifications;
+
+  const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+  const effectiveIsApprover = useMemo(
+    () =>
+      Boolean(
+        isApprover ||
+          hasFinanceAdminRequisitionAccess(
+            {
+              id: currentUserId || pbAuthRecord?.id || null,
+              userId: currentUserId || pbAuthRecord?.id || null,
+              employeeId: currentUserEmployeeId || pbAuthRecord?.employee_id || null,
+              email: currentUserEmail || pbAuthRecord?.email || null,
+              name: currentUserName || pbAuthRecord?.name || pbAuthRecord?.full_name || null,
+              role: currentUserRawRole || pbAuthRecord?.role || currentUserRole || null,
+              roleId: currentUserRoleId || pbAuthRecord?.role_id || null,
+              roleTitle: currentUserRole || pbAuthRecord?.role_title || null,
+              jobTitle: pbAuthRecord?.job_title || null,
+            },
+            directoryUsers
+          )
+      ),
+    [
+      isApprover,
+      currentUserId,
+      currentUserEmployeeId,
+      currentUserEmail,
+      currentUserName,
+      currentUserRawRole,
+      currentUserRoleId,
+      currentUserRole,
+      pbAuthRecord,
+      directoryUsers,
+    ]
+  );
 
   const currentYear = useMemo(() => new Date().getFullYear(), []);
   const availableYears = useMemo(
@@ -807,8 +842,6 @@ export default function CashRequisitionModule({
                     const isPending = status === 'Pending Approval';
                     const cardError = decisionErrors[req.id];
                     const isBusy = busyId === req.id;
-                    const pbAuthRecord =
-                      (pb?.authStore?.record as Record<string, any> | null) || null;
                     const cardCanApprove = canUserApproveRequisition(req, {
                       id: currentUserId || pbAuthRecord?.id,
                       userId: currentUserId || pbAuthRecord?.id,
@@ -818,7 +851,7 @@ export default function CashRequisitionModule({
                       role: currentUserRawRole || pbAuthRecord?.role || currentUserRole,
                       roleId: currentUserRoleId || pbAuthRecord?.role_id,
                       roleTitle: currentUserRole,
-                      isApproverRole: isApprover,
+                      isApproverRole: effectiveIsApprover,
                       directoryUsers,
                     });
 

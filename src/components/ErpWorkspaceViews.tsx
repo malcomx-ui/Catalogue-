@@ -26,6 +26,7 @@ import {
 } from '../lib/leaveWorkflow';
 import {
   canUserApproveRequisition,
+  hasFinanceAdminRequisitionAccess,
   isActivePendingCommitment,
   isUserInRequisitionApprovalProcess,
   type ApproverDirectoryCandidate,
@@ -229,11 +230,71 @@ export const ApprovalsQueueView: React.FC<{
   );
 
   const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+  const hasFinanceAdminRequisitionRole = useMemo(
+    () =>
+      hasFinanceAdminRequisitionAccess(
+        {
+          id: currentUserId || approverActor?.id || pbAuthRecord?.id || null,
+          userId:
+            (resolvedCurrentUser as any)?.userId ||
+            currentUserId ||
+            approverActor?.userId ||
+            pbAuthRecord?.id ||
+            null,
+          employeeId:
+            currentUserEmployeeId ||
+            approverActor?.employeeId ||
+            (resolvedCurrentUser as any)?.employeeId ||
+            (resolvedCurrentUser as any)?.employee_id ||
+            pbAuthRecord?.employee_id ||
+            null,
+          email: currentUserEmail || approverActor?.email || pbAuthRecord?.email || null,
+          name:
+            currentUserName ||
+            approverActor?.name ||
+            pbAuthRecord?.name ||
+            pbAuthRecord?.full_name ||
+            null,
+          role: (resolvedCurrentUser as any)?.role || pbAuthRecord?.role || currentUserRole || null,
+          roleId:
+            (resolvedCurrentUser as any)?.roleId ||
+            (resolvedCurrentUser as any)?.role_id ||
+            pbAuthRecord?.role_id ||
+            null,
+          roleTitle:
+            (resolvedCurrentUser as any)?.roleTitle ||
+            (resolvedCurrentUser as any)?.role_title ||
+            pbAuthRecord?.role_title ||
+            currentUserRole ||
+            (resolvedCurrentUser as any)?.title ||
+            pbAuthRecord?.title ||
+            null,
+          jobTitle:
+            (resolvedCurrentUser as any)?.jobTitle ||
+            (resolvedCurrentUser as any)?.job_title ||
+            pbAuthRecord?.job_title ||
+            null,
+        },
+        resolvedDirectoryUsers
+      ),
+    [
+      currentUserId,
+      currentUserEmployeeId,
+      currentUserEmail,
+      currentUserName,
+      currentUserRole,
+      approverActor,
+      resolvedCurrentUser,
+      pbAuthRecord,
+      resolvedDirectoryUsers,
+    ]
+  );
   const hasBroadRequisitionVisibility = Boolean(
     isApprover ||
       canViewApprovals ||
       approverActor?.isSuperAdmin ||
-      canApproveCashRequisitions(resolvedCurrentUser)
+      canApproveCashRequisitions(resolvedCurrentUser) ||
+      hasFinanceAdminRequisitionRole
   );
   const cashApprovalActor = useMemo(
     () => ({
@@ -371,7 +432,11 @@ export const ApprovalsQueueView: React.FC<{
             activeBranchId={activeBranchId}
             activeBranch={activeBranch}
             directoryUsers={resolvedDirectoryUsers}
-            isApprover={Boolean(isApprover || canApproveCashRequisitions(resolvedCurrentUser))}
+            isApprover={Boolean(
+              isApprover ||
+                canApproveCashRequisitions(resolvedCurrentUser) ||
+                hasFinanceAdminRequisitionRole
+            )}
             searchQuery={searchQuery}
             requisitions={visibleCashRequisitions}
             notifications={cashNotifications}
