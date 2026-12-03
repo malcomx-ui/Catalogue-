@@ -377,6 +377,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       requesterIds: [staff.userId, staff.id, staff.employeeId],
       requesterEmail: staff.email,
       requesterName: staff.name,
+      onPreliminary: (preliminary) => {
+        if (active) setFallbackRequisitions(preliminary);
+      },
     }).then((remote) => {
       if (!active || remote === null) return;
       setFallbackRequisitions(remote);

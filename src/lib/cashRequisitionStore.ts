@@ -2278,6 +2278,60 @@ export function mergeRequisitionListsWithLocalCache(
   });
 }
 
+const pbRequisitionsUnsupportedFilterFields = new Set<string>();
+let pbRequisitionsWorkingUnfilteredIdx = 0;
+let lastPbRequisitionsSyncSignature = '';
+let inFlightRequisitionsFetch: {
+  key: string;
+  promise: Promise<CashRequisitionItem[] | null>;
+  listeners: Set<(items: CashRequisitionItem[]) => void>;
+} | null = null;
+
+function buildPbMirrorSignature(items: any[]): string {
+  return items
+    .map((item) => {
+      const id = String(item?.id || '').trim();
+      const status = String(item?.status || item?.stage || '').trim();
+      const updated = String(item?.updated || item?.updatedAt || '').trim();
+      return `${id}:${status}:${updated}`;
+    })
+    .sort()
+    .join('|');
+}
+
+function fireBackgroundPbRequisitionsSync(items: any[], force: boolean = false): void {
+  if (
+    typeof fetch !== 'function' ||
+    typeof window === 'undefined' ||
+    !pb.authStore.token ||
+    !Array.isArray(items) ||
+    items.length === 0
+  ) {
+    return;
+  }
+  const signature = buildPbMirrorSignature(items);
+  if (!force && signature && signature === lastPbRequisitionsSyncSignature) {
+    return;
+  }
+  if (signature) {
+    lastPbRequisitionsSyncSignature = signature;
+  }
+  const token = pb.authStore.token;
+  void fetch('/api/requisitions/pb/sync', {
+    method: 'POST',
+    keepalive: true,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ items }),
+  }).catch(() => {
+    if (lastPbRequisitionsSyncSignature === signature) {
+      lastPbRequisitionsSyncSignature = '';
+    }
+  });
+}
+
 async function tryPbRequisitionsQuery(params: {
   sort?: string;
   expand?: string;
@@ -2316,272 +2370,427 @@ export async function fetchRequisitionsFromPocketBase(options?: {
   requesterIds?: Array<string | null | undefined>;
   requesterEmail?: string;
   requesterName?: string;
+  onPreliminary?: (items: CashRequisitionItem[]) => void;
 }): Promise<CashRequisitionItem[] | null> {
   if (!isPocketBaseConfigured || !pb.authStore.token) return null;
-  try {
-    const authRecord = pb.authStore.record as Record<string, any> | null;
-    const rawCandidateIds = [
-      options?.requesterId,
-      ...(Array.isArray(options?.requesterIds) ? options.requesterIds : []),
-      authRecord?.id,
-      authRecord?.employee_id,
-      authRecord?.employeeId,
-    ]
-      .map((id) => String(id || '').trim())
-      .filter(Boolean);
-    const seedIdsLower = new Set(rawCandidateIds.map((id) => id.toLowerCase()));
-    const rawAuthEmail = String(options?.requesterEmail || authRecord?.email || '')
-      .trim()
-      .toLowerCase();
-    const rawAuthName = String(options?.requesterName || authRecord?.name || authRecord?.full_name || '').trim();
 
-    const unifiedDir = readCachedUnifiedDirectory() || [];
-    const matchedDirRecord = unifiedDir.find((m) => {
-      const mIds = [m.userId, m.id, m.employeeId]
-        .map((v) => String(v || '').trim().toLowerCase())
-        .filter(Boolean);
-      if (mIds.some((id) => seedIdsLower.has(id))) return true;
-      const mEmail = String(m.email || '').trim().toLowerCase();
-      if (rawAuthEmail && mEmail && mEmail === rawAuthEmail) return true;
-      if (rawAuthName && m.fullName && personNameMatchesStrict(m.fullName, rawAuthName, rawAuthEmail)) {
-        return true;
-      }
-      return false;
-    });
+  const authRecord = pb.authStore.record as Record<string, any> | null;
+  const authToken = String(pb.authStore.token || '');
+  const fetchKey = `${authToken.slice(-16)}|${String(options?.requesterId || authRecord?.id || '')}|${String(
+    options?.requesterEmail || authRecord?.email || ''
+  ).toLowerCase()}`;
 
-    const allRawCandidateIds = Array.from(
-      new Set(
-        [
-          ...rawCandidateIds,
-          matchedDirRecord?.userId,
-          matchedDirRecord?.id,
-          matchedDirRecord?.employeeId,
-        ]
-          .map((id) => String(id || '').trim())
-          .filter(Boolean)
-      )
-    );
-    const candidateIds = allRawCandidateIds.filter((id) => isValidPocketBaseId(id));
-    const authEmail = String(rawAuthEmail || matchedDirRecord?.email || '')
-      .trim()
-      .toLowerCase();
-    const authName = String(rawAuthName || matchedDirRecord?.fullName || '').trim();
-
-    const byId = new Map<string, any>();
-    let anyQuerySucceeded = false;
-    let pbCollectionMissing = false;
-
-    const unfilteredAttempts: Array<{ sort?: string; expand?: string }> = [
-      { sort: '-created', expand: 'requested_by_id,approved_by' },
-      { sort: '-created' },
-      {},
-    ];
-
-    for (const attempt of unfilteredAttempts) {
-      const res = await tryPbRequisitionsQuery(attempt);
-      if (res.missingCollection) {
-        pbCollectionMissing = true;
-        break;
-      }
-      if (res.ok) {
-        anyQuerySucceeded = true;
-        res.items.forEach((item) => {
-          if (item?.id) byId.set(String(item.id), item);
-        });
-        if (res.items.length > 0) {
-          break;
-        }
-      }
+  if (inFlightRequisitionsFetch && inFlightRequisitionsFetch.key === fetchKey) {
+    if (options?.onPreliminary) {
+      inFlightRequisitionsFetch.listeners.add(options.onPreliminary);
     }
+    return inFlightRequisitionsFetch.promise;
+  }
 
-    const directPbRecords = Array.from(byId.values());
+  const listeners = new Set<(items: CashRequisitionItem[]) => void>();
+  if (options?.onPreliminary) {
+    listeners.add(options.onPreliminary);
+  }
 
-    // Always run approver-focused queries if caller identity is known (covers cases where
-    // unfiltered query returned only requester's own records or partial subset).
-    if (!pbCollectionMissing && (allRawCandidateIds.length > 0 || authEmail || authName)) {
-      const scopedAttempts: Array<{ sort?: string; expand?: string; filter: string }> = [];
+  const runFetch = async (): Promise<CashRequisitionItem[] | null> => {
+    try {
+      const rawCandidateIds = [
+        options?.requesterId,
+        ...(Array.isArray(options?.requesterIds) ? options.requesterIds : []),
+        authRecord?.id,
+        authRecord?.employee_id,
+        authRecord?.employeeId,
+      ]
+        .map((id) => String(id || '').trim())
+        .filter(Boolean);
+      const seedIdsLower = new Set(rawCandidateIds.map((id) => id.toLowerCase()));
+      const rawAuthEmail = String(options?.requesterEmail || authRecord?.email || '')
+        .trim()
+        .toLowerCase();
+      const rawAuthName = String(
+        options?.requesterName || authRecord?.name || authRecord?.full_name || ''
+      ).trim();
 
-      if (candidateIds.length > 0) {
-        if (byId.size === 0) {
-          const idOrExpr = candidateIds
-            .map((id) => `requested_by_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
-            .join(' || ');
-          scopedAttempts.push({ sort: '-created', expand: 'requested_by_id,approved_by', filter: idOrExpr });
-          scopedAttempts.push({ filter: idOrExpr });
+      const unifiedDir = readCachedUnifiedDirectory() || [];
+      const matchedDirRecord = unifiedDir.find((m) => {
+        const mIds = [m.userId, m.id, m.employeeId]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean);
+        if (mIds.some((id) => seedIdsLower.has(id))) return true;
+        const mEmail = String(m.email || '').trim().toLowerCase();
+        if (rawAuthEmail && mEmail && mEmail === rawAuthEmail) return true;
+        if (
+          rawAuthName &&
+          m.fullName &&
+          personNameMatchesStrict(m.fullName, rawAuthName, rawAuthEmail)
+        ) {
+          return true;
         }
+        return false;
+      });
 
-        const approvedByOrExpr = candidateIds
-          .map((id) => `approved_by="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
-          .join(' || ');
-        const approvedByLikeOrExpr = candidateIds
-          .map((id) => `approved_by~"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
-          .join(' || ');
-        scopedAttempts.push({ expand: 'requested_by_id,approved_by', filter: approvedByOrExpr });
-        scopedAttempts.push({ filter: approvedByOrExpr });
-        scopedAttempts.push({ filter: approvedByLikeOrExpr });
-
-        const approverOrExpr = candidateIds
-          .map((id) => `approver="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
-          .join(' || ');
-        scopedAttempts.push({ filter: approverOrExpr });
-
-        const assignedApproverIdOrExpr = candidateIds
-          .map((id) => `assigned_approver_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
-          .join(' || ');
-        scopedAttempts.push({ filter: assignedApproverIdOrExpr });
-
-        const ccPartnerIdOrExpr = candidateIds
-          .map((id) => `cc_partner_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
-          .join(' || ');
-        scopedAttempts.push({ filter: ccPartnerIdOrExpr });
-      }
-
-      if (allRawCandidateIds.length > 0) {
-        const notesIdExpr = allRawCandidateIds
-          .map((id) => `notes~"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
-          .join(' || ');
-        scopedAttempts.push({ filter: notesIdExpr });
-      }
-
-      if (
-        authName &&
-        !['firm staff', 'staff member', 'staff', 'user', 'authorised staff'].includes(
-          authName.toLowerCase()
+      const allRawCandidateIds = Array.from(
+        new Set(
+          [
+            ...rawCandidateIds,
+            matchedDirRecord?.userId,
+            matchedDirRecord?.id,
+            matchedDirRecord?.employeeId,
+          ]
+            .map((id) => String(id || '').trim())
+            .filter(Boolean)
         )
-      ) {
-        const safeName = authName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        if (byId.size === 0) {
-          scopedAttempts.push({ filter: `requested_by_name~"${safeName}"` });
-        }
-        scopedAttempts.push({ filter: `approver_name~"${safeName}"` });
-        scopedAttempts.push({ filter: `assigned_approver_name~"${safeName}"` });
-        scopedAttempts.push({ filter: `notes~"${safeName}"` });
-      }
+      );
+      const candidateIds = allRawCandidateIds.filter((id) => isValidPocketBaseId(id));
+      const authEmail = String(rawAuthEmail || matchedDirRecord?.email || '')
+        .trim()
+        .toLowerCase();
+      const authName = String(rawAuthName || matchedDirRecord?.fullName || '').trim();
 
-      if (authEmail) {
-        const safeEmail = authEmail.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        scopedAttempts.push({ filter: `notes~"${safeEmail}"` });
-        scopedAttempts.push({ filter: `approver_email~"${safeEmail}"` });
-        scopedAttempts.push({ filter: `assigned_approver_email~"${safeEmail}"` });
-        scopedAttempts.push({ filter: `cc_partner_email~"${safeEmail}"` });
-      }
+      const byId = new Map<string, any>();
+      const directPbById = new Map<string, any>();
+      let anyQuerySucceeded = false;
+      let pbCollectionMissing = false;
+      let lastPreliminarySignature = '';
 
-      for (const attempt of scopedAttempts) {
-        const res = await tryPbRequisitionsQuery(attempt);
-        if (res.missingCollection) {
-          pbCollectionMissing = true;
-          break;
+      const mergeRawRecord = (item: any, fromDirectPb: boolean) => {
+        const id = String(item?.id || '').trim();
+        if (!id) return;
+        if (fromDirectPb) {
+          directPbById.set(id, item);
         }
-        if (res.ok) {
-          anyQuerySucceeded = true;
-          res.items.forEach((item) => {
-            if (item?.id) byId.set(String(item.id), item);
-          });
+        const existing = byId.get(id);
+        if (!existing) {
+          byId.set(id, item);
+          return;
         }
-      }
+        const existingStatus = resolveRequisitionItemStatus(existing);
+        const incomingStatus = resolveRequisitionItemStatus(item);
+        const existingTs = Date.parse(String(existing?.updated || existing?.updatedAt || '')) || 0;
+        const incomingTs = Date.parse(String(item?.updated || item?.updatedAt || '')) || 0;
+        if (
+          (incomingStatus !== 'Pending Approval' && existingStatus === 'Pending Approval') ||
+          incomingTs > existingTs
+        ) {
+          byId.set(id, item);
+        }
+      };
 
-      // Legacy fallback only if real schema scoped queries still found nothing
-      if (!pbCollectionMissing && byId.size === 0) {
-        const legacyAttempts: Array<{ filter: string }> = [];
-        for (const id of candidateIds) {
-          const safeId = id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-          legacyAttempts.push({ filter: `requester="${safeId}"` });
-          legacyAttempts.push({ filter: `requester_id="${safeId}"` });
-        }
-        if (authEmail) {
-          const safeEmail = authEmail.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-          legacyAttempts.push({ filter: `requester_email="${safeEmail}"` });
-        }
-        for (const attempt of legacyAttempts) {
-          const res = await tryPbRequisitionsQuery(attempt);
+      const emitPreliminaryIfReady = () => {
+        if (listeners.size === 0 || byId.size === 0) return;
+        const rawRecords = Array.from(byId.values());
+        const sig = buildPbMirrorSignature(rawRecords);
+        if (sig && sig === lastPreliminarySignature) return;
+        lastPreliminarySignature = sig;
+        rawRecords.forEach(rememberPbStatusFromRecord);
+        const normalized = rawRecords.map(normalizeRequisitionItem);
+        const merged = mergeRequisitionListsWithLocalCache(normalized, loadLocalRequisitions());
+        listeners.forEach((cb) => {
+          try {
+            cb(merged);
+          } catch {
+            // ignore listener error
+          }
+        });
+      };
+
+      // Launch server relay GET /api/requisitions/pb immediately in parallel with direct PB queries
+      const relayPromise =
+        typeof fetch === 'function' && typeof window !== 'undefined'
+          ? fetch('/api/requisitions/pb', {
+              method: 'GET',
+              cache: 'no-store',
+              headers: {
+                Authorization: `Bearer ${authToken}`,
+                'Cache-Control': 'no-cache',
+              },
+            })
+              .then(async (relayRes) => {
+                if (!relayRes.ok) return;
+                const relayJson = await relayRes.json().catch(() => null);
+                const relayItems = Array.isArray(relayJson?.items) ? relayJson.items : [];
+                if (relayItems.length > 0) {
+                  anyQuerySucceeded = true;
+                  relayItems.forEach((item: any) => mergeRawRecord(item, false));
+                  emitPreliminaryIfReady();
+                } else if (relayJson?.success === true && !anyQuerySucceeded) {
+                  anyQuerySucceeded = true;
+                }
+              })
+              .catch(() => {
+                // Non-blocking fallback; direct PocketBase results still apply
+              })
+          : Promise.resolve();
+
+      const unfilteredAttempts: Array<{ sort?: string; expand?: string }> = [
+        { sort: '-created', expand: 'requested_by_id,approved_by' },
+        { sort: '-created' },
+        {},
+      ];
+      const orderedUnfilteredIndices = [
+        pbRequisitionsWorkingUnfilteredIdx,
+        ...unfilteredAttempts
+          .map((_, idx) => idx)
+          .filter((idx) => idx !== pbRequisitionsWorkingUnfilteredIdx),
+      ];
+
+      const unfilteredPromise = (async () => {
+        for (const idx of orderedUnfilteredIndices) {
+          const res = await tryPbRequisitionsQuery(unfilteredAttempts[idx]);
           if (res.missingCollection) {
             pbCollectionMissing = true;
             break;
           }
           if (res.ok) {
+            pbRequisitionsWorkingUnfilteredIdx = idx;
             anyQuerySucceeded = true;
-            res.items.forEach((item) => {
-              if (item?.id) byId.set(String(item.id), item);
-            });
-            if (byId.size > 0) break;
+            res.items.forEach((item) => mergeRawRecord(item, true));
+            if (res.items.length > 0) {
+              emitPreliminaryIfReady();
+            }
+            break;
           }
         }
-      }
-    }
+      })();
 
-    // Verified server relay sync & merge:
-    // 1) Mirror directly fetched PocketBase records so Super Admin & assigned approvers see them even under strict PB listRules.
-    // 2) Fetch permitted records from /api/requisitions/pb and prefer newer/terminal decisions.
-    if (typeof fetch === 'function' && typeof window !== 'undefined') {
-      const pbRecordsToMirror = Array.from(byId.values());
-      if (pbRecordsToMirror.length > 0 || directPbRecords.length > 0) {
-        try {
-          await fetch('/api/requisitions/pb/sync', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${pb.authStore.token}`,
-            },
-            body: JSON.stringify({ items: pbRecordsToMirror }),
-          });
-        } catch {
-          // non-blocking mirror
+      // Build parallel approver/requester scoped PB queries, skipping fields known unsupported (400)
+      const scopedPromise = (async () => {
+        if (allRawCandidateIds.length === 0 && !authEmail && !authName) return;
+        const scopedTasks: Array<{ fieldKey?: string; params: { sort?: string; expand?: string; filter: string } }> = [];
+
+        if (candidateIds.length > 0) {
+          const approvedCombined = candidateIds
+            .flatMap((id) => {
+              const safe = id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+              return [`approved_by="${safe}"`, `approved_by~"${safe}"`, `requested_by_id="${safe}"`];
+            })
+            .join(' || ');
+          if (!pbRequisitionsUnsupportedFilterFields.has('approved_by_combined')) {
+            scopedTasks.push({
+              fieldKey: 'approved_by_combined',
+              params: { expand: 'requested_by_id,approved_by', filter: approvedCombined },
+            });
+          } else {
+            const approvedOrExpr = candidateIds
+              .map((id) => `approved_by="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+              .join(' || ');
+            scopedTasks.push({ params: { filter: approvedOrExpr } });
+          }
+
+          if (!pbRequisitionsUnsupportedFilterFields.has('approver')) {
+            const approverOrExpr = candidateIds
+              .map((id) => `approver="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+              .join(' || ');
+            scopedTasks.push({ fieldKey: 'approver', params: { filter: approverOrExpr } });
+          }
+
+          if (!pbRequisitionsUnsupportedFilterFields.has('assigned_approver_id')) {
+            const assignedApproverIdOrExpr = candidateIds
+              .map((id) => `assigned_approver_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+              .join(' || ');
+            scopedTasks.push({
+              fieldKey: 'assigned_approver_id',
+              params: { filter: assignedApproverIdOrExpr },
+            });
+          }
+
+          if (!pbRequisitionsUnsupportedFilterFields.has('cc_partner_id')) {
+            const ccPartnerIdOrExpr = candidateIds
+              .map((id) => `cc_partner_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+              .join(' || ');
+            scopedTasks.push({ fieldKey: 'cc_partner_id', params: { filter: ccPartnerIdOrExpr } });
+          }
         }
-      }
 
-      try {
-        const relayRes = await fetch('/api/requisitions/pb', {
-          method: 'GET',
-          cache: 'no-store',
-          headers: {
-            Authorization: `Bearer ${pb.authStore.token}`,
-            'Cache-Control': 'no-cache',
-          },
+        // Combine all notes~ checks (IDs, name, email) into one single PocketBase filter round-trip
+        const notesClauses: string[] = [];
+        allRawCandidateIds.forEach((id) => {
+          notesClauses.push(`notes~"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
         });
-        if (relayRes.ok) {
-          const relayJson = await relayRes.json().catch(() => null);
-          const relayItems = Array.isArray(relayJson?.items) ? relayJson.items : [];
-          if (relayItems.length > 0) {
-            anyQuerySucceeded = true;
-            relayItems.forEach((item: any) => {
-              const id = String(item?.id || '').trim();
-              if (!id) return;
-              const existing = byId.get(id);
-              if (!existing) {
-                byId.set(id, item);
-                return;
-              }
-              const existingStatus = resolveRequisitionItemStatus(existing);
-              const incomingStatus = resolveRequisitionItemStatus(item);
-              const existingTs = Date.parse(String(existing?.updated || existing?.updatedAt || '')) || 0;
-              const incomingTs = Date.parse(String(item?.updated || item?.updatedAt || '')) || 0;
-              if (
-                (incomingStatus !== 'Pending Approval' && existingStatus === 'Pending Approval') ||
-                incomingTs > existingTs
-              ) {
-                byId.set(id, item);
-              }
+        const isUsableName = Boolean(
+          authName &&
+            !['firm staff', 'staff member', 'staff', 'user', 'authorised staff'].includes(
+              authName.toLowerCase()
+            )
+        );
+        if (isUsableName) {
+          const safeName = authName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          notesClauses.push(`notes~"${safeName}"`);
+          if (!pbRequisitionsUnsupportedFilterFields.has('approver_name')) {
+            scopedTasks.push({
+              fieldKey: 'approver_name',
+              params: { filter: `approver_name~"${safeName}"` },
             });
-          } else if (relayJson?.success === true && !anyQuerySucceeded) {
-            anyQuerySucceeded = true;
+          }
+          if (!pbRequisitionsUnsupportedFilterFields.has('assigned_approver_name')) {
+            scopedTasks.push({
+              fieldKey: 'assigned_approver_name',
+              params: { filter: `assigned_approver_name~"${safeName}"` },
+            });
           }
         }
-      } catch {
-        // Non-blocking fallback; direct PocketBase results still apply
-      }
-    }
+        if (authEmail) {
+          const safeEmail = authEmail.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          notesClauses.push(`notes~"${safeEmail}"`);
+          if (!pbRequisitionsUnsupportedFilterFields.has('approver_email')) {
+            scopedTasks.push({
+              fieldKey: 'approver_email',
+              params: { filter: `approver_email~"${safeEmail}"` },
+            });
+          }
+          if (!pbRequisitionsUnsupportedFilterFields.has('assigned_approver_email')) {
+            scopedTasks.push({
+              fieldKey: 'assigned_approver_email',
+              params: { filter: `assigned_approver_email~"${safeEmail}"` },
+            });
+          }
+          if (!pbRequisitionsUnsupportedFilterFields.has('cc_partner_email')) {
+            scopedTasks.push({
+              fieldKey: 'cc_partner_email',
+              params: { filter: `cc_partner_email~"${safeEmail}"` },
+            });
+          }
+        }
+        if (notesClauses.length > 0 && !pbRequisitionsUnsupportedFilterFields.has('notes')) {
+          scopedTasks.push({
+            fieldKey: 'notes',
+            params: { filter: notesClauses.join(' || ') },
+          });
+        }
 
-    if (!anyQuerySucceeded) {
+        const results = await Promise.all(
+          scopedTasks.map(async (task) => {
+            const res = await tryPbRequisitionsQuery(task.params);
+            return { task, res };
+          })
+        );
+
+        let needPlainApprovedFallback = false;
+        for (const { task, res } of results) {
+          if (res.missingCollection) {
+            pbCollectionMissing = true;
+            continue;
+          }
+          if (res.ok) {
+            anyQuerySucceeded = true;
+            res.items.forEach((item) => mergeRawRecord(item, true));
+          } else if (res.status === 400 && task.fieldKey) {
+            pbRequisitionsUnsupportedFilterFields.add(task.fieldKey);
+            if (task.fieldKey === 'approved_by_combined') {
+              needPlainApprovedFallback = true;
+            }
+          }
+        }
+
+        if (needPlainApprovedFallback && !pbCollectionMissing && candidateIds.length > 0) {
+          const fallbackFilters = [
+            candidateIds.map((id) => `approved_by="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(' || '),
+            candidateIds.map((id) => `approved_by~"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(' || '),
+            candidateIds.map((id) => `requested_by_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(' || '),
+          ];
+          const fbResults = await Promise.all(
+            fallbackFilters.map((filter) => tryPbRequisitionsQuery({ filter }))
+          );
+          fbResults.forEach((res) => {
+            if (res.ok) {
+              anyQuerySucceeded = true;
+              res.items.forEach((item) => mergeRawRecord(item, true));
+            }
+          });
+        }
+      })();
+
+      await Promise.all([relayPromise, unfilteredPromise, scopedPromise]);
+
+      // Legacy fallback only if real schema scoped queries and relay still found nothing
+      if (!pbCollectionMissing && byId.size === 0) {
+        const legacyTasks: Array<{ fieldKey: string; filter: string }> = [];
+        if (candidateIds.length > 0) {
+          if (!pbRequisitionsUnsupportedFilterFields.has('requester')) {
+            legacyTasks.push({
+              fieldKey: 'requester',
+              filter: candidateIds
+                .map((id) => `requester="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+                .join(' || '),
+            });
+          }
+          if (!pbRequisitionsUnsupportedFilterFields.has('requester_id')) {
+            legacyTasks.push({
+              fieldKey: 'requester_id',
+              filter: candidateIds
+                .map((id) => `requester_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+                .join(' || '),
+            });
+          }
+        }
+        if (authEmail && !pbRequisitionsUnsupportedFilterFields.has('requester_email')) {
+          const safeEmail = authEmail.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          legacyTasks.push({
+            fieldKey: 'requester_email',
+            filter: `requester_email="${safeEmail}"`,
+          });
+        }
+        if (
+          authName &&
+          !['firm staff', 'staff member', 'staff', 'user', 'authorised staff'].includes(
+            authName.toLowerCase()
+          ) &&
+          !pbRequisitionsUnsupportedFilterFields.has('requested_by_name')
+        ) {
+          const safeName = authName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          legacyTasks.push({
+            fieldKey: 'requested_by_name',
+            filter: `requested_by_name~"${safeName}"`,
+          });
+        }
+        if (legacyTasks.length > 0) {
+          const legacyResults = await Promise.all(
+            legacyTasks.map(async (task) => ({
+              task,
+              res: await tryPbRequisitionsQuery({ filter: task.filter }),
+            }))
+          );
+          for (const { task, res } of legacyResults) {
+            if (res.missingCollection) {
+              pbCollectionMissing = true;
+              continue;
+            }
+            if (res.ok) {
+              anyQuerySucceeded = true;
+              res.items.forEach((item) => mergeRawRecord(item, true));
+            } else if (res.status === 400) {
+              pbRequisitionsUnsupportedFilterFields.add(task.fieldKey);
+            }
+          }
+        }
+      }
+
+      // Non-blocking background mirror to server relay so other approvers/Super Admin stay synced
+      // without delaying initial or refresh UI rendering.
+      if (directPbById.size > 0) {
+        fireBackgroundPbRequisitionsSync(Array.from(directPbById.values()));
+      }
+
+      if (!anyQuerySucceeded) {
+        return null;
+      }
+
+      const rawRecords = Array.from(byId.values());
+      rawRecords.forEach(rememberPbStatusFromRecord);
+      const normalized = rawRecords.map(normalizeRequisitionItem);
+      return mergeRequisitionListsWithLocalCache(normalized, loadLocalRequisitions());
+    } catch {
       return null;
     }
+  };
 
-    const rawRecords = Array.from(byId.values());
-    rawRecords.forEach(rememberPbStatusFromRecord);
-    const normalized = rawRecords.map(normalizeRequisitionItem);
-    return mergeRequisitionListsWithLocalCache(normalized, loadLocalRequisitions());
-  } catch {
-    return null;
-  }
+  const promise = runFetch().finally(() => {
+    if (inFlightRequisitionsFetch && inFlightRequisitionsFetch.promise === promise) {
+      inFlightRequisitionsFetch = null;
+    }
+  });
+  inFlightRequisitionsFetch = { key: fetchKey, promise, listeners };
+  return promise;
 }
 
 export async function createRequisitionInPocketBase(
@@ -2899,39 +3108,27 @@ export async function createRequisitionInPocketBase(
     };
 
     invalidatePbCache('pb:');
-    if (typeof fetch === 'function' && typeof window !== 'undefined' && pb.authStore.token) {
-      try {
-        await fetch('/api/requisitions/pb/sync', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${pb.authStore.token}`,
-          },
-          body: JSON.stringify({
-            items: [
-              {
-                ...record,
-                notes: record?.notes || serializedNotes,
-                requesterId: enriched.requesterId,
-                requesterEmail: enriched.requesterEmail,
-                requesterName: enriched.requesterName,
-                assignedApproverId: enriched.assignedApproverId,
-                assignedApproverName: enriched.assignedApproverName,
-                assignedApproverEmail: enriched.assignedApproverEmail,
-                assignedApproverRole: enriched.assignedApproverRole,
-                ccPartnerId: enriched.ccPartnerId,
-                ccPartnerName: enriched.ccPartnerName,
-                ccPartnerEmail: enriched.ccPartnerEmail,
-                notifiedRecipients: enriched.notifiedRecipients,
-                approvalSteps: enriched.approvalSteps,
-              },
-            ],
-          }),
-        });
-      } catch {
-        // non-blocking server mirror
-      }
-    }
+    fireBackgroundPbRequisitionsSync(
+      [
+        {
+          ...record,
+          notes: record?.notes || serializedNotes,
+          requesterId: enriched.requesterId,
+          requesterEmail: enriched.requesterEmail,
+          requesterName: enriched.requesterName,
+          assignedApproverId: enriched.assignedApproverId,
+          assignedApproverName: enriched.assignedApproverName,
+          assignedApproverEmail: enriched.assignedApproverEmail,
+          assignedApproverRole: enriched.assignedApproverRole,
+          ccPartnerId: enriched.ccPartnerId,
+          ccPartnerName: enriched.ccPartnerName,
+          ccPartnerEmail: enriched.ccPartnerEmail,
+          notifiedRecipients: enriched.notifiedRecipients,
+          approvalSteps: enriched.approvalSteps,
+        },
+      ],
+      true
+    );
     return { ok: true, requisition: enriched };
   } catch (err: any) {
     return {
@@ -3205,30 +3402,18 @@ export async function updateRequisitionStatusInPocketBase(
       assignedApproverEmail: normalized.assignedApproverEmail || req.assignedApproverEmail,
       logs: normalized.logs.length > 0 ? normalized.logs : updatedLogs,
     };
-    if (typeof fetch === 'function' && typeof window !== 'undefined' && pb.authStore.token) {
-      try {
-        await fetch('/api/requisitions/pb/sync', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${pb.authStore.token}`,
-          },
-          body: JSON.stringify({
-            items: [
-              {
-                ...record,
-                status: action,
-                stage: action,
-                notes: record?.notes || updatedNotesMeta,
-                logs: merged.logs,
-              },
-            ],
-          }),
-        });
-      } catch {
-        // non-blocking server mirror
-      }
-    }
+    fireBackgroundPbRequisitionsSync(
+      [
+        {
+          ...record,
+          status: action,
+          stage: action,
+          notes: record?.notes || updatedNotesMeta,
+          logs: merged.logs,
+        },
+      ],
+      true
+    );
     return { ok: true, requisition: merged };
   } catch (err: any) {
     const httpStatus = Number(err?.status ?? err?.response?.code ?? 0);

@@ -231,6 +231,33 @@ export default function CashRequisitionModule({
     saveLocalNotifications(localNotifications);
   }, [externalNotifications, localNotifications]);
 
+  const cardApprovalActor = useMemo(
+    () => ({
+      id: currentUserId || pbAuthRecord?.id,
+      userId: currentUserId || pbAuthRecord?.id,
+      employeeId: currentUserEmployeeId || pbAuthRecord?.employee_id,
+      email: currentUserEmail || pbAuthRecord?.email,
+      name: currentUserName || pbAuthRecord?.name || pbAuthRecord?.full_name,
+      role: currentUserRawRole || pbAuthRecord?.role || currentUserRole,
+      roleId: currentUserRoleId || pbAuthRecord?.role_id,
+      roleTitle: currentUserRole,
+      isApproverRole: effectiveIsApprover,
+      directoryUsers,
+    }),
+    [
+      currentUserId,
+      currentUserEmployeeId,
+      currentUserEmail,
+      currentUserName,
+      currentUserRawRole,
+      currentUserRoleId,
+      currentUserRole,
+      effectiveIsApprover,
+      pbAuthRecord,
+      directoryUsers,
+    ]
+  );
+
   useEffect(() => {
     if (isControlled) return;
     let active = true;
@@ -239,6 +266,9 @@ export default function CashRequisitionModule({
       requesterIds: [currentUserId, currentUserEmployeeId],
       requesterEmail: currentUserEmail,
       requesterName: currentUserName,
+      onPreliminary: (preliminary) => {
+        if (active) setLocalRequisitions(preliminary);
+      },
     }).then((remote) => {
       if (!active || remote === null) return;
       setLocalRequisitions(remote);
@@ -848,18 +878,7 @@ export default function CashRequisitionModule({
                     const isPending = status === 'Pending Approval';
                     const cardError = decisionErrors[req.id];
                     const isBusy = busyId === req.id;
-                    const cardCanApprove = canUserApproveRequisition(req, {
-                      id: currentUserId || pbAuthRecord?.id,
-                      userId: currentUserId || pbAuthRecord?.id,
-                      employeeId: currentUserEmployeeId || pbAuthRecord?.employee_id,
-                      email: currentUserEmail || pbAuthRecord?.email,
-                      name: currentUserName || pbAuthRecord?.name || pbAuthRecord?.full_name,
-                      role: currentUserRawRole || pbAuthRecord?.role || currentUserRole,
-                      roleId: currentUserRoleId || pbAuthRecord?.role_id,
-                      roleTitle: currentUserRole,
-                      isApproverRole: effectiveIsApprover,
-                      directoryUsers,
-                    });
+                    const cardCanApprove = canUserApproveRequisition(req, cardApprovalActor);
 
                     const standardItemsSummary = Array.from(
                       new Set(

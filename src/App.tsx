@@ -132,6 +132,10 @@ const MainLayout: React.FC = () => {
     saveLocalNotifications(cashNotifications);
   }, [cashNotifications]);
 
+  const requisitionDirectoryUsersRef = useRef(availableUsers);
+  requisitionDirectoryUsersRef.current = availableUsers;
+  const lastAutoRequisitionRefreshAtRef = useRef<number>(0);
+
   const refreshCashRequisitions = useCallback(
     async (identityOverride?: {
       requesterId?: string;
@@ -139,6 +143,7 @@ const MainLayout: React.FC = () => {
       requesterEmail?: string;
       requesterName?: string;
     }) => {
+      lastAutoRequisitionRefreshAtRef.current = Date.now();
       const effUser = getEffectiveUser(currentUser);
       const pbRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
       const pbAuthId = String(pbRecord?.id || '').trim();
@@ -147,7 +152,7 @@ const MainLayout: React.FC = () => {
       )
         .trim()
         .toLowerCase();
-      const matchedDirectoryUser = (availableUsers || []).find((u) => {
+      const matchedDirectoryUser = (requisitionDirectoryUsersRef.current || []).find((u) => {
         const uIds = [u.id, (u as any).userId, (u as any).employeeId]
           .map((v) => String(v || '').trim())
           .filter(Boolean);
@@ -188,19 +193,25 @@ const MainLayout: React.FC = () => {
           pbRecord?.name ||
           pbRecord?.full_name ||
           undefined,
+        onPreliminary: (preliminary) => {
+          setCashRequisitions(preliminary);
+        },
       });
       if (remote !== null) {
         setCashRequisitions(remote);
       }
     },
-    [currentUser, availableUsers]
+    [currentUser]
   );
 
   // Optional non-blocking sync with shared PocketBase client once authenticated
   useEffect(() => {
     if (!isAuthenticated) return;
     void refreshCashRequisitions();
-    const onFocus = () => void refreshCashRequisitions();
+    const onFocus = () => {
+      if (Date.now() - lastAutoRequisitionRefreshAtRef.current < 2500) return;
+      void refreshCashRequisitions();
+    };
     window.addEventListener('focus', onFocus);
     const interval = window.setInterval(() => {
       void refreshCashRequisitions();
@@ -216,6 +227,9 @@ const MainLayout: React.FC = () => {
       !isAuthenticated ||
       !['cash_requisitions', 'hr', 'my_workspace', 'legal_team', 'approvals'].includes(activeTab)
     ) {
+      return;
+    }
+    if (Date.now() - lastAutoRequisitionRefreshAtRef.current < 2500) {
       return;
     }
     void refreshCashRequisitions();

@@ -4595,12 +4595,41 @@ function hasBroadRequisitionRelayVisibility(
   return roles.some((r) => broadRoleSet.has(r) || r.includes('partner') || r.includes('super_admin'));
 }
 
+const PB_REQ_RELAY_CACHE_TTL_MS = 25_000;
+const pbReqRelayUserCache = new Map<string, { user: any; expiresAt: number }>();
+const pbReqRelayEmployeeCache = new Map<string, { employee: Record<string, any> | null; expiresAt: number }>();
+let pbReqRelayWorkingQueryIdx = 0;
+
+async function pbVerifyUserTokenForRequisitionRelay(token: string): Promise<any | null> {
+  if (!token) return null;
+  const now = Date.now();
+  const cached = pbReqRelayUserCache.get(token);
+  if (cached && cached.expiresAt > now) {
+    return cached.user;
+  }
+  const user = await pbVerifyUserToken(token);
+  if (user?.id) {
+    if (pbReqRelayUserCache.size > 200) {
+      const firstKey = pbReqRelayUserCache.keys().next().value;
+      if (firstKey) pbReqRelayUserCache.delete(firstKey);
+    }
+    pbReqRelayUserCache.set(token, { user, expiresAt: now + PB_REQ_RELAY_CACHE_TTL_MS });
+  }
+  return user;
+}
+
 async function resolvePbEmployeeForRequisitionRelay(
   pbUser: Record<string, any>,
   pbAuthToken: string
 ): Promise<Record<string, any> | null> {
   const userId = String(pbUser?.id || '').trim();
   const email = String(pbUser?.email || '').trim().toLowerCase();
+  const cacheKey = `${userId}|${email}`;
+  const now = Date.now();
+  const cached = pbReqRelayEmployeeCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.employee;
+  }
   const clauses: string[] = [];
   if (userId) {
     const safeId = userId.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -4617,9 +4646,16 @@ async function resolvePbEmployeeForRequisitionRelay(
       `/api/collections/employees/records?perPage=5&filter=${filter}`,
       { method: 'GET', token: pbAuthToken }
     );
-    if (empRes.ok && Array.isArray(empRes.data?.items) && empRes.data.items.length > 0) {
-      return empRes.data.items[0];
+    const employee =
+      empRes.ok && Array.isArray(empRes.data?.items) && empRes.data.items.length > 0
+        ? empRes.data.items[0]
+        : null;
+    if (pbReqRelayEmployeeCache.size > 200) {
+      const firstKey = pbReqRelayEmployeeCache.keys().next().value;
+      if (firstKey) pbReqRelayEmployeeCache.delete(firstKey);
     }
+    pbReqRelayEmployeeCache.set(cacheKey, { employee, expiresAt: now + PB_REQ_RELAY_CACHE_TTL_MS });
+    return employee;
   } catch {
     // non-blocking fallback
   }
@@ -4822,7 +4858,10 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
     if (!token) {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
-    const verifiedUser = await pbVerifyUserToken(token);
+    const [verifiedUser, pbSuperuserToken] = await Promise.all([
+      pbVerifyUserTokenForRequisitionRelay(token),
+      getPbSuperuserToken(),
+    ]);
     if (!verifiedUser?.id) {
       return res.status(401).json({ success: false, error: 'Invalid or expired session token.' });
     }
@@ -4836,112 +4875,152 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
         (verifiedEmailLower && String(u?.email || '').trim().toLowerCase() === verifiedEmailLower)
     );
 
-    const pbSuperuserToken = await getPbSuperuserToken();
     const pbAuthToken = pbSuperuserToken || token;
-    let matchedPbEmployee: any = null;
     let broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser, db);
-    if (!broadVisibility) {
-      matchedPbEmployee = await resolvePbEmployeeForRequisitionRelay(verifiedUser, pbAuthToken);
-      if (matchedPbEmployee) {
-        broadVisibility = hasBroadRequisitionRelayVisibility(
-          verifiedUser,
-          matchedDbUser,
-          db,
-          matchedPbEmployee
-        );
-      }
-    }
+    const employeePromise = !broadVisibility
+      ? resolvePbEmployeeForRequisitionRelay(verifiedUser, pbAuthToken)
+      : Promise.resolve(null);
 
     const byId = new Map<string, any>();
+    const mergePbItems = (items: any[]) => {
+      items.forEach((item: any) => {
+        const id = String(item?.id || '').trim();
+        if (id && (!byId.has(id) || shouldReplacePbRelayRecord(byId.get(id), item))) {
+          byId.set(id, item);
+        }
+      });
+    };
+
     const queryAttempts = [
       'sort=-created&expand=requested_by_id,approved_by',
       'sort=-created',
       '',
     ];
+    const orderedAttemptIndices = [
+      pbReqRelayWorkingQueryIdx,
+      ...queryAttempts.map((_, idx) => idx).filter((idx) => idx !== pbReqRelayWorkingQueryIdx),
+    ];
 
-    for (const qs of queryAttempts) {
-      let attemptFound = false;
-      for (let page = 1; page <= 10; page += 1) {
-        const query = qs ? `page=${page}&perPage=200&${qs}` : `page=${page}&perPage=200`;
-        const pbRes = await pbRequest<any>(`/api/collections/requisitions/records?${query}`, {
-          method: 'GET',
-          token: pbAuthToken,
-        });
-        if (!pbRes.ok || !Array.isArray(pbRes.data?.items)) {
-          break;
-        }
-        const items = pbRes.data.items;
-        if (items.length > 0) {
-          attemptFound = true;
-          items.forEach((item: any) => {
-            const id = String(item?.id || '').trim();
-            if (id) byId.set(id, item);
+    const fetchUnfilteredPb = async () => {
+      for (const idx of orderedAttemptIndices) {
+        const qs = queryAttempts[idx];
+        let attemptOk = false;
+        for (let page = 1; page <= 10; page += 1) {
+          const query = qs ? `page=${page}&perPage=200&${qs}` : `page=${page}&perPage=200`;
+          const pbRes = await pbRequest<any>(`/api/collections/requisitions/records?${query}`, {
+            method: 'GET',
+            token: pbAuthToken,
           });
+          if (!pbRes.ok || !Array.isArray(pbRes.data?.items)) {
+            break;
+          }
+          attemptOk = true;
+          const items = pbRes.data.items;
+          if (items.length > 0) {
+            mergePbItems(items);
+          }
+          const totalPages = Number(pbRes.data?.totalPages || 1);
+          if (page >= totalPages || items.length < 200) {
+            break;
+          }
         }
-        const totalPages = Number(pbRes.data?.totalPages || 1);
-        if (page >= totalPages || items.length < 200) {
+        if (attemptOk) {
+          pbReqRelayWorkingQueryIdx = idx;
           break;
         }
       }
-      if (attemptFound) break;
-    }
+    };
 
-    // When PocketBase superuser credentials are not configured on the server, also run explicit
-    // approver/requester scoped PB queries using the caller's verified identity so records like
-    // approved_by="<userId>" are fetched even when unfiltered listing returns only requested rows.
-    if (!pbSuperuserToken) {
-      const scopedCandidateIds = Array.from(
-        new Set(
-          [
-            verifiedUser?.id,
-            verifiedUser?.employee_id,
-            verifiedUser?.employeeId,
-            matchedDbUser?.id,
-            matchedDbUser?.employeeId,
-            matchedDbUser?.employee_id,
-            matchedPbEmployee?.id,
-            matchedPbEmployee?.employee_id,
-          ]
-            .map((v) => String(v || '').trim())
-            .filter(Boolean)
+    const fetchScopedPbForIds = async (candidateIds: string[]) => {
+      if (candidateIds.length === 0) return;
+      const combinedFilter = candidateIds
+        .flatMap((id) => {
+          const safe = escapePbFilter(id);
+          return [
+            `approved_by="${safe}"`,
+            `approved_by~"${safe}"`,
+            `requested_by_id="${safe}"`,
+          ];
+        })
+        .join(' || ');
+      const encodedCombined = encodeURIComponent(combinedFilter);
+      const expandedRes = await pbRequest<any>(
+        `/api/collections/requisitions/records?page=1&perPage=200&filter=${encodedCombined}&expand=requested_by_id,approved_by`,
+        { method: 'GET', token: pbAuthToken }
+      );
+      if (expandedRes.ok && Array.isArray(expandedRes.data?.items)) {
+        mergePbItems(expandedRes.data.items);
+        return;
+      }
+      const plainRes = await pbRequest<any>(
+        `/api/collections/requisitions/records?page=1&perPage=200&filter=${encodedCombined}`,
+        { method: 'GET', token: pbAuthToken }
+      );
+      if (plainRes.ok && Array.isArray(plainRes.data?.items)) {
+        mergePbItems(plainRes.data.items);
+        return;
+      }
+      // Fallback only if combined filter syntax was rejected: run individual filters in parallel
+      const approvedExact = candidateIds.map((id) => `approved_by="${escapePbFilter(id)}"`).join(' || ');
+      const approvedLike = candidateIds.map((id) => `approved_by~"${escapePbFilter(id)}"`).join(' || ');
+      const requesterExact = candidateIds.map((id) => `requested_by_id="${escapePbFilter(id)}"`).join(' || ');
+      const results = await Promise.all(
+        [approvedExact, approvedLike, requesterExact].map((filterExpr) =>
+          pbRequest<any>(
+            `/api/collections/requisitions/records?page=1&perPage=200&filter=${encodeURIComponent(filterExpr)}`,
+            { method: 'GET', token: pbAuthToken }
+          )
         )
       );
-      if (scopedCandidateIds.length > 0) {
-        const approvedExact = scopedCandidateIds
-          .map((id) => `approved_by="${escapePbFilter(id)}"`)
-          .join(' || ');
-        const approvedLike = scopedCandidateIds
-          .map((id) => `approved_by~"${escapePbFilter(id)}"`)
-          .join(' || ');
-        const requesterExact = scopedCandidateIds
-          .map((id) => `requested_by_id="${escapePbFilter(id)}"`)
-          .join(' || ');
-        const scopedFilters = [approvedExact, approvedLike, requesterExact];
-
-        for (const filterExpr of scopedFilters) {
-          const encodedFilter = encodeURIComponent(filterExpr);
-          let matchedWithExpand = false;
-          for (const extra of ['&expand=requested_by_id,approved_by', '']) {
-            const pbRes = await pbRequest<any>(
-              `/api/collections/requisitions/records?page=1&perPage=200&filter=${encodedFilter}${extra}`,
-              {
-                method: 'GET',
-                token: pbAuthToken,
-              }
-            );
-            if (pbRes.ok && Array.isArray(pbRes.data?.items)) {
-              pbRes.data.items.forEach((item: any) => {
-                const id = String(item?.id || '').trim();
-                if (id && (!byId.has(id) || shouldReplacePbRelayRecord(byId.get(id), item))) {
-                  byId.set(id, item);
-                }
-              });
-              matchedWithExpand = true;
-              break;
-            }
-          }
-          if (!matchedWithExpand) continue;
+      results.forEach((pbRes) => {
+        if (pbRes.ok && Array.isArray(pbRes.data?.items)) {
+          mergePbItems(pbRes.data.items);
         }
+      });
+    };
+
+    const initialScopedCandidateIds = !pbSuperuserToken
+      ? Array.from(
+          new Set(
+            [
+              verifiedUser?.id,
+              verifiedUser?.employee_id,
+              verifiedUser?.employeeId,
+              matchedDbUser?.id,
+              matchedDbUser?.employeeId,
+              matchedDbUser?.employee_id,
+            ]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean)
+          )
+        )
+      : [];
+
+    const [matchedPbEmployee] = await Promise.all([
+      employeePromise,
+      fetchUnfilteredPb(),
+      !pbSuperuserToken && initialScopedCandidateIds.length > 0
+        ? fetchScopedPbForIds(initialScopedCandidateIds)
+        : Promise.resolve(),
+    ]);
+
+    if (!broadVisibility && matchedPbEmployee) {
+      broadVisibility = hasBroadRequisitionRelayVisibility(
+        verifiedUser,
+        matchedDbUser,
+        db,
+        matchedPbEmployee
+      );
+    }
+
+    // If employee record introduced additional IDs not yet queried when superuser token is absent
+    if (!pbSuperuserToken && matchedPbEmployee) {
+      const initialSet = new Set(initialScopedCandidateIds);
+      const extraIds = [matchedPbEmployee?.id, matchedPbEmployee?.employee_id]
+        .map((v) => String(v || '').trim())
+        .filter((v) => Boolean(v) && !initialSet.has(v));
+      if (extraIds.length > 0) {
+        await fetchScopedPbForIds(extraIds);
       }
     }
 
@@ -5032,7 +5111,7 @@ app.post('/api/requisitions/pb/sync', async (req: Request, res: Response) => {
     if (!token) {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
-    const verifiedUser = await pbVerifyUserToken(token);
+    const verifiedUser = await pbVerifyUserTokenForRequisitionRelay(token);
     if (!verifiedUser?.id) {
       return res.status(401).json({ success: false, error: 'Invalid or expired session token.' });
     }
