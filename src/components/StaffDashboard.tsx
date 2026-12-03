@@ -307,21 +307,6 @@ function normalizeCaseDisposition(value?: unknown): string {
     .replace(/\s+/g, ' ');
 }
 
-function isCaseConcludedByJudgment(c: CaseItem): boolean {
-  const candidates = [
-    c.closure_reason,
-    (c as any).closureReason,
-    c.status,
-  ].map(normalizeCaseDisposition);
-  return candidates.some(
-    (text) =>
-      text === 'closed by judgment' ||
-      text === 'closed by judgement' ||
-      text.includes('closed by judgment') ||
-      text.includes('closed by judgement')
-  );
-}
-
 function isCaseClosedByClient(c: CaseItem): boolean {
   const candidates = [
     c.closure_reason,
@@ -621,8 +606,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     searchMatchedCases.forEach((c) => {
       if (isCaseClosed(c)) {
         accomplishedCount += 1;
-        if (isCaseConcludedByJudgment(c)) concludedCount += 1;
-        else if (isCaseClosedByClient(c)) closedCount += 1;
+        if (isCaseClosedByClient(c)) closedCount += 1;
+        else concludedCount += 1;
       } else {
         pendingCount += 1;
         if (isCaseAtExecution(c)) atExecutionPendingCount += 1;
