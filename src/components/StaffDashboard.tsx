@@ -2340,18 +2340,35 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 return (
                   <div
                     key={celebrant.id}
-                    className={`p-4 space-y-2.5 transition-colors duration-150 ${
+                    className={`p-4 transition-colors duration-150 ${
                       isTodayRow
-                        ? 'bg-gradient-to-br from-[#0057D2] to-[#0070F2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]'
-                        : 'hover:bg-[#F5F6F7]/75 dark:hover:bg-[#242C35]/50'
+                        ? 'space-y-3 bg-gradient-to-br from-[#0F2942] via-[#0057D2] to-[#0070F2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                        : 'space-y-2.5 hover:bg-[#F5F6F7]/75 dark:hover:bg-[#242C35]/50'
                     }`}
                   >
+                    {isTodayRow && (
+                      <div className="space-y-2 pb-2.5 border-b border-white/20">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-white text-[#0057D2] font-display text-xs sm:text-sm font-extrabold uppercase tracking-wider shadow-sm">
+                            <Cake className="w-3.5 h-3.5 shrink-0" />
+                            Today
+                          </span>
+                          <span className="text-[11px] font-semibold text-[#D6EAFF] tabular-nums">
+                            {celebrant.dateLabel}
+                          </span>
+                        </div>
+                        <p className="font-display text-[15px] font-bold text-white leading-snug">
+                          Today we celebrate {celebrant.name}!
+                        </p>
+                      </div>
+                    )}
+
                     <div className="flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div
                           className={`w-8 h-8 rounded-md text-[11px] font-display font-bold flex items-center justify-center shrink-0 ${
                             isTodayRow
-                              ? 'bg-white/20 text-white border border-white/25'
+                              ? 'bg-white/20 text-white border border-white/30'
                               : 'bg-[#1B2A38] dark:bg-[#0070F2] text-white'
                           }`}
                         >
@@ -2395,7 +2412,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         }}
                         className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-all duration-150 cursor-pointer shrink-0 ${
                           isTodayRow
-                            ? 'bg-white/15 hover:bg-white text-white hover:text-[#0057D2] border-white/30 hover:border-white'
+                            ? 'bg-white/15 hover:bg-white text-white hover:text-[#0057D2] border-white/35 hover:border-white'
                             : 'bg-white dark:bg-[#242C35] hover:bg-[#0070F2] hover:text-white border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-[#1D2D3E] dark:text-slate-200'
                         }`}
                       >
