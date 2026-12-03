@@ -5,6 +5,7 @@ import {
   isSuperAdminUser,
   canAccessHrManagement,
   canAccessApprovalsNav,
+  canApproveCashRequisitions,
   canAccessRestrictedWorkflowNav,
   canAccessCashRequisitionsNav,
   isFinanceAssistantUser,
@@ -408,7 +409,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const canCreateNewCase = Boolean(userPermissions?.canCreateCases && !isManagingPartnerRole);
   const isOnlyFinanceAssistant = isFinanceAssistantUser(effectiveUser);
   const canAccessHr = canAccessHrManagement(effectiveUser);
-  const canAccessApprovals = canAccessApprovalsNav(effectiveUser) || Boolean(hasAssignedApprovals);
+  const canAccessApprovals =
+    canAccessApprovalsNav(effectiveUser) ||
+    canApproveCashRequisitions(effectiveUser) ||
+    Boolean(hasAssignedApprovals);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
 

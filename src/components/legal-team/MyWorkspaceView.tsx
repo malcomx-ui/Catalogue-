@@ -44,7 +44,7 @@ import {
   fetchRequisitionsFromPocketBase,
   formatRequisitionMoney,
   loadLocalRequisitions,
-  normalizeRequisitionStatus,
+  resolveRequisitionItemStatus,
   saveLocalRequisitions,
   updateRequisitionStatusInPocketBase,
   type ApprovalActionType,
@@ -860,7 +860,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
 
   const handleWithdrawPersonalRequisition = useCallback(
     async (req: CashRequisitionItem, reason: string) => {
-      const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+      const currentStatus = resolveRequisitionItemStatus(req);
       if (currentStatus !== 'Pending Approval') {
         showCleanMessage(
           currentStatus === 'Approved'
@@ -946,7 +946,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
 
   const handleDecideFirmRequisition = useCallback(
     async (req: CashRequisitionItem, action: ApprovalActionType, reason: string) => {
-      const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+      const currentStatus = resolveRequisitionItemStatus(req);
       if (currentStatus !== 'Pending Approval') {
         showCleanMessage(
           currentStatus === 'Approved'

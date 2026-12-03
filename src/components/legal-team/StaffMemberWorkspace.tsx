@@ -45,6 +45,7 @@ import {
   formatLeaveAttachmentSize,
   canAccessHrManagement,
   canAccessApprovalsNav,
+  canApproveCashRequisitions,
   isAdminFinanceAssistantUser,
   isFinanceAssistantUser,
   isAdminFinanceAssistantOnLeave,
@@ -64,15 +65,17 @@ import {
 import { getTodayEatDateKey } from '../../utils/upcomingCases';
 import {
   CASH_REQUISITIONS_UPDATED_EVENT,
+  canUserApproveRequisition,
   computeRequisitionCommitments,
   createRequisitionInPocketBase,
   fetchRequisitionsFromPocketBase,
   formatRequisitionMoney,
   getRequisitionApprovalSummary,
+  isUserInRequisitionApprovalProcess,
   loadLocalRequisitions,
   matchesRequisitionStatusFilter,
-  normalizeRequisitionStatus,
   requisitionBelongsToStaff,
+  resolveRequisitionItemStatus,
   REQUISITION_STATUS_FILTER_TABS,
   saveLocalRequisitions,
   updateRequisitionStatusInPocketBase,
@@ -353,6 +356,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   onRefreshRequisitions,
   onWithdrawRequisition,
   onCreateRequisition,
+  onDecideRequisition,
   onDecideApproval,
   wishes = [],
   onSendWish,
@@ -405,7 +409,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   const configuredHolidays = systemSettings?.publicHolidays;
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isAdmin = !isPersonalMode && isUserAdmin(effectiveUser);
-  const canAccessApprovals = canAccessApprovalsNav(effectiveUser);
+  const isCashApprover = canApproveCashRequisitions(effectiveUser);
+  const hasBaseApprovalsAccess = canAccessApprovalsNav(effectiveUser) || isCashApprover;
   const isOnlyFinanceAssistant = useMemo(
     () =>
       isFinanceAssistantUser(effectiveUser) ||
@@ -512,6 +517,9 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   const [withdrawReqReasonDraft, setWithdrawReqReasonDraft] = useState('');
   const [submittingWithdrawReqId, setSubmittingWithdrawReqId] = useState<string | null>(null);
   const [refreshingReqs, setRefreshingReqs] = useState(false);
+  const [assignedDecisionNotes, setAssignedDecisionNotes] = useState<Record<string, string>>({});
+  const [assignedDecisionErrors, setAssignedDecisionErrors] = useState<Record<string, string>>({});
+  const [decidingAssignedReqId, setDecidingAssignedReqId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -1000,12 +1008,139 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       .filter((req) => requisitionBelongsToStaff(req, requisitionStaffIdentity))
       .sort((a, b) => {
         const orderDiff =
-          (statusOrder[normalizeRequisitionStatus(a.status || a.stage)] ?? 9) -
-          (statusOrder[normalizeRequisitionStatus(b.status || b.stage)] ?? 9);
+          (statusOrder[resolveRequisitionItemStatus(a)] ?? 9) -
+          (statusOrder[resolveRequisitionItemStatus(b)] ?? 9);
         if (orderDiff !== 0) return orderDiff;
         return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
       });
   }, [requisitions, requisitionStaffIdentity]);
+
+  const currentRequisitionApprovalActor = useMemo(
+    () => ({
+      id: (isPersonalMode ? effectiveUser?.id : staff.userId || staff.id) || pbAuthUserId || null,
+      userId:
+        (isPersonalMode ? effectiveUser?.id : staff.userId) ||
+        staff.userId ||
+        pbAuthUserId ||
+        null,
+      employeeId:
+        staff.employeeId ||
+        (isPersonalMode
+          ? (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id
+          : null) ||
+        null,
+      email:
+        (isPersonalMode ? effectiveUser?.email : staff.email) ||
+        staff.email ||
+        pbAuthUserEmail ||
+        null,
+      name:
+        (isPersonalMode ? effectiveUser?.name : staff.name) ||
+        staff.name ||
+        pbAuthUserName ||
+        null,
+      role: (isPersonalMode ? effectiveUser?.role : staff.role) || staff.role || null,
+      roleId:
+        (isPersonalMode
+          ? (effectiveUser as any)?.roleId || (effectiveUser as any)?.role_id
+          : null) || null,
+      roleTitle: staff.roleTitle || (isPersonalMode ? (effectiveUser as any)?.title : null) || null,
+      isApproverRole: isCashApprover,
+      directoryUsers: availableUsers,
+    }),
+    [
+      isPersonalMode,
+      effectiveUser,
+      staff.userId,
+      staff.id,
+      staff.employeeId,
+      staff.email,
+      staff.name,
+      staff.role,
+      staff.roleTitle,
+      pbAuthUserId,
+      pbAuthUserEmail,
+      pbAuthUserName,
+      isCashApprover,
+      availableUsers,
+    ]
+  );
+
+  const assignedPendingRequisitions = useMemo(() => {
+    if (!isPersonalMode && !staff.isCurrentUser) return [] as CashRequisitionItem[];
+    return requisitions
+      .filter(
+        (req) =>
+          resolveRequisitionItemStatus(req) === 'Pending Approval' &&
+          !requisitionBelongsToStaff(req, requisitionStaffIdentity) &&
+          (isUserInRequisitionApprovalProcess(req, currentRequisitionApprovalActor) ||
+            (isCashApprover && canUserApproveRequisition(req, currentRequisitionApprovalActor)))
+      )
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }, [
+    isPersonalMode,
+    staff.isCurrentUser,
+    requisitions,
+    requisitionStaffIdentity,
+    currentRequisitionApprovalActor,
+    isCashApprover,
+  ]);
+
+  const canAccessApprovals = hasBaseApprovalsAccess || assignedPendingRequisitions.length > 0;
+
+  const handleAssignedRequisitionDecision = async (
+    req: CashRequisitionItem,
+    action: 'Approved' | 'Declined'
+  ) => {
+    const note = (assignedDecisionNotes[req.id] || '').trim();
+    if (action === 'Declined' && !note) {
+      setAssignedDecisionErrors((prev) => ({
+        ...prev,
+        [req.id]: 'Please provide a decline reason.',
+      }));
+      return;
+    }
+    setAssignedDecisionErrors((prev) => {
+      const next = { ...prev };
+      delete next[req.id];
+      return next;
+    });
+    setDecidingAssignedReqId(req.id);
+    try {
+      if (onDecideRequisition) {
+        const result = await onDecideRequisition(req, action, note);
+        if (result === null || result === false) return;
+      } else {
+        const pbRes = await updateRequisitionStatusInPocketBase(
+          req,
+          action,
+          note,
+          effectiveUser?.name || staff.name,
+          staff.roleTitle
+        );
+        if (!pbRes.ok || !pbRes.requisition) {
+          showCleanMessage(
+            pbRes.error || `Unable to update ${req.referenceCode}.`,
+            'warning'
+          );
+          return;
+        }
+        setFallbackRequisitions((prev) => {
+          const next = prev.map((item) => (item.id === req.id ? pbRes.requisition! : item));
+          saveLocalRequisitions(next);
+          return next;
+        });
+        showCleanMessage(`${req.referenceCode} marked as ${action}.`, 'success');
+      }
+      setAssignedDecisionNotes((prev) => {
+        const next = { ...prev };
+        delete next[req.id];
+        return next;
+      });
+    } finally {
+      setDecidingAssignedReqId(null);
+    }
+  };
 
   const requisitionCounts = useMemo(() => {
     const commitments = computeRequisitionCommitments(staffRequisitions);
@@ -1031,7 +1166,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   const approvedStaffRequisitions = useMemo(
     () =>
       staffRequisitions.filter(
-        (req) => normalizeRequisitionStatus(req.status || req.stage) === 'Approved'
+        (req) => resolveRequisitionItemStatus(req) === 'Approved'
       ),
     [staffRequisitions]
   );
@@ -1059,7 +1194,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   };
 
   const handleConfirmWithdrawRequisition = async (req: CashRequisitionItem) => {
-    const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+    const currentStatus = resolveRequisitionItemStatus(req);
     if (currentStatus !== 'Pending Approval') {
       showCleanMessage(
         currentStatus === 'Approved'
@@ -1489,8 +1624,14 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       {
         id: 'requisitions',
         label: 'Requisitions',
-        badge: requisitionCounts.inProgress > 0 ? requisitionCounts.inProgress : requisitionCounts.total,
-        badgeTone: requisitionCounts.inProgress > 0 ? 'amber' : 'neutral',
+        badge:
+          requisitionCounts.inProgress + assignedPendingRequisitions.length > 0
+            ? requisitionCounts.inProgress + assignedPendingRequisitions.length
+            : requisitionCounts.total,
+        badgeTone:
+          requisitionCounts.inProgress + assignedPendingRequisitions.length > 0
+            ? 'amber'
+            : 'neutral',
       },
       {
         id: 'cases',
@@ -1507,6 +1648,155 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         badgeTone: 'neutral',
       },
     ];
+
+    const renderAssignedRequisitionApprovalsSection = () => {
+      if (assignedPendingRequisitions.length === 0) return null;
+      const assignedTotalUgx = assignedPendingRequisitions.reduce(
+        (sum, req) => sum + (Number(req.totalAmount || req.amount) || 0),
+        0
+      );
+      return (
+        <section className="bg-white dark:bg-[#1D232A] border border-[#FAD6A5] dark:border-amber-800/70 rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
+          <div className="px-5 py-4 border-b border-[#F3DFC1] dark:border-amber-900/50 bg-[#FFFBF2] dark:bg-amber-950/20 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ClipboardCheck className="w-4 h-4 text-[#C35500] dark:text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                  Pending Requisition Approvals
+                </h2>
+                <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                  {assignedPendingRequisitions.length} awaiting your review ·{' '}
+                  {formatRequisitionMoney(assignedTotalUgx, 'UGX')}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {canAccessApprovals && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('approvals')}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] cursor-pointer"
+                >
+                  <span>Open Approvals Queue</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleManualRequisitionsRefresh()}
+                disabled={refreshingReqs}
+                title="Sync pending approvals from PocketBase"
+                className="inline-flex items-center gap-1 h-7 px-2.5 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[11px] font-semibold text-[#556B82] dark:text-[#A9B7C6] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${refreshingReqs ? 'animate-spin' : ''}`} />
+                <span>Sync</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+            {assignedPendingRequisitions.map((req) => {
+              const summary = getRequisitionApprovalSummary(req);
+              const isBusy = decidingAssignedReqId === req.id;
+              const noteDraft = assignedDecisionNotes[req.id] || '';
+              const errorText = assignedDecisionErrors[req.id];
+              const canAction = canUserApproveRequisition(req, currentRequisitionApprovalActor);
+              return (
+                <div key={`assigned-req-${req.id}`} className="px-5 py-4 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                        <span className="font-mono font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                          {req.referenceCode}
+                        </span>
+                        <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                          ·
+                        </span>
+                        <span className="font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                          {formatRequisitionMoney(req.totalAmount || req.amount, req.currency)}
+                        </span>
+                        {req.dateRequired && (
+                          <>
+                            <span aria-hidden="true" className="text-[#BCC6D2] dark:text-slate-600">
+                              ·
+                            </span>
+                            <span className="text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+                              Required: {req.dateRequired}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <p className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                        {req.activityName || req.purpose}
+                      </p>
+                      <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                        Requested by{' '}
+                        <span className="font-semibold text-[#1D2D3E] dark:text-[#D5DCE3]">
+                          {req.requesterName || 'Staff Member'}
+                        </span>
+                        {req.branch ? ` · ${req.branch}` : ''}
+                        {summary.stageSummary ? ` · ${summary.stageSummary}` : ''}
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#FFF4E5] dark:bg-amber-950/60 border border-[#FAD6A5] dark:border-amber-800/60 text-xs font-semibold text-[#C35500] dark:text-amber-300 whitespace-nowrap self-start">
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Pending Approval</span>
+                    </span>
+                  </div>
+
+                  {canAction && (
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={noteDraft}
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setAssignedDecisionNotes((prev) => ({ ...prev, [req.id]: value }));
+                          if (assignedDecisionErrors[req.id]) {
+                            setAssignedDecisionErrors((prev) => {
+                              const next = { ...prev };
+                              delete next[req.id];
+                              return next;
+                            });
+                          }
+                        }}
+                        placeholder="Optional approval note (required if declining)..."
+                        className="flex-1 min-w-0 h-8 px-2.5 rounded-md border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] text-xs text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+                      />
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleAssignedRequisitionDecision(req, 'Approved')}
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-md bg-[#188918] hover:bg-[#136E13] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{isBusy ? 'Saving...' : 'Approve'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleAssignedRequisitionDecision(req, 'Declined')}
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-md bg-[#AA0808] hover:bg-[#8A0606] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Decline</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {errorText && (
+                    <p className="text-[11px] font-medium text-[#AA0808] dark:text-rose-400">
+                      {errorText}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      );
+    };
 
     const renderRequisitionStatusSection = () => (
       <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
@@ -1610,7 +1900,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
           <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-[520px] overflow-y-auto">
             {filteredStaffRequisitions.map((req) => {
               const summary = getRequisitionApprovalSummary(req);
-              const normalizedStatus = normalizeRequisitionStatus(req.status || req.stage);
+              const normalizedStatus = resolveRequisitionItemStatus(req);
 
               const statusBadgeStyle =
                 normalizedStatus === 'Approved'
@@ -2293,9 +2583,12 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
 
         {/* TAB: OVERVIEW */}
         {personalWorkspaceTab === 'overview' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-            {renderRequisitionStatusSection()}
-            {renderCasesOrFirmStatsSection()}
+          <div className="space-y-6">
+            {renderAssignedRequisitionApprovalsSection()}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+              {renderRequisitionStatusSection()}
+              {renderCasesOrFirmStatsSection()}
+            </div>
           </div>
         )}
 
@@ -2798,6 +3091,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         {/* TAB: REQUISITIONS */}
         {personalWorkspaceTab === 'requisitions' && (
           <div className="space-y-6">
+            {renderAssignedRequisitionApprovalsSection()}
             {renderRequisitionStatusSection()}
 
             {/* APPROVED REQUISITIONS MODULE (Synced from Approvals & eRequisition) */}

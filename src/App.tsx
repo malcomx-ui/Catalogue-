@@ -406,7 +406,7 @@ const MainLayout: React.FC = () => {
     [cashRequisitions, currentRequisitionActor]
   );
   const hasNativeApprovalsAccess = canAccessApprovalsNav(effectiveUser);
-  const canAccessApprovals = hasNativeApprovalsAccess || hasRequisitionApprovalItems;
+  const canAccessApprovals = hasNativeApprovalsAccess || isCashApprover || hasRequisitionApprovalItems;
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
 

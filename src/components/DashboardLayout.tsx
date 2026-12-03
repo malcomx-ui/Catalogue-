@@ -220,10 +220,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       ),
     [cashRequisitions, effectiveUser, availableUsers]
   );
-  const canAccessApprovals = canAccessApprovalsNav(effectiveUser) || hasRequisitionApprovalItems;
+  const canApproveRequisitions = canApproveCashRequisitions(effectiveUser);
+  const canAccessApprovals =
+    canAccessApprovalsNav(effectiveUser) || canApproveRequisitions || hasRequisitionApprovalItems;
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
-  const canApproveRequisitions = canApproveCashRequisitions(effectiveUser);
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [logoErrorStep, setLogoErrorStep] = useState(0);

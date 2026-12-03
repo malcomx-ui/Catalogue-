@@ -336,7 +336,7 @@ export const ApprovalsQueueView: React.FC<{
             activeBranchId={activeBranchId}
             activeBranch={activeBranch}
             directoryUsers={directoryUsers}
-            isApprover={isApprover}
+            isApprover={Boolean(isApprover || canApproveCashRequisitions(resolvedCurrentUser))}
             searchQuery={searchQuery}
             requisitions={visibleCashRequisitions}
             notifications={cashNotifications}
