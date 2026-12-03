@@ -868,7 +868,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     effectiveUser?.branchName,
   ]);
 
-  // Next-10-days Staff Birthdays & Wishes (derived in EAT from unified firm staff directory + fallback users)
+  // Next-2-days Staff Birthdays & Wishes (derived in EAT from unified firm staff directory + fallback users)
   const [eatTodayKey, setEatTodayKey] = useState<string>(() => getEatDateParts().dateKey);
   const [birthdayRevision, setBirthdayRevision] = useState<number>(0);
   const [unifiedStaffDirectory, setUnifiedStaffDirectory] = useState<UnifiedStaffMember[]>(
@@ -957,7 +957,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     [upcomingBirthdayRecords]
   );
 
-  // Silently hydrate persisted birthday wishes only when there is at least one celebrant in the next 10 days
+  // Silently hydrate persisted birthday wishes only when there is at least one celebrant in the next 2 days
   const loadBirthdayWishes = useCallback(
     async (options?: { skipCache?: boolean }) => {
       if (!upcomingCelebrantIdsKey) {

@@ -334,7 +334,7 @@ export function formatBirthDateIso(raw?: unknown): string | null {
   return formatCalendarIsoDate(parts);
 }
 
-export const UPCOMING_BIRTHDAYS_WINDOW_DAYS = 10;
+export const UPCOMING_BIRTHDAYS_WINDOW_DAYS = 2;
 
 /**
  * Computes the exact number of calendar days (0..366) from today in `Africa/Kampala` (EAT)
