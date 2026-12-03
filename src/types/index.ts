@@ -1103,7 +1103,7 @@ export const CASE_STATUSES = [
   { value: 'Mention', label: 'Mention' },
   { value: 'Pending Ruling / Judgment', label: 'Pending Ruling / Judgment' },
   { value: 'At Execution', label: 'At Execution' },
-  { value: 'Closed', label: 'Closed' },
+  { value: 'Closed', label: 'Closed / Concluded' },
   { value: 'Archived', label: 'Archived' },
   { value: 'Pending', label: 'Pending Hearing' },
   { value: 'Instructions', label: 'Instructions' },
