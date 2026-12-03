@@ -27,14 +27,19 @@ import {
 import {
   ensureEmployeeForUser,
   reconcileUserEmployeeLinks,
+  unlinkEmployeeFromUser,
   findMatchingEmployee,
   isPlaceholderFirmStaffRecord,
   resolveSafeFullName,
   emitStaffEmployeesUpdated,
 } from './staffEmployeeLink';
 import {
+  invalidateUnifiedDirectoryCache,
   patchCachedUnifiedDirectoryEntry,
+  pruneStaleUserLocalOverrides,
   readLocalHrOverrides,
+  removeCachedUnifiedDirectoryEntry,
+  removeLocalHrOverride,
   writeLocalHrOverride,
 } from './staffDirectory';
 import {
@@ -42,7 +47,10 @@ import {
   extractCaseAdvocateNames,
 } from '../utils/staffCaseMatching';
 import { emitStaffBirthdaysUpdated } from '../utils/birthdayAlerts';
-import { patchMonthlyStaffBirthdaysCacheFromEmployee } from '../utils/monthlyBirthdayCache';
+import {
+  invalidateMonthlyStaffBirthdaysCache,
+  patchMonthlyStaffBirthdaysCacheFromEmployee,
+} from '../utils/monthlyBirthdayCache';
 import {
   buildDobPersistencePayload,
   extractDobFromRecord,
@@ -2470,6 +2478,11 @@ export const PocketBaseService = {
   },
 
   async fetchStaff(options?: { skipCache?: boolean }): Promise<User[]> {
+    const res = await this.fetchStaffWithMeta(options);
+    return res.users;
+  },
+
+  async fetchStaffWithMeta(options?: { skipCache?: boolean }): Promise<{ users: User[]; authoritative: boolean }> {
     const staffList: User[] = [];
     const skipCache = Boolean(options?.skipCache);
 
@@ -2497,6 +2510,7 @@ export const PocketBaseService = {
     };
 
     let pbUsersCount = 0;
+    let pbUsersFetchedOk = false;
     let rawPbUsers: any[] = [];
     try {
       let records: any[] = [];
@@ -2504,6 +2518,7 @@ export const PocketBaseService = {
         // Direct PocketBase users query without custom-field sort so auth collections never 400 or return stale cache
         records = await pb.collection('users').getFullList({ requestKey: null });
         pbUsersCount = Array.isArray(records) ? records.length : 0;
+        pbUsersFetchedOk = Array.isArray(records);
       } catch (directErr: any) {
         console.warn('[PocketBase] direct users getFullList notice, trying paginated fallback:', formatPocketBaseError(directErr));
         const { data, error } = await safePbGetFullList<any>('users', {
@@ -2515,6 +2530,7 @@ export const PocketBaseService = {
         } else if (Array.isArray(data)) {
           records = data;
           pbUsersCount = data.length;
+          pbUsersFetchedOk = true;
         }
       }
 
@@ -2539,19 +2555,11 @@ export const PocketBaseService = {
       // ignore optional employees enrichment
     }
 
-    if (rawPbUsers.length > 0 && isStrictSuperAdmin(getEffectiveUser())) {
-      try {
-        const reconciled = await reconcileUserEmployeeLinks(rawPbUsers, empRows);
-        empRows = reconciled.employees;
-      } catch {
-        // non-fatal link reconciliation
-      }
-    }
-
-    // Always check /api/profiles when available so server-persisted roles/titles/branches merge cleanly
+    // Always check /api/profiles when available so server-persisted roles/titles/branches/suspension merge cleanly
     // even if PocketBase users listRule omits custom fields or limits visibility to self.
     const serverProfilesById = new Map<string, any>();
     const serverProfilesByEmail = new Map<string, any>();
+    let serverAuthoritative = false;
     if (typeof window !== 'undefined') {
       try {
         const token = pb.authStore.token || '';
@@ -2560,16 +2568,22 @@ export const PocketBaseService = {
         });
         if (res.ok) {
           const json = await res.json().catch(() => null);
+          serverAuthoritative = Boolean(json?.authoritative);
           if (Array.isArray(json?.data)) {
-            json.data.forEach((p: any) => {
-              if (!p || isPlaceholderFirmStaffRecord(p)) return;
+            const validProfiles = json.data.filter((p: any) => p && !isPlaceholderFirmStaffRecord(p));
+            validProfiles.forEach((p: any) => {
               if (p.id) serverProfilesById.set(String(p.id), p);
               const pem = String(p.email || '').trim().toLowerCase();
               if (pem) serverProfilesByEmail.set(pem, p);
-              if (pbUsersCount <= 1) {
+              if (pbUsersCount <= 1 || serverAuthoritative) {
                 addRecord(p);
               }
             });
+            if (serverAuthoritative && !pbUsersFetchedOk) {
+              rawPbUsers = validProfiles;
+              pbUsersCount = validProfiles.length;
+              pbUsersFetchedOk = true;
+            }
           }
         }
       } catch {
@@ -2577,8 +2591,27 @@ export const PocketBaseService = {
       }
     }
 
-    // If PocketBase `users` listRule restricts visibility to self (<= 1 record), also check linked `employees`
-    if (pbUsersCount <= 1 && typeof window !== 'undefined') {
+    const isAuthoritative = Boolean(
+      serverAuthoritative || (pbUsersFetchedOk && (pbUsersCount > 1 || isStrictSuperAdmin(getEffectiveUser())))
+    );
+
+    if (isStrictSuperAdmin(getEffectiveUser()) && (rawPbUsers.length > 0 || isAuthoritative)) {
+      try {
+        const reconciled = await reconcileUserEmployeeLinks(rawPbUsers, empRows, {
+          authoritativeUsersList: isAuthoritative,
+        });
+        empRows = reconciled.employees;
+      } catch {
+        // non-fatal link reconciliation
+      }
+    }
+
+    if (isAuthoritative) {
+      pruneStaleUserLocalOverrides(rawPbUsers);
+    }
+
+    // If PocketBase `users` listRule restricts visibility to self and is NOT authoritative, check linked `employees`
+    if (!isAuthoritative && pbUsersCount <= 1 && typeof window !== 'undefined') {
       empRows.forEach((emp: any) => {
         if (!emp || isPlaceholderFirmStaffRecord(emp)) return;
         const hasSystemAccount = Boolean(
@@ -2624,13 +2657,13 @@ export const PocketBaseService = {
       });
     }
 
-    if (pb.authStore.isValid && pb.authStore.record) {
+    if (!isAuthoritative && pb.authStore.isValid && pb.authStore.record) {
       addRecord(pb.authStore.record);
     }
 
     // Attach live linked employee_id, employee/system flags, and approver booleans across all returned users
     const localOverrides = readLocalHrOverrides();
-    if (pbUsersCount <= 1) {
+    if (!isAuthoritative && pbUsersCount <= 1) {
       Object.values(localOverrides).forEach((ov: any) => {
         if (!ov || typeof ov !== 'object' || isPlaceholderFirmStaffRecord(ov)) return;
         const hasAccount = Boolean(
@@ -2725,11 +2758,12 @@ export const PocketBaseService = {
       const isFinal = resolveFlag('is_final_approver', 'isFinalApprover');
       const resolvedEmpId = matchedEmp?.id ? String(matchedEmp.id) : u.employeeId || u.employee_id || null;
 
-      // Re-hydrate role, roleTitle & branch using timestamp-aware precedence across
+      // Re-hydrate role, roleTitle, branch & suspension using timestamp-aware precedence across
       // local overrides, /api/profiles (db.users), PocketBase users, and linked employees.
       const ovUpdatedMs = Date.parse(String(ov?.updated_at || ov?.updatedAt || '')) || 0;
       const serverUpdatedMs = Date.parse(String(serverProf?.updatedAt || serverProf?.updated_at || '')) || 0;
       const pbUpdatedMs = Date.parse(String(rawPb?.updated || rawPb?.updated_at || '')) || 0;
+      const empUpdatedMs = Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || matchedEmp?.updatedAt || '')) || 0;
 
       const rawPbRole = String(rawPb?.role || '').trim();
       const rawPbRoleId = String(rawPb?.role_id || rawPb?.roleId || '').trim();
@@ -2844,7 +2878,6 @@ export const PocketBaseService = {
       const hasUserAccountFlag = resolveSystemFlag('has_user_account', 'hasUserAccount', true);
       const isSystemUserFlag = resolveSystemFlag('is_system_user', 'isSystemUser', hasUserAccountFlag);
 
-      const empUpdatedMs = Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || matchedEmp?.updatedAt || '')) || 0;
       const latestRemoteDobMs = Math.max(pbUpdatedMs, serverUpdatedMs, empUpdatedMs);
       const remoteDob = extractDobFromRecord(matchedEmp, rawPb, serverProf, u);
       const explicitOvDob = extractExplicitDobUpdate(ov);
@@ -2854,6 +2887,52 @@ export const PocketBaseService = {
           ? !remoteDob || ovUpdatedMs >= latestRemoteDobMs - 5000
           : ovUpdatedMs > 0 && latestRemoteDobMs > 0 && ovUpdatedMs > latestRemoteDobMs + 5000);
       const resolvedDob = preferOvDob ? explicitOvDob.value : (remoteDob || explicitOvDob.value);
+
+      const ovHasSusp =
+        ov &&
+        (ov.is_suspended !== undefined ||
+          ov.isSuspended !== undefined ||
+          String(ov.status || '').trim() !== '');
+      const serverHasSusp =
+        serverProf &&
+        (serverProf.is_suspended !== undefined || serverProf.isSuspended !== undefined);
+      const pbHasSusp =
+        rawPb && (rawPb.is_suspended !== undefined || rawPb.isSuspended !== undefined);
+      const empHasStatus = Boolean(matchedEmp && String(matchedEmp.status || '').trim() !== '');
+
+      const resolvedIsSuspended = (() => {
+        if (ovHasSusp && ovUpdatedMs >= Math.max(pbUpdatedMs, serverUpdatedMs, empUpdatedMs) - 5000) {
+          return ov.is_suspended !== undefined || ov.isSuspended !== undefined
+            ? Boolean(ov.is_suspended ?? ov.isSuspended)
+            : String(ov.status || '').trim().toLowerCase() === 'inactive';
+        }
+        if (serverHasSusp && serverUpdatedMs >= pbUpdatedMs - 5000) {
+          return Boolean(serverProf.is_suspended ?? serverProf.isSuspended);
+        }
+        if (pbHasSusp && pbUpdatedMs >= empUpdatedMs - 5000) {
+          return Boolean(rawPb.is_suspended ?? rawPb.isSuspended);
+        }
+        if (serverHasSusp) {
+          return Boolean(serverProf.is_suspended ?? serverProf.isSuspended);
+        }
+        if (empHasStatus) {
+          return String(matchedEmp.status || '').trim().toLowerCase() === 'inactive';
+        }
+        return Boolean(u.isSuspended ?? (u as any).is_suspended);
+      })();
+
+      const resolvedSuspendedReason = resolvedIsSuspended
+        ? String(
+            ov?.suspended_reason ??
+              ov?.suspendedReason ??
+              serverProf?.suspended_reason ??
+              serverProf?.suspendedReason ??
+              rawPb?.suspended_reason ??
+              rawPb?.suspendedReason ??
+              u.suspendedReason ??
+              ''
+          ).trim() || undefined
+        : undefined;
 
       staffList[idx] = {
         ...u,
@@ -2881,6 +2960,8 @@ export const PocketBaseService = {
         is_level2_approver: isL2,
         isFinalApprover: isFinal,
         is_final_approver: isFinal,
+        isSuspended: resolvedIsSuspended,
+        suspendedReason: resolvedSuspendedReason,
         dateOfBirth: resolvedDob,
         date_of_birth: resolvedDob,
       };
@@ -2888,7 +2969,7 @@ export const PocketBaseService = {
 
     const filteredStaff = staffList.filter((u) => !isPlaceholderFirmStaffRecord(u));
     filteredStaff.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
-    return filteredStaff;
+    return { users: filteredStaff, authoritative: isAuthoritative };
   },
 
   async updateStaff(
@@ -3157,7 +3238,7 @@ export const PocketBaseService = {
         }
       }
 
-      // Preserve authoritative role, role_title, admin flags, and branch fields if PocketBase returned 200 OK while stripping unconfigured custom fields
+      // Preserve authoritative role, role_title, admin, branch, and suspension fields if PocketBase returned 200 OK while stripping unconfigured custom fields
       if (updated && actorIsStrictSuperAdmin) {
         updated = {
           ...updated,
@@ -3168,6 +3249,8 @@ export const PocketBaseService = {
           ...(protectedPayload.is_branch_admin !== undefined ? { is_branch_admin: protectedPayload.is_branch_admin } : {}),
           ...(protectedPayload.branch_id !== undefined ? { branch_id: protectedPayload.branch_id } : {}),
           ...(protectedPayload.branch_name !== undefined ? { branch_name: protectedPayload.branch_name, branch: protectedPayload.branch_name } : {}),
+          ...(protectedPayload.is_suspended !== undefined ? { is_suspended: Boolean(protectedPayload.is_suspended) } : {}),
+          ...(protectedPayload.suspended_reason !== undefined ? { suspended_reason: protectedPayload.suspended_reason } : {}),
         };
       }
 
@@ -3193,6 +3276,8 @@ export const PocketBaseService = {
         ...(protectedPayload.is_level1_approver !== undefined ? { is_level1_approver: protectedPayload.is_level1_approver } : {}),
         ...(protectedPayload.is_level2_approver !== undefined ? { is_level2_approver: protectedPayload.is_level2_approver } : {}),
         ...(protectedPayload.is_final_approver !== undefined ? { is_final_approver: protectedPayload.is_final_approver } : {}),
+        ...(protectedPayload.is_suspended !== undefined ? { is_suspended: Boolean(protectedPayload.is_suspended) } : {}),
+        ...(protectedPayload.suspended_reason !== undefined ? { suspended_reason: protectedPayload.suspended_reason } : {}),
       };
 
       const empSync = actorIsStrictSuperAdmin
@@ -3284,6 +3369,46 @@ export const PocketBaseService = {
         );
       }
 
+      if (actorIsStrictSuperAdmin && updates.isSuspended !== undefined) {
+        const nextSuspended = Boolean(updates.isSuspended);
+        const nextReason = nextSuspended
+          ? (updates.suspendedReason ?? updated?.suspended_reason ?? null)
+          : null;
+        const nextStatus = nextSuspended ? 'Inactive' : 'Active';
+        const suspensionOverride: Record<string, any> = {
+          is_suspended: nextSuspended,
+          isSuspended: nextSuspended,
+          suspended_reason: nextReason,
+          suspendedReason: nextReason,
+          status: nextStatus,
+        };
+        const ovEmail = cleanEmail || lookupEmail || String(updated?.email || '').trim().toLowerCase();
+        if (ovEmail) writeLocalHrOverride(ovEmail, suspensionOverride);
+        if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, suspensionOverride);
+        if (targetId) writeLocalHrOverride(targetId, suspensionOverride);
+        patchCachedUnifiedDirectoryEntry(
+          { id: linkedEmployeeId || targetId, employeeId: linkedEmployeeId, userId: targetId, email: ovEmail },
+          {
+            isSuspended: nextSuspended,
+            suspendedReason: nextReason || undefined,
+            status: nextStatus,
+          }
+        );
+        patchMonthlyStaffBirthdaysCacheFromEmployee({
+          id: linkedEmployeeId || targetId,
+          employeeId: linkedEmployeeId,
+          userId: targetId,
+          email: ovEmail,
+          fullName: updated?.full_name || updated?.name || updates.name,
+          role: updated?.role_title || updates.roleTitle || updates.role,
+          department: updated?.branch_name || updates.branchName,
+          dateOfBirth: extractDobFromRecord(empSync.employee, updated),
+          status: nextStatus,
+          isSuspended: nextSuspended,
+        });
+        emitStaffBirthdaysUpdated();
+      }
+
       if (hasApproverFlagUpdate) {
         const approverOverride: Record<string, any> = {};
         if (payload.is_level1_approver !== undefined) approverOverride.is_level1_approver = payload.is_level1_approver;
@@ -3355,6 +3480,8 @@ export const PocketBaseService = {
           is_employee: true,
           has_user_account: true,
           is_system_user: true,
+          ...(protectedPayload.is_suspended !== undefined ? { is_suspended: Boolean(protectedPayload.is_suspended), isSuspended: Boolean(protectedPayload.is_suspended) } : {}),
+          ...(protectedPayload.suspended_reason !== undefined ? { suspended_reason: protectedPayload.suspended_reason, suspendedReason: protectedPayload.suspended_reason } : {}),
           ...(payload.is_level1_approver !== undefined ? { is_level1_approver: payload.is_level1_approver } : {}),
           ...(payload.is_level2_approver !== undefined ? { is_level2_approver: payload.is_level2_approver } : {}),
           ...(payload.is_final_approver !== undefined ? { is_final_approver: payload.is_final_approver } : {}),
@@ -3370,45 +3497,137 @@ export const PocketBaseService = {
   },
 
   async deleteStaff(staffId: string, email?: string): Promise<boolean> {
+    const res = await this.deleteStaffWithResult(staffId, email);
+    return res.success;
+  },
+
+  async deleteStaffWithResult(
+    staffId: string,
+    email?: string
+  ): Promise<{ success: boolean; error?: string }> {
     if (!isOnlySuperAdmin(getEffectiveUser())) {
-      return false;
+      return {
+        success: false,
+        error: 'Restricted: Only Super Administrators can permanently remove user accounts.',
+      };
     }
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (cleanEmail === 'infosightug@gmail.com' || staffId === 'user-admin') {
+      return {
+        success: false,
+        error: 'The primary Firm Owner account cannot be removed.',
+      };
+    }
+
     try {
       let targetId = isValidPocketBaseId(staffId) ? staffId : '';
       let existingRecord: any = null;
       if (targetId) {
         existingRecord = await pb.collection('users').getOne(targetId).catch(() => null);
       }
-      if (!targetId && email) {
+      if (!targetId && cleanEmail) {
         const found = await pb
           .collection('users')
-          .getFirstListItem(`email="${escapePbFilterValue(email.trim().toLowerCase())}"`)
+          .getFirstListItem(`email="${escapePbFilterValue(cleanEmail)}"`)
           .catch(() => null);
         if (found?.id) {
           targetId = found.id;
           existingRecord = found;
         }
       }
-      if (!targetId) return false;
-      await pb.collection('users').delete(targetId);
-      if (existingRecord?.employee_id) {
-        await pb
-          .collection('employees')
-          .update(existingRecord.employee_id, {
-            user_id: null,
-            has_user_account: false,
-            is_system_user: false,
-          })
-          .catch(() => null);
+
+      const resolvedEmail = cleanEmail || String(existingRecord?.email || '').trim().toLowerCase();
+      if (resolvedEmail === 'infosightug@gmail.com') {
+        return {
+          success: false,
+          error: 'The primary Firm Owner account cannot be removed.',
+        };
       }
+
+      let deletedViaServer = false;
+      if (typeof window !== 'undefined') {
+        try {
+          const token = pb.authStore.token || '';
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const query = resolvedEmail ? `?email=${encodeURIComponent(resolvedEmail)}` : '';
+          const res = await fetch(
+            `/api/users/${encodeURIComponent(targetId || staffId || 'by-email')}${query}`,
+            {
+              method: 'DELETE',
+              headers,
+              body: JSON.stringify({ email: resolvedEmail || undefined }),
+            }
+          );
+          const json = await res.json().catch(() => null);
+          if (res.ok && json?.success) {
+            deletedViaServer = true;
+            if (!targetId && json?.deletedId) {
+              targetId = String(json.deletedId);
+            }
+          } else if (res.status !== 404) {
+            return {
+              success: false,
+              error: json?.error || `Failed to remove user account (HTTP ${res.status}).`,
+            };
+          }
+        } catch {
+          // Server endpoint unreachable (static preview); fall back to direct PocketBase delete below
+        }
+      }
+
+      if (!deletedViaServer) {
+        if (!targetId) {
+          return {
+            success: false,
+            error: 'User account record could not be located in PocketBase.',
+          };
+        }
+        try {
+          await pb.collection('users').delete(targetId);
+        } catch (pbErr: any) {
+          const status = Number(pbErr?.status ?? pbErr?.response?.code ?? 0);
+          if (status !== 404) {
+            return {
+              success: false,
+              error: formatPocketBaseError(pbErr, 'PocketBase rejected user account deletion.'),
+            };
+          }
+        }
+      }
+
+      await unlinkEmployeeFromUser({
+        employeeId: existingRecord?.employee_id || null,
+        userId: targetId || staffId,
+        email: resolvedEmail || cleanEmail,
+      });
+
+      const matchCriteria = {
+        id: staffId || targetId,
+        employeeId: existingRecord?.employee_id || null,
+        userId: targetId || staffId,
+        email: resolvedEmail || cleanEmail,
+      };
+      removeLocalHrOverride(matchCriteria);
+      removeCachedUnifiedDirectoryEntry(matchCriteria);
+      invalidateUnifiedDirectoryCache();
+      invalidateMonthlyStaffBirthdaysCache();
       invalidatePbCache('pb:list:users');
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
-      emitStaffEmployeesUpdated({ source: 'deleteStaff', userId: targetId });
-      return true;
-    } catch {
-      return false;
+      emitStaffBirthdaysUpdated();
+      emitStaffEmployeesUpdated({
+        source: 'deleteStaff',
+        userId: targetId || staffId,
+        employeeId: existingRecord?.employee_id || null,
+      });
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: formatPocketBaseError(err, 'Failed to remove user account.'),
+      };
     }
   },
 

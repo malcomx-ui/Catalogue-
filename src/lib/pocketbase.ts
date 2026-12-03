@@ -707,6 +707,8 @@ const OPTIONAL_USER_EXTRA_FIELDS = [
   'is_level1_approver',
   'is_level2_approver',
   'is_final_approver',
+  'is_suspended',
+  'suspended_reason',
   'has_user_account',
   'is_system_user',
   'employee_id',
@@ -726,6 +728,15 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
   const recTitleLower = recTitle.toLowerCase();
   const recEmail = String(record?.email || requestedPayload?.email || '').trim().toLowerCase();
 
+  const suspensionPreserveExtras: Record<string, any> = {
+    ...(requestedPayload?.is_suspended !== undefined
+      ? { is_suspended: Boolean(requestedPayload.is_suspended) }
+      : {}),
+    ...(requestedPayload?.suspended_reason !== undefined
+      ? { suspended_reason: requestedPayload.suspended_reason }
+      : {}),
+  };
+
   if (
     recEmail === 'charlesmuhumuza@mkadvocates.ug' ||
     reqRoleLower === 'managing_partner' ||
@@ -744,6 +755,7 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
           ? record.role_title
           : 'Managing Partner',
       is_super_admin: false,
+      ...suspensionPreserveExtras,
     };
   }
   if (
@@ -777,6 +789,7 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
       role_title: cleanDisplayTitle,
       is_super_admin: false,
       is_branch_admin: false,
+      ...suspensionPreserveExtras,
     };
   }
   if (
@@ -790,12 +803,17 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
       role: 'finance_assistant',
       role_id: 'role-finance-assistant',
       role_title: reqTitle || record?.role_title || 'Finance Assistant',
+      ...suspensionPreserveExtras,
     };
   }
 
-  // Preserve explicitly requested role, role_id, role_title, and admin flags if PocketBase omitted unknown fields or used a select fallback
+  // Preserve explicitly requested role, role_id, role_title, and admin/suspension flags if PocketBase omitted unknown fields or used a select fallback
   const hasRequestedRole = Boolean(reqRole || reqRoleId || reqTitle);
-  if (!hasRequestedRole) return record;
+  if (!hasRequestedRole) {
+    return Object.keys(suspensionPreserveExtras).length > 0
+      ? { ...record, ...suspensionPreserveExtras }
+      : record;
+  }
 
   return {
     ...record,
@@ -804,6 +822,7 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
     ...(reqTitle ? { role_title: reqTitle } : {}),
     ...(requestedPayload?.is_super_admin !== undefined ? { is_super_admin: Boolean(requestedPayload.is_super_admin) } : {}),
     ...(requestedPayload?.is_branch_admin !== undefined ? { is_branch_admin: Boolean(requestedPayload.is_branch_admin) } : {}),
+    ...suspensionPreserveExtras,
   };
 }
 

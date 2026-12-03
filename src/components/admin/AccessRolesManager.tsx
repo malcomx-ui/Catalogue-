@@ -494,34 +494,45 @@ export const AccessRolesManager: React.FC = () => {
   };
 
   const handleConfirmSuspend = async () => {
-    if (!suspendTargetUser) return;
+    if (!suspendTargetUser || updatingUserId) return;
+    const target = suspendTargetUser;
+    setUpdatingUserId(target.id);
     try {
-      await toggleSuspendUser(suspendTargetUser.id, suspendReason);
-      showToast('success', `${suspendTargetUser.name} access hold updated.`);
-      setSuspendTargetUser(null);
+      const res = await toggleSuspendUser(target.id, suspendReason);
+      if (res.success) {
+        showToast('success', `${target.name} suspended and blocked from signing in.`);
+        setSuspendTargetUser(null);
+      } else {
+        showToast('error', res.error || 'Could not update user suspension status.');
+      }
     } catch (err: any) {
       console.error('Suspend user error:', err);
       showToast('error', err?.message || 'Could not update user suspension status.');
+    } finally {
+      setUpdatingUserId(null);
     }
   };
 
   const handleConfirmDeleteUser = async () => {
-    if (!deleteTargetUser || !canDeleteStaff) {
+    if (!deleteTargetUser || !canDeleteStaff || updatingUserId) {
       setDeleteTargetUser(null);
       return;
     }
     const target = deleteTargetUser;
-    setDeleteTargetUser(null);
+    setUpdatingUserId(target.id);
     try {
       const ok = await deleteUser(target.id);
       if (ok) {
-        showToast('success', `${target.name} removed from active directory.`);
+        setDeleteTargetUser(null);
+        showToast('success', `${target.name} removed permanently.`);
       } else {
-        showToast('error', `Could not delete ${target.name}.`);
+        showToast('error', `Could not delete ${target.name}. Please check PocketBase permissions.`);
       }
     } catch (err: any) {
       console.error('Delete user error:', err);
       showToast('error', err?.message || `Could not delete ${target.name}.`);
+    } finally {
+      setUpdatingUserId(null);
     }
   };
 
@@ -1013,10 +1024,22 @@ NOTIFY pgrst, 'reload schema';`;
                                         <Ban className="w-3.5 h-3.5" />
                                       ),
                                       dividerBefore: true,
-                                      onClick: () => {
+                                      onClick: async () => {
                                         if (user.isSuspended) {
-                                          toggleSuspendUser(user.id);
-                                          showToast('success', `${user.name} reactivated.`);
+                                          if (updatingUserId) return;
+                                          setUpdatingUserId(user.id);
+                                          try {
+                                            const res = await toggleSuspendUser(user.id);
+                                            if (res.success) {
+                                              showToast('success', `${user.name} reactivated.`);
+                                            } else {
+                                              showToast('error', res.error || `Could not reactivate ${user.name}.`);
+                                            }
+                                          } catch (err: any) {
+                                            showToast('error', err?.message || `Could not reactivate ${user.name}.`);
+                                          } finally {
+                                            setUpdatingUserId(null);
+                                          }
                                         } else {
                                           setSuspendTargetUser(user);
                                         }
@@ -1859,8 +1882,10 @@ NOTIFY pgrst, 'reload schema';`;
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-2 text-xs"
             />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setSuspendTargetUser(null)} className="px-3.5 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">Cancel</button>
-              <button type="button" onClick={handleConfirmSuspend} className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-semibold">Confirm Suspension</button>
+              <button type="button" disabled={Boolean(updatingUserId)} onClick={() => setSuspendTargetUser(null)} className="px-3.5 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50">Cancel</button>
+              <button type="button" disabled={Boolean(updatingUserId)} onClick={handleConfirmSuspend} className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-xl font-semibold">
+                {updatingUserId ? 'Suspending...' : 'Confirm Suspension'}
+              </button>
             </div>
           </div>
         </div>
@@ -1875,8 +1900,10 @@ NOTIFY pgrst, 'reload schema';`;
               Are you sure you want to permanently remove <strong className="text-slate-900 dark:text-slate-200">{deleteTargetUser.name}</strong> ({deleteTargetUser.email}) from the firm directory?
             </p>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setDeleteTargetUser(null)} className="px-3.5 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">Cancel</button>
-              <button type="button" onClick={handleConfirmDeleteUser} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-semibold">Delete Account</button>
+              <button type="button" disabled={Boolean(updatingUserId)} onClick={() => setDeleteTargetUser(null)} className="px-3.5 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50">Cancel</button>
+              <button type="button" disabled={Boolean(updatingUserId)} onClick={handleConfirmDeleteUser} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white rounded-xl font-semibold">
+                {updatingUserId ? 'Deleting...' : 'Delete Account'}
+              </button>
             </div>
           </div>
         </div>

@@ -31,6 +31,7 @@ const UNIFIED_DIRECTORY_MEMORY_TTL_MS = 60000;
 const UNIFIED_DIRECTORY_SNAPSHOT_MAX_AGE_MS = 10 * 60 * 1000;
 
 let memoryUnifiedDirectorySnapshot: { items: UnifiedStaffMember[]; savedAt: number } | null = null;
+let lastUnifiedFetchWasAuthoritative = false;
 
 export interface UnifiedStaffMember {
   key: string;
@@ -186,6 +187,161 @@ export function patchCachedUnifiedDirectoryEntry(
   return next;
 }
 
+export function removeLocalHrOverride(match: {
+  id?: string | null;
+  employeeId?: string | null;
+  userId?: string | null;
+  email?: string | null;
+}): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const existing = readLocalHrOverrides();
+    const targetId = String(match.id || '').trim().toLowerCase();
+    const targetEmpId = String(match.employeeId || '').trim().toLowerCase();
+    const targetUserId = String(match.userId || '').trim().toLowerCase();
+    const targetEmail = String(match.email || '').trim().toLowerCase();
+    if (!targetId && !targetEmpId && !targetUserId && !targetEmail) return;
+
+    let changed = false;
+    Object.keys(existing).forEach((rawKey) => {
+      const ov = existing[rawKey];
+      const keyLower = rawKey.trim().toLowerCase();
+      const ovEmail = String(ov?.email || '').trim().toLowerCase();
+      const ovUid = String(ov?.user_id || ov?.userId || '').trim().toLowerCase();
+      const ovEmpId = String(ov?.employee_id || ov?.employeeId || '').trim().toLowerCase();
+      const ovId = String(ov?.id || '').trim().toLowerCase();
+      const isMatch = Boolean(
+        (targetEmail && (keyLower === targetEmail || ovEmail === targetEmail)) ||
+          (targetUserId && (keyLower === targetUserId || ovUid === targetUserId || ovId === targetUserId)) ||
+          (targetEmpId && (keyLower === targetEmpId || ovEmpId === targetEmpId || ovId === targetEmpId)) ||
+          (targetId && (keyLower === targetId || ovId === targetId || ovUid === targetId || ovEmpId === targetId))
+      );
+      if (isMatch) {
+        delete existing[rawKey];
+        changed = true;
+      }
+    });
+
+    if (changed) {
+      window.localStorage.setItem(LOCAL_HR_OVERRIDES_STORAGE_KEY, JSON.stringify(existing));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function pruneStaleUserLocalOverrides(
+  liveUsers: Array<{
+    id?: string | null;
+    employeeId?: string | null;
+    employee_id?: string | null;
+    email?: string | null;
+  }>
+): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const existing = readLocalHrOverrides();
+    const liveEmails = new Set(
+      (liveUsers || []).map((u) => String(u?.email || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const liveUserIds = new Set(
+      (liveUsers || []).map((u) => String(u?.id || '').trim()).filter(Boolean)
+    );
+    const liveEmpIds = new Set(
+      (liveUsers || [])
+        .map((u) => String(u?.employeeId || u?.employee_id || '').trim())
+        .filter(Boolean)
+    );
+
+    let changed = false;
+    Object.keys(existing).forEach((rawKey) => {
+      const ov = existing[rawKey];
+      if (!ov || typeof ov !== 'object') return;
+      const claimsUserAccount = Boolean(
+        ov.has_user_account ||
+          ov.hasUserAccount ||
+          ov.is_system_user ||
+          ov.isSystemUser ||
+          isValidPocketBaseId(ov.user_id || ov.userId)
+      );
+      if (!claimsUserAccount) return;
+
+      const keyLower = rawKey.trim().toLowerCase();
+      const ovEmail = String(ov.email || (keyLower.includes('@') ? keyLower : '')).trim().toLowerCase();
+      const ovUid = String(ov.user_id || ov.userId || '').trim();
+      const ovEmpId = String(ov.employee_id || ov.employeeId || '').trim();
+      const ovId = String(ov.id || '').trim();
+
+      const matchesLive = Boolean(
+        (ovEmail && liveEmails.has(ovEmail)) ||
+          (ovUid && liveUserIds.has(ovUid)) ||
+          (ovId && liveUserIds.has(ovId)) ||
+          (ovEmpId && liveEmpIds.has(ovEmpId))
+      );
+      if (matchesLive) return;
+
+      const hasEmployeeRecordRef = Boolean(
+        ovEmpId ||
+          (!keyLower.includes('@') && isValidPocketBaseId(rawKey) && !ovUid) ||
+          ov.first_name ||
+          ov.last_name ||
+          extractDobFromRecord(ov)
+      );
+      if (hasEmployeeRecordRef && (!ovUid || keyLower !== ovUid.toLowerCase())) {
+        existing[rawKey] = {
+          ...ov,
+          user_id: null,
+          userId: null,
+          has_user_account: false,
+          hasUserAccount: false,
+          is_system_user: false,
+          isSystemUser: false,
+        };
+      } else {
+        delete existing[rawKey];
+      }
+      changed = true;
+    });
+
+    if (changed) {
+      window.localStorage.setItem(LOCAL_HR_OVERRIDES_STORAGE_KEY, JSON.stringify(existing));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function removeCachedUnifiedDirectoryEntry(match: {
+  id?: string | null;
+  employeeId?: string | null;
+  userId?: string | null;
+  email?: string | null;
+}): UnifiedStaffMember[] | null {
+  const current = readCachedUnifiedDirectory();
+  if (!current || current.length === 0) return null;
+
+  const targetId = String(match.id || '').trim();
+  const targetEmpId = String(match.employeeId || '').trim();
+  const targetUserId = String(match.userId || '').trim();
+  const targetEmail = String(match.email || '').trim().toLowerCase();
+  if (!targetId && !targetEmpId && !targetUserId && !targetEmail) return current;
+
+  const next = current.filter((item) => {
+    const isMatch = Boolean(
+      (targetEmpId && (item.employeeId === targetEmpId || item.id === targetEmpId)) ||
+        (targetUserId && (item.userId === targetUserId || item.id === targetUserId)) ||
+        (targetId && (item.id === targetId || item.employeeId === targetId || item.userId === targetId)) ||
+        (targetEmail && item.email && item.email.toLowerCase() === targetEmail)
+    );
+    return !isMatch;
+  });
+
+  if (next.length !== current.length) {
+    writeCachedUnifiedDirectory(next);
+  }
+  return next;
+}
+
 export function invalidateUnifiedDirectoryCache(): void {
   memoryUnifiedDirectorySnapshot = null;
   if (typeof window !== 'undefined' && window.localStorage) {
@@ -231,8 +387,10 @@ export function mergeUnifiedStaffRecords(
   options?: {
     localOverrides?: Record<string, any>;
     fallbackUsers?: Record<string, any>[];
+    authoritativeUsers?: boolean;
   }
 ): UnifiedStaffMember[] {
+  const authoritativeUsers = Boolean(options?.authoritativeUsers);
   const clusters: StaffCluster[] = [];
   const byEmail = new Map<string, StaffCluster>();
   const byUserId = new Map<string, StaffCluster>();
@@ -298,12 +456,16 @@ export function mergeUnifiedStaffRecords(
   };
 
   // 1. Live PocketBase `users` records
+  const liveUserEmails = new Set<string>();
+  const liveUserIds = new Set<string>();
   (usersRows || []).forEach((u) => {
     if (!u || isPlaceholderFirmStaffRecord(u)) return;
     const email = String(u.email || '').trim().toLowerCase();
     const uid = String(u.id || u.user_id || u.userId || '').trim();
     const empId = String(u.employee_id || u.employeeId || '').trim();
     if (!email && !uid) return;
+    if (email) liveUserEmails.add(email);
+    if (uid) liveUserIds.add(uid);
     const c = resolveOrCreateCluster(email, uid, empId);
     c.userRow = c.userRow ? { ...c.userRow, ...u } : u;
   });
@@ -319,13 +481,20 @@ export function mergeUnifiedStaffRecords(
     c.empRow = c.empRow ? { ...c.empRow, ...e } : e;
   });
 
-  // 3. Fallback AppContext users (e.g. if PocketBase listRule limited `users` to self)
+  // 3. Fallback AppContext users (skipped for deleted users when PocketBase users list is authoritative)
   (options?.fallbackUsers || []).forEach((f) => {
     if (!f || isPlaceholderFirmStaffRecord(f)) return;
     const email = String(f.email || '').trim().toLowerCase();
     const uid = String(f.userId || f.user_id || f.id || '').trim();
     const empId = String(f.employeeId || f.employee_id || '').trim();
     if (!email && !uid) return;
+    if (
+      authoritativeUsers &&
+      !(email && liveUserEmails.has(email)) &&
+      !(uid && liveUserIds.has(uid))
+    ) {
+      return;
+    }
     const c = resolveOrCreateCluster(email, uid, empId);
     c.fallbackRow = c.fallbackRow ? { ...c.fallbackRow, ...f } : f;
   });
@@ -350,59 +519,69 @@ export function mergeUnifiedStaffRecords(
 
     if (existing) {
       existing.overrideRow = { ...(existing.overrideRow || {}), ...ov };
-    } else if (ov.first_name || ov.full_name || extractDobFromRecord(ov)) {
+    } else if (!authoritativeUsers && (ov.first_name || ov.full_name || extractDobFromRecord(ov))) {
       const c = resolveOrCreateCluster(email, uid, empId);
       c.overrideRow = ov;
     }
   });
 
-  return clusters.map((cluster) => {
+  const activeClusters = authoritativeUsers
+    ? clusters.filter((c) => Boolean(c.userRow || c.empRow))
+    : clusters;
+
+  return activeClusters.map((cluster) => {
     const u = cluster.userRow || cluster.fallbackRow || {};
     const e = cluster.empRow || {};
     const ov = cluster.overrideRow || {};
 
     const email = String(e.email || u.email || ov.email || '').trim().toLowerCase();
     const employeeIdRaw = String(e.id || u.employee_id || u.employeeId || ov.employee_id || '').trim();
-    const userIdRaw = String(
-      cluster.userRow?.id ||
-        cluster.fallbackRow?.userId ||
-        cluster.fallbackRow?.user_id ||
-        (cluster.fallbackRow?.hasUserAccount !== false ? cluster.fallbackRow?.id : '') ||
-        e.user_id ||
-        e.userId ||
-        ov.user_id ||
-        ''
-    ).trim();
+    const userIdRaw = authoritativeUsers
+      ? String(cluster.userRow?.id || cluster.userRow?.user_id || cluster.userRow?.userId || '').trim()
+      : String(
+          cluster.userRow?.id ||
+            cluster.fallbackRow?.userId ||
+            cluster.fallbackRow?.user_id ||
+            (cluster.fallbackRow?.hasUserAccount !== false ? cluster.fallbackRow?.id : '') ||
+            e.user_id ||
+            e.userId ||
+            ov.user_id ||
+            ''
+        ).trim();
 
     const employeeId = employeeIdRaw && employeeIdRaw !== userIdRaw ? employeeIdRaw : employeeIdRaw || null;
     const userId = userIdRaw || null;
 
-    const hasRealUserRecord = Boolean(
-      cluster.userRow?.id ||
-        (cluster.fallbackRow?.id &&
-          cluster.fallbackRow?.hasUserAccount !== false &&
-          cluster.fallbackRow?.has_user_account !== false &&
-          cluster.fallbackRow?.isSystemUser !== false &&
-          cluster.fallbackRow?.is_system_user !== false) ||
-        isValidPocketBaseId(ov.user_id || ov.userId)
-    );
+    const hasRealUserRecord = authoritativeUsers
+      ? Boolean(cluster.userRow?.id || cluster.userRow?.email)
+      : Boolean(
+          cluster.userRow?.id ||
+            (cluster.fallbackRow?.id &&
+              cluster.fallbackRow?.hasUserAccount !== false &&
+              cluster.fallbackRow?.has_user_account !== false &&
+              cluster.fallbackRow?.isSystemUser !== false &&
+              cluster.fallbackRow?.is_system_user !== false) ||
+            isValidPocketBaseId(ov.user_id || ov.userId)
+        );
     const hasExplicitOvSys =
       ov.has_user_account !== undefined ||
       ov.hasUserAccount !== undefined ||
       ov.is_system_user !== undefined ||
       ov.isSystemUser !== undefined;
-    const hasAccountFlag = Boolean(
-      hasRealUserRecord ||
-        (hasExplicitOvSys
-          ? Boolean(ov.has_user_account ?? ov.hasUserAccount ?? ov.is_system_user ?? ov.isSystemUser)
-          : Boolean(
-              e.has_user_account ||
-                e.hasUserAccount ||
-                e.is_system_user ||
-                e.isSystemUser ||
-                isValidPocketBaseId(e.user_id || e.userId)
-            ))
-    );
+    const hasAccountFlag = authoritativeUsers
+      ? hasRealUserRecord
+      : Boolean(
+          hasRealUserRecord ||
+            (hasExplicitOvSys
+              ? Boolean(ov.has_user_account ?? ov.hasUserAccount ?? ov.is_system_user ?? ov.isSystemUser)
+              : Boolean(
+                  e.has_user_account ||
+                    e.hasUserAccount ||
+                    e.is_system_user ||
+                    e.isSystemUser ||
+                    isValidPocketBaseId(e.user_id || e.userId)
+                ))
+        );
 
     const isEmployeeFlag =
       e.is_employee !== undefined
@@ -536,12 +715,34 @@ export function mergeUnifiedStaffRecords(
     const dob = preferOvDob ? explicitOverrideDob.value : (serverDob || explicitOverrideDob.value);
     const phone = String(ov.phone_number || e.phone_number || u.phone || u.phone_number || '').trim() || null;
 
-    const isSuspended = Boolean(u.is_suspended ?? u.isSuspended) ||
-      String(ov.status || e.status || '').trim().toLowerCase() === 'inactive';
+    const ovHasSuspended =
+      ov.is_suspended !== undefined ||
+      ov.isSuspended !== undefined ||
+      String(ov.status || '').trim() !== '';
+    const uHasSuspended = u.is_suspended !== undefined || u.isSuspended !== undefined;
+    const empHasStatus = String(e.status || '').trim() !== '';
 
-    const status =
-      String(ov.status || e.status || '').trim() ||
-      (isSuspended ? 'Inactive' : 'Active');
+    const isSuspended = (() => {
+      if (ovHasSuspended && ovUpdatedMs >= Math.max(userUpdatedMs, empUpdatedMs) - 5000) {
+        return ov.is_suspended !== undefined || ov.isSuspended !== undefined
+          ? Boolean(ov.is_suspended ?? ov.isSuspended)
+          : String(ov.status || '').trim().toLowerCase() === 'inactive';
+      }
+      if (uHasSuspended && userUpdatedMs >= empUpdatedMs - 5000) {
+        return Boolean(u.is_suspended ?? u.isSuspended);
+      }
+      if (empHasStatus) {
+        return String(e.status || '').trim().toLowerCase() === 'inactive';
+      }
+      return Boolean(u.is_suspended ?? u.isSuspended) ||
+        String(ov.status || e.status || '').trim().toLowerCase() === 'inactive';
+    })();
+
+    const status = isSuspended
+      ? 'Inactive'
+      : String(e.status || '').trim().toLowerCase() === 'inactive'
+      ? 'Active'
+      : String(ov.status || e.status || '').trim() || 'Active';
 
     const source: UnifiedStaffMember['source'] =
       employeeId && hasAccountFlag
@@ -624,7 +825,9 @@ export function mergeUnifiedStaffRecords(
       ),
       mustChangePassword: Boolean(u.must_change_password ?? u.mustChangePassword),
       isSuspended,
-      suspendedReason: u.suspended_reason || u.suspendedReason || undefined,
+      suspendedReason: isSuspended
+        ? (ov.suspended_reason || ov.suspendedReason || u.suspended_reason || u.suspendedReason || cluster.fallbackRow?.suspendedReason || undefined)
+        : undefined,
       createdAt: String(e.created_at || e.created || u.created_at || u.created || '').trim() || null,
       source,
     };
@@ -713,6 +916,8 @@ export async function loadUnifiedDirectory(options?: {
     async () => {
       let pbUsers: any[] = [];
       let pbUsersCount = 0;
+      let pbUsersFetchedOk = false;
+      let serverAuthoritative = false;
 
       const usersFetchPromise = (async () => {
         try {
@@ -720,6 +925,7 @@ export async function loadUnifiedDirectory(options?: {
           if (Array.isArray(direct)) {
             pbUsers = direct;
             pbUsersCount = direct.length;
+            pbUsersFetchedOk = true;
             return;
           }
         } catch (err: any) {
@@ -732,6 +938,7 @@ export async function loadUnifiedDirectory(options?: {
         if (!paged.error && Array.isArray(paged.data)) {
           pbUsers = paged.data;
           pbUsersCount = paged.data.length;
+          pbUsersFetchedOk = true;
         }
       })();
 
@@ -751,50 +958,67 @@ export async function loadUnifiedDirectory(options?: {
           });
           if (res.ok) {
             const json = await res.json().catch(() => null);
-            if (Array.isArray(json?.data) && json.data.length > 0) {
-              json.data.forEach((p: any) => {
-                if (!p || isPlaceholderFirmStaffRecord(p)) return;
-                const pEmail = String(p.email || '').trim().toLowerCase();
-                const pId = String(p.id || '').trim();
-                const matchIdx = pbUsers.findIndex(
-                  (u) =>
-                    (pEmail && String(u?.email || '').trim().toLowerCase() === pEmail) ||
-                    (pId && String(u?.id || '').trim() === pId)
-                );
-                if (matchIdx >= 0) {
-                  const existingPb = pbUsers[matchIdx];
-                  const existingDob = extractDobFromRecord(existingPb);
-                  const serverDob = extractDobFromRecord(p);
-                  const serverMs = Date.parse(String(p.updatedAt || p.updated_at || '')) || 0;
-                  const pbMs = Date.parse(String(existingPb?.updated || existingPb?.updated_at || '')) || 0;
-                  if (
-                    serverMs >= pbMs - 5000 ||
-                    (!existingPb?.role_id && p.role_id) ||
-                    (!existingPb?.role_title && p.role_title) ||
-                    (!existingDob && serverDob)
-                  ) {
-                    const mergedDob = existingDob || serverDob || null;
-                    pbUsers[matchIdx] = {
-                      ...existingPb,
-                      role: p.role || existingPb.role,
-                      role_id: p.role_id || existingPb.role_id,
-                      role_title: p.role_title || existingPb.role_title,
-                      is_super_admin: p.is_super_admin ?? existingPb.is_super_admin,
-                      is_branch_admin: p.is_branch_admin ?? existingPb.is_branch_admin,
-                      branch_id: p.branch_id || existingPb.branch_id,
-                      branch_name: p.branch_name || existingPb.branch_name,
-                      branch: p.branch || existingPb.branch,
-                      is_level1_approver: p.is_level1_approver ?? existingPb.is_level1_approver,
-                      is_level2_approver: p.is_level2_approver ?? existingPb.is_level2_approver,
-                      is_final_approver: p.is_final_approver ?? existingPb.is_final_approver,
-                      ...(mergedDob ? { date_of_birth: mergedDob, dateOfBirth: mergedDob } : {}),
-                      updatedAt: p.updatedAt || existingPb.updatedAt,
-                    };
+            serverAuthoritative = Boolean(json?.authoritative);
+            if (Array.isArray(json?.data)) {
+              if (serverAuthoritative && !pbUsersFetchedOk) {
+                pbUsers = json.data.filter((p: any) => p && !isPlaceholderFirmStaffRecord(p));
+                pbUsersCount = pbUsers.length;
+                pbUsersFetchedOk = true;
+              } else {
+                const serverProfiles = json.data.filter((p: any) => p && !isPlaceholderFirmStaffRecord(p));
+                serverProfiles.forEach((p: any) => {
+                  const pEmail = String(p.email || '').trim().toLowerCase();
+                  const pId = String(p.id || '').trim();
+                  const matchIdx = pbUsers.findIndex(
+                    (u) =>
+                      (pEmail && String(u?.email || '').trim().toLowerCase() === pEmail) ||
+                      (pId && String(u?.id || '').trim() === pId)
+                  );
+                  if (matchIdx >= 0) {
+                    const existingPb = pbUsers[matchIdx];
+                    const existingDob = extractDobFromRecord(existingPb);
+                    const serverDob = extractDobFromRecord(p);
+                    const serverMs = Date.parse(String(p.updatedAt || p.updated_at || '')) || 0;
+                    const pbMs = Date.parse(String(existingPb?.updated || existingPb?.updated_at || '')) || 0;
+                    const preferServerSuspension =
+                      p.is_suspended !== undefined &&
+                      (serverMs >= pbMs - 5000 || existingPb?.is_suspended === undefined);
+                    if (
+                      serverMs >= pbMs - 5000 ||
+                      preferServerSuspension ||
+                      (!existingPb?.role_id && p.role_id) ||
+                      (!existingPb?.role_title && p.role_title) ||
+                      (!existingDob && serverDob)
+                    ) {
+                      const mergedDob = existingDob || serverDob || null;
+                      pbUsers[matchIdx] = {
+                        ...existingPb,
+                        role: p.role || existingPb.role,
+                        role_id: p.role_id || existingPb.role_id,
+                        role_title: p.role_title || existingPb.role_title,
+                        is_super_admin: p.is_super_admin ?? existingPb.is_super_admin,
+                        is_branch_admin: p.is_branch_admin ?? existingPb.is_branch_admin,
+                        branch_id: p.branch_id || existingPb.branch_id,
+                        branch_name: p.branch_name || existingPb.branch_name,
+                        branch: p.branch || existingPb.branch,
+                        is_level1_approver: p.is_level1_approver ?? existingPb.is_level1_approver,
+                        is_level2_approver: p.is_level2_approver ?? existingPb.is_level2_approver,
+                        is_final_approver: p.is_final_approver ?? existingPb.is_final_approver,
+                        is_suspended: preferServerSuspension
+                          ? Boolean(p.is_suspended)
+                          : (existingPb.is_suspended ?? p.is_suspended),
+                        suspended_reason: preferServerSuspension
+                          ? (p.suspended_reason ?? undefined)
+                          : (existingPb.suspended_reason ?? p.suspended_reason),
+                        ...(mergedDob ? { date_of_birth: mergedDob, dateOfBirth: mergedDob } : {}),
+                        updatedAt: p.updatedAt || existingPb.updatedAt,
+                      };
+                    }
+                  } else if ((pbUsersCount <= 1 || serverAuthoritative) && (pEmail || pId)) {
+                    pbUsers.push(p);
                   }
-                } else if (pbUsersCount <= 1 && (pEmail || pId)) {
-                  pbUsers.push(p);
-                }
-              });
+                });
+              }
             }
           }
         } catch {
@@ -802,7 +1026,23 @@ export async function loadUnifiedDirectory(options?: {
         }
       }
 
-      if (pb.authStore.isValid && pb.authStore.record) {
+      const authRec = pb.authStore.record as Record<string, any> | null;
+      const authRoleLower = String(authRec?.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      const authIsSuperAdmin = Boolean(
+        pb.authStore.isValid &&
+          authRec &&
+          (authRec.is_super_admin === true ||
+            String(authRec.email || '').trim().toLowerCase() === 'infosightug@gmail.com' ||
+            authRoleLower === 'super_admin' ||
+            authRoleLower === 'superadmin' ||
+            authRoleLower === 'system_admin')
+      );
+      const isAuthoritativeUsers = Boolean(
+        serverAuthoritative || (pbUsersFetchedOk && (pbUsersCount > 1 || authIsSuperAdmin))
+      );
+      lastUnifiedFetchWasAuthoritative = isAuthoritativeUsers;
+
+      if (!isAuthoritativeUsers && pb.authStore.isValid && pb.authStore.record) {
         const selfRec: any = pb.authStore.record;
         const selfEmail = String(selfRec.email || '').trim().toLowerCase();
         const exists = pbUsers.some(
@@ -813,7 +1053,10 @@ export async function loadUnifiedDirectory(options?: {
         }
       }
 
-      const authRec = pb.authStore.record as Record<string, any> | null;
+      if (isAuthoritativeUsers) {
+        pruneStaleUserLocalOverrides(pbUsers);
+      }
+
       const canReconcileWrites =
         !pb.authStore.isValid ||
         !authRec ||
@@ -824,9 +1067,11 @@ export async function loadUnifiedDirectory(options?: {
               String(authRec.role || '').trim().toLowerCase()
             )
         );
-      if (reconcile && canReconcileWrites && pbUsers.length > 0) {
+      if (reconcile && canReconcileWrites && (pbUsers.length > 0 || isAuthoritativeUsers)) {
         try {
-          const rec = await reconcileUserEmployeeLinks(pbUsers, empRows);
+          const rec = await reconcileUserEmployeeLinks(pbUsers, empRows, {
+            authoritativeUsersList: isAuthoritativeUsers,
+          });
           if (Array.isArray(rec.employees) && rec.employees.length > 0) {
             empRows = rec.employees;
           }
@@ -838,8 +1083,9 @@ export async function loadUnifiedDirectory(options?: {
       const merged = mergeUnifiedStaffRecords(pbUsers, empRows, {
         fallbackUsers,
         localOverrides: readLocalHrOverrides(),
+        authoritativeUsers: isAuthoritativeUsers,
       });
-      if (merged.length > 0) {
+      if (merged.length > 0 || isAuthoritativeUsers) {
         writeCachedUnifiedDirectory(merged);
       }
       return merged;
@@ -849,8 +1095,8 @@ export async function loadUnifiedDirectory(options?: {
   );
 
   // If caller supplies updated fallbackUsers (e.g. after AppContext loads full firm directory),
-  // merge any users not yet represented in the cached unified result so pickers never stay stuck at 1 user.
-  if (fallbackUsers.length > 0) {
+  // merge any users not yet represented ONLY when the PocketBase list was not authoritative.
+  if (fallbackUsers.length > 0 && !lastUnifiedFetchWasAuthoritative) {
     const knownEmails = new Set(baseRecords.map((m) => m.email.trim().toLowerCase()).filter(Boolean));
     const knownIds = new Set(
       baseRecords

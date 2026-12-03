@@ -277,18 +277,39 @@ function isCurrentPbAuthSuperAdmin(): boolean {
 
 export async function reconcileUserEmployeeLinks(
   usersList: Record<string, any>[],
-  employeesList: Record<string, any>[]
+  employeesList: Record<string, any>[],
+  options?: { authoritativeUsersList?: boolean }
 ): Promise<{ updated: boolean; employees: Record<string, any>[] }> {
-  if (!Array.isArray(usersList) || usersList.length === 0) {
-    return { updated: false, employees: Array.isArray(employeesList) ? employeesList : [] };
+  const workingEmployees = Array.isArray(employeesList) ? [...employeesList] : [];
+  const isAuthoritative = Boolean(options?.authoritativeUsersList);
+  if (!Array.isArray(usersList) || (usersList.length === 0 && !isAuthoritative)) {
+    return { updated: false, employees: workingEmployees };
   }
 
-  const workingEmployees = Array.isArray(employeesList) ? [...employeesList] : [];
   if (!isCurrentPbAuthSuperAdmin()) {
     return { updated: false, employees: workingEmployees };
   }
 
-  const needsWork = usersList.some((u) => {
+  const orphanedEmployeeIndices: number[] = [];
+  if (isAuthoritative) {
+    workingEmployees.forEach((emp, idx) => {
+      if (!emp?.id) return;
+      const hasLinkedAccount = Boolean(
+        emp.has_user_account || emp.is_system_user || isValidPocketBaseId(emp.user_id || emp.userId)
+      );
+      if (!hasLinkedAccount) return;
+      const matchedUser = findMatchingUser(usersList, {
+        userId: emp.user_id || emp.userId,
+        employeeId: emp.id,
+        email: emp.email,
+      });
+      if (!matchedUser) {
+        orphanedEmployeeIndices.push(idx);
+      }
+    });
+  }
+
+  const needsWork = orphanedEmployeeIndices.length > 0 || usersList.some((u) => {
     const uid = String(u?.id || '').trim();
     const cleanEmail = String(u?.email || '').trim().toLowerCase();
     if (!isValidPocketBaseId(uid) && !cleanEmail) return false;
@@ -300,7 +321,7 @@ export async function reconcileUserEmployeeLinks(
     const pairKey = `${uid}|${matched?.id || 'none'}|${cleanEmail}`;
     if (reconciledPairKeys.has(pairKey)) return false;
     if (!matched?.id) return true;
-    const uRoleMeta = resolveCanonicalRoleMeta(
+    resolveCanonicalRoleMeta(
       u?.role,
       u?.role_id || u?.roleId,
       Boolean(u?.is_super_admin ?? u?.isSuperAdmin),
@@ -341,6 +362,27 @@ export async function reconcileUserEmployeeLinks(
 
   let anyUpdated = false;
   reconcileInFlight = (async () => {
+    for (const empIdx of orphanedEmployeeIndices) {
+      const emp = workingEmployees[empIdx];
+      if (!emp?.id) continue;
+      try {
+        const unlinkRes = await safePbUpdate('employees', String(emp.id), {
+          user_id: null,
+          has_user_account: false,
+          is_system_user: false,
+        });
+        workingEmployees[empIdx] = {
+          ...(unlinkRes.data || emp),
+          user_id: null,
+          has_user_account: false,
+          is_system_user: false,
+        };
+        anyUpdated = true;
+      } catch {
+        // non-fatal cleanup
+      }
+    }
+
     for (const u of usersList) {
       const uid = String(u?.id || '').trim();
       const cleanEmail = String(u?.email || '').trim().toLowerCase();
@@ -662,16 +704,33 @@ export async function unlinkEmployeeFromUser(criteria: {
     const empRes = await safePbGetFullList<any>('employees', { pageSize: 200, skipCache: true });
     if (empRes.missingCollection || !Array.isArray(empRes.data)) return;
 
-    const matched = findMatchingEmployee(empRes.data, criteria);
-    if (!matched?.id) return;
+    const targetEmpId = String(criteria.employeeId || '').trim();
+    const targetUserId = String(criteria.userId || '').trim();
+    const cleanEmail = String(criteria.email || '').trim().toLowerCase();
 
-    await safePbUpdate('employees', String(matched.id), {
-      user_id: null,
-      has_user_account: false,
-      is_system_user: false,
+    const matches = empRes.data.filter((e: any) => {
+      if (!e?.id) return false;
+      const eid = String(e.id || '').trim();
+      const linkedUid = String(e.user_id || e.userId || '').trim();
+      const empEmail = String(e.email || '').trim().toLowerCase();
+      return Boolean(
+        (targetEmpId && eid === targetEmpId) ||
+          (targetUserId && (linkedUid === targetUserId || eid === targetUserId)) ||
+          (cleanEmail && empEmail === cleanEmail)
+      );
     });
-    invalidatePbCache('pb:list:employees');
-    invalidatePbCache('pb:page:employees');
+
+    for (const matched of matches) {
+      await safePbUpdate('employees', String(matched.id), {
+        user_id: null,
+        has_user_account: false,
+        is_system_user: false,
+      });
+    }
+    if (matches.length > 0) {
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
+    }
   } catch {
     // non-fatal cleanup
   }

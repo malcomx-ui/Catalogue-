@@ -132,6 +132,8 @@ const SERVER_OPTIONAL_USER_FIELDS = [
   'is_level1_approver',
   'is_level2_approver',
   'is_final_approver',
+  'is_suspended',
+  'suspended_reason',
   'has_user_account',
   'is_system_user',
   'employee_id',
@@ -204,6 +206,8 @@ async function pbPatchUserWithFallback(
             ...(payload.role_title !== undefined ? { role_title: payload.role_title } : {}),
             ...(payload.is_super_admin !== undefined ? { is_super_admin: payload.is_super_admin } : {}),
             ...(payload.is_branch_admin !== undefined ? { is_branch_admin: payload.is_branch_admin } : {}),
+            ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
+            ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
             ...(payload.is_level1_approver !== undefined ? { is_level1_approver: payload.is_level1_approver } : {}),
             ...(payload.is_level2_approver !== undefined ? { is_level2_approver: payload.is_level2_approver } : {}),
             ...(payload.is_final_approver !== undefined ? { is_final_approver: payload.is_final_approver } : {}),
@@ -268,6 +272,8 @@ async function pbPatchUserWithFallback(
                 role_title: payload.role_title ?? lastRes.data.role_title,
                 is_super_admin: payload.is_super_admin ?? lastRes.data.is_super_admin,
                 is_branch_admin: payload.is_branch_admin ?? lastRes.data.is_branch_admin,
+                ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
+                ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
               }
             : lastRes.data,
         };
@@ -298,23 +304,27 @@ async function pbPatchUserWithFallback(
         role_title: payload.role_title ?? finalRes.data.role_title,
         is_super_admin: payload.is_super_admin ?? finalRes.data.is_super_admin,
         is_branch_admin: payload.is_branch_admin ?? finalRes.data.is_branch_admin,
+        ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
+        ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
       },
     };
   }
   return finalRes;
 }
 
-async function pbListCollection<T = any>(
+async function pbListCollectionWithMeta<T = any>(
   collection: string,
   token?: string,
   queryParams: Record<string, string> = {}
-): Promise<T[]> {
-  if (knownMissingPbCollections.has(collection)) return [];
+): Promise<{ items: T[]; ok: boolean; status: number }> {
+  if (knownMissingPbCollections.has(collection)) return { items: [], ok: false, status: 404 };
   const perPage = Math.min(150, Math.max(1, Number(queryParams.perPage || 150) || 150));
   const items: T[] = [];
   let page = 1;
   let totalPages = 1;
   let effectiveParams: Record<string, string> = { ...queryParams };
+  let lastStatus = 200;
+  let fetchedOk = false;
   while (page <= totalPages && page <= 20) {
     const qs = new URLSearchParams({
       ...effectiveParams,
@@ -353,19 +363,30 @@ async function pbListCollection<T = any>(
         );
       }
     }
+    lastStatus = res.status;
     if (!res.ok) {
       if (res.status === 404 || String(res.error || '').toLowerCase().includes('missing collection context')) {
         knownMissingPbCollections.add(collection);
       }
       break;
     }
+    fetchedOk = true;
     if (!Array.isArray(res.data?.items)) break;
     items.push(...res.data.items);
     totalPages = Number(res.data?.totalPages) || 1;
     if (res.data.items.length < perPage) break;
     page += 1;
   }
-  return items;
+  return { items, ok: fetchedOk, status: lastStatus };
+}
+
+async function pbListCollection<T = any>(
+  collection: string,
+  token?: string,
+  queryParams: Record<string, string> = {}
+): Promise<T[]> {
+  const res = await pbListCollectionWithMeta<T>(collection, token, queryParams);
+  return res.items;
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -966,6 +987,36 @@ app.get('/api/database', (req: Request, res: Response) => {
   });
 });
 
+const recentlyDeletedUserTombstones = new Map<string, number>();
+
+function markDeletedUserTombstone(id?: string | null, email?: string | null): void {
+  const expiresAt = Date.now() + 5 * 60 * 1000;
+  const cleanId = String(id || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanId) recentlyDeletedUserTombstones.set(`id:${cleanId}`, expiresAt);
+  if (cleanEmail) recentlyDeletedUserTombstones.set(`email:${cleanEmail}`, expiresAt);
+}
+
+function clearDeletedUserTombstone(id?: string | null, email?: string | null): void {
+  const cleanId = String(id || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanId) recentlyDeletedUserTombstones.delete(`id:${cleanId}`);
+  if (cleanEmail) recentlyDeletedUserTombstones.delete(`email:${cleanEmail}`);
+}
+
+function isRecentlyDeletedUser(id?: string | null, email?: string | null): boolean {
+  const now = Date.now();
+  const cleanId = String(id || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const idExp = cleanId ? recentlyDeletedUserTombstones.get(`id:${cleanId}`) : undefined;
+  if (idExp && idExp > now) return true;
+  if (idExp) recentlyDeletedUserTombstones.delete(`id:${cleanId}`);
+  const emailExp = cleanEmail ? recentlyDeletedUserTombstones.get(`email:${cleanEmail}`) : undefined;
+  if (emailExp && emailExp > now) return true;
+  if (emailExp) recentlyDeletedUserTombstones.delete(`email:${cleanEmail}`);
+  return false;
+}
+
 app.post('/api/database', (req: Request, res: Response) => {
   const { cases, hearings, documents, mortgages, branches, users, roles, systemSettings } = req.body;
   const current = readDatabase();
@@ -975,11 +1026,13 @@ app.post('/api/database', (req: Request, res: Response) => {
   if (Array.isArray(users)) {
     const mergedByEmail = new Map<string, any>();
     (current.users || []).forEach((u: any) => {
+      if (isRecentlyDeletedUser(u?.id, u?.email)) return;
       const em = String(u?.email || '').trim().toLowerCase();
       const key = em || (u?.id ? `id:${u.id}` : '');
       if (key) mergedByEmail.set(key, u);
     });
     users.forEach((incoming: any) => {
+      if (isRecentlyDeletedUser(incoming?.id, incoming?.email)) return;
       const em = String(incoming?.email || '').trim().toLowerCase();
       const key = em || (incoming?.id ? `id:${incoming.id}` : '');
       if (!key) return;
@@ -2377,30 +2430,60 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     }
     writeDatabase(db);
 
-    const returnedProfile = completeProfile || {
-      id: finalRecordId,
-      full_name: finalFullName,
-      email: finalEmail,
-      role: roleMeta.role,
-      role_id: roleMeta.roleId,
-      role_title: roleMeta.roleTitle,
-      branch_id: branchMeta.id,
-      branch_name: branchMeta.name,
-      branch: branchMeta.name,
-      is_super_admin: roleMeta.isSuperAdmin,
-      is_branch_admin: roleMeta.isBranchAdmin,
-      can_import_mortgages: finalCanImportMortgages,
-      ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
-        ? { is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
-        : {}),
-      ...(actorIsSuperAdmin && (isLevel2Approver !== undefined || is_level2_approver !== undefined)
-        ? { is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
-        : {}),
-      ...(actorIsSuperAdmin && (isFinalApprover !== undefined || is_final_approver !== undefined)
-        ? { is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
-        : {}),
-      updated_at: nowIso,
-    };
+    if (isSuspended !== undefined || is_suspended !== undefined) {
+      pbUserPayload.is_suspended = Boolean(isSuspended ?? is_suspended);
+    }
+    if (suspendedReason !== undefined || suspended_reason !== undefined) {
+      pbUserPayload.suspended_reason = String(suspendedReason ?? suspended_reason ?? '');
+    }
+
+    const resolvedIsSuspended =
+      actorIsSuperAdmin && (isSuspended !== undefined || is_suspended !== undefined)
+        ? Boolean(isSuspended ?? is_suspended)
+        : existingTargetIsSuspended;
+    const resolvedSuspendedReason =
+      actorIsSuperAdmin && (suspendedReason !== undefined || suspended_reason !== undefined)
+        ? String(suspendedReason ?? suspended_reason ?? '')
+        : resolvedIsSuspended
+        ? String(existingProfile?.suspended_reason || existingDbUser?.suspendedReason || '')
+        : '';
+
+    const returnedProfile = completeProfile
+      ? {
+          ...completeProfile,
+          is_suspended: resolvedIsSuspended,
+          isSuspended: resolvedIsSuspended,
+          suspended_reason: resolvedSuspendedReason,
+          suspendedReason: resolvedSuspendedReason,
+        }
+      : {
+          id: finalRecordId,
+          full_name: finalFullName,
+          email: finalEmail,
+          role: roleMeta.role,
+          role_id: roleMeta.roleId,
+          role_title: roleMeta.roleTitle,
+          branch_id: branchMeta.id,
+          branch_name: branchMeta.name,
+          branch: branchMeta.name,
+          is_super_admin: roleMeta.isSuperAdmin,
+          is_branch_admin: roleMeta.isBranchAdmin,
+          can_import_mortgages: finalCanImportMortgages,
+          is_suspended: resolvedIsSuspended,
+          isSuspended: resolvedIsSuspended,
+          suspended_reason: resolvedSuspendedReason,
+          suspendedReason: resolvedSuspendedReason,
+          ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
+            ? { is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
+            : {}),
+          ...(actorIsSuperAdmin && (isLevel2Approver !== undefined || is_level2_approver !== undefined)
+            ? { is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
+            : {}),
+          ...(actorIsSuperAdmin && (isFinalApprover !== undefined || is_final_approver !== undefined)
+            ? { is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
+            : {}),
+          updated_at: nowIso,
+        };
 
     const returnedUser = {
       id: finalRecordId,
@@ -2415,7 +2498,10 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       isBranchAdmin: roleMeta.isBranchAdmin,
       can_import_mortgages: finalCanImportMortgages,
       canImportMortgages: finalCanImportMortgages,
-      isSuspended: Boolean(isSuspended ?? is_suspended ?? existingDbUser?.isSuspended),
+      isSuspended: resolvedIsSuspended,
+      is_suspended: resolvedIsSuspended,
+      suspendedReason: resolvedSuspendedReason || undefined,
+      suspended_reason: resolvedSuspendedReason || undefined,
       advocateRollNo: advocateRollNo || advocate_roll_no || existingDbUser?.advocateRollNo || '',
       ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
         ? { isLevel1Approver: Boolean(isLevel1Approver ?? is_level1_approver) }
@@ -2620,6 +2706,7 @@ const handleUserCreate = async (req: Request, res: Response) => {
     } else {
       db.users = [newUserRecord, ...(db.users || [])];
     }
+    clearDeletedUserTombstone(finalRecordId, resolvedEmail);
     writeDatabase(db);
 
     return res.json({
@@ -2685,7 +2772,17 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
 
     if (pbAuth.ok && pbAuth.data?.record) {
       const rec = pbAuth.data.record;
-      if (Boolean(rec.is_suspended ?? dbUser?.isSuspended)) {
+      const dbUpdatedMs = Date.parse(String((dbUser as any)?.updatedAt || (dbUser as any)?.updated_at || '')) || 0;
+      const pbUpdatedMs = Date.parse(String(rec.updated || rec.updated_at || '')) || 0;
+      const preferDbSuspension = Boolean(
+        dbUser &&
+          (dbUser.isSuspended !== undefined || (dbUser as any).is_suspended !== undefined) &&
+          (dbUpdatedMs >= pbUpdatedMs - 5000 || rec.is_suspended === undefined)
+      );
+      const effectiveIsSuspended = preferDbSuspension
+        ? Boolean(dbUser?.isSuspended ?? (dbUser as any)?.is_suspended)
+        : Boolean(rec.is_suspended ?? rec.isSuspended ?? dbUser?.isSuspended);
+      if (effectiveIsSuspended) {
         return res.status(403).json({
           success: false,
           isSuspended: true,
@@ -3272,7 +3369,8 @@ app.put(['/api/users/:id', '/api/users/update', '/api/staff/:id', '/api/staff/up
 app.patch(['/api/users/:id', '/api/users/update', '/api/staff/:id', '/api/staff/update'], handleUserUpdate);
 app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Response) => {
   try {
-    const targetId = String(req.params.id || '').trim();
+    const rawParamId = String(req.params.id || '').trim();
+    const targetId = rawParamId && rawParamId !== 'by-email' ? rawParamId : '';
     const rawEmail = String(req.query.email || req.body?.email || '').trim().toLowerCase();
     const db = readDatabase();
     const actor = resolveRequestActor(req, db);
@@ -3323,21 +3421,88 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
       return res.status(403).json({ success: false, error: 'Primary Firm Owner account cannot be deleted.' });
     }
 
-    if (bearerToken && targetId) {
-      await pbRequest(`/api/collections/users/records/${encodeURIComponent(targetId)}`, {
-        method: 'DELETE',
-        token: bearerToken,
-      }).catch(() => {});
+    const superuserToken = isStrictPbSuperAdmin ? await getPbSuperuserToken() : null;
+    const effectivePbToken = superuserToken || bearerToken;
+
+    let pbUserRecord: any = null;
+    let pbDeleteId = targetId;
+    if (effectivePbToken) {
+      if (pbDeleteId) {
+        const directUser = await pbRequest<any>(
+          `/api/collections/users/records/${encodeURIComponent(pbDeleteId)}`,
+          { token: effectivePbToken }
+        );
+        if (directUser.ok && directUser.data?.id) {
+          pbUserRecord = directUser.data;
+        }
+      }
+      if (!pbUserRecord && effectiveEmail) {
+        const usersByEmail = await pbListCollection<any>('users', effectivePbToken, {
+          filter: `email="${escapePbFilter(effectiveEmail)}"`,
+        });
+        if (usersByEmail[0]?.id) {
+          pbUserRecord = usersByEmail[0];
+          pbDeleteId = String(usersByEmail[0].id);
+        }
+      }
+      if (pbDeleteId) {
+        const pbDel = await pbRequest<any>(
+          `/api/collections/users/records/${encodeURIComponent(pbDeleteId)}`,
+          {
+            method: 'DELETE',
+            token: effectivePbToken,
+          }
+        );
+        if (!pbDel.ok && pbDel.status !== 404) {
+          return res.status(pbDel.status >= 400 ? pbDel.status : 400).json({
+            success: false,
+            error: formatServerPbError(pbDel, 'PocketBase rejected user account deletion.'),
+          });
+        }
+      }
+
+      // Unlink any matching employee record in PocketBase so it is never resurrected as an active user account
+      try {
+        const empIdHint = String(pbUserRecord?.employee_id || (matched as any)?.employeeId || '').trim();
+        const employees = await pbListCollection<any>('employees', effectivePbToken);
+        const matchingEmp = employees.find(
+          (e: any) =>
+            (empIdHint && String(e?.id || '') === empIdHint) ||
+            (pbDeleteId && String(e?.user_id || e?.userId || '') === pbDeleteId) ||
+            (targetId && String(e?.user_id || e?.userId || '') === targetId) ||
+            (effectiveEmail && String(e?.email || '').trim().toLowerCase() === effectiveEmail)
+        );
+        if (matchingEmp?.id) {
+          await pbRequest(`/api/collections/employees/records/${encodeURIComponent(String(matchingEmp.id))}`, {
+            method: 'PATCH',
+            token: effectivePbToken,
+            body: {
+              user_id: null,
+              has_user_account: false,
+              is_system_user: false,
+            },
+          }).catch(() => {});
+        }
+      } catch {
+        // non-fatal employee unlink cleanup
+      }
     }
+
+    const deletedIds = new Set([targetId, pbDeleteId].filter(Boolean));
+    markDeletedUserTombstone(pbDeleteId || targetId, effectiveEmail || pbUserRecord?.email);
 
     db.users = (db.users || []).filter(
       (u) => !(
-        (targetId && u.id === targetId) ||
+        (u.id && deletedIds.has(String(u.id))) ||
         (effectiveEmail && u.email?.toLowerCase() === effectiveEmail)
       )
     );
     writeDatabase(db);
-    return res.json({ success: true, deletedId: targetId, email: effectiveEmail || undefined });
+    return res.json({
+      success: true,
+      deletedId: pbDeleteId || targetId,
+      email: effectiveEmail || pbUserRecord?.email || undefined,
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Failed to delete user.' });
   }
@@ -3347,10 +3512,28 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
 app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Response) => {
   try {
     const bearerToken = extractBearerToken(req);
-    const [pbUsers, pbEmployees] = await Promise.all([
-      pbListCollection<any>('users', bearerToken || undefined, { sort: '-created' }),
-      pbListCollection<any>('employees', bearerToken || undefined).catch(() => []),
+    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    const verifiedActorRole = verifiedPbActor
+      ? resolveCanonicalRole(
+          verifiedPbActor.role_id || verifiedPbActor.role,
+          verifiedPbActor.role_title,
+          verifiedPbActor.is_super_admin,
+          verifiedPbActor.email
+        )
+      : null;
+    const callerIsVerifiedSuperAdmin = Boolean(verifiedPbActor && verifiedActorRole?.isSuperAdmin);
+    const superuserToken = verifiedPbActor ? await getPbSuperuserToken() : null;
+    const effectiveReadToken = superuserToken || bearerToken || undefined;
+
+    const [pbUsersResult, pbEmployees] = await Promise.all([
+      pbListCollectionWithMeta<any>('users', effectiveReadToken, { sort: '-created' }),
+      pbListCollection<any>('employees', effectiveReadToken).catch(() => []),
     ]);
+    const pbUsers = pbUsersResult.items;
+    const isAuthoritativePbList = Boolean(
+      pbUsersResult.ok &&
+        (Boolean(superuserToken) || pbUsers.length > 1 || (callerIsVerifiedSuperAdmin && pbUsers.length >= 1))
+    );
 
     const empByEmail = new Map<string, any>();
     const empByUserId = new Map<string, any>();
@@ -3363,19 +3546,52 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
     });
 
     const db = readDatabase();
-    const mergedByEmail = new Map<string, any>();
+    const pbLiveIds = new Set(pbUsers.map((p: any) => String(p?.id || '').trim()).filter(Boolean));
+    const pbLiveEmails = new Set(
+      pbUsers.map((p: any) => String(p?.email || '').trim().toLowerCase()).filter(Boolean)
+    );
 
-    // Seed with local DB users
+    // When PocketBase returned an authoritative live users list, prune any db.users entries deleted directly in PocketBase
+    if (isAuthoritativePbList) {
+      const beforeCount = (db.users || []).length;
+      const prunedUsers = (db.users || []).filter((u: any) => {
+        const uid = String(u?.id || '').trim();
+        const em = String(u?.email || '').trim().toLowerCase();
+        const existsInPb = Boolean((uid && pbLiveIds.has(uid)) || (em && pbLiveEmails.has(em)));
+        if (!existsInPb) {
+          markDeletedUserTombstone(uid, em);
+        }
+        return existsInPb;
+      });
+      if (prunedUsers.length !== beforeCount) {
+        db.users = prunedUsers;
+        writeDatabase(db);
+      }
+    }
+
+    const dbUsersByEmail = new Map<string, any>();
+    const dbUsersById = new Map<string, any>();
     (db.users || []).forEach((u: any) => {
+      if (isRecentlyDeletedUser(u?.id, u?.email)) return;
       const em = String(u.email || '').trim().toLowerCase();
-      if (em) mergedByEmail.set(em, { ...u, full_name: u.name });
+      if (em) dbUsersByEmail.set(em, { ...u, full_name: u.name });
+      if (u.id) dbUsersById.set(String(u.id), { ...u, full_name: u.name });
     });
 
-    // Overlay PocketBase users records (preserving newer server db.users role/branch updates if PB omitted custom fields or had older timestamp)
+    const mergedByEmail = new Map<string, any>();
+
+    // Only seed from db.users when PocketBase did NOT return an authoritative full directory list
+    if (!isAuthoritativePbList) {
+      dbUsersByEmail.forEach((u, em) => {
+        mergedByEmail.set(em, u);
+      });
+    }
+
+    // Overlay PocketBase users records (preserving newer server db.users updates if PB omitted custom fields or had older timestamp)
     pbUsers.forEach((p: any) => {
       const em = String(p.email || '').trim().toLowerCase();
       if (!em || em === 'staff@mkadvocates.ug') return;
-      const prev = mergedByEmail.get(em) || {};
+      const prev = dbUsersByEmail.get(em) || (p.id ? dbUsersById.get(String(p.id)) : undefined) || {};
       const matchedEmp =
         (p.id ? empByUserId.get(String(p.id)) : undefined) ||
         (p.employee_id ? empById.get(String(p.employee_id)) : undefined) ||
@@ -3414,6 +3630,26 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       const bMeta = preferDbBranch
         ? resolveCanonicalBranch(prev.branchId || prev.branch_id, prev.branchName || prev.branch_name || prev.branch)
         : resolveCanonicalBranch(p.branch_id || prev.branchId, p.branch_name || p.branch || prev.branchName);
+
+      const preferDbSuspension = Boolean(
+        (prev.isSuspended !== undefined || prev.is_suspended !== undefined) &&
+          (prevUpdatedMs >= pbUpdatedMs - 5000 || p.is_suspended === undefined)
+      );
+      const resolvedSuspended = preferDbSuspension
+        ? Boolean(prev.isSuspended ?? prev.is_suspended)
+        : Boolean(
+            p.is_suspended ??
+              p.isSuspended ??
+              (matchedEmp && String(matchedEmp.status || '').trim().toLowerCase() === 'inactive' ? true : undefined) ??
+              prev.is_suspended ??
+              prev.isSuspended ??
+              false
+          );
+      const resolvedSuspendedReason = resolvedSuspended
+        ? String(
+            (preferDbSuspension ? prev.suspendedReason || prev.suspended_reason : p.suspended_reason || prev.suspendedReason || prev.suspended_reason) || ''
+          )
+        : '';
 
       const resolvedProfileDob =
         matchedEmp?.date_of_birth ||
@@ -3456,7 +3692,10 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         canImportMortgages: Boolean(
           rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em) || p.can_import_mortgages || prev.can_import_mortgages || prev.canImportMortgages
         ),
-        is_suspended: p.is_suspended ?? prev.is_suspended ?? prev.isSuspended ?? false,
+        is_suspended: resolvedSuspended,
+        isSuspended: resolvedSuspended,
+        suspended_reason: resolvedSuspendedReason || undefined,
+        suspendedReason: resolvedSuspendedReason || undefined,
         advocate_roll_no: p.advocate_roll_no || prev.advocate_roll_no || prev.advocateRollNo,
         is_level1_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isLevel1Approver !== undefined ? Boolean(prev.isLevel1Approver) : Boolean(p.is_level1_approver ?? prev.isLevel1Approver),
         is_level2_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isLevel2Approver !== undefined ? Boolean(prev.isLevel2Approver) : Boolean(p.is_level2_approver ?? prev.isLevel2Approver),
@@ -3466,10 +3705,14 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       });
     });
 
-    return res.json({ success: true, data: Array.from(mergedByEmail.values()) });
+    return res.json({
+      success: true,
+      authoritative: isAuthoritativePbList,
+      data: Array.from(mergedByEmail.values()),
+    });
   } catch {
     const db = readDatabase();
-    return res.json({ success: true, data: db.users || [] });
+    return res.json({ success: true, authoritative: false, data: db.users || [] });
   }
 });
 

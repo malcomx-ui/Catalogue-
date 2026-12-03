@@ -248,7 +248,7 @@ interface AppContextType {
   updateUser: (userId: string, updates: Partial<User>) => Promise<{ success: boolean; error?: string; warning?: string }>;
   handleSaveStaff: (userId: string, newName: string, newRole: string, newBranchId?: string, options?: any) => Promise<{ success: boolean; error?: string }>;
   updateUserPassword: (userId: string, newPass: string, oldPassword?: string) => Promise<{ success: boolean; error?: string }>;
-  toggleSuspendUser: (userId: string, reason?: string) => Promise<void>;
+  toggleSuspendUser: (userId: string, reason?: string) => Promise<{ success: boolean; error?: string }>;
   deleteUser: (userId: string) => Promise<boolean>;
   refreshStaffFromSupabase: (forceRefresh?: boolean) => Promise<void>;
   fetchUsers: (forceRefresh?: boolean) => Promise<void>;
@@ -673,6 +673,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastCasesFetchAtRef = useRef<number>(0);
   const lastCasesScopeRef = useRef<string>('');
   const staffFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const hasReconciledStaffRef = useRef<boolean>(false);
   const initialRoute = React.useMemo(() => {
     if (typeof window === 'undefined') {
       return { tab: 'dashboard' as NavigationTab, staffKey: null as string | null, mortgageAction: 'workspace' as MortgageViewAction };
@@ -1438,7 +1439,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         } catch (refreshErr: any) {
           const status = Number(refreshErr?.status ?? refreshErr?.response?.code ?? 0);
-          if (status === 401 || status === 403) {
+          if (status === 401 || status === 403 || status === 404) {
             pb.authStore.clear();
             clearCachedUserProfile();
             if (isMounted) {
@@ -1484,17 +1485,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Helper to merge freshly fetched staff without discarding existing staff when listRule restricts to self
-  const mergeStaffDirectory = (prev: User[], liveStaff: User[]): User[] => {
+  // Helper to merge freshly fetched staff; prunes missing cached users when PocketBase list is authoritative
+  const mergeStaffDirectory = (
+    prev: User[],
+    liveStaff: User[],
+    options?: { pruneMissing?: boolean }
+  ): User[] => {
+    const pruneMissing = Boolean(options?.pruneMissing);
     const cleanLive = liveStaff.filter(
       (u) => u && (u.email || u.id) && !isDemoLawyerName(u.name) && !isPlaceholderFirmStaffRecord(u)
     );
-    if (cleanLive.length === 0) return prev;
+    if (cleanLive.length === 0) {
+      return pruneMissing ? [] : prev;
+    }
 
-    const enrichWithSavedPasswords = (u: User) => {
-      const existing = prev.find(
+    const findExistingInPrev = (u: User) =>
+      prev.find(
         (p) => (u.email && p.email.toLowerCase() === u.email.toLowerCase()) || (u.id && p.id === u.id)
       );
+
+    const enrichWithSavedPasswords = (u: User) => {
+      const existing = findExistingInPrev(u);
       if (existing && !u.password && (existing.password || existing.temporaryPassword)) {
         return {
           ...u,
@@ -1505,7 +1516,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return u;
     };
 
-    // Merge authoritative live records into prev so newly created accounts are never lost
+    const mergeRecordWithOptimisticGuard = (
+      existingItem: (User & { updatedAt?: string }) | undefined,
+      enriched: User
+    ): User => {
+      if (!existingItem) return enriched;
+      const existingUpdatedMs = Date.parse(String(existingItem?.updatedAt || '')) || 0;
+      const incomingUpdatedMs = Date.parse(String((enriched as any)?.updatedAt || '')) || 0;
+      const isRecentOptimisticEdit =
+        existingUpdatedMs > 0 &&
+        Date.now() - existingUpdatedMs < 15000 &&
+        (incomingUpdatedMs === 0 || incomingUpdatedMs < existingUpdatedMs);
+
+      return isRecentOptimisticEdit
+        ? {
+            ...enriched,
+            role: existingItem.role,
+            roleId: existingItem.roleId,
+            role_id: existingItem.role_id,
+            roleTitle: existingItem.roleTitle,
+            isSuperAdmin: existingItem.isSuperAdmin,
+            isBranchAdmin: existingItem.isBranchAdmin,
+            branchId: existingItem.branchId,
+            branch_id: existingItem.branch_id,
+            branchName: existingItem.branchName,
+            branch: existingItem.branch,
+            isSuspended: existingItem.isSuspended,
+            suspendedReason: existingItem.suspendedReason,
+            updatedAt: existingItem.updatedAt,
+          } as User & { updatedAt?: string }
+        : { ...existingItem, ...enriched };
+    };
+
+    if (pruneMissing) {
+      return cleanLive.map((fresh) => {
+        const existingItem = findExistingInPrev(fresh) as (User & { updatedAt?: string }) | undefined;
+        const enriched = enrichWithSavedPasswords(fresh);
+        return mergeRecordWithOptimisticGuard(existingItem, enriched);
+      });
+    }
+
+    // When listRule restricts visibility to self, merge live records into prev without dropping other cached staff
     const next = [
       ...prev.filter(
         (p) => p && (p.email || p.id) && !isDemoLawyerName(p.name) && !isPlaceholderFirmStaffRecord(p)
@@ -1520,29 +1571,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       if (idx >= 0) {
         const existingItem = next[idx] as User & { updatedAt?: string };
-        const existingUpdatedMs = Date.parse(String(existingItem?.updatedAt || '')) || 0;
-        const incomingUpdatedMs = Date.parse(String((enriched as any)?.updatedAt || '')) || 0;
-        const isRecentOptimisticEdit =
-          existingUpdatedMs > 0 &&
-          Date.now() - existingUpdatedMs < 15000 &&
-          (incomingUpdatedMs === 0 || incomingUpdatedMs < existingUpdatedMs);
-
-        next[idx] = isRecentOptimisticEdit
-          ? {
-              ...enriched,
-              role: existingItem.role,
-              roleId: existingItem.roleId,
-              role_id: existingItem.role_id,
-              roleTitle: existingItem.roleTitle,
-              isSuperAdmin: existingItem.isSuperAdmin,
-              isBranchAdmin: existingItem.isBranchAdmin,
-              branchId: existingItem.branchId,
-              branch_id: existingItem.branch_id,
-              branchName: existingItem.branchName,
-              branch: existingItem.branch,
-              updatedAt: existingItem.updatedAt,
-            }
-          : { ...existingItem, ...enriched };
+        next[idx] = mergeRecordWithOptimisticGuard(existingItem, enriched);
       } else {
         next.unshift(enriched);
       }
@@ -1867,18 +1896,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Multi-Computer Sync: Automatically save state changes to Central Core API
   useEffect(() => {
     const timer = setTimeout(() => {
+      const payload: Record<string, any> = {
+        cases,
+        hearings,
+        documents,
+        branches,
+        roles,
+        systemSettings,
+      };
+      if (hasReconciledStaffRef.current) {
+        payload.users = availableUsers;
+      }
       fetch('/api/database', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          cases,
-          hearings,
-          documents,
-          branches,
-          users: availableUsers,
-          roles,
-          systemSettings,
-        }),
+        body: JSON.stringify(payload),
       })
         .then((res) => {
           if (res.ok) {
@@ -1917,18 +1949,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       // Immediately push to backend so changes reflect on all machines
+      const syncPayload: Record<string, any> = {
+        cases,
+        hearings,
+        documents,
+        branches,
+        roles,
+        systemSettings: next,
+      };
+      if (hasReconciledStaffRef.current) {
+        syncPayload.users = availableUsers;
+      }
       fetch('/api/database', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          cases,
-          hearings,
-          documents,
-          branches,
-          users: availableUsers,
-          roles,
-          systemSettings: next,
-        }),
+        body: JSON.stringify(syncPayload),
       }).catch(() => {});
 
       return next;
@@ -2027,10 +2062,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const run = (async () => {
       try {
-        const liveStaff = await SupabaseService.fetchStaff({ skipCache: forceRefresh });
-        if (Array.isArray(liveStaff) && liveStaff.length > 0) {
+        const { users: liveStaff, authoritative } = await SupabaseService.fetchStaffWithMeta({
+          skipCache: forceRefresh,
+        });
+        hasReconciledStaffRef.current = true;
+        if (Array.isArray(liveStaff) && (liveStaff.length > 0 || authoritative)) {
           setAvailableUsers((prev) => {
-            const merged = mergeStaffDirectory(prev, liveStaff);
+            const merged = mergeStaffDirectory(prev, liveStaff, { pruneMissing: authoritative });
             try {
               localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(merged));
             } catch (e) {}
@@ -2040,10 +2078,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           // Keep current logged-in user in sync with fresh database profile
           setCurrentUser((current) => {
             if (!current || !current.email) return current;
+            const cleanCurEmail = current.email.trim().toLowerCase();
             const fresh = liveStaff.find(
-              (u) => (current.id && u.id === current.id) || (current.email && u.email.toLowerCase() === current.email.toLowerCase())
+              (u) => (current.id && u.id === current.id) || (current.email && u.email.toLowerCase() === cleanCurEmail)
             );
+            if (!fresh && authoritative && cleanCurEmail !== 'infosightug@gmail.com') {
+              pb.authStore.clear();
+              clearCachedUserProfile();
+              setIsAuthenticated(false);
+              return EMPTY_USER;
+            }
             if (fresh) {
+              if (Boolean(fresh.isSuspended) && cleanCurEmail !== 'infosightug@gmail.com') {
+                pb.authStore.clear();
+                clearCachedUserProfile();
+                setIsAuthenticated(false);
+                return EMPTY_USER;
+              }
               cacheUserProfile(fresh);
               if (!canUserViewAllBranches(fresh)) {
                 setSelectedBranchFilter(fresh.branchId);
@@ -2818,53 +2869,150 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
-  const toggleSuspendUser = async (userId: string, reason?: string) => {
-    if (!userPermissions.canManageUsers) return;
-    if (userId === currentUser.id) return; // Super admin cannot suspend own session
+  const toggleSuspendUser = async (
+    userId: string,
+    reason?: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!userPermissions.canManageUsers) {
+      return { success: false, error: 'Restricted: Super Admin authorization required.' };
+    }
+    if (userId === currentUser.id) {
+      return { success: false, error: 'You cannot suspend your own active session.' };
+    }
 
-    const target = availableUsers.find((u) => u.id === userId);
-    const willSuspend = target ? !target.isSuspended : true;
+    const target = availableUsers.find((u) => u.id === userId || u.userId === userId);
+    if (!target) {
+      return { success: false, error: 'User account not found.' };
+    }
+    if (target.email?.trim().toLowerCase() === 'infosightug@gmail.com' || target.id === 'user-admin') {
+      return { success: false, error: 'The primary Firm Owner account cannot be suspended.' };
+    }
 
-    setAvailableUsers((prev) =>
-      prev.map((u) => {
-        if (u.id === userId) {
+    const willSuspend = !target.isSuspended;
+    const cleanReason = willSuspend ? (reason?.trim() || 'Account suspended by Super Admin') : undefined;
+    const nowIso = new Date().toISOString();
+
+    setAvailableUsers((prev) => {
+      const next = prev.map((u) => {
+        if (u.id !== userId && u.userId !== userId) return u;
+        return {
+          ...u,
+          isSuspended: willSuspend,
+          is_suspended: willSuspend,
+          suspendedReason: cleanReason,
+          suspended_reason: cleanReason,
+          updatedAt: nowIso,
+        };
+      });
+      try {
+        localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    try {
+      const res = await SupabaseService.updateStaff(target.id || userId, {
+        email: target.email,
+        employeeId: target.employeeId ?? target.employee_id ?? undefined,
+        isSuspended: willSuspend,
+        suspendedReason: willSuspend ? cleanReason : ('' as any),
+      });
+
+      if (!res.success) {
+        setAvailableUsers((prev) => {
+          const reverted = prev.map((u) =>
+            u.id === userId || u.userId === userId || u.id === target.id ? target : u
+          );
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(reverted));
+          } catch {}
+          return reverted;
+        });
+        return {
+          success: false,
+          error: res.error || 'Could not update account suspension status.',
+        };
+      }
+
+      setAvailableUsers((prev) => {
+        const pinned = prev.map((u) => {
+          if (u.id !== userId && u.userId !== userId && u.id !== target.id) return u;
           return {
             ...u,
             isSuspended: willSuspend,
-            suspendedReason: willSuspend ? (reason || 'Account suspended by Super Admin') : undefined,
+            is_suspended: willSuspend,
+            suspendedReason: cleanReason,
+            suspended_reason: cleanReason,
+            updatedAt: nowIso,
           };
-        }
-        return u;
-      })
-    );
-
-    try {
-      await SupabaseService.updateStaff(userId, {
-        email: target?.email,
-        isSuspended: willSuspend,
-        suspendedReason: willSuspend ? (reason || 'Account suspended by Super Admin') : undefined,
+        });
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(pinned));
+        } catch {}
+        return pinned;
       });
-      await refreshStaffFromSupabase(true);
-    } catch (e) {}
+
+      void refreshStaffFromSupabase(true);
+      return { success: true };
+    } catch (e: any) {
+      setAvailableUsers((prev) => {
+        const reverted = prev.map((u) =>
+          u.id === userId || u.userId === userId || u.id === target.id ? target : u
+        );
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(reverted));
+        } catch {}
+        return reverted;
+      });
+      return {
+        success: false,
+        error: e?.message || 'Could not update account suspension status.',
+      };
+    }
   };
 
-  // Real asynchronous staff delete query in Supabase
+  // Real asynchronous staff delete query in PocketBase + central server store
   const deleteUser = async (userId: string): Promise<boolean> => {
     if (!isOnlySuperAdmin(getEffectiveUser(currentUser)) || !userPermissions.canManageUsers) return false;
     if (userId === currentUser.id) return false;
 
-    const target = availableUsers.find((u) => u.id === userId);
+    const target = availableUsers.find((u) => u.id === userId || u.userId === userId);
+    const targetEmailLower = String(target?.email || '').trim().toLowerCase();
+    if (targetEmailLower === 'infosightug@gmail.com' || userId === 'user-admin') return false;
 
-    // 1. Optimistic removal from local state
-    setAvailableUsers((prev) => prev.filter((u) => u.id !== userId));
+    // 1. Optimistic removal from local state + persistent cache
+    setAvailableUsers((prev) => {
+      const next = prev.filter((u) => {
+        if (u.id === userId || u.userId === userId) return false;
+        if (targetEmailLower && u.email?.trim().toLowerCase() === targetEmailLower) return false;
+        return true;
+      });
+      try {
+        localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
 
-    // 2. Perform real asynchronous delete from Supabase database tables
+    // 2. Perform real asynchronous delete in PocketBase + server DB + employee unlinking
     try {
-      await SupabaseService.deleteStaff(userId, target?.email);
+      const delRes = await SupabaseService.deleteStaffWithResult(target?.id || userId, target?.email);
+      if (!delRes.success) {
+        if (target) {
+          setAvailableUsers((prev) => {
+            const exists = prev.some((u) => u.id === target.id);
+            const restored = exists ? prev : [target, ...prev];
+            try {
+              localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(restored));
+            } catch {}
+            return restored;
+          });
+        }
+        return false;
+      }
       await refreshStaffFromSupabase(true);
       return true;
     } catch (err) {
-      console.error('Supabase delete staff error:', err);
+      console.error('PocketBase delete staff error:', err);
       await refreshStaffFromSupabase(true);
       return false;
     }
