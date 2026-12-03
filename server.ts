@@ -4621,6 +4621,13 @@ function pbRelayRecordVisibleToUser(
       v.forEach(addId);
       return;
     }
+    if (v && typeof v === 'object') {
+      const obj = v as Record<string, unknown>;
+      if (obj.id !== undefined) addId(obj.id);
+      if (obj.employee_id !== undefined) addId(obj.employee_id);
+      if (obj.employeeId !== undefined) addId(obj.employeeId);
+      return;
+    }
     const clean = String(v || '').trim();
     if (clean) recordIds.add(clean);
   };
@@ -4804,10 +4811,12 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
         (verifiedEmailLower && String(u?.email || '').trim().toLowerCase() === verifiedEmailLower)
     );
 
-    const pbAuthToken = (await getPbSuperuserToken()) || token;
+    const pbSuperuserToken = await getPbSuperuserToken();
+    const pbAuthToken = pbSuperuserToken || token;
+    let matchedPbEmployee: any = null;
     let broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser, db);
     if (!broadVisibility) {
-      const matchedPbEmployee = await resolvePbEmployeeForRequisitionRelay(verifiedUser, pbAuthToken);
+      matchedPbEmployee = await resolvePbEmployeeForRequisitionRelay(verifiedUser, pbAuthToken);
       if (matchedPbEmployee) {
         broadVisibility = hasBroadRequisitionRelayVisibility(
           verifiedUser,
@@ -4852,6 +4861,65 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
       if (attemptFound) break;
     }
 
+    // When PocketBase superuser credentials are not configured on the server, also run explicit
+    // approver/requester scoped PB queries using the caller's verified identity so records like
+    // approved_by="<userId>" are fetched even when unfiltered listing returns only requested rows.
+    if (!pbSuperuserToken) {
+      const scopedCandidateIds = Array.from(
+        new Set(
+          [
+            verifiedUser?.id,
+            verifiedUser?.employee_id,
+            verifiedUser?.employeeId,
+            matchedDbUser?.id,
+            matchedDbUser?.employeeId,
+            matchedDbUser?.employee_id,
+            matchedPbEmployee?.id,
+            matchedPbEmployee?.employee_id,
+          ]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean)
+        )
+      );
+      if (scopedCandidateIds.length > 0) {
+        const approvedExact = scopedCandidateIds
+          .map((id) => `approved_by="${escapePbFilter(id)}"`)
+          .join(' || ');
+        const approvedLike = scopedCandidateIds
+          .map((id) => `approved_by~"${escapePbFilter(id)}"`)
+          .join(' || ');
+        const requesterExact = scopedCandidateIds
+          .map((id) => `requested_by_id="${escapePbFilter(id)}"`)
+          .join(' || ');
+        const scopedFilters = [approvedExact, approvedLike, requesterExact];
+
+        for (const filterExpr of scopedFilters) {
+          const encodedFilter = encodeURIComponent(filterExpr);
+          let matchedWithExpand = false;
+          for (const extra of ['&expand=requested_by_id,approved_by', '']) {
+            const pbRes = await pbRequest<any>(
+              `/api/collections/requisitions/records?page=1&perPage=200&filter=${encodedFilter}${extra}`,
+              {
+                method: 'GET',
+                token: pbAuthToken,
+              }
+            );
+            if (pbRes.ok && Array.isArray(pbRes.data?.items)) {
+              pbRes.data.items.forEach((item: any) => {
+                const id = String(item?.id || '').trim();
+                if (id && (!byId.has(id) || shouldReplacePbRelayRecord(byId.get(id), item))) {
+                  byId.set(id, item);
+                }
+              });
+              matchedWithExpand = true;
+              break;
+            }
+          }
+          if (!matchedWithExpand) continue;
+        }
+      }
+    }
+
     // Merge server-mirrored requisitions (preferring terminal decision status or newer updates)
     const dbReqs = Array.isArray((db as any).requisitions) ? (db as any).requisitions : [];
     dbReqs.forEach((item: any) => {
@@ -4876,6 +4944,8 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
         matchedDbUser?.id,
         matchedDbUser?.employeeId,
         matchedDbUser?.employee_id,
+        matchedPbEmployee?.id,
+        matchedPbEmployee?.employee_id,
       ]
         .map((v) => String(v || '').trim())
         .filter(Boolean)
@@ -5268,20 +5338,36 @@ app.post('/api/requisitions/pb/:id/decision', async (req: Request, res: Response
     };
     const nextNotes = incomingNotes || JSON.stringify(mergedNotesObj);
 
-    // Best-effort sync back to PocketBase (succeeds whenever superuser token is configured or PB updateRule permits)
-    const pbPatchPayload: Record<string, any> = {
-      status: action,
-      notes: nextNotes,
-      ...(action !== 'Canceled' ? { approved_by: verifiedUser.id } : {}),
+    // Best-effort sync back to PocketBase (retries select-option variants on HTTP 400)
+    const statusCandidates =
+      action === 'Approved'
+        ? ['Approved', 'approved']
+        : action === 'Declined'
+        ? ['Declined', 'declined', 'Rejected', 'rejected', 'Denied', 'denied']
+        : ['Canceled', 'Cancelled', 'canceled', 'cancelled', 'Withdrawn', 'withdrawn'];
+    let pbUpdateRes: { ok: boolean; status: number; data: any; error?: string } = {
+      ok: false,
+      status: 0,
+      data: null,
     };
-    const pbUpdateRes = await pbRequest<any>(
-      `/api/collections/requisitions/records/${encodeURIComponent(reqId)}`,
-      {
-        method: 'PATCH',
-        token: pbAuthToken,
-        body: pbPatchPayload,
+    for (const statusValue of statusCandidates) {
+      const pbPatchPayload: Record<string, any> = {
+        status: statusValue,
+        notes: nextNotes,
+        ...(action !== 'Canceled' ? { approved_by: verifiedUser.id } : {}),
+      };
+      pbUpdateRes = await pbRequest<any>(
+        `/api/collections/requisitions/records/${encodeURIComponent(reqId)}`,
+        {
+          method: 'PATCH',
+          token: pbAuthToken,
+          body: pbPatchPayload,
+        }
+      );
+      if (pbUpdateRes.ok || pbUpdateRes.status !== 400) {
+        break;
       }
-    );
+    }
 
     const updatedRecord = {
       ...currentRecord,

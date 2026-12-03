@@ -109,8 +109,18 @@ const KNOWN_TITLE_OWNER_ROLE: Record<string, CanonicalUserRole> = {
   'finance administration': 'administration_finance',
   // admin_finance_assistant
   'admin & finance assistant': 'admin_finance_assistant',
+  'admin and finance assistant': 'admin_finance_assistant',
+  'finance & administration assistant': 'admin_finance_assistant',
+  'finance and administration assistant': 'admin_finance_assistant',
+  'finance & admin assistant': 'admin_finance_assistant',
+  'finance and admin assistant': 'admin_finance_assistant',
+  'administration & finance assistant': 'admin_finance_assistant',
+  'administration and finance assistant': 'admin_finance_assistant',
   admin_finance_assistant: 'admin_finance_assistant',
   'admin-finance-assistant': 'admin_finance_assistant',
+  admin_and_finance_assistant: 'admin_finance_assistant',
+  finance_and_administration_assistant: 'admin_finance_assistant',
+  administration_and_finance_assistant: 'admin_finance_assistant',
   // finance_assistant
   'finance assistant': 'finance_assistant',
   finance_assistant: 'finance_assistant',
@@ -347,7 +357,17 @@ export function resolveCanonicalRoleKey(
       tok === 'role-admin-finance-assistant' ||
       tok === 'admin_finance_assistant' ||
       tok === 'admin-finance-assistant' ||
-      tok === 'admin & finance assistant'
+      tok === 'admin & finance assistant' ||
+      tok === 'admin and finance assistant' ||
+      tok === 'admin_and_finance_assistant' ||
+      tok === 'finance & administration assistant' ||
+      tok === 'finance and administration assistant' ||
+      tok === 'finance_and_administration_assistant' ||
+      tok === 'finance & admin assistant' ||
+      tok === 'finance and admin assistant' ||
+      tok === 'administration & finance assistant' ||
+      tok === 'administration and finance assistant' ||
+      tok === 'administration_and_finance_assistant'
     ) {
       return 'admin_finance_assistant';
     }
@@ -383,6 +403,9 @@ export function resolveCanonicalRoleKey(
   }
   if (titleKey === 'finance_assistant') {
     return 'finance_assistant';
+  }
+  if (titleKey === 'admin_finance_assistant') {
+    return 'admin_finance_assistant';
   }
   if (titleKey === 'administration_finance') {
     return 'administration_finance';

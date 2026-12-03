@@ -2343,6 +2343,7 @@ export async function fetchRequisitionsFromPocketBase(options?: {
 
     const byId = new Map<string, any>();
     let anyQuerySucceeded = false;
+    let pbCollectionMissing = false;
 
     const unfilteredAttempts: Array<{ sort?: string; expand?: string }> = [
       { sort: '-created', expand: 'requested_by_id,approved_by' },
@@ -2352,7 +2353,10 @@ export async function fetchRequisitionsFromPocketBase(options?: {
 
     for (const attempt of unfilteredAttempts) {
       const res = await tryPbRequisitionsQuery(attempt);
-      if (res.missingCollection) return null;
+      if (res.missingCollection) {
+        pbCollectionMissing = true;
+        break;
+      }
       if (res.ok) {
         anyQuerySucceeded = true;
         res.items.forEach((item) => {
@@ -2368,22 +2372,27 @@ export async function fetchRequisitionsFromPocketBase(options?: {
 
     // Always run approver-focused queries if caller identity is known (covers cases where
     // unfiltered query returned only requester's own records or partial subset).
-    if (allRawCandidateIds.length > 0 || authEmail || authName) {
-      const scopedAttempts: Array<{ sort?: string; filter: string }> = [];
+    if (!pbCollectionMissing && (allRawCandidateIds.length > 0 || authEmail || authName)) {
+      const scopedAttempts: Array<{ sort?: string; expand?: string; filter: string }> = [];
 
       if (candidateIds.length > 0) {
         if (byId.size === 0) {
           const idOrExpr = candidateIds
             .map((id) => `requested_by_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
             .join(' || ');
-          scopedAttempts.push({ sort: '-created', filter: idOrExpr });
+          scopedAttempts.push({ sort: '-created', expand: 'requested_by_id,approved_by', filter: idOrExpr });
           scopedAttempts.push({ filter: idOrExpr });
         }
 
         const approvedByOrExpr = candidateIds
           .map((id) => `approved_by="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
           .join(' || ');
+        const approvedByLikeOrExpr = candidateIds
+          .map((id) => `approved_by~"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+          .join(' || ');
+        scopedAttempts.push({ expand: 'requested_by_id,approved_by', filter: approvedByOrExpr });
         scopedAttempts.push({ filter: approvedByOrExpr });
+        scopedAttempts.push({ filter: approvedByLikeOrExpr });
 
         const approverOrExpr = candidateIds
           .map((id) => `approver="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
@@ -2433,7 +2442,10 @@ export async function fetchRequisitionsFromPocketBase(options?: {
 
       for (const attempt of scopedAttempts) {
         const res = await tryPbRequisitionsQuery(attempt);
-        if (res.missingCollection) return null;
+        if (res.missingCollection) {
+          pbCollectionMissing = true;
+          break;
+        }
         if (res.ok) {
           anyQuerySucceeded = true;
           res.items.forEach((item) => {
@@ -2443,7 +2455,7 @@ export async function fetchRequisitionsFromPocketBase(options?: {
       }
 
       // Legacy fallback only if real schema scoped queries still found nothing
-      if (byId.size === 0) {
+      if (!pbCollectionMissing && byId.size === 0) {
         const legacyAttempts: Array<{ filter: string }> = [];
         for (const id of candidateIds) {
           const safeId = id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -2456,7 +2468,10 @@ export async function fetchRequisitionsFromPocketBase(options?: {
         }
         for (const attempt of legacyAttempts) {
           const res = await tryPbRequisitionsQuery(attempt);
-          if (res.missingCollection) return null;
+          if (res.missingCollection) {
+            pbCollectionMissing = true;
+            break;
+          }
           if (res.ok) {
             anyQuerySucceeded = true;
             res.items.forEach((item) => {
@@ -2474,16 +2489,18 @@ export async function fetchRequisitionsFromPocketBase(options?: {
     if (typeof fetch === 'function' && typeof window !== 'undefined') {
       const pbRecordsToMirror = Array.from(byId.values());
       if (pbRecordsToMirror.length > 0 || directPbRecords.length > 0) {
-        void fetch('/api/requisitions/pb/sync', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${pb.authStore.token}`,
-          },
-          body: JSON.stringify({ items: pbRecordsToMirror }),
-        }).catch(() => {
+        try {
+          await fetch('/api/requisitions/pb/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${pb.authStore.token}`,
+            },
+            body: JSON.stringify({ items: pbRecordsToMirror }),
+          });
+        } catch {
           // non-blocking mirror
-        });
+        }
       }
 
       try {
@@ -2855,35 +2872,37 @@ export async function createRequisitionInPocketBase(
 
     invalidatePbCache('pb:');
     if (typeof fetch === 'function' && typeof window !== 'undefined' && pb.authStore.token) {
-      void fetch('/api/requisitions/pb/sync', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${pb.authStore.token}`,
-        },
-        body: JSON.stringify({
-          items: [
-            {
-              ...record,
-              notes: record?.notes || serializedNotes,
-              requesterId: enriched.requesterId,
-              requesterEmail: enriched.requesterEmail,
-              requesterName: enriched.requesterName,
-              assignedApproverId: enriched.assignedApproverId,
-              assignedApproverName: enriched.assignedApproverName,
-              assignedApproverEmail: enriched.assignedApproverEmail,
-              assignedApproverRole: enriched.assignedApproverRole,
-              ccPartnerId: enriched.ccPartnerId,
-              ccPartnerName: enriched.ccPartnerName,
-              ccPartnerEmail: enriched.ccPartnerEmail,
-              notifiedRecipients: enriched.notifiedRecipients,
-              approvalSteps: enriched.approvalSteps,
-            },
-          ],
-        }),
-      }).catch(() => {
+      try {
+        await fetch('/api/requisitions/pb/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${pb.authStore.token}`,
+          },
+          body: JSON.stringify({
+            items: [
+              {
+                ...record,
+                notes: record?.notes || serializedNotes,
+                requesterId: enriched.requesterId,
+                requesterEmail: enriched.requesterEmail,
+                requesterName: enriched.requesterName,
+                assignedApproverId: enriched.assignedApproverId,
+                assignedApproverName: enriched.assignedApproverName,
+                assignedApproverEmail: enriched.assignedApproverEmail,
+                assignedApproverRole: enriched.assignedApproverRole,
+                ccPartnerId: enriched.ccPartnerId,
+                ccPartnerName: enriched.ccPartnerName,
+                ccPartnerEmail: enriched.ccPartnerEmail,
+                notifiedRecipients: enriched.notifiedRecipients,
+                approvalSteps: enriched.approvalSteps,
+              },
+            ],
+          }),
+        });
+      } catch {
         // non-blocking server mirror
-      });
+      }
     }
     return { ok: true, requisition: enriched };
   } catch (err: any) {
