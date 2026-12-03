@@ -3222,6 +3222,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       target: caseData.target || '',
       file_location: initialLocation,
       year_of_closure: caseData.year_of_closure || null,
+      closure_reason:
+        String(caseData.status || 'Active').trim().toLowerCase() === 'closed'
+          ? String((caseData as any).closure_reason || '').trim()
+          : '',
       billing_status: caseData.billing_status || '',
       payment_status: caseData.payment_status || '',
       verdict: caseData.verdict || '',
@@ -3716,6 +3720,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (safeUpdates as any).year_of_closure !== undefined
             ? (safeUpdates as any).year_of_closure
             : (persisted.year_of_closure ?? optimisticCase?.year_of_closure ?? null),
+        closure_reason: (() => {
+          const nextStatus = String(
+            safeUpdates.status !== undefined
+              ? safeUpdates.status
+              : (persisted.status ?? optimisticCase?.status ?? 'Active')
+          )
+            .trim()
+            .toLowerCase();
+          if (nextStatus !== 'closed') return '';
+          if ((safeUpdates as any).closure_reason !== undefined) {
+            return String((safeUpdates as any).closure_reason || '').trim();
+          }
+          return String(persisted.closure_reason ?? optimisticCase?.closure_reason ?? '').trim();
+        })(),
         date_of_instructions:
           (safeUpdates as any).date_of_instructions !== undefined
             ? (safeUpdates as any).date_of_instructions
@@ -4572,6 +4590,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         target: raw.target || '',
         file_location: raw.file_location || `${foundBranch.city.toUpperCase()} OFFICE`,
         year_of_closure: raw.year_of_closure || null,
+        closure_reason:
+          String(normalizedStatus).trim().toLowerCase() === 'closed'
+            ? String(raw.closure_reason || '').trim()
+            : '',
         billing_status: raw.billing_status || '',
         payment_status: raw.payment_status || '',
         verdict: raw.verdict || '',

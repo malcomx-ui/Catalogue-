@@ -1039,6 +1039,7 @@ export interface CaseItem {
   target?: string;
   file_location?: string;
   year_of_closure?: number | string | null;
+  closure_reason?: CaseClosureReason | string | null;
   billing_status?: string;
   payment_status?: string;
   verdict?: string;
@@ -1124,6 +1125,13 @@ export type CaseStatus =
   | 'Dormant'
   | 'Inactive'
   | string;
+
+export const CASE_CLOSURE_REASONS = [
+  { value: 'Closed by Judgement', label: 'Closed by Judgement' },
+  { value: 'Closed by Client', label: 'Closed by Client' },
+] as const;
+
+export type CaseClosureReason = (typeof CASE_CLOSURE_REASONS)[number]['value'];
 
 export interface CalendarMatterEvent {
   id: string;

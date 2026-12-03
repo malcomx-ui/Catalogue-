@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
-import { CASE_TYPES, CASE_STATUSES, UGANDA_DISTRICTS } from '../../types';
+import { CASE_TYPES, CASE_STATUSES, CASE_CLOSURE_REASONS, UGANDA_DISTRICTS } from '../../types';
 import {
   X,
   Save,
@@ -34,6 +34,7 @@ const empty = {
   client: '',
   case_type: 'Civil Litigation',
   status: 'Active',
+  closure_reason: '',
   date_of_instructions: new Date().toISOString().slice(0, 10),
   court: 'High Court of Uganda',
   district: 'Kampala',
@@ -205,6 +206,9 @@ export const NewCaseModal: React.FC = () => {
   const set = (k: string, v: any) => {
     setForm((f) => {
       const updated = { ...f, [k]: v };
+      if (k === 'status' && v !== 'Closed') {
+        updated.closure_reason = '';
+      }
       if (k === 'branch') {
         const foundBranch = branches.find((b) => b.name === v);
         if (foundBranch) {
@@ -353,6 +357,7 @@ export const NewCaseModal: React.FC = () => {
         clientName: form.client.trim(),
         case_type: form.case_type,
         status: (form.status || 'Active') as any,
+        closure_reason: form.status === 'Closed' ? form.closure_reason : '',
         date_of_instructions: form.date_of_instructions || undefined,
         filingDate: form.date_of_instructions || new Date().toISOString().slice(0, 10),
         court: form.court.trim() || 'High Court of Uganda',
@@ -611,6 +616,26 @@ export const NewCaseModal: React.FC = () => {
                     </option>
                   ))}
                 </select>
+                {form.status === 'Closed' && (
+                  <div className="pt-1.5 space-y-1">
+                    <label htmlFor="new_closure_reason" className="block font-medium text-slate-700 dark:text-slate-300">
+                      Closure Type
+                    </label>
+                    <select
+                      id="new_closure_reason"
+                      value={form.closure_reason}
+                      onChange={(e) => set('closure_reason', e.target.value)}
+                      className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-blue-600"
+                    >
+                      <option value="">Select closure type...</option>
+                      {CASE_CLOSURE_REASONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">

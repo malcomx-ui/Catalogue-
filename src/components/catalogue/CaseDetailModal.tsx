@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
-import { CaseItem, CaseStage, CASE_TYPES, CASE_STATUSES, UGANDA_DISTRICTS, FileMovementRecord, ProgressiveNote, resolveRoleDisplayTitle } from '../../types';
+import { CaseItem, CaseStage, CASE_TYPES, CASE_STATUSES, CASE_CLOSURE_REASONS, UGANDA_DISTRICTS, FileMovementRecord, ProgressiveNote, resolveRoleDisplayTitle } from '../../types';
 import {
   X,
   Calendar,
@@ -69,6 +69,7 @@ export interface CaseEditFormState {
   branch: string;
   case_type: string;
   status: string;
+  closure_reason: string;
   date_of_instructions: string;
   hearing_date: string;
   court: string;
@@ -95,6 +96,7 @@ export const EMPTY_CASE_EDIT_FORM: CaseEditFormState = {
   branch: '',
   case_type: 'Civil',
   status: 'Active',
+  closure_reason: '',
   date_of_instructions: '',
   hearing_date: '',
   court: '',
@@ -254,6 +256,15 @@ export function buildEditFormFromCase(caseObj: any): CaseEditFormState {
         caseObj.division
       ) || 'Civil',
     status: normalizeCaseStatusForForm(caseObj.status || meta.status),
+    closure_reason:
+      normalizeCaseStatusForForm(caseObj.status || meta.status) === 'Closed'
+        ? firstNonEmptyStr(
+            caseObj.closure_reason,
+            caseObj.closureReason,
+            meta.closure_reason,
+            meta.closureReason
+          )
+        : '',
     date_of_instructions: normalizeDateInputValue(rawInstructions),
     hearing_date: normalizeDateInputValue(rawHearing),
     court: firstNonEmptyStr(caseObj.court, meta.court) || 'High Court of Uganda',
@@ -546,6 +557,10 @@ export const CaseDetailModal: React.FC = () => {
           title: pickField('title', 'case_title'),
           case_type: pickField('case_type', 'nature_of_case', 'division') || 'Civil',
           status: pickField('status') || 'Active',
+          closure_reason:
+            String(pickField('status') || 'Active').trim().toLowerCase() === 'closed'
+              ? pickField('closure_reason', 'closureReason')
+              : '',
           court: pickField('court'),
           clientName: pickField('clientName', 'client', 'client_name'),
           client: pickField('client', 'clientName', 'client_name'),
@@ -682,6 +697,7 @@ export const CaseDetailModal: React.FC = () => {
     try {
       const statusUpdate: Partial<CaseItem> = {
         status: newStatus as any,
+        closure_reason: newStatus === 'Closed' ? (activeCase.closure_reason || '') : '',
         year_of_closure:
           newStatus === 'Closed' || newStatus === 'Archived'
             ? activeCase.year_of_closure || new Date().getFullYear()
@@ -695,6 +711,32 @@ export const CaseDetailModal: React.FC = () => {
     } catch (err: any) {
       console.error('Quick status change error:', err);
       showCleanMessage(err?.message || 'Failed to update case status.', 'error');
+    } finally {
+      setIsUpdatingStatus(false);
+    }
+  };
+
+  const handleQuickClosureReasonChange = async (newClosureReason: string) => {
+    if (!activeCase || !canUserModifyCase(getEffectiveUser(currentUser), activeCase)) {
+      showCleanMessage('View-Only Access: Status changes are restricted to cases belonging to your assigned branch.', 'warning');
+      return;
+    }
+    setIsUpdatingStatus(true);
+    try {
+      const saved = await updateCase(activeCase.id, {
+        status: 'Closed' as any,
+        closure_reason: newClosureReason,
+      });
+      if (saved) {
+        setFetchedRecord(saved);
+        showCleanMessage(
+          newClosureReason ? `Closure type updated to "${newClosureReason}".` : 'Closure type cleared.',
+          'success'
+        );
+      }
+    } catch (err: any) {
+      console.error('Quick closure reason change error:', err);
+      showCleanMessage(err?.message || 'Failed to update closure type.', 'error');
     } finally {
       setIsUpdatingStatus(false);
     }
@@ -812,6 +854,7 @@ export const CaseDetailModal: React.FC = () => {
         nature_of_case: editForm.case_type,
         division: editForm.case_type as any,
         status: resolvedStatus as any,
+        closure_reason: resolvedStatus === 'Closed' ? editForm.closure_reason : '',
         date_of_instructions: editForm.date_of_instructions,
         filingDate: editForm.date_of_instructions,
         hearing_date: editForm.hearing_date,
@@ -1059,7 +1102,11 @@ export const CaseDetailModal: React.FC = () => {
   };
 
   const setEdit = (k: string, v: any) => {
-    setEditForm((prev) => ({ ...prev, [k]: v }));
+    setEditForm((prev) => ({
+      ...prev,
+      [k]: v,
+      ...(k === 'status' && v !== 'Closed' ? { closure_reason: '' } : {}),
+    }));
   };
 
   // If no case is selected (modal closed), return null so nothing renders and no null properties are accessed
@@ -1361,6 +1408,26 @@ export const CaseDetailModal: React.FC = () => {
                       </option>
                     ))}
                   </select>
+                  {editForm.status === 'Closed' && (
+                    <div className="pt-1.5 space-y-1">
+                      <label htmlFor="edit_closure_reason" className="block font-medium text-slate-700 dark:text-slate-300">
+                        Closure Type
+                      </label>
+                      <select
+                        id="edit_closure_reason"
+                        value={editForm.closure_reason}
+                        onChange={(e) => setEdit('closure_reason', e.target.value)}
+                        className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:border-blue-600"
+                      >
+                        <option value="">Select closure type...</option>
+                        {CASE_CLOSURE_REASONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
 
                 {/* 7. Date of instructions */}
@@ -1846,22 +1913,47 @@ export const CaseDetailModal: React.FC = () => {
                       <div>
                         <span className="text-[#556B82] dark:text-[#8A9DB2] block text-xs font-medium uppercase tracking-wide leading-tight">{getField('status', 'Status').label}</span>
                         {canModifyThisCase ? (
-                          <select
-                            value={selectedCase.status || 'Active'}
-                            disabled={isUpdatingStatus}
-                            onChange={(e) => handleQuickStatusChange(e.target.value)}
-                            aria-label="Update case status"
-                            className="mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-0.5 text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-blue-600 disabled:opacity-50 leading-tight"
-                          >
-                            {CASE_STATUSES.map((s) => (
-                              <option key={s.value} value={s.value}>
-                                {s.label}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="space-y-1.5">
+                            <select
+                              value={selectedCase.status || 'Active'}
+                              disabled={isUpdatingStatus}
+                              onChange={(e) => handleQuickStatusChange(e.target.value)}
+                              aria-label="Update case status"
+                              className="mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-0.5 text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-blue-600 disabled:opacity-50 leading-tight"
+                            >
+                              {CASE_STATUSES.map((s) => (
+                                <option key={s.value} value={s.value}>
+                                  {s.label}
+                                </option>
+                              ))}
+                            </select>
+                            {String(selectedCase.status || '').trim().toLowerCase() === 'closed' && (
+                              <div>
+                                <select
+                                  value={selectedCase.closure_reason || ''}
+                                  disabled={isUpdatingStatus}
+                                  onChange={(e) => handleQuickClosureReasonChange(e.target.value)}
+                                  aria-label="Update case closure type"
+                                  className="bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-0.5 text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-blue-600 disabled:opacity-50 leading-tight"
+                                >
+                                  <option value="">Select closure type...</option>
+                                  {CASE_CLOSURE_REASONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                          </div>
                         ) : (
-                          <div className="mt-0.5">
+                          <div className="mt-0.5 space-y-1">
                             <StatusBadge status={selectedCase.status || 'Active'} size="sm" className="text-sm" />
+                            {String(selectedCase.status || '').trim().toLowerCase() === 'closed' && selectedCase.closure_reason && (
+                              <span className="block text-xs font-medium text-[#556B82] dark:text-[#8A9DB2]">
+                                {selectedCase.closure_reason}
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>

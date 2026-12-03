@@ -651,6 +651,9 @@ export function buildCaseMetadata(
 
   if (c.status !== undefined) {
     meta.status = c.status;
+    if (String(c.status).trim().toLowerCase() !== 'closed') {
+      meta.closure_reason = '';
+    }
   }
   if (c.stage !== undefined) {
     meta.stage = c.stage;
@@ -786,6 +789,12 @@ export function buildCaseMetadata(
   if ((c as any).year_of_closure !== undefined || (c as any).yearOfClosure !== undefined) {
     const yoc = (c as any).year_of_closure ?? (c as any).yearOfClosure;
     meta.year_of_closure = yoc === null || yoc === '' ? null : Number(yoc) || null;
+  }
+
+  if ((c as any).closure_reason !== undefined || (c as any).closureReason !== undefined) {
+    const effectiveStatus = String(c.status !== undefined ? c.status : meta.status || '').trim().toLowerCase();
+    const rawReason = String((c as any).closure_reason ?? (c as any).closureReason ?? '').trim();
+    meta.closure_reason = effectiveStatus === 'closed' ? rawReason : '';
   }
 
   if ((c as any).billing_status !== undefined || (c as any).billingStatus !== undefined) {
@@ -1079,6 +1088,10 @@ export function mapRowToCase(row: any): CaseItem {
       new Date().toISOString(),
     status: row.status || meta.status || 'Active',
     year_of_closure: resolvedYearOfClosure,
+    closure_reason:
+      String(row.status || meta.status || 'Active').trim().toLowerCase() === 'closed'
+        ? String(row.closure_reason ?? row.closureReason ?? meta.closure_reason ?? meta.closureReason ?? '').trim()
+        : '',
     case_type: resolvedCaseType,
     nature_of_case: resolvedCaseType,
     billing_status: row.billing_status ?? meta.billing_status ?? '',
@@ -1154,6 +1167,10 @@ export function mapCaseToRow(c: Partial<CaseItem>, isInsert = false): any {
     c.suitNumber || (c as any).case_number || (c as any).mk_case_no || (c as any).case_no || '';
   const rawSuitNo = (c as any).suit_no || (c as any).file_code || '';
   const resolvedStatus = c.status || 'Active';
+  const resolvedClosureReason =
+    String(resolvedStatus).trim().toLowerCase() === 'closed'
+      ? String((c as any).closure_reason ?? (c as any).closureReason ?? '').trim()
+      : '';
   const yoc = (c as any).year_of_closure;
   const closedDate =
     yoc && Number.isFinite(Number(yoc)) && Number(yoc) >= 1900
@@ -1184,6 +1201,7 @@ export function mapCaseToRow(c: Partial<CaseItem>, isInsert = false): any {
     person_in_conduct_ids: rawPersonIds,
     leadAdvocate: leadAdv,
     assistingAdvocates: assistingAdv,
+    closure_reason: resolvedClosureReason,
   });
 
   const row: any = {
@@ -1246,6 +1264,7 @@ export function mapCaseToRow(c: Partial<CaseItem>, isInsert = false): any {
     hearing_date: resolvedHearingDate,
     next_hearing_purpose: c.nextHearingPurpose || '',
     year_of_closure: (c as any).year_of_closure || null,
+    closure_reason: resolvedClosureReason,
     nature_of_case: (c as any).nature_of_case || (c as any).case_type || c.division || 'Civil',
     billing_status: (c as any).billing_status || '',
     payment_status: (c as any).payment_status || '',
@@ -1429,6 +1448,18 @@ export function mapPartialCaseToRow(
   if (c.status !== undefined) {
     row.status = c.status;
     row.is_archived = String(c.status).toLowerCase() === 'archived';
+    if (String(c.status).trim().toLowerCase() !== 'closed') {
+      row.closure_reason = '';
+    }
+  }
+  if ((c as any).closure_reason !== undefined || (c as any).closureReason !== undefined) {
+    const effectiveStatus = String(
+      c.status !== undefined ? c.status : existingMeta?.status || ''
+    )
+      .trim()
+      .toLowerCase();
+    const rawReason = String((c as any).closure_reason ?? (c as any).closureReason ?? '').trim();
+    row.closure_reason = effectiveStatus === 'closed' ? rawReason : '';
   }
   if ((c as any).year_of_closure !== undefined) {
     const yoc = (c as any).year_of_closure;
@@ -1681,6 +1712,7 @@ const OPTIONAL_CASE_ALIAS_FIELDS = [
   'opposing_firm',
   'opposing_counsel',
   'year_of_closure',
+  'closure_reason',
 ];
 
 async function executePbCaseWrite(
