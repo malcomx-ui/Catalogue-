@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Copy,
   Trash2,
+  Pencil,
   Send,
   CheckCircle2,
   Clock,
@@ -83,6 +84,7 @@ export default function MkERequisitionForm({
   // Always starts unselected on new forms; never silently pre-select a default
   const [feeNoteStatus, setFeeNoteStatus] = useState<FeeNoteStatus | ''>('');
   const [budgetRows, setBudgetRows] = useState<EditableBudgetRow[]>(() => [makeEmptyRow()]);
+  const [activeBudgetRowId, setActiveBudgetRowId] = useState<string>('');
   const [dateRequired, setDateRequired] = useState('');
   const [selectedApproverId, setSelectedApproverId] = useState('');
   const [attemptedSubmit, setAttemptedSubmit] = useState(false);
@@ -212,6 +214,13 @@ export default function MkERequisitionForm({
     ]
   );
 
+  const effectiveActiveBudgetRowId = useMemo(() => {
+    if (activeBudgetRowId && budgetRows.some((r) => r.id === activeBudgetRowId)) {
+      return activeBudgetRowId;
+    }
+    return budgetRows[budgetRows.length - 1]?.id || '';
+  }, [activeBudgetRowId, budgetRows]);
+
   const handleRowChange = (
     rowId: string,
     field: 'content' | 'standardItems' | 'amount',
@@ -224,53 +233,59 @@ export default function MkERequisitionForm({
   };
 
   const handleAddRow = () => {
-    setBudgetRows((prev) => [...prev, makeEmptyRow()]);
+    const nextRow = makeEmptyRow();
+    setBudgetRows((prev) => [...prev, nextRow]);
+    setActiveBudgetRowId(nextRow.id);
   };
 
   const handleCopyRow = (rowId: string) => {
-    setBudgetRows((prev) => {
-      const asNumeric: RequisitionBudgetRow[] = prev.map((r) => ({
-        id: r.id,
-        content: r.content,
-        standardItems: r.standardItems,
-        amount: Number(String(r.amount).replace(/,/g, '')) || 0,
-      }));
-      const sourceIdx = prev.findIndex((r) => r.id === rowId);
-      if (sourceIdx === -1) return prev;
-      const source = prev[sourceIdx];
-      const clonedNumeric = cloneBudgetRow(asNumeric, rowId);
-      const inserted = clonedNumeric[sourceIdx + 1];
-      const next = [...prev];
-      next.splice(sourceIdx + 1, 0, {
-        id: inserted.id,
-        content: source.content,
-        standardItems: source.standardItems,
-        amount: source.amount,
-      });
-      return next;
+    const asNumeric: RequisitionBudgetRow[] = budgetRows.map((r) => ({
+      id: r.id,
+      content: r.content,
+      standardItems: r.standardItems,
+      amount: Number(String(r.amount).replace(/,/g, '')) || 0,
+    }));
+    const sourceIdx = budgetRows.findIndex((r) => r.id === rowId);
+    if (sourceIdx === -1) return;
+    const source = budgetRows[sourceIdx];
+    const clonedNumeric = cloneBudgetRow(asNumeric, rowId);
+    const inserted = clonedNumeric[sourceIdx + 1];
+    if (!inserted) return;
+    const next = [...budgetRows];
+    next.splice(sourceIdx + 1, 0, {
+      id: inserted.id,
+      content: source.content,
+      standardItems: source.standardItems,
+      amount: source.amount,
     });
+    setBudgetRows(next);
+    setActiveBudgetRowId(inserted.id);
   };
 
   const handleDeleteRow = (rowId: string) => {
     if (budgetRows.length <= 1) return;
-    setBudgetRows((prev) => {
-      const asNumeric: RequisitionBudgetRow[] = prev.map((r) => ({
-        id: r.id,
-        content: r.content,
-        standardItems: r.standardItems,
-        amount: Number(String(r.amount).replace(/,/g, '')) || 0,
-      }));
-      const keptIds = new Set(removeBudgetRowSafely(asNumeric, rowId).map((r) => r.id));
-      const next = prev.filter((r) => keptIds.has(r.id));
-      return next.length > 0 ? next : prev;
-    });
+    const asNumeric: RequisitionBudgetRow[] = budgetRows.map((r) => ({
+      id: r.id,
+      content: r.content,
+      standardItems: r.standardItems,
+      amount: Number(String(r.amount).replace(/,/g, '')) || 0,
+    }));
+    const keptIds = new Set(removeBudgetRowSafely(asNumeric, rowId).map((r) => r.id));
+    const next = budgetRows.filter((r) => keptIds.has(r.id));
+    if (next.length === 0) return;
+    setBudgetRows(next);
+    if (effectiveActiveBudgetRowId === rowId) {
+      setActiveBudgetRowId(next[next.length - 1].id);
+    }
   };
 
   const resetForm = () => {
+    const freshRow = makeEmptyRow();
     setActivityName('');
     setActivityInfo('');
     setFeeNoteStatus('');
-    setBudgetRows([makeEmptyRow()]);
+    setBudgetRows([freshRow]);
+    setActiveBudgetRowId(freshRow.id);
     setDateRequired('');
     setSelectedApproverId('');
     setAttemptedSubmit(false);
@@ -283,6 +298,13 @@ export default function MkERequisitionForm({
     setSubmitError(null);
 
     if (!validation.valid || approverMissing) {
+      const firstInvalidBudgetRow = budgetRows.find((r) => Boolean(validation.errors.rowAmounts[r.id]));
+      if (
+        firstInvalidBudgetRow &&
+        !validation.errors.rowAmounts[effectiveActiveBudgetRowId]
+      ) {
+        setActiveBudgetRowId(firstInvalidBudgetRow.id);
+      }
       setSubmitError(
         approverMissing && validation.valid
           ? 'Please select an approver.'
@@ -472,10 +494,90 @@ export default function MkERequisitionForm({
             </span>
           </div>
 
-          <div className="space-y-3.5">
+          <div className="space-y-3">
             {budgetRows.map((row, index) => {
               const rowAmountError = attemptedSubmit ? validation.errors.rowAmounts[row.id] : undefined;
               const isOnlyRow = budgetRows.length <= 1;
+              const isExpanded = isOnlyRow || row.id === effectiveActiveBudgetRowId;
+
+              if (!isExpanded) {
+                const parsedAmount = Number(String(row.amount).replace(/,/g, '').trim());
+                const hasValidAmount = Number.isFinite(parsedAmount) && parsedAmount > 0;
+                const cleanContent = row.content.trim();
+                const cleanStandardItem = row.standardItems.trim();
+                const primarySummary =
+                  cleanContent || cleanStandardItem || `Budget details (${index + 1})`;
+                const secondarySummary =
+                  cleanContent && cleanStandardItem ? cleanStandardItem : null;
+
+                return (
+                  <div
+                    key={row.id}
+                    className={`rounded-lg border px-4 py-3 bg-[#FAFBFC] dark:bg-[#171C22]/70 transition-colors ${
+                      rowAmountError
+                        ? 'border-[#DC2626]/70 dark:border-rose-500/80'
+                        : 'border-[#E2E8F0] dark:border-[#2E3742]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2 text-xs min-w-0">
+                          <span className="font-semibold text-[#64748B] dark:text-[#94A3B8] tabular-nums shrink-0">
+                            {index + 1}.
+                          </span>
+                          <span className="font-medium text-[#0F172A] dark:text-[#EAECEE] truncate">
+                            {primarySummary}
+                          </span>
+                          {secondarySummary && (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="text-[#CBD5E1] dark:text-[#475569] shrink-0"
+                              >
+                                ·
+                              </span>
+                              <span className="text-[#64748B] dark:text-[#94A3B8] truncate">
+                                {secondarySummary}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {rowAmountError && (
+                          <p className="text-xs text-[#DC2626] dark:text-rose-400">
+                            {rowAmountError}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3.5 shrink-0 ml-auto">
+                        <span
+                          className={`text-xs font-semibold tabular-nums whitespace-nowrap ${
+                            rowAmountError
+                              ? 'text-[#DC2626] dark:text-rose-400'
+                              : hasValidAmount
+                              ? 'text-[#0F172A] dark:text-white'
+                              : 'text-[#94A3B8] dark:text-slate-500'
+                          }`}
+                        >
+                          {formatRequisitionMoney(hasValidAmount ? parsedAmount : 0, 'UGX')}
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className="h-3.5 w-px bg-[#E2E8F0] dark:bg-[#2E3742]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setActiveBudgetRowId(row.id)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] dark:text-[#6698FF] hover:text-[#1D4ED8] hover:underline cursor-pointer transition-colors whitespace-nowrap"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
 
               return (
                 <div
