@@ -952,6 +952,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     });
   }, [upcomingBirthdayRecords, dbWishesByCelebrant, birthdayRevision]);
 
+  const hasBirthdayToday = useMemo(
+    () => celebrants.some((c) => c.isToday),
+    [celebrants]
+  );
+
   const upcomingCelebrantIdsKey = useMemo(
     () => upcomingBirthdayRecords.map((r) => r.id).join(','),
     [upcomingBirthdayRecords]
@@ -2268,22 +2273,58 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
           {/* 2. Staff Birthdays & Wishes */}
 
-          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
+          <div
+            className={`rounded-lg border overflow-hidden transition-colors duration-200 ${
+              hasBirthdayToday
+                ? 'bg-[#EBF5FF]/85 dark:bg-[#0D2137] border-[#60A5FA] dark:border-[#0070F2]/60 ring-1 ring-[#0070F2]/15 shadow-[0_4px_14px_rgba(0,112,242,0.12)]'
+                : 'bg-white dark:bg-[#1D232A] border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)]'
+            }`}
+          >
+            <div
+              className={`px-5 py-3.5 border-b flex items-center justify-between gap-2 ${
+                hasBirthdayToday
+                  ? 'border-[#BFDBFE] dark:border-[#0070F2]/40 bg-[#DBEAFE]/90 dark:bg-[#0070F2]/20'
+                  : 'border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35]'
+              }`}
+            >
               <div className="flex items-center gap-2 min-w-0">
-                <Cake className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                <Cake
+                  className={`w-4 h-4 shrink-0 ${
+                    hasBirthdayToday
+                      ? 'text-[#0057D2] dark:text-[#60A5FA]'
+                      : 'text-[#0070F2] dark:text-[#4DB1FF]'
+                  }`}
+                />
+                <h2
+                  className={`font-display text-sm font-bold tracking-tight truncate ${
+                    hasBirthdayToday
+                      ? 'text-[#0F2942] dark:text-white'
+                      : 'text-[#1D2D3E] dark:text-white'
+                  }`}
+                >
                   Staff Birthdays &amp; Wishes
                 </h2>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <span className="text-[11px] font-medium text-[#556B82] dark:text-slate-400">
+                <span
+                  className={`text-[11px] ${
+                    hasBirthdayToday
+                      ? 'font-semibold text-[#0057D2] dark:text-[#93C5FD]'
+                      : 'font-medium text-[#556B82] dark:text-slate-400'
+                  }`}
+                >
                   Next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} Days
                 </span>
               </div>
             </div>
 
-            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+            <div
+              className={`divide-y ${
+                hasBirthdayToday
+                  ? 'divide-[#BFDBFE]/80 dark:divide-[#0070F2]/25'
+                  : 'divide-[#E5E8EC] dark:divide-[#2E3742]'
+              }`}
+            >
               {celebrants.length === 0 ? (
                 <div className="px-5 py-6 text-center text-xs text-[#556B82] dark:text-slate-400">
                   No staff birthdays in the next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} days.
@@ -2291,10 +2332,25 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               ) : celebrants.map((celebrant) => {
                 const isWishOpen = activeWishId === celebrant.id;
                 return (
-                  <div key={celebrant.id} className="p-4 space-y-2.5 hover:bg-[#F5F6F7]/75 dark:hover:bg-[#242C35]/50 transition-colors duration-150">
+                  <div
+                    key={celebrant.id}
+                    className={`p-4 space-y-2.5 transition-colors duration-150 ${
+                      hasBirthdayToday
+                        ? celebrant.isToday
+                          ? 'bg-[#DBEAFE]/45 dark:bg-[#0070F2]/15 hover:bg-[#DBEAFE]/70 dark:hover:bg-[#0070F2]/25'
+                          : 'hover:bg-[#DBEAFE]/35 dark:hover:bg-[#0070F2]/10'
+                        : 'hover:bg-[#F5F6F7]/75 dark:hover:bg-[#242C35]/50'
+                    }`}
+                  >
                     <div className="flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-md bg-[#1B2A38] dark:bg-[#0070F2] text-white text-[11px] font-display font-bold flex items-center justify-center shrink-0">
+                        <div
+                          className={`w-8 h-8 rounded-md text-white text-[11px] font-display font-bold flex items-center justify-center shrink-0 ${
+                            hasBirthdayToday && celebrant.isToday
+                              ? 'bg-[#0070F2]'
+                              : 'bg-[#1B2A38] dark:bg-[#0070F2]'
+                          }`}
+                        >
                           {getInitials(celebrant.name)}
                         </div>
                         <div className="min-w-0">
@@ -2364,7 +2420,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         {celebrant.wishes.slice(0, 2).map((w) => (
                           <div
                             key={w.id}
-                            className="px-2.5 py-1.5 rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] text-[11px]"
+                            className={`px-2.5 py-1.5 rounded-md border text-[11px] ${
+                              hasBirthdayToday
+                                ? 'bg-white/90 dark:bg-[#172536] border-[#BFDBFE] dark:border-[#0070F2]/30'
+                                : 'bg-[#F5F6F7] dark:bg-[#242C35] border-[#E5E8EC] dark:border-[#2E3742]'
+                            }`}
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-semibold text-[#1D2D3E] dark:text-slate-200">{w.sender}</span>
