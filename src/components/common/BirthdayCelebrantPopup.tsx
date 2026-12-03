@@ -5,7 +5,7 @@ import {
   type BirthdayCelebrantPopupPayload,
 } from '../../utils/birthdayAlerts';
 
-const CELEBRANT_POPUP_DURATION_MS = 7000;
+const CELEBRANT_POPUP_DURATION_MS = 18000;
 
 interface BalloonSpec {
   id: string;
@@ -18,12 +18,12 @@ interface BalloonSpec {
 }
 
 const BALLOONS: BalloonSpec[] = [
-  { id: 'b1', left: '7%', color: '#0070F2', accent: '#60A5FA', delay: '0s', duration: '4.4s', scale: 0.95 },
-  { id: 'b2', left: '19%', color: '#F59E0B', accent: '#FDE68A', delay: '0.25s', duration: '4.1s', scale: 0.85 },
-  { id: 'b3', left: '80%', color: '#F43F5E', accent: '#FDA4AF', delay: '0.15s', duration: '4.3s', scale: 0.9 },
-  { id: 'b4', left: '91%', color: '#10B981', accent: '#6EE7B7', delay: '0.35s', duration: '4.6s', scale: 0.82 },
-  { id: 'b5', left: '13%', color: '#38BDF8', accent: '#BAE6FD', delay: '0.5s', duration: '4.2s', scale: 0.78 },
-  { id: 'b6', left: '85%', color: '#F59E0B', accent: '#FDE68A', delay: '0.45s', duration: '4.5s', scale: 0.88 },
+  { id: 'b1', left: '6%', color: '#0070F2', accent: '#60A5FA', delay: '0s', duration: '6.6s', scale: 0.95 },
+  { id: 'b2', left: '16%', color: '#F59E0B', accent: '#FDE68A', delay: '1.1s', duration: '7.1s', scale: 0.85 },
+  { id: 'b3', left: '82%', color: '#F43F5E', accent: '#FDA4AF', delay: '0.4s', duration: '6.8s', scale: 0.92 },
+  { id: 'b4', left: '92%', color: '#10B981', accent: '#6EE7B7', delay: '1.6s', duration: '7.4s', scale: 0.82 },
+  { id: 'b5', left: '11%', color: '#38BDF8', accent: '#BAE6FD', delay: '2.4s', duration: '6.9s', scale: 0.8 },
+  { id: 'b6', left: '87%', color: '#F59E0B', accent: '#FDE68A', delay: '2.9s', duration: '7.2s', scale: 0.88 },
 ];
 
 interface FireworkSpec {
@@ -36,10 +36,12 @@ interface FireworkSpec {
 }
 
 const FIREWORKS: FireworkSpec[] = [
-  { id: 'fw1', positionClass: 'top-6 left-6 sm:top-10 sm:left-14', primaryColor: '#F59E0B', secondaryColor: '#60A5FA', delay: '0s', size: 112 },
-  { id: 'fw2', positionClass: 'top-8 right-6 sm:top-12 sm:right-16', primaryColor: '#F43F5E', secondaryColor: '#FDE68A', delay: '0.35s', size: 104 },
-  { id: 'fw3', positionClass: 'bottom-10 left-8 sm:bottom-14 sm:left-20', primaryColor: '#10B981', secondaryColor: '#38BDF8', delay: '0.6s', size: 96 },
-  { id: 'fw4', positionClass: 'bottom-8 right-8 sm:bottom-14 sm:right-20', primaryColor: '#38BDF8', secondaryColor: '#F59E0B', delay: '0.2s', size: 108 },
+  { id: 'fw1', positionClass: 'top-5 left-5 sm:top-8 sm:left-12', primaryColor: '#F59E0B', secondaryColor: '#60A5FA', delay: '0s', size: 118 },
+  { id: 'fw2', positionClass: 'top-6 right-5 sm:top-10 sm:right-14', primaryColor: '#F43F5E', secondaryColor: '#FDE68A', delay: '0.45s', size: 110 },
+  { id: 'fw3', positionClass: 'bottom-8 left-6 sm:bottom-12 sm:left-16', primaryColor: '#10B981', secondaryColor: '#38BDF8', delay: '0.9s', size: 102 },
+  { id: 'fw4', positionClass: 'bottom-8 right-6 sm:bottom-12 sm:right-16', primaryColor: '#38BDF8', secondaryColor: '#F59E0B', delay: '1.35s', size: 112 },
+  { id: 'fw5', positionClass: 'top-1/2 -translate-y-1/2 left-4 sm:left-8 hidden md:block', primaryColor: '#FDE68A', secondaryColor: '#F43F5E', delay: '0.7s', size: 96 },
+  { id: 'fw6', positionClass: 'top-1/2 -translate-y-1/2 right-4 sm:right-8 hidden md:block', primaryColor: '#60A5FA', secondaryColor: '#10B981', delay: '1.15s', size: 96 },
 ];
 
 const FireworkBurstSvg: React.FC<{
@@ -229,17 +231,14 @@ export const BirthdayCelebrantPopup: React.FC = () => {
 
       {/* Large Centered Celebration Card */}
       <div
-        onClick={dismiss}
-        className={`relative z-10 w-full max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl bg-white dark:bg-[#1B2430] border border-[#BFDBFE] dark:border-[#2E435C] shadow-[0_28px_72px_-12px_rgba(15,23,42,0.55)] ${
+        onClick={(e) => e.stopPropagation()}
+        className={`relative z-10 w-full max-w-2xl max-h-[calc(100dvh-1.5rem)] overflow-y-auto overscroll-contain rounded-2xl bg-white dark:bg-[#1B2430] border border-[#BFDBFE] dark:border-[#2E435C] shadow-[0_28px_72px_-12px_rgba(15,23,42,0.55)] cursor-default ${
           prefersReducedMotion ? '' : 'mk-bday-card-enter'
         }`}
       >
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            dismiss();
-          }}
+          onClick={dismiss}
           aria-label="Close birthday greeting"
           className="absolute right-3.5 top-3.5 z-20 w-10 h-10 rounded-xl flex items-center justify-center text-white/85 hover:text-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition-colors cursor-pointer"
         >
@@ -247,17 +246,28 @@ export const BirthdayCelebrantPopup: React.FC = () => {
         </button>
 
         {/* Celebratory Banner with Prominent Firm Logo */}
-        <div className="relative px-6 sm:px-10 pt-9 sm:pt-11 pb-8 sm:pb-9 bg-gradient-to-br from-[#0F2942] via-[#0057D2] to-[#0070F2] text-center text-white overflow-hidden">
-          <div className="pointer-events-none absolute -top-6 -left-6 opacity-40" aria-hidden="true">
+        <div className="relative px-6 sm:px-10 pt-8 sm:pt-10 pb-7 sm:pb-8 bg-gradient-to-br from-[#0F2942] via-[#0057D2] to-[#0070F2] text-center text-white overflow-hidden">
+          <div
+            className={`pointer-events-none absolute -top-6 -left-6 opacity-40 ${
+              prefersReducedMotion ? '' : 'mk-bday-firework-burst'
+            }`}
+            aria-hidden="true"
+          >
             <FireworkBurstSvg primaryColor="#FDE68A" secondaryColor="#60A5FA" size={112} />
           </div>
-          <div className="pointer-events-none absolute -bottom-6 -right-6 opacity-40" aria-hidden="true">
+          <div
+            className={`pointer-events-none absolute -bottom-6 -right-6 opacity-40 ${
+              prefersReducedMotion ? '' : 'mk-bday-firework-burst'
+            }`}
+            style={prefersReducedMotion ? undefined : { animationDelay: '0.7s' }}
+            aria-hidden="true"
+          >
             <FireworkBurstSvg primaryColor="#FDA4AF" secondaryColor="#F59E0B" size={112} />
           </div>
 
-          <div className="relative z-10 flex flex-col items-center space-y-5">
+          <div className="relative z-10 flex flex-col items-center space-y-4">
             <div className="relative">
-              <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-3xl bg-white p-3.5 sm:p-4 ring-4 ring-white/25 shadow-[0_14px_36px_-8px_rgba(15,23,42,0.45)] flex items-center justify-center overflow-hidden">
+              <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl bg-white p-3 sm:p-3.5 ring-4 ring-white/25 shadow-[0_14px_36px_-8px_rgba(15,23,42,0.45)] flex items-center justify-center overflow-hidden">
                 {firmLogoSrc ? (
                   <img
                     src={firmLogoSrc}
@@ -272,9 +282,9 @@ export const BirthdayCelebrantPopup: React.FC = () => {
               </div>
               <div
                 aria-hidden="true"
-                className="absolute -bottom-2 -right-2 w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#0F2942] border-2 border-white/80 flex items-center justify-center shadow-md"
+                className="absolute -bottom-2 -right-2 w-9 h-9 rounded-xl bg-[#0F2942] border-2 border-white/80 flex items-center justify-center shadow-md"
               >
-                <Cake className="w-4 h-4 sm:w-5 sm:h-5 text-[#FDE68A]" />
+                <Cake className="w-4 h-4 text-[#FDE68A]" />
               </div>
             </div>
 
@@ -287,19 +297,28 @@ export const BirthdayCelebrantPopup: React.FC = () => {
           </div>
         </div>
 
-        {/* Name-Only Warm Greeting Body */}
-        <div className="px-6 sm:px-10 py-6 sm:py-8 text-center space-y-4">
+        {/* Name-Only Warm Greeting Body + Large Sign-Off + Enter System Action */}
+        <div className="px-6 sm:px-10 py-6 sm:py-7 text-center space-y-5">
           <p className="text-sm sm:text-lg font-medium text-[#1D2D3E] dark:text-slate-100 leading-relaxed max-w-lg mx-auto">
             Wishing you a wonderful birthday and a bright, joyful year ahead filled with good health and happiness!
           </p>
 
-          <p className="text-xs sm:text-sm font-semibold text-[#0057D2] dark:text-[#60A5FA]">
+          <p className="font-display text-lg sm:text-xl font-bold text-[#0057D2] dark:text-[#60A5FA] tracking-tight">
             Muhumuza - Kiiza Advocates
           </p>
 
-          <p className="text-xs text-[#556B82] dark:text-slate-400">
-            Click anywhere or press Esc to close
-          </p>
+          <div className="pt-1 flex flex-col items-center gap-2.5">
+            <button
+              type="button"
+              onClick={dismiss}
+              className="min-h-[44px] px-7 py-2.5 rounded-xl bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white text-sm font-semibold shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070F2] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#1B2430] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Enter System
+            </button>
+            <p className="text-xs text-[#556B82] dark:text-slate-400">
+              Press Esc or click outside to close
+            </p>
+          </div>
         </div>
       </div>
     </div>
