@@ -1456,6 +1456,9 @@ export type ActiveLeaveRestrictionResult =
       message: string;
     };
 
+export const RUNNING_LEAVE_BLOCK_NOTE =
+  "You can't apply leave while another leave is running.";
+
 /**
  * Checks whether an employee is blocked from applying for or submitting a new leave request
  * because they already have an active Pending Approval request or an Approved / Running leave period.
@@ -1463,6 +1466,7 @@ export type ActiveLeaveRestrictionResult =
 export function checkActiveLeaveRequestRestriction(params: {
   requester?: LeaveActorIdentity | null;
   leaveRequests?: Array<Record<string, any>> | null;
+  staffDirectory?: Array<Record<string, any>> | null;
   todayIso?: string;
   isSelf?: boolean;
   subjectName?: string | null;
@@ -1481,7 +1485,7 @@ export function checkActiveLeaveRequestRestriction(params: {
   const requests = Array.isArray(params.leaveRequests) ? params.leaveRequests : [];
   if (!requester || requests.length === 0) return empty;
 
-  const todayIso = String(params.todayIso || getCurrentEatIsoDate()).slice(0, 10);
+  const todayIso = normalizeLeaveCalendarDate(params.todayIso) || getCurrentEatIsoDate();
   const isSelf = params.isSelf !== false;
   const subjectName = String(params.subjectName || requester.name || 'This employee').trim();
 
@@ -1490,11 +1494,54 @@ export function checkActiveLeaveRequestRestriction(params: {
     const t = cleanToken(v);
     if (t) requesterIds.add(t);
   });
-  const requesterEmail = cleanToken(requester.email);
+  const requesterEmails = new Set<string>();
+  const primaryRequesterEmail = cleanToken(requester.email);
+  if (primaryRequesterEmail) requesterEmails.add(primaryRequesterEmail);
   const requesterName = String(requester.name || '').trim();
+
+  // Expand linked userId / employeeId / email via staff directory so records saved under
+  // either users.id or employees.id always match the same person.
+  const directoryCandidates: Array<Record<string, any>> = [];
+  if (Array.isArray(params.staffDirectory) && params.staffDirectory.length > 0) {
+    directoryCandidates.push(...params.staffDirectory);
+  }
+  const cachedDir = readCachedUnifiedDirectory();
+  if (Array.isArray(cachedDir) && cachedDir.length > 0) {
+    directoryCandidates.push(...cachedDir);
+  }
+  for (const member of directoryCandidates) {
+    if (!member || typeof member !== 'object') continue;
+    const memberIds = [
+      member.id,
+      member.userId,
+      member.user_id,
+      member.employeeId,
+      member.employee_id,
+      member.staffId,
+    ]
+      .map(cleanToken)
+      .filter(Boolean);
+    const memberEmail = cleanToken(member.email);
+    const memberName = String(member.fullName || member.full_name || member.name || '').trim();
+    const matchedById = memberIds.some((id) => requesterIds.has(id));
+    const matchedByEmail = Boolean(memberEmail && requesterEmails.has(memberEmail));
+    const matchedByName =
+      !matchedById &&
+      !matchedByEmail &&
+      Boolean(requesterName && memberName && personNameMatchesStrict(memberName, requesterName));
+    if (matchedById || matchedByEmail || matchedByName) {
+      memberIds.forEach((id) => requesterIds.add(id));
+      if (memberEmail) requesterEmails.add(memberEmail);
+    }
+  }
 
   const belongsToRequester = (lr: Record<string, any>): boolean => {
     if (!lr || typeof lr !== 'object') return false;
+    const expandedEmp =
+      (lr.expand?.employee_id && typeof lr.expand.employee_id === 'object'
+        ? lr.expand.employee_id
+        : null) ||
+      (lr.expand?.employee && typeof lr.expand.employee === 'object' ? lr.expand.employee : null);
     const idCandidates = [
       lr.employee_id,
       lr.employeeId,
@@ -1502,6 +1549,11 @@ export function checkActiveLeaveRequestRestriction(params: {
       lr.userId,
       lr.requester_employee_id,
       lr.requester_user_id,
+      expandedEmp?.id,
+      expandedEmp?.employee_id,
+      expandedEmp?.employeeId,
+      expandedEmp?.user_id,
+      expandedEmp?.userId,
     ];
     for (const candidate of idCandidates) {
       const tok = cleanToken(candidate);
@@ -1512,18 +1564,19 @@ export function checkActiveLeaveRequestRestriction(params: {
       lr.employee_email,
       lr.requester_email,
       lr.email,
+      expandedEmp?.email,
     ];
-    if (requesterEmail) {
+    if (requesterEmails.size > 0) {
       for (const candidate of emailCandidates) {
         const tok = cleanToken(candidate);
-        if (tok && tok === requesterEmail) return true;
+        if (tok && requesterEmails.has(tok)) return true;
       }
     }
     const meta = getLeaveWorkflowMeta(String(lr.id || ''), lr);
     const metaIds = [meta.requesterEmployeeId, meta.requesterUserId].map(cleanToken).filter(Boolean);
     if (metaIds.some((id) => requesterIds.has(id))) return true;
     const metaEmail = cleanToken(meta.requesterEmail);
-    if (requesterEmail && metaEmail && metaEmail === requesterEmail) return true;
+    if (requesterEmails.size > 0 && metaEmail && requesterEmails.has(metaEmail)) return true;
 
     const hasAnyIdOrEmailOnRecord =
       idCandidates.some((v) => Boolean(cleanToken(v))) ||
@@ -1532,7 +1585,12 @@ export function checkActiveLeaveRequestRestriction(params: {
       Boolean(metaEmail);
     if (!hasAnyIdOrEmailOnRecord && requesterName) {
       const recName = String(
-        lr.employeeName || lr.employee_name || meta.requesterName || ''
+        lr.employeeName ||
+          lr.employee_name ||
+          expandedEmp?.full_name ||
+          expandedEmp?.name ||
+          meta.requesterName ||
+          ''
       ).trim();
       if (recName && personNameMatchesStrict(recName, requesterName)) return true;
     }
@@ -1558,14 +1616,16 @@ export function checkActiveLeaveRequestRestriction(params: {
     leaveType: string;
   } | null = null;
 
-  for (const lr of requests) {
+  for (const rawLr of requests) {
+    if (!rawLr || typeof rawLr !== 'object') continue;
+    const lr = normalizeLeaveRecord(rawLr);
     if (!belongsToRequester(lr)) continue;
     const display = getLeaveDisplayStatus(lr);
-    const startIso = String(lr.start_date || lr.startDate || '').trim().slice(0, 10);
-    const endIso = String(lr.end_date || lr.endDate || startIso).trim().slice(0, 10);
+    const isApproved = isLeaveFullyApproved(lr) || display.statusBucket === 'Approved';
+    const { startDate: startIso, endDate: endIso } = resolveLeaveDateRange(lr);
     const leaveType = String(lr.leave_type || lr.leaveType || 'Leave').trim();
 
-    if (display.statusBucket === 'Approved') {
+    if (isApproved) {
       if (startIso && endIso && startIso <= todayIso && todayIso <= endIso) {
         if (!runningApprovedMatch) {
           runningApprovedMatch = { lr, startIso, endIso, leaveType };
@@ -1583,10 +1643,6 @@ export function checkActiveLeaveRequestRestriction(params: {
   }
 
   if (runningApprovedMatch) {
-    const range = formatHrisRestrictionRange(
-      runningApprovedMatch.startIso,
-      runningApprovedMatch.endIso
-    );
     return {
       blocked: true,
       reasonType: 'running_approved',
@@ -1594,9 +1650,7 @@ export function checkActiveLeaveRequestRestriction(params: {
       startDate: runningApprovedMatch.startIso,
       endDate: runningApprovedMatch.endIso,
       leaveType: runningApprovedMatch.leaveType,
-      message: isSelf
-        ? `You are currently on approved leave ${range}. You cannot submit a new leave request while a leave period is running.`
-        : `${subjectName} is currently on approved leave ${range}. A new leave request cannot be submitted while a leave period is running.`,
+      message: RUNNING_LEAVE_BLOCK_NOTE,
     };
   }
 

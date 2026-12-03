@@ -1253,6 +1253,7 @@ export async function submitLeaveRequest(
   }
 
   let resolvedEmployeeId = employeeId;
+  let matchedEmployeeUserId: string | null = null;
 
   try {
     if (input.employee_email || input.employee_name) {
@@ -1283,6 +1284,10 @@ export async function submitLeaveRequest(
       }
       if (existingEmp?.id) {
         resolvedEmployeeId = String(existingEmp.id);
+        matchedEmployeeUserId =
+          existingEmp.user_id || existingEmp.userId
+            ? String(existingEmp.user_id || existingEmp.userId)
+            : null;
       } else {
         const { first_name, last_name } = splitUserFullName(input.employee_name, input.employee_email);
         const resolvedFullName = resolveEmployeeFullName({
@@ -1317,32 +1322,73 @@ export async function submitLeaveRequest(
     }
 
     // Enforce active Pending Approval or Approved / Running leave period restriction
+    const authUserId =
+      pb.authStore.record?.id ? String(pb.authStore.record.id) : null;
     const idCandidatesForFilter = Array.from(
-      new Set([resolvedEmployeeId, employeeId].filter(Boolean))
-    );
+      new Set(
+        [resolvedEmployeeId, employeeId, matchedEmployeeUserId, authUserId].filter(Boolean)
+      )
+    ) as string[];
     const employeeFilterExpr = idCandidatesForFilter
       .map((id) => `employee_id="${escapePbFilterValue(id)}"`)
       .join(' || ');
 
-    const existingEmployeeLeaves = await withAbortablePbTimeout(
-      (signal) =>
-        pb.collection('leave_requests').getFullList({
-          filter: employeeFilterExpr,
-          requestKey: null,
-          ...(signal ? { signal } : {}),
-        }),
-      LEAVE_LOOKUP_TIMEOUT_MS,
-      'Existing leave check timed out.'
-    ).catch(() => [] as any[]);
+    let existingEmployeeLeaves = employeeFilterExpr
+      ? await withAbortablePbTimeout(
+          (signal) =>
+            pb.collection('leave_requests').getFullList({
+              filter: employeeFilterExpr,
+              requestKey: null,
+              ...(signal ? { signal } : {}),
+            }),
+          LEAVE_LOOKUP_TIMEOUT_MS,
+          'Existing leave check timed out.'
+        ).catch(() => [] as any[])
+      : [];
 
-    const normalizedExistingLeaves = (existingEmployeeLeaves || []).map((lr: any) =>
-      normalizeLeaveRecord(lr)
-    );
+    // Fallback to full leave_requests list if filtered lookup returned empty (e.g. legacy records linked via email/meta)
+    if (!existingEmployeeLeaves || existingEmployeeLeaves.length === 0) {
+      const fullRes = await safePbGetFullList<any>('leave_requests', {
+        pageSize: 200,
+        skipCache: true,
+      }).catch(() => ({ data: [] as any[], error: true }));
+      if (Array.isArray(fullRes?.data) && fullRes.data.length > 0) {
+        existingEmployeeLeaves = fullRes.data;
+      }
+    }
+
+    const mergedLeavesMap = new Map<string, any>();
+    (existingEmployeeLeaves || []).forEach((lr: any) => {
+      const norm = normalizeLeaveRecord(lr);
+      if (norm?.id) mergedLeavesMap.set(String(norm.id), norm);
+    });
+    if (typeof window !== 'undefined') {
+      for (const storageKey of ['mk_staff_leave_requests_v1', 'mk_clio_quick_leave_requests_v1']) {
+        try {
+          const parsed = JSON.parse(window.localStorage.getItem(storageKey) || '[]');
+          if (Array.isArray(parsed)) {
+            parsed.forEach((rawItem: any) => {
+              const norm = normalizeLeaveRecord(rawItem);
+              if (norm?.id && !mergedLeavesMap.has(String(norm.id))) {
+                mergedLeavesMap.set(String(norm.id), norm);
+              }
+            });
+          }
+        } catch {
+          // ignore localStorage parse failures
+        }
+      }
+    }
+
+    const normalizedExistingLeaves = Array.from(mergedLeavesMap.values());
 
     const activeRestriction = checkActiveLeaveRequestRestriction({
       requester: {
         id: resolvedEmployeeId,
-        userId: employeeId !== resolvedEmployeeId ? employeeId : null,
+        userId:
+          matchedEmployeeUserId ||
+          (employeeId !== resolvedEmployeeId ? employeeId : null) ||
+          authUserId,
         employeeId: resolvedEmployeeId,
         email: input.employee_email || null,
         name: input.employee_name || null,
@@ -1357,7 +1403,7 @@ export async function submitLeaveRequest(
         persistedInSupabase: false,
         error:
           activeRestriction.message ||
-          'A new leave request cannot be submitted while you have an active pending or approved leave period.',
+          "You can't apply leave while another leave is running.",
       };
     }
 

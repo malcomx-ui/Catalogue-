@@ -1185,11 +1185,15 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         : [];
       let localList: any[] = [];
       if (typeof window !== 'undefined') {
-        try {
-          const parsed = JSON.parse(window.localStorage.getItem(LOCAL_LEAVE_REQUESTS_KEY) || '[]');
-          if (Array.isArray(parsed)) localList = parsed;
-        } catch {
-          localList = [];
+        for (const storageKey of [LOCAL_LEAVE_REQUESTS_KEY, 'mk_staff_leave_requests_v1']) {
+          try {
+            const parsed = JSON.parse(window.localStorage.getItem(storageKey) || '[]');
+            if (Array.isArray(parsed)) {
+              localList.push(...parsed.map(normalizeLeaveRecord));
+            }
+          } catch {
+            // ignore malformed cache
+          }
         }
       }
       const merged = new Map<string, any>();
@@ -1241,7 +1245,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     });
     void loadInitialLeaveAllocations({ forceRefresh: true });
     void loadLeaveBalanceAdjustments({ forceRefresh: true });
-    loadMyLeaveHistory();
+    loadMyLeaveHistory(true);
   }, [activeModal, availableUsers, loadMyLeaveHistory]);
 
   useEffect(() => {
@@ -1378,6 +1382,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         name: effectiveUser?.name || 'Firm Staff',
       },
       leaveRequests: myLeaveHistory,
+      staffDirectory: unifiedStaffDirectory,
       isSelf: true,
     });
     if (activeRestriction.blocked) {

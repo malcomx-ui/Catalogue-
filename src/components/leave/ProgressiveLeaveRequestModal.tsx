@@ -522,11 +522,12 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
         name: activeRequester.name || null,
       },
       leaveRequests: safeLeaveRequests as Array<Record<string, any>>,
+      staffDirectory: safeDirectory as Array<Record<string, any>>,
       todayIso,
       isSelf: !isStaffSelectable,
       subjectName: activeRequester.name,
     });
-  }, [activeRequester, safeLeaveRequests, todayIso, isStaffSelectable]);
+  }, [activeRequester, safeLeaveRequests, safeDirectory, todayIso, isStaffSelectable]);
 
   const eligibleApprovers = useMemo(() => {
     const requesterIdentity: LeaveActorIdentity | null = activeRequester
@@ -1610,6 +1611,12 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
           {/* Footer */}
           <div className="px-5 py-3.5 bg-[#F5F6F7] dark:bg-[#171C22] border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-end gap-2 shrink-0">
+            {activeLeaveRestriction.blocked &&
+              activeLeaveRestriction.reasonType === 'running_approved' && (
+                <p className="mr-auto text-xs font-medium text-[#AA0808] dark:text-rose-300">
+                  {activeLeaveRestriction.message}
+                </p>
+              )}
             <button
               type="button"
               disabled={effectiveSubmitting}
