@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { getEffectiveUser, isUserAdmin } from '../lib/supabase';
+import { pb } from '../lib/pocketbase';
 import { resolveRoleDisplayTitle } from '../types';
 import {
   fetchLoginSessions,
@@ -24,6 +25,7 @@ import {
   LEAVE_WORKFLOW_UPDATED_EVENT,
 } from '../lib/leaveWorkflow';
 import {
+  canUserApproveRequisition,
   isActivePendingCommitment,
   isUserInRequisitionApprovalProcess,
   type ApproverDirectoryCandidate,
@@ -138,8 +140,10 @@ export const ApprovalsQueueView: React.FC<{
   currentUser,
   searchQuery = '',
 }) => {
-  const { currentUser: appContextUser } = useApp();
+  const { currentUser: appContextUser, availableUsers } = useApp();
   const resolvedCurrentUser = currentUser || getEffectiveUser(appContextUser);
+  const resolvedDirectoryUsers =
+    Array.isArray(directoryUsers) && directoryUsers.length > 0 ? directoryUsers : availableUsers;
   const [workspaceSection, setWorkspaceSection] = useState<'cash' | 'leaves' | 'general'>('cash');
   const [livePendingLeaveCount, setLivePendingLeaveCount] = useState<number>(0);
   const [filter, setFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected'>('ALL');
@@ -224,43 +228,77 @@ export const ApprovalsQueueView: React.FC<{
     [approvals, filter]
   );
 
+  const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
   const hasBroadRequisitionVisibility = Boolean(
     isApprover ||
       canViewApprovals ||
       approverActor?.isSuperAdmin ||
       canApproveCashRequisitions(resolvedCurrentUser)
   );
-  const visibleCashRequisitions = useMemo(() => {
-    if (hasBroadRequisitionVisibility) return cashRequisitions;
-    const actor = {
-      id: currentUserId || approverActor?.id || null,
-      userId: currentUserId || approverActor?.userId || null,
+  const cashApprovalActor = useMemo(
+    () => ({
+      id: currentUserId || approverActor?.id || pbAuthRecord?.id || null,
+      userId:
+        (resolvedCurrentUser as any)?.userId ||
+        currentUserId ||
+        approverActor?.userId ||
+        pbAuthRecord?.id ||
+        null,
       employeeId:
         currentUserEmployeeId ||
         approverActor?.employeeId ||
         (resolvedCurrentUser as any)?.employeeId ||
         (resolvedCurrentUser as any)?.employee_id ||
+        pbAuthRecord?.employee_id ||
         null,
-      email: currentUserEmail || approverActor?.email || null,
-      name: currentUserName || approverActor?.name || null,
-      role: (resolvedCurrentUser as any)?.role || currentUserRole || null,
-      roleId: (resolvedCurrentUser as any)?.roleId || (resolvedCurrentUser as any)?.role_id || null,
-      roleTitle: currentUserRole || (resolvedCurrentUser as any)?.title || null,
-      directoryUsers,
-    };
-    return cashRequisitions.filter((r) => isUserInRequisitionApprovalProcess(r, actor));
-  }, [
-    hasBroadRequisitionVisibility,
-    cashRequisitions,
-    currentUserId,
-    currentUserEmployeeId,
-    currentUserEmail,
-    currentUserName,
-    currentUserRole,
-    approverActor,
-    resolvedCurrentUser,
-    directoryUsers,
-  ]);
+      email: currentUserEmail || approverActor?.email || pbAuthRecord?.email || null,
+      name:
+        currentUserName ||
+        approverActor?.name ||
+        pbAuthRecord?.name ||
+        pbAuthRecord?.full_name ||
+        null,
+      role: (resolvedCurrentUser as any)?.role || pbAuthRecord?.role || currentUserRole || null,
+      roleId:
+        (resolvedCurrentUser as any)?.roleId ||
+        (resolvedCurrentUser as any)?.role_id ||
+        pbAuthRecord?.role_id ||
+        null,
+      roleTitle:
+        (resolvedCurrentUser as any)?.roleTitle ||
+        (resolvedCurrentUser as any)?.role_title ||
+        currentUserRole ||
+        resolveRoleDisplayTitle(
+          (resolvedCurrentUser as any)?.role,
+          (resolvedCurrentUser as any)?.roleTitle,
+          (resolvedCurrentUser as any)?.roleId
+        ) ||
+        (resolvedCurrentUser as any)?.title ||
+        null,
+      isApproverRole: hasBroadRequisitionVisibility,
+      directoryUsers: resolvedDirectoryUsers,
+    }),
+    [
+      currentUserId,
+      currentUserEmployeeId,
+      currentUserEmail,
+      currentUserName,
+      currentUserRole,
+      approverActor,
+      resolvedCurrentUser,
+      pbAuthRecord,
+      hasBroadRequisitionVisibility,
+      resolvedDirectoryUsers,
+    ]
+  );
+  const visibleCashRequisitions = useMemo(() => {
+    if (hasBroadRequisitionVisibility) return cashRequisitions;
+    return cashRequisitions.filter(
+      (r) =>
+        isUserInRequisitionApprovalProcess(r, cashApprovalActor) ||
+        canUserApproveRequisition(r, cashApprovalActor)
+    );
+  }, [hasBroadRequisitionVisibility, cashRequisitions, cashApprovalActor]);
 
   const generalPendingCount = approvals.filter((a) => a.status === 'Pending').length;
   const activeCashCount = visibleCashRequisitions.filter((r) => isActivePendingCommitment(r)).length;
@@ -323,19 +361,16 @@ export const ApprovalsQueueView: React.FC<{
         <section className="space-y-3">
           <CashRequisitionModule
             compactHeader={true}
-            currentUserName={currentUserName}
-            currentUserRole={currentUserRole}
-            currentUserId={currentUserId}
-            currentUserEmployeeId={
-              currentUserEmployeeId ||
-              (resolvedCurrentUser as any)?.employeeId ||
-              (resolvedCurrentUser as any)?.employee_id ||
-              undefined
-            }
-            currentUserEmail={currentUserEmail}
+            currentUserName={cashApprovalActor.name || currentUserName}
+            currentUserRole={cashApprovalActor.roleTitle || currentUserRole}
+            currentUserRawRole={cashApprovalActor.role || undefined}
+            currentUserRoleId={cashApprovalActor.roleId || undefined}
+            currentUserId={cashApprovalActor.userId || cashApprovalActor.id || currentUserId}
+            currentUserEmployeeId={cashApprovalActor.employeeId || undefined}
+            currentUserEmail={cashApprovalActor.email || currentUserEmail}
             activeBranchId={activeBranchId}
             activeBranch={activeBranch}
-            directoryUsers={directoryUsers}
+            directoryUsers={resolvedDirectoryUsers}
             isApprover={Boolean(isApprover || canApproveCashRequisitions(resolvedCurrentUser))}
             searchQuery={searchQuery}
             requisitions={visibleCashRequisitions}

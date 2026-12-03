@@ -166,10 +166,12 @@ const MainLayout: React.FC = () => {
           ...(Array.isArray(identityOverride?.requesterIds) ? identityOverride.requesterIds : []),
           effUser?.id,
           (effUser as any)?.employeeId,
+          (effUser as any)?.employee_id,
           (effUser as any)?.userId,
           matchedDirectoryUser?.id,
           (matchedDirectoryUser as any)?.userId,
           (matchedDirectoryUser as any)?.employeeId,
+          (matchedDirectoryUser as any)?.employee_id,
           pbAuthId,
         ],
         requesterEmail:
@@ -382,21 +384,36 @@ const MainLayout: React.FC = () => {
       isPartnerOrSuperadmin ||
       canApproveCashRequisitions(effectiveUser)
   );
+  const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
   const currentRequisitionActor = useMemo(
     () => ({
-      id: effectiveUser?.id || null,
-      userId: effectiveUser?.id || null,
+      id: effectiveUser?.id || pbAuthRecord?.id || null,
+      userId: (effectiveUser as any)?.userId || effectiveUser?.id || pbAuthRecord?.id || null,
       employeeId:
-        (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || null,
-      email: effectiveUser?.email || null,
-      name: effectiveUser?.name || null,
-      role: effectiveUser?.role || null,
-      roleId: (effectiveUser as any)?.roleId || (effectiveUser as any)?.role_id || null,
-      roleTitle: resolveRoleDisplayTitle(effectiveUser?.role || '') || null,
+        (effectiveUser as any)?.employeeId ||
+        (effectiveUser as any)?.employee_id ||
+        pbAuthRecord?.employee_id ||
+        null,
+      email: effectiveUser?.email || pbAuthRecord?.email || null,
+      name: effectiveUser?.name || pbAuthRecord?.name || pbAuthRecord?.full_name || null,
+      role: effectiveUser?.role || pbAuthRecord?.role || null,
+      roleId:
+        (effectiveUser as any)?.roleId ||
+        (effectiveUser as any)?.role_id ||
+        pbAuthRecord?.role_id ||
+        null,
+      roleTitle:
+        (effectiveUser as any)?.roleTitle ||
+        resolveRoleDisplayTitle(
+          effectiveUser?.role,
+          (effectiveUser as any)?.roleTitle,
+          (effectiveUser as any)?.roleId
+        ) ||
+        null,
       isApproverRole: isCashApprover,
       directoryUsers: availableUsers,
     }),
-    [effectiveUser, isCashApprover, availableUsers]
+    [effectiveUser, pbAuthRecord, isCashApprover, availableUsers]
   );
   const hasRequisitionApprovalItems = useMemo(
     () =>
@@ -797,11 +814,16 @@ const MainLayout: React.FC = () => {
               onMarkCashNotificationRead={handleMarkCashNotificationRead}
               currentUserName={effectiveUserName}
               currentUserRole={effectiveUserRole}
-              currentUserId={effectiveUser?.id || effectiveUser?.employeeId || undefined}
-              currentUserEmployeeId={
-                (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || undefined
+              currentUserId={
+                effectiveUser?.id || pbAuthRecord?.id || effectiveUser?.employeeId || undefined
               }
-              currentUserEmail={effectiveUser?.email}
+              currentUserEmployeeId={
+                (effectiveUser as any)?.employeeId ||
+                (effectiveUser as any)?.employee_id ||
+                pbAuthRecord?.employee_id ||
+                undefined
+              }
+              currentUserEmail={effectiveUser?.email || pbAuthRecord?.email}
               activeBranchId={effectiveUser?.branchId || undefined}
               activeBranch={effectiveBranchName}
               directoryUsers={availableUsers}
@@ -817,11 +839,23 @@ const MainLayout: React.FC = () => {
             <CashRequisitionModule
               currentUserName={effectiveUserName}
               currentUserRole={effectiveUserRole}
-              currentUserId={effectiveUser?.id || effectiveUser?.employeeId || undefined}
-              currentUserEmployeeId={
-                (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || undefined
+              currentUserRawRole={effectiveUser?.role || pbAuthRecord?.role || undefined}
+              currentUserRoleId={
+                (effectiveUser as any)?.roleId ||
+                (effectiveUser as any)?.role_id ||
+                pbAuthRecord?.role_id ||
+                undefined
               }
-              currentUserEmail={effectiveUser?.email}
+              currentUserId={
+                effectiveUser?.id || pbAuthRecord?.id || effectiveUser?.employeeId || undefined
+              }
+              currentUserEmployeeId={
+                (effectiveUser as any)?.employeeId ||
+                (effectiveUser as any)?.employee_id ||
+                pbAuthRecord?.employee_id ||
+                undefined
+              }
+              currentUserEmail={effectiveUser?.email || pbAuthRecord?.email}
               activeBranchId={effectiveUser?.branchId || undefined}
               activeBranch={effectiveBranchName}
               directoryUsers={availableUsers}

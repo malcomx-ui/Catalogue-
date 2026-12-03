@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import MkERequisitionForm from './requisition/MkERequisitionForm';
+import { pb } from '../lib/pocketbase';
 import {
   FEE_NOTE_STATUS_OPTIONS,
   REQUISITION_STATUS_FILTER_TABS,
@@ -71,6 +72,8 @@ export type RequisitionSectionView = 'requests' | 'report' | 'policies';
 export interface CashRequisitionModuleProps {
   currentUserName: string;
   currentUserRole: string;
+  currentUserRawRole?: string;
+  currentUserRoleId?: string;
   currentUserId?: string;
   currentUserEmployeeId?: string;
   currentUserEmail?: string;
@@ -105,6 +108,8 @@ const STATUS_FILTERS = REQUISITION_STATUS_FILTER_TABS;
 export default function CashRequisitionModule({
   currentUserName,
   currentUserRole,
+  currentUserRawRole,
+  currentUserRoleId,
   currentUserId,
   currentUserEmployeeId,
   currentUserEmail,
@@ -214,12 +219,11 @@ export default function CashRequisitionModule({
 
   const combinedSearch = (localSearch || searchQuery || '').trim().toLowerCase();
 
-  const filteredRequisitions = useMemo(() => {
+  const yearAndSearchRequisitions = useMemo(() => {
     return requisitions.filter((item) => {
-      const normalized = resolveRequisitionItemStatus(item);
-      if (!matchesRequisitionStatusFilter(item, filterStatus)) return false;
       if (!doesRequisitionMatchYear(item, requestsYearFilter)) return false;
       if (!combinedSearch) return true;
+      const normalized = resolveRequisitionItemStatus(item);
       const haystack = [
         item.referenceCode,
         item.activityName,
@@ -241,7 +245,18 @@ export default function CashRequisitionModule({
         .toLowerCase();
       return haystack.includes(combinedSearch);
     });
-  }, [requisitions, filterStatus, requestsYearFilter, combinedSearch]);
+  }, [requisitions, requestsYearFilter, combinedSearch]);
+
+  const statusFilterCounts = useMemo(
+    () => computeRequisitionCommitments(yearAndSearchRequisitions).counts,
+    [yearAndSearchRequisitions]
+  );
+
+  const filteredRequisitions = useMemo(() => {
+    return yearAndSearchRequisitions.filter((item) =>
+      matchesRequisitionStatusFilter(item, filterStatus)
+    );
+  }, [yearAndSearchRequisitions, filterStatus]);
 
   // Report sub-view scoped by reportYear + optional search/standard item
   const reportYearRequisitions = useMemo(
@@ -699,6 +714,7 @@ export default function CashRequisitionModule({
             >
               {STATUS_FILTERS.map((tab) => {
                 const isActive = filterStatus === tab.key;
+                const tabCount = statusFilterCounts[tab.key] ?? 0;
                 return (
                   <button
                     key={tab.key}
@@ -706,13 +722,13 @@ export default function CashRequisitionModule({
                     role="tab"
                     aria-selected={isActive}
                     onClick={() => setFilterStatus(tab.key)}
-                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer tabular-nums ${
                       isActive
                         ? 'bg-[#0070F2] text-white'
                         : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40'
                     }`}
                   >
-                    {tab.label}
+                    {tab.label} ({tabCount})
                   </button>
                 );
               })}
@@ -791,13 +807,16 @@ export default function CashRequisitionModule({
                     const isPending = status === 'Pending Approval';
                     const cardError = decisionErrors[req.id];
                     const isBusy = busyId === req.id;
+                    const pbAuthRecord =
+                      (pb?.authStore?.record as Record<string, any> | null) || null;
                     const cardCanApprove = canUserApproveRequisition(req, {
-                      id: currentUserId,
-                      userId: currentUserId,
-                      employeeId: currentUserEmployeeId,
-                      email: currentUserEmail,
-                      name: currentUserName,
-                      role: currentUserRole,
+                      id: currentUserId || pbAuthRecord?.id,
+                      userId: currentUserId || pbAuthRecord?.id,
+                      employeeId: currentUserEmployeeId || pbAuthRecord?.employee_id,
+                      email: currentUserEmail || pbAuthRecord?.email,
+                      name: currentUserName || pbAuthRecord?.name || pbAuthRecord?.full_name,
+                      role: currentUserRawRole || pbAuthRecord?.role || currentUserRole,
+                      roleId: currentUserRoleId || pbAuthRecord?.role_id,
                       roleTitle: currentUserRole,
                       isApproverRole: isApprover,
                       directoryUsers,

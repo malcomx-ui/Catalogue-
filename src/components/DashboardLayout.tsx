@@ -49,7 +49,7 @@ import {
   syncStartedLeaveNotifications,
   type LeaveNotificationItem,
 } from '../lib/leaveWorkflow';
-import { invalidatePbCache, safePbGetFullList } from '../lib/pocketbase';
+import { invalidatePbCache, pb, safePbGetFullList } from '../lib/pocketbase';
 import { LeaveReviewModal } from './leave/LeaveReviewModal';
 import {
   LayoutGrid,
@@ -202,25 +202,44 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     return canAccessHrManagement(effectiveUser);
   }, [effectiveUser, adminFinanceLeaveTick]);
   const isAdmin = isUserAdmin(effectiveUser);
+  const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+  const canApproveRequisitions = canApproveCashRequisitions(effectiveUser);
   const hasRequisitionApprovalItems = useMemo(
     () =>
       cashRequisitions.some((r) =>
         isUserInRequisitionApprovalProcess(r, {
-          id: effectiveUser?.id || null,
-          userId: effectiveUser?.id || null,
+          id: effectiveUser?.id || pbAuthRecord?.id || null,
+          userId:
+            (effectiveUser as any)?.userId || effectiveUser?.id || pbAuthRecord?.id || null,
           employeeId:
-            (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || null,
-          email: effectiveUser?.email || null,
-          name: effectiveUser?.name || null,
-          role: effectiveUser?.role || null,
-          roleId: (effectiveUser as any)?.roleId || (effectiveUser as any)?.role_id || null,
-          roleTitle: (effectiveUser as any)?.title || null,
+            (effectiveUser as any)?.employeeId ||
+            (effectiveUser as any)?.employee_id ||
+            pbAuthRecord?.employee_id ||
+            null,
+          email: effectiveUser?.email || pbAuthRecord?.email || null,
+          name: effectiveUser?.name || pbAuthRecord?.name || pbAuthRecord?.full_name || null,
+          role: effectiveUser?.role || pbAuthRecord?.role || null,
+          roleId:
+            (effectiveUser as any)?.roleId ||
+            (effectiveUser as any)?.role_id ||
+            pbAuthRecord?.role_id ||
+            null,
+          roleTitle:
+            (effectiveUser as any)?.roleTitle ||
+            (effectiveUser as any)?.role_title ||
+            resolveRoleDisplayTitle(
+              effectiveUser?.role,
+              (effectiveUser as any)?.roleTitle,
+              (effectiveUser as any)?.roleId
+            ) ||
+            (effectiveUser as any)?.title ||
+            null,
+          isApproverRole: canApproveRequisitions,
           directoryUsers: availableUsers,
         })
       ),
-    [cashRequisitions, effectiveUser, availableUsers]
+    [cashRequisitions, effectiveUser, pbAuthRecord, canApproveRequisitions, availableUsers]
   );
-  const canApproveRequisitions = canApproveCashRequisitions(effectiveUser);
   const canAccessApprovals =
     canAccessApprovalsNav(effectiveUser) || canApproveRequisitions || hasRequisitionApprovalItems;
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
