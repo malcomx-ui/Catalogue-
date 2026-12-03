@@ -2669,162 +2669,6 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         {/* TAB: LEAVE REQUESTS */}
         {personalWorkspaceTab === 'leaves' && (
           <div className="space-y-6">
-            {/* PERSONAL LEAVE STATUS, REMAINING DAYS & PER-LEAVE-TYPE ENTITLEMENTS */}
-            <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 sm:p-6 space-y-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <CalendarClock className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">
-                        Personal Leave Status &amp; Remaining Days
-                      </h2>
-                      {selectedLeaveYear < currentEatYear && (
-                        <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-semibold bg-[#F5F6F7] dark:bg-slate-800 text-[#556B82] dark:text-slate-300 border border-[#D9DFE6] dark:border-slate-700">
-                          {staffLeaveYearSummary.hasArchivedSnapshots
-                            ? `Archived Snapshot · ${selectedLeaveYear}`
-                            : `Past Year · ${selectedLeaveYear}`}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                      Calendar year 01 Jan {selectedLeaveYear} – 31 Dec {selectedLeaveYear}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <select
-                    aria-label="Personal Leave Year"
-                    value={selectedLeaveYear}
-                    onChange={(e) => setSelectedLeaveYear(Number(e.target.value))}
-                    className="bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md px-2.5 py-1.5 text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25"
-                  >
-                    {availableLeaveYears.map((yr) => (
-                      <option key={yr} value={yr}>
-                        {yr} {yr === currentEatYear ? '(Current Year)' : '(Archive)'}
-                      </option>
-                    ))}
-                  </select>
-
-                  {onApplyLeave && (
-                    <button
-                      type="button"
-                      disabled={activeLeaveRestriction.blocked}
-                      title={activeLeaveRestriction.message || undefined}
-                      onClick={() => {
-                        if (activeLeaveRestriction.blocked) return;
-                        onApplyLeave(staff.id);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Request Leave</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {activeLeaveRestriction.blocked && (
-                <div
-                  role="alert"
-                  className="px-4 py-3 rounded-lg bg-[#FFF2F2] dark:bg-rose-950/35 border border-[#F7C4C4] dark:border-rose-800/70 text-[#AA0808] dark:text-rose-200 flex items-start gap-2.5 text-xs"
-                >
-                  <AlertTriangle className="w-4 h-4 text-[#AA0808] dark:text-rose-400 shrink-0 mt-0.5" />
-                  <p className="leading-relaxed font-medium">{activeLeaveRestriction.message}</p>
-                </div>
-              )}
-
-              {/* Top Summary: Available Balance, Pending Days, Remaining After Pending */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                <div className="p-4 rounded-lg bg-[#EBF5FF]/70 dark:bg-[#0070F2]/10 border border-[#B3D7FF] dark:border-[#0070F2]/30">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF]">
-                      Available Balance
-                    </span>
-                    <span className="text-[11px] font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2]">
-                      {leavePct}% available
-                    </span>
-                  </div>
-                  <p className={`text-2xl font-bold mt-1.5 tabular-nums ${leaveAccentColor}`}>
-                    {displayedRemaining}{' '}
-                    <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                      / {displayedEntitlement}d entitlement
-                    </span>
-                  </p>
-                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1 tabular-nums">
-                    {displayedUsed}d approved in {selectedLeaveYear}
-                    {selectedYearAnnualRow && selectedYearAnnualRow.hasInitialAllocation
-                      ? ` · Initial: ${selectedYearAnnualRow.permittedDays}d`
-                      : ''}
-                    {selectedYearAnnualRow && selectedYearAnnualRow.adjustedDays !== 0
-                      ? ` · Adjusted ${
-                          selectedYearAnnualRow.adjustedDays > 0
-                            ? `+${selectedYearAnnualRow.adjustedDays}d`
-                            : `${selectedYearAnnualRow.adjustedDays}d`
-                        }`
-                      : ''}
-                  </p>
-                </div>
-
-                <div className="p-4 rounded-lg bg-[#FFF4E5]/70 dark:bg-amber-950/20 border border-[#FAD6A5] dark:border-amber-900/50">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#C35500] dark:text-amber-300">
-                      Pending Days
-                    </span>
-                    <Clock className="w-4 h-4 text-[#C35500] dark:text-amber-400 shrink-0" />
-                  </div>
-                  <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 tabular-nums">
-                    {displayedPending}{' '}
-                    <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                      day{displayedPending === 1 ? '' : 's'}
-                    </span>
-                  </p>
-                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-                    {displayedPending > 0 ? 'Pending approval' : 'No pending requests'}
-                  </p>
-                </div>
-
-                <div className="p-4 rounded-lg bg-[#EBF8EE]/60 dark:bg-emerald-950/20 border border-[#B7E4C0] dark:border-emerald-900/50">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#188918] dark:text-emerald-300">
-                      Remaining After Pending
-                    </span>
-                    <CheckCircle2 className="w-4 h-4 text-[#188918] dark:text-emerald-400 shrink-0" />
-                  </div>
-                  <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1.5 tabular-nums">
-                    {displayedRemainingAfterPending}{' '}
-                    <span className="text-xs font-semibold text-[#556B82] dark:text-[#8A9DB2]">
-                      day{displayedRemainingAfterPending === 1 ? '' : 's'}
-                    </span>
-                  </p>
-                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
-                    Projected remaining balance
-                    {selectedLeaveYear === currentEatYear && staff.otherLeaveDays > 0
-                      ? ` · ${staff.otherLeaveDays}d other types`
-                      : ''}
-                  </p>
-                </div>
-              </div>
-
-              {/* Progress bar */}
-              <div className="space-y-1.5">
-                <div
-                  role="progressbar"
-                  aria-label="Available annual leave balance"
-                  aria-valuenow={displayedRemaining}
-                  aria-valuemin={0}
-                  aria-valuemax={displayedEntitlement}
-                  className="h-2.5 w-full rounded-full bg-[#EBEEF2] dark:bg-slate-800 overflow-hidden"
-                >
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${leaveBarColor}`}
-                    style={{ width: `${leavePct}%` }}
-                  />
-                </div>
-              </div>
-            </section>
-
             {/* PERSONAL LEAVE HISTORY WITH STATUS FILTER TABS */}
             <section className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
               <div className="px-5 pt-4 border-b border-[#E5E8EC] dark:border-[#2E3742] space-y-3">
@@ -2840,6 +2684,21 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                       </p>
                     </div>
                   </div>
+
+                  <select
+                    aria-label="My Leave History Year"
+                    value={selectedLeaveYear}
+                    onChange={(e) => setSelectedLeaveYear(Number(e.target.value))}
+                    className="bg-white dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#374350] rounded-md px-2.5 py-1.5 text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]/25 shrink-0"
+                  >
+                    {availableLeaveYears
+                      .filter((yr) => yr <= currentEatYear)
+                      .map((yr) => (
+                        <option key={yr} value={yr}>
+                          {yr} {yr === currentEatYear ? '(Current Year)' : '(Archive)'}
+                        </option>
+                      ))}
+                  </select>
                 </div>
 
                 {/* Leave Request Status Tabs */}
