@@ -177,6 +177,9 @@ export default function MkERequisitionForm({
     [activityName, feeNoteStatus, dateRequired, budgetRows]
   );
 
+  const isApplicationDetailsComplete = Boolean(
+    !validation.errors.activityName && !validation.errors.feeNoteStatus
+  );
   const totalAmount = useMemo(() => computeBudgetRowsTotal(budgetRows), [budgetRows]);
   const requiresApproverSelection = eligibleApprovers.length > 0;
   const approverMissing = requiresApproverSelection && !selectedApproverId;
@@ -453,7 +456,8 @@ export default function MkERequisitionForm({
           </div>
         </section>
 
-        {/* 2. Budget details (Repeatable Lark-Style Blocks) */}
+        {/* 2. Budget details (Repeatable Lark-Style Blocks — gated on Application Details completeness) */}
+        {isApplicationDetailsComplete && (
         <section className="space-y-3 pt-1 border-t border-[#E5E8EC] dark:border-[#2E3742]">
           <div className="flex items-center justify-between gap-2 pt-3">
             <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] uppercase tracking-wider">
@@ -589,6 +593,7 @@ export default function MkERequisitionForm({
             + Add details
           </button>
         </section>
+        )}
 
         {/* 3. Date required & 4. Total Amount in UGX */}
         <section className="space-y-3.5 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742]">
