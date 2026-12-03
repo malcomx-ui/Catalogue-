@@ -9,6 +9,7 @@ import {
 import { getEffectiveUser } from './supabase';
 import { resolveCanonicalBranchMeta } from './branchRegistry';
 import { readCachedUnifiedDirectory } from './staffDirectory';
+import { personNameMatchesStrict } from '../utils/staffCaseMatching';
 
 export const FEE_NOTE_STATUS_OPTIONS = [
   'Fully Paid',
@@ -1480,7 +1481,8 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     if (
       rawApproverNameCandidate &&
       rawApproverNameCandidate.toLowerCase() !== 'managing partner' &&
-      String(m.fullName || '').trim().toLowerCase() === rawApproverNameCandidate.toLowerCase()
+      (String(m.fullName || '').trim().toLowerCase() === rawApproverNameCandidate.toLowerCase() ||
+        personNameMatchesStrict(m.fullName, rawApproverNameCandidate, rawApproverEmail))
     ) {
       return true;
     }
@@ -2074,23 +2076,51 @@ export async function fetchRequisitionsFromPocketBase(options?: {
   if (!isPocketBaseConfigured || !pb.authStore.token) return null;
   try {
     const authRecord = pb.authStore.record as Record<string, any> | null;
+    const rawCandidateIds = [
+      options?.requesterId,
+      ...(Array.isArray(options?.requesterIds) ? options.requesterIds : []),
+      authRecord?.id,
+      authRecord?.employee_id,
+      authRecord?.employeeId,
+    ]
+      .map((id) => String(id || '').trim())
+      .filter(Boolean);
+    const seedIdsLower = new Set(rawCandidateIds.map((id) => id.toLowerCase()));
+    const rawAuthEmail = String(options?.requesterEmail || authRecord?.email || '')
+      .trim()
+      .toLowerCase();
+    const rawAuthName = String(options?.requesterName || authRecord?.name || authRecord?.full_name || '').trim();
+
+    const unifiedDir = readCachedUnifiedDirectory() || [];
+    const matchedDirRecord = unifiedDir.find((m) => {
+      const mIds = [m.userId, m.id, m.employeeId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      if (mIds.some((id) => seedIdsLower.has(id))) return true;
+      const mEmail = String(m.email || '').trim().toLowerCase();
+      if (rawAuthEmail && mEmail && mEmail === rawAuthEmail) return true;
+      if (rawAuthName && m.fullName && personNameMatchesStrict(m.fullName, rawAuthName, rawAuthEmail)) {
+        return true;
+      }
+      return false;
+    });
+
     const candidateIds = Array.from(
       new Set(
         [
-          options?.requesterId,
-          ...(Array.isArray(options?.requesterIds) ? options.requesterIds : []),
-          authRecord?.id,
-          authRecord?.employee_id,
-          authRecord?.employeeId,
+          ...rawCandidateIds,
+          matchedDirRecord?.userId,
+          matchedDirRecord?.id,
+          matchedDirRecord?.employeeId,
         ]
           .map((id) => String(id || '').trim())
           .filter((id) => Boolean(id) && isValidPocketBaseId(id))
       )
     );
-    const authEmail = String(options?.requesterEmail || authRecord?.email || '')
+    const authEmail = String(rawAuthEmail || matchedDirRecord?.email || '')
       .trim()
       .toLowerCase();
-    const authName = String(options?.requesterName || authRecord?.name || authRecord?.full_name || '').trim();
+    const authName = String(rawAuthName || matchedDirRecord?.fullName || '').trim();
 
     const byId = new Map<string, any>();
     let anyQuerySucceeded = false;
@@ -2136,6 +2166,16 @@ export async function fetchRequisitionsFromPocketBase(options?: {
           .join(' || ');
         scopedAttempts.push({ filter: approverOrExpr });
 
+        const assignedApproverIdOrExpr = candidateIds
+          .map((id) => `assigned_approver_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+          .join(' || ');
+        scopedAttempts.push({ filter: assignedApproverIdOrExpr });
+
+        const ccPartnerIdOrExpr = candidateIds
+          .map((id) => `cc_partner_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+          .join(' || ');
+        scopedAttempts.push({ filter: ccPartnerIdOrExpr });
+
         const notesIdExpr = candidateIds
           .map((id) => `notes~"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
           .join(' || ');
@@ -2153,6 +2193,7 @@ export async function fetchRequisitionsFromPocketBase(options?: {
         scopedAttempts.push({ filter: `requested_by_name="${safeName}"` });
         scopedAttempts.push({ sort: '-created', filter: `approver_name="${safeName}"` });
         scopedAttempts.push({ filter: `approver_name="${safeName}"` });
+        scopedAttempts.push({ filter: `notes~"${safeName}"` });
       }
 
       if (authEmail) {
@@ -2160,6 +2201,8 @@ export async function fetchRequisitionsFromPocketBase(options?: {
         scopedAttempts.push({ sort: '-created', filter: `notes~"${safeEmail}"` });
         scopedAttempts.push({ filter: `notes~"${safeEmail}"` });
         scopedAttempts.push({ filter: `approver_email="${safeEmail}"` });
+        scopedAttempts.push({ filter: `assigned_approver_email="${safeEmail}"` });
+        scopedAttempts.push({ filter: `cc_partner_email="${safeEmail}"` });
       }
 
       for (const attempt of scopedAttempts) {
@@ -3085,61 +3128,294 @@ export function getRequisitionApprovalSummary(
  * - Matches by userId/employeeId, email, or strict name against `assignedApprover*`,
  *   OR permits broad approvers (`isApproverRole`) when not the requester.
  */
+export interface RequisitionApprovalActor {
+  id?: string | null;
+  userId?: string | null;
+  employeeId?: string | null;
+  email?: string | null;
+  name?: string | null;
+  isApproverRole?: boolean;
+  directoryUsers?: ApproverDirectoryCandidate[];
+}
+
+const GENERIC_REQUISITION_PERSON_LABELS = new Set([
+  'managing partner',
+  'assigned approver',
+  'firm partner',
+  'final approver',
+  'approver',
+  'senior approver',
+  'staff',
+  'firm staff',
+  'staff member',
+  'user',
+  'authorised staff',
+]);
+
+interface ExpandedRequisitionIdentity {
+  ids: Set<string>;
+  emails: Set<string>;
+  names: string[];
+  nameNorms: Set<string>;
+}
+
+function expandRequisitionIdentity(
+  seed: {
+    ids?: Array<string | null | undefined>;
+    emails?: Array<string | null | undefined>;
+    names?: Array<string | null | undefined>;
+  },
+  directoryUsers?: ApproverDirectoryCandidate[]
+): ExpandedRequisitionIdentity {
+  const ids = new Set<string>();
+  const emails = new Set<string>();
+  const names: string[] = [];
+  const nameNorms = new Set<string>();
+
+  const addId = (val?: string | null) => {
+    const clean = String(val || '').trim().toLowerCase();
+    if (clean) ids.add(clean);
+  };
+  const addEmail = (val?: string | null) => {
+    const clean = String(val || '').trim().toLowerCase();
+    if (clean && clean.includes('@')) emails.add(clean);
+  };
+  const addName = (val?: string | null) => {
+    const clean = String(val || '').trim();
+    if (!clean) return;
+    const norm = normalizeIdentityToken(clean);
+    if (!norm || GENERIC_REQUISITION_PERSON_LABELS.has(norm)) return;
+    if (!nameNorms.has(norm)) {
+      nameNorms.add(norm);
+      names.push(clean);
+    }
+  };
+
+  (seed.ids || []).forEach(addId);
+  (seed.emails || []).forEach(addEmail);
+  (seed.names || []).forEach(addName);
+
+  const directoryPool: Array<{
+    ids: string[];
+    email: string;
+    name: string;
+  }> = [];
+
+  for (const u of directoryUsers || []) {
+    if (!u) continue;
+    directoryPool.push({
+      ids: [u.id, u.userId, u.user_id, (u as any).employeeId, (u as any).employee_id]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean),
+      email: String(u.email || '').trim().toLowerCase(),
+      name: String(u.name || u.full_name || '').trim(),
+    });
+  }
+
+  for (const m of readCachedUnifiedDirectory() || []) {
+    if (!m) continue;
+    directoryPool.push({
+      ids: [m.id, m.userId, m.employeeId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean),
+      email: String(m.email || '').trim().toLowerCase(),
+      name: String(m.fullName || '').trim(),
+    });
+  }
+
+  for (const entry of directoryPool) {
+    const idMatched = entry.ids.some((id) => ids.has(id));
+    const emailMatched = Boolean(entry.email && emails.has(entry.email));
+    const nameMatched =
+      Boolean(entry.name) &&
+      names.some(
+        (n) =>
+          normalizeIdentityToken(n) === normalizeIdentityToken(entry.name) ||
+          personNameMatchesStrict(entry.name, n, entry.email || undefined)
+      );
+    if (idMatched || emailMatched || nameMatched) {
+      entry.ids.forEach(addId);
+      addEmail(entry.email);
+      addName(entry.name);
+    }
+  }
+
+  return { ids, emails, names, nameNorms };
+}
+
+function identitiesOverlap(
+  a: ExpandedRequisitionIdentity,
+  b: ExpandedRequisitionIdentity
+): boolean {
+  for (const id of a.ids) {
+    if (b.ids.has(id)) return true;
+  }
+  for (const em of a.emails) {
+    if (b.emails.has(em)) return true;
+  }
+  for (const norm of a.nameNorms) {
+    if (b.nameNorms.has(norm)) return true;
+  }
+  const aPrimaryEmail = Array.from(a.emails)[0];
+  const bPrimaryEmail = Array.from(b.emails)[0];
+  for (const aName of a.names) {
+    for (const bName of b.names) {
+      if (
+        personNameMatchesStrict(aName, bName, bPrimaryEmail) ||
+        personNameMatchesStrict(bName, aName, aPrimaryEmail)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function extractRequisitionApprovalParticipants(req: CashRequisitionItem): Array<{
+  ids: Array<string | null | undefined>;
+  emails: Array<string | null | undefined>;
+  names: Array<string | null | undefined>;
+}> {
+  const participants: Array<{
+    ids: Array<string | null | undefined>;
+    emails: Array<string | null | undefined>;
+    names: Array<string | null | undefined>;
+  }> = [];
+
+  if (req.assignedApproverId || req.assignedApproverEmail || req.assignedApproverName) {
+    participants.push({
+      ids: [req.assignedApproverId],
+      emails: [req.assignedApproverEmail],
+      names: [req.assignedApproverName],
+    });
+  }
+
+  if (req.ccPartnerId || req.ccPartnerEmail || req.ccPartnerName) {
+    participants.push({
+      ids: [req.ccPartnerId],
+      emails: [req.ccPartnerEmail],
+      names: [req.ccPartnerName],
+    });
+  }
+
+  if (Array.isArray(req.notifiedRecipients)) {
+    for (const recipient of req.notifiedRecipients) {
+      if (!recipient) continue;
+      if (recipient.id || recipient.email || recipient.name) {
+        participants.push({
+          ids: [recipient.id, (recipient as any).userId, (recipient as any).employeeId],
+          emails: [recipient.email],
+          names: [recipient.name],
+        });
+      }
+    }
+  }
+
+  const rawSteps = (req as any)?.steps ?? (req as any)?.approvalSteps ?? (req as any)?.approval_steps;
+  if (Array.isArray(rawSteps)) {
+    for (const step of rawSteps) {
+      if (!step) continue;
+      const stepIds = [step.approverId, step.approver_id, step.id, step.userId, step.employeeId];
+      const stepEmails = [step.approverEmail, step.approver_email, step.email];
+      const stepNames = [step.approverName, step.approver_name, step.name];
+      if (stepIds.some(Boolean) || stepEmails.some(Boolean) || stepNames.some(Boolean)) {
+        participants.push({
+          ids: stepIds,
+          emails: stepEmails,
+          names: stepNames,
+        });
+      }
+    }
+  }
+
+  return participants;
+}
+
+/**
+ * Returns true if the given actor is mentioned anywhere in the requisition's approval process
+ * (assigned approver, CC partner, notified recipients, or approval steps) and is not the requester.
+ */
+export function isUserInRequisitionApprovalProcess(
+  req: CashRequisitionItem,
+  actor?: RequisitionApprovalActor | null
+): boolean {
+  if (!actor) return false;
+
+  const actorIdentity = expandRequisitionIdentity(
+    {
+      ids: [actor.id, actor.userId, actor.employeeId],
+      emails: [actor.email],
+      names: [actor.name],
+    },
+    actor.directoryUsers
+  );
+
+  if (
+    actorIdentity.ids.size === 0 &&
+    actorIdentity.emails.size === 0 &&
+    actorIdentity.names.length === 0
+  ) {
+    return false;
+  }
+
+  const requesterIdentity = expandRequisitionIdentity(
+    {
+      ids: [req.requesterId],
+      emails: [req.requesterEmail],
+      names: [req.requesterName],
+    },
+    actor.directoryUsers
+  );
+
+  if (identitiesOverlap(actorIdentity, requesterIdentity)) {
+    return false;
+  }
+
+  const participants = extractRequisitionApprovalParticipants(req);
+  for (const participant of participants) {
+    const participantIdentity = expandRequisitionIdentity(participant, actor.directoryUsers);
+    if (identitiesOverlap(actorIdentity, participantIdentity)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function canUserApproveRequisition(
   req: CashRequisitionItem,
-  actor?: {
-    userId?: string | null;
-    employeeId?: string | null;
-    email?: string | null;
-    name?: string | null;
-    isApproverRole?: boolean;
-  } | null
+  actor?: RequisitionApprovalActor | null
 ): boolean {
   if (!actor) return false;
   if (normalizeRequisitionStatus(req.status || req.stage) !== 'Pending Approval') {
     return false;
   }
 
-  const actorIds = [actor.userId, actor.employeeId]
-    .map((v) => String(v || '').trim().toLowerCase())
-    .filter(Boolean);
-  const actorEmail = String(actor.email || '').trim().toLowerCase();
-  const actorNameNorm = normalizeIdentityToken(actor.name);
+  const actorIdentity = expandRequisitionIdentity(
+    {
+      ids: [actor.id, actor.userId, actor.employeeId],
+      emails: [actor.email],
+      names: [actor.name],
+    },
+    actor.directoryUsers
+  );
 
-  const reqRequesterId = String(req.requesterId || '').trim().toLowerCase();
-  const reqRequesterEmail = String(req.requesterEmail || '').trim().toLowerCase();
-  const reqRequesterNameNorm = normalizeIdentityToken(req.requesterName);
+  const requesterIdentity = expandRequisitionIdentity(
+    {
+      ids: [req.requesterId],
+      emails: [req.requesterEmail],
+      names: [req.requesterName],
+    },
+    actor.directoryUsers
+  );
 
-  const isRequesterSelf =
-    (reqRequesterId && actorIds.includes(reqRequesterId)) ||
-    Boolean(reqRequesterEmail && actorEmail && reqRequesterEmail === actorEmail) ||
-    Boolean(
-      reqRequesterNameNorm &&
-        actorNameNorm &&
-        reqRequesterNameNorm !== 'firm staff' &&
-        reqRequesterNameNorm === actorNameNorm
-    );
-
-  if (isRequesterSelf) return false;
-  if (actor.isApproverRole) return true;
-
-  const assignedId = String(req.assignedApproverId || '').trim().toLowerCase();
-  if (assignedId && actorIds.includes(assignedId)) return true;
-
-  const assignedEmail = String(req.assignedApproverEmail || '').trim().toLowerCase();
-  if (assignedEmail && actorEmail && assignedEmail === actorEmail) return true;
-
-  const assignedNameNorm = normalizeIdentityToken(req.assignedApproverName);
-  if (
-    assignedNameNorm &&
-    actorNameNorm &&
-    assignedNameNorm !== 'managing partner' &&
-    assignedNameNorm === actorNameNorm
-  ) {
-    return true;
+  if (identitiesOverlap(actorIdentity, requesterIdentity)) {
+    return false;
   }
 
-  return false;
+  if (actor.isApproverRole) return true;
+
+  return isUserInRequisitionApprovalProcess(req, actor);
 }
 
 export function buildSubmissionRequisitionNotification(
@@ -3152,13 +3428,17 @@ export function buildSubmissionRequisitionNotification(
     now.getMinutes()
   ).padStart(2, '0')}`;
 
-  const recipientUserIds = [req.assignedApproverId, req.ccPartnerId]
+  const participants = extractRequisitionApprovalParticipants(req);
+  const recipientUserIds = participants
+    .flatMap((p) => p.ids)
     .map((v) => String(v || '').trim())
     .filter(Boolean);
-  const recipientEmails = [req.assignedApproverEmail, req.ccPartnerEmail]
+  const recipientEmails = participants
+    .flatMap((p) => p.emails)
     .map((v) => String(v || '').trim().toLowerCase())
     .filter(Boolean);
-  const recipientNames = [req.assignedApproverName, req.ccPartnerName]
+  const recipientNames = participants
+    .flatMap((p) => p.names)
     .map((v) => String(v || '').trim())
     .filter(Boolean);
 
@@ -3216,11 +3496,19 @@ export function synthesizePendingRequisitionNotifications(
     if (!existing) {
       merged.unshift(subNotif);
       existingByDedupe.set(key, subNotif);
-    } else if (existing.unread && !existing.assignedApproverEmail && subNotif.assignedApproverEmail) {
-      existing.assignedApproverEmail = subNotif.assignedApproverEmail;
-      existing.recipientEmails = subNotif.recipientEmails;
-      existing.recipientUserIds = subNotif.recipientUserIds;
-      existing.recipientNames = subNotif.recipientNames;
+    } else if (existing.unread) {
+      if (!existing.assignedApproverEmail && subNotif.assignedApproverEmail) {
+        existing.assignedApproverEmail = subNotif.assignedApproverEmail;
+      }
+      existing.recipientEmails = Array.from(
+        new Set([...(existing.recipientEmails || []), ...(subNotif.recipientEmails || [])])
+      );
+      existing.recipientUserIds = Array.from(
+        new Set([...(existing.recipientUserIds || []), ...(subNotif.recipientUserIds || [])])
+      );
+      existing.recipientNames = Array.from(
+        new Set([...(existing.recipientNames || []), ...(subNotif.recipientNames || [])])
+      );
     }
   }
 
@@ -3236,45 +3524,46 @@ export function isRequisitionNotificationForUser(
     email?: string | null;
     name?: string | null;
     isBroadApprover?: boolean;
+    directoryUsers?: ApproverDirectoryCandidate[];
   } | null
 ): boolean {
   if (!user) return Boolean(notif.eventType !== 'submitted');
 
-  const userIds = [user.id, user.userId, user.employeeId]
-    .map((v) => String(v || '').trim().toLowerCase())
-    .filter(Boolean);
-  const userEmail = String(user.email || '').trim().toLowerCase();
-  const userNameNorm = normalizeIdentityToken(user.name);
+  const userIdentity = expandRequisitionIdentity(
+    {
+      ids: [user.id, user.userId, user.employeeId],
+      emails: [user.email],
+      names: [user.name],
+    },
+    user.directoryUsers
+  );
 
-  const isRequesterSelf =
-    (notif.requesterId && userIds.includes(String(notif.requesterId).trim().toLowerCase())) ||
-    Boolean(notif.requesterEmail && userEmail && notif.requesterEmail.toLowerCase() === userEmail);
+  const requesterIdentity = expandRequisitionIdentity(
+    {
+      ids: [notif.requesterId],
+      emails: [notif.requesterEmail],
+      names: notif.eventType === 'submitted' ? [notif.actorName] : [],
+    },
+    user.directoryUsers
+  );
+
+  const isRequesterSelf = identitiesOverlap(userIdentity, requesterIdentity);
 
   if (notif.eventType === 'submitted' || notif.status === 'Pending Approval') {
     if (isRequesterSelf) return false;
-    if (
-      notif.assignedApproverId &&
-      userIds.includes(String(notif.assignedApproverId).trim().toLowerCase())
-    ) {
-      return true;
-    }
-    if (
-      notif.assignedApproverEmail &&
-      userEmail &&
-      notif.assignedApproverEmail.toLowerCase() === userEmail
-    ) {
-      return true;
-    }
-    if (
-      (notif.recipientUserIds || []).some((id) => userIds.includes(String(id).trim().toLowerCase())) ||
-      (notif.recipientEmails || []).some((em) => userEmail && em.toLowerCase() === userEmail)
-    ) {
-      return true;
-    }
-    const targetNames = [notif.assignedApproverName, ...(notif.recipientNames || [])]
-      .map((n) => normalizeIdentityToken(n))
-      .filter((n) => Boolean(n) && n !== 'managing partner' && n !== 'assigned approver');
-    if (userNameNorm && targetNames.some((n) => n === userNameNorm)) {
+    const targetIdentity = expandRequisitionIdentity(
+      {
+        ids: [
+          notif.assignedApproverId,
+          ...(notif.recipientUserIds || []),
+          ...(notif.recipientEmployeeIds || []),
+        ],
+        emails: [notif.assignedApproverEmail, ...(notif.recipientEmails || [])],
+        names: [notif.assignedApproverName, ...(notif.recipientNames || [])],
+      },
+      user.directoryUsers
+    );
+    if (identitiesOverlap(userIdentity, targetIdentity)) {
       return true;
     }
     return Boolean(user.isBroadApprover);
@@ -3282,16 +3571,15 @@ export function isRequisitionNotificationForUser(
 
   // Decision notifications: target requester and broad approvers / recipients
   if (isRequesterSelf) return true;
-  if (
-    (notif.recipientUserIds || []).some((id) => userIds.includes(String(id).trim().toLowerCase())) ||
-    (notif.recipientEmails || []).some((em) => userEmail && em.toLowerCase() === userEmail)
-  ) {
-    return true;
-  }
-  const recipientNames = [notif.recipientName, ...(notif.recipientNames || [])]
-    .map((n) => normalizeIdentityToken(n))
-    .filter((n) => Boolean(n) && n !== 'staff' && n !== 'firm staff');
-  if (userNameNorm && recipientNames.some((n) => n === userNameNorm)) {
+  const recipientIdentity = expandRequisitionIdentity(
+    {
+      ids: [...(notif.recipientUserIds || []), ...(notif.recipientEmployeeIds || [])],
+      emails: [...(notif.recipientEmails || [])],
+      names: [notif.recipientName, ...(notif.recipientNames || [])],
+    },
+    user.directoryUsers
+  );
+  if (identitiesOverlap(userIdentity, recipientIdentity)) {
     return true;
   }
   return Boolean(user.isBroadApprover);

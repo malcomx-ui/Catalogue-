@@ -33,6 +33,7 @@ import {
   fetchRequisitionsFromPocketBase,
   createRequisitionInPocketBase,
   updateRequisitionStatusInPocketBase,
+  isUserInRequisitionApprovalProcess,
 } from './lib/cashRequisitionStore';
 import { CaseList } from './components/catalogue/CaseList';
 import { CaseDetailModal } from './components/catalogue/CaseDetailModal';
@@ -140,6 +141,20 @@ const MainLayout: React.FC = () => {
       const effUser = getEffectiveUser(currentUser);
       const pbRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
       const pbAuthId = String(pbRecord?.id || '').trim();
+      const effEmailLower = String(
+        identityOverride?.requesterEmail || effUser?.email || pbRecord?.email || ''
+      )
+        .trim()
+        .toLowerCase();
+      const matchedDirectoryUser = (availableUsers || []).find((u) => {
+        const uIds = [u.id, (u as any).userId, (u as any).employeeId]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean);
+        if (effUser?.id && uIds.includes(String(effUser.id).trim())) return true;
+        if (pbAuthId && uIds.includes(pbAuthId)) return true;
+        const uEmail = String(u.email || '').trim().toLowerCase();
+        return Boolean(effEmailLower && uEmail && uEmail === effEmailLower);
+      });
       const remote = await fetchRequisitionsFromPocketBase({
         requesterId:
           identityOverride?.requesterId ||
@@ -152,13 +167,21 @@ const MainLayout: React.FC = () => {
           effUser?.id,
           (effUser as any)?.employeeId,
           (effUser as any)?.userId,
+          matchedDirectoryUser?.id,
+          (matchedDirectoryUser as any)?.userId,
+          (matchedDirectoryUser as any)?.employeeId,
           pbAuthId,
         ],
         requesterEmail:
-          identityOverride?.requesterEmail || effUser?.email || pbRecord?.email || undefined,
+          identityOverride?.requesterEmail ||
+          effUser?.email ||
+          matchedDirectoryUser?.email ||
+          pbRecord?.email ||
+          undefined,
         requesterName:
           identityOverride?.requesterName ||
           effUser?.name ||
+          matchedDirectoryUser?.name ||
           pbRecord?.name ||
           pbRecord?.full_name ||
           undefined,
@@ -167,7 +190,7 @@ const MainLayout: React.FC = () => {
         setCashRequisitions(remote);
       }
     },
-    [currentUser]
+    [currentUser, availableUsers]
   );
 
   // Optional non-blocking sync with shared PocketBase client once authenticated
@@ -196,22 +219,6 @@ const MainLayout: React.FC = () => {
   }, [isAuthenticated, activeTab, refreshCashRequisitions]);
 
   const [pendingLeaveApprovalsCount, setPendingLeaveApprovalsCount] = useState<number>(0);
-
-  const pendingCashRequisitionsCount = useMemo(
-    () =>
-      cashRequisitions.filter(
-        (r) => normalizeRequisitionStatus(r.status || r.stage) === 'Pending Approval'
-      ).length,
-    [cashRequisitions]
-  );
-
-  const generalPendingApprovalsCount = useMemo(
-    () => approvals.filter((a) => a.status === 'Pending').length,
-    [approvals]
-  );
-
-  const pendingApprovalsCount =
-    generalPendingApprovalsCount + pendingCashRequisitionsCount + pendingLeaveApprovalsCount;
 
   // Unified approval items passed to Staff / Legal Team Member Workspaces
   const unifiedApprovalsForStaff = useMemo<ApprovalWorkflowItem[]>(() => {
@@ -369,12 +376,59 @@ const MainLayout: React.FC = () => {
     void adminFinanceLeaveTick;
     return canAccessHrManagement(effectiveUser);
   }, [effectiveUser, adminFinanceLeaveTick]);
-  const canAccessApprovals = canAccessApprovalsNav(effectiveUser);
+  const isCashApprover = Boolean(
+    isSuperAdmin ||
+      isPilotTesterUser(effectiveUser) ||
+      isPartnerOrSuperadmin ||
+      canApproveCashRequisitions(effectiveUser)
+  );
+  const currentRequisitionActor = useMemo(
+    () => ({
+      id: effectiveUser?.id || null,
+      userId: effectiveUser?.id || null,
+      employeeId:
+        (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || null,
+      email: effectiveUser?.email || null,
+      name: effectiveUser?.name || null,
+      isApproverRole: isCashApprover,
+      directoryUsers: availableUsers,
+    }),
+    [effectiveUser, isCashApprover, availableUsers]
+  );
+  const hasRequisitionApprovalItems = useMemo(
+    () =>
+      cashRequisitions.some((r) =>
+        isUserInRequisitionApprovalProcess(r, currentRequisitionActor)
+      ),
+    [cashRequisitions, currentRequisitionActor]
+  );
+  const hasNativeApprovalsAccess = canAccessApprovalsNav(effectiveUser);
+  const canAccessApprovals = hasNativeApprovalsAccess || hasRequisitionApprovalItems;
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
 
+  const pendingCashRequisitionsCount = useMemo(
+    () =>
+      cashRequisitions.filter(
+        (r) =>
+          normalizeRequisitionStatus(r.status || r.stage) === 'Pending Approval' &&
+          (isCashApprover ||
+            hasNativeApprovalsAccess ||
+            isUserInRequisitionApprovalProcess(r, currentRequisitionActor))
+      ).length,
+    [cashRequisitions, isCashApprover, hasNativeApprovalsAccess, currentRequisitionActor]
+  );
+
+  const generalPendingApprovalsCount = useMemo(
+    () => approvals.filter((a) => a.status === 'Pending').length,
+    [approvals]
+  );
+
+  const pendingApprovalsCount =
+    generalPendingApprovalsCount + pendingCashRequisitionsCount + pendingLeaveApprovalsCount;
+
   useEffect(() => {
-    if (!isAuthenticated || !canAccessApprovals) {
+    if (!isAuthenticated || !hasNativeApprovalsAccess) {
       setPendingLeaveApprovalsCount(0);
       return;
     }
@@ -407,7 +461,7 @@ const MainLayout: React.FC = () => {
           ),
         };
         setPendingLeaveApprovalsCount(
-          countPendingLeaveApprovalsForActor(leaves, actor, canAccessApprovals)
+          countPendingLeaveApprovalsForActor(leaves, actor, hasNativeApprovalsAccess)
         );
       } catch {
         // ignore temporary leave count fetch issues
@@ -427,7 +481,7 @@ const MainLayout: React.FC = () => {
       window.removeEventListener('focus', onFocus);
       window.clearInterval(interval);
     };
-  }, [isAuthenticated, canAccessApprovals, activeTab, effectiveUser, isSuperAdmin]);
+  }, [isAuthenticated, hasNativeApprovalsAccess, activeTab, effectiveUser, isSuperAdmin]);
 
   // Record active authenticated session metadata (deduplicated per browser session)
   useEffect(() => {
@@ -472,12 +526,6 @@ const MainLayout: React.FC = () => {
     effectiveUser?.roleId
   );
   const effectiveBranchName = effectiveUser?.branchName || 'Kampala Central (Head Office)';
-  const isCashApprover = Boolean(
-    isSuperAdmin ||
-      isPilotTesterUser(effectiveUser) ||
-      isPartnerOrSuperadmin ||
-      canApproveCashRequisitions(effectiveUser)
-  );
 
   const handleCreateCashRequisition = useCallback(
     async (input: CreateCashRequisitionInput): Promise<CashRequisitionItem | null> => {
@@ -645,6 +693,7 @@ const MainLayout: React.FC = () => {
       searchQuery={globalSearchQuery}
       onSearchChange={setGlobalSearchQuery}
       pendingApprovalsCount={pendingApprovalsCount}
+      hasAssignedApprovals={hasRequisitionApprovalItems}
       onOpenNewCase={
         userPermissions.canCreateCases && !isManagingPartner
           ? () => setIsNewCaseModalOpen(true)
@@ -753,7 +802,7 @@ const MainLayout: React.FC = () => {
               activeBranchId={effectiveUser?.branchId || undefined}
               activeBranch={effectiveBranchName}
               directoryUsers={availableUsers}
-              isApprover={canAccessApprovals}
+              isApprover={isCashApprover || hasNativeApprovalsAccess}
               currentUser={effectiveUser}
               searchQuery={globalSearchQuery}
             />

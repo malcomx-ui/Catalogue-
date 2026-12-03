@@ -21,6 +21,7 @@ import {
 } from '../lib/leaveWorkflow';
 import {
   isActivePendingCommitment,
+  isUserInRequisitionApprovalProcess,
   type ApproverDirectoryCandidate,
   type ApprovalActionType,
   type CashRequisitionItem,
@@ -219,8 +220,39 @@ export const ApprovalsQueueView: React.FC<{
     [approvals, filter]
   );
 
+  const hasBroadRequisitionVisibility = Boolean(
+    isApprover || canViewApprovals || approverActor?.isSuperAdmin
+  );
+  const visibleCashRequisitions = useMemo(() => {
+    if (hasBroadRequisitionVisibility) return cashRequisitions;
+    const actor = {
+      id: currentUserId || approverActor?.id || null,
+      userId: currentUserId || approverActor?.userId || null,
+      employeeId:
+        currentUserEmployeeId ||
+        approverActor?.employeeId ||
+        (resolvedCurrentUser as any)?.employeeId ||
+        (resolvedCurrentUser as any)?.employee_id ||
+        null,
+      email: currentUserEmail || approverActor?.email || null,
+      name: currentUserName || approverActor?.name || null,
+      directoryUsers,
+    };
+    return cashRequisitions.filter((r) => isUserInRequisitionApprovalProcess(r, actor));
+  }, [
+    hasBroadRequisitionVisibility,
+    cashRequisitions,
+    currentUserId,
+    currentUserEmployeeId,
+    currentUserEmail,
+    currentUserName,
+    approverActor,
+    resolvedCurrentUser,
+    directoryUsers,
+  ]);
+
   const generalPendingCount = approvals.filter((a) => a.status === 'Pending').length;
-  const activeCashCount = cashRequisitions.filter((r) => isActivePendingCommitment(r)).length;
+  const activeCashCount = visibleCashRequisitions.filter((r) => isActivePendingCommitment(r)).length;
 
   return (
     <div className="space-y-5 max-w-7xl mx-auto">
@@ -295,7 +327,7 @@ export const ApprovalsQueueView: React.FC<{
             directoryUsers={directoryUsers}
             isApprover={isApprover}
             searchQuery={searchQuery}
-            requisitions={cashRequisitions}
+            requisitions={visibleCashRequisitions}
             notifications={cashNotifications}
             onRefreshRequisitions={onRefreshRequisitions}
             onCreateRequisition={onCreateCashRequisition}

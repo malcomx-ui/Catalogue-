@@ -16,6 +16,7 @@ import {
   syncAdminFinanceLeaveStatusFromPocketBase,
 } from '../lib/hrSupabase';
 import {
+  isUserInRequisitionApprovalProcess,
   synthesizePendingRequisitionNotifications,
   type CashRequisitionItem,
   type RequisitionNotification,
@@ -164,6 +165,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     selectedBranchFilter,
     setSelectedBranchFilter,
     currentUser: ctxUser,
+    availableUsers,
     cases,
     hearings,
     systemSettings,
@@ -200,7 +202,22 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     return canAccessHrManagement(effectiveUser);
   }, [effectiveUser, adminFinanceLeaveTick]);
   const isAdmin = isUserAdmin(effectiveUser);
-  const canAccessApprovals = canAccessApprovalsNav(effectiveUser);
+  const hasRequisitionApprovalItems = useMemo(
+    () =>
+      cashRequisitions.some((r) =>
+        isUserInRequisitionApprovalProcess(r, {
+          id: effectiveUser?.id || null,
+          userId: effectiveUser?.id || null,
+          employeeId:
+            (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || null,
+          email: effectiveUser?.email || null,
+          name: effectiveUser?.name || null,
+          directoryUsers: availableUsers,
+        })
+      ),
+    [cashRequisitions, effectiveUser, availableUsers]
+  );
+  const canAccessApprovals = canAccessApprovalsNav(effectiveUser) || hasRequisitionApprovalItems;
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
   const canApproveRequisitions = canApproveCashRequisitions(effectiveUser);

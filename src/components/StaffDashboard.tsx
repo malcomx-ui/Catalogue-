@@ -161,6 +161,7 @@ export interface StaffDashboardProps {
   branchOptions?: Array<{ id: string; name: string }>;
   onBranchChange?: (branchId: string) => void;
   pendingApprovalsCount?: number;
+  hasAssignedApprovals?: boolean;
   onOpenNewCase?: () => void;
   onOpenLitigationForm?: () => void;
   onOpenApprovals?: () => void;
@@ -372,6 +373,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   branchOptions: controlledBranchOptions,
   onBranchChange,
   pendingApprovalsCount = 0,
+  hasAssignedApprovals = false,
   onOpenNewCase,
   onOpenApprovals,
   onOpenCashRequisitions,
@@ -406,7 +408,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const canCreateNewCase = Boolean(userPermissions?.canCreateCases && !isManagingPartnerRole);
   const isOnlyFinanceAssistant = isFinanceAssistantUser(effectiveUser);
   const canAccessHr = canAccessHrManagement(effectiveUser);
-  const canAccessApprovals = canAccessApprovalsNav(effectiveUser);
+  const canAccessApprovals = canAccessApprovalsNav(effectiveUser) || Boolean(hasAssignedApprovals);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
 

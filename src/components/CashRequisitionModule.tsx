@@ -192,14 +192,19 @@ export default function CashRequisitionModule({
   useEffect(() => {
     if (isControlled) return;
     let active = true;
-    fetchRequisitionsFromPocketBase().then((remote) => {
+    fetchRequisitionsFromPocketBase({
+      requesterId: currentUserId || currentUserEmployeeId,
+      requesterIds: [currentUserId, currentUserEmployeeId],
+      requesterEmail: currentUserEmail,
+      requesterName: currentUserName,
+    }).then((remote) => {
       if (!active || remote === null) return;
       setLocalRequisitions(remote);
     });
     return () => {
       active = false;
     };
-  }, [isControlled]);
+  }, [isControlled, currentUserId, currentUserEmployeeId, currentUserEmail, currentUserName]);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => n.unread).length,
@@ -782,11 +787,13 @@ export default function CashRequisitionModule({
                     const cardError = decisionErrors[req.id];
                     const isBusy = busyId === req.id;
                     const cardCanApprove = canUserApproveRequisition(req, {
+                      id: currentUserId,
                       userId: currentUserId,
                       employeeId: currentUserEmployeeId,
                       email: currentUserEmail,
                       name: currentUserName,
                       isApproverRole: isApprover,
+                      directoryUsers,
                     });
 
                     const standardItemsSummary = Array.from(
