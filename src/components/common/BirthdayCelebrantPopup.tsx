@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Cake, Scale, X } from 'lucide-react';
 import {
+  markBirthdayCelebrantPopupDisplayed,
   subscribeToBirthdayCelebrantPopup,
   type BirthdayCelebrantPopupPayload,
 } from '../../utils/birthdayAlerts';
@@ -163,6 +164,8 @@ export const BirthdayCelebrantPopup: React.FC = () => {
 
   useEffect(() => {
     if (!popup) return undefined;
+
+    markBirthdayCelebrantPopupDisplayed(popup.id);
 
     const autoCloseTimer = window.setTimeout(() => {
       setPopup(null);

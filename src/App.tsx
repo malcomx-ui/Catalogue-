@@ -89,6 +89,7 @@ import { LockedHrModule } from './components/LockedHrComponents';
 import { showCleanMessage } from './utils/notification';
 import {
   checkAndTriggerUpcomingBirthdayToasts,
+  clearPendingBirthdayCelebrantPopup,
   STAFF_BIRTHDAYS_UPDATED_EVENT,
 } from './utils/birthdayAlerts';
 import './utils/testRls';
@@ -571,9 +572,42 @@ const MainLayout: React.FC = () => {
   const availableUsersRef = useRef(availableUsers);
   availableUsersRef.current = availableUsers;
 
-  // System-wide 3-day staff birthday alert toasts (powered by monthly YYYY-MM birthday cache)
+  const availableUsersBirthdaySignature = useMemo(
+    () =>
+      (availableUsers || [])
+        .map((u: any) =>
+          [
+            u?.id || '',
+            u?.employeeId || u?.employee_id || '',
+            u?.email || '',
+            u?.dateOfBirth || u?.date_of_birth || u?.dob || u?.birthday || '',
+          ].join(':')
+        )
+        .join('|'),
+    [availableUsers]
+  );
+
+  const effectiveUserDob = String(
+    (effectiveUser as any)?.dateOfBirth ||
+      (effectiveUser as any)?.date_of_birth ||
+      (effectiveUser as any)?.dob ||
+      (effectiveUser as any)?.birthday ||
+      ''
+  );
+  const effectiveUserEmployeeId = String(
+    (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || ''
+  );
+  const isBlockedByFirstLoginGate = Boolean(
+    effectiveUser?.mustChangePassword || currentUser.mustChangePassword
+  );
+
+  // System-wide 3-day staff birthday alert toasts & celebrant popup (powered by monthly cache + user/directory state)
   useEffect(() => {
-    if (!isAuthenticated || !effectiveUser?.id) return;
+    if (!isAuthenticated) {
+      clearPendingBirthdayCelebrantPopup();
+      return;
+    }
+    if (isPasswordRecovery || isBlockedByFirstLoginGate || !effectiveUser?.id) return;
 
     const runCheck = () => {
       void checkAndTriggerUpcomingBirthdayToasts({
@@ -586,17 +620,25 @@ const MainLayout: React.FC = () => {
 
     if (typeof window !== 'undefined') {
       window.addEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, runCheck);
+      window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, runCheck);
       return () => {
         window.removeEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, runCheck);
+        window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, runCheck);
       };
     }
     return undefined;
   }, [
     isAuthenticated,
+    isPasswordRecovery,
+    isBlockedByFirstLoginGate,
     effectiveUser?.id,
     effectiveUser?.email,
+    effectiveUser?.name,
     effectiveUser?.role,
     effectiveUser?.roleTitle,
+    effectiveUserDob,
+    effectiveUserEmployeeId,
+    availableUsersBirthdaySignature,
   ]);
   const effectiveUserName = effectiveUser?.name || 'Managing Partner';
   const effectiveUserRole = resolveRoleDisplayTitle(
