@@ -60,6 +60,7 @@ import { BranchesDirectory } from './components/branches/BranchesDirectory';
 import { LegalTeamDashboard } from './components/legal-team/LegalTeamDashboard';
 import { FirstLoginPasswordModal } from './components/auth/FirstLoginPasswordModal';
 import { NotificationToast } from './components/common/NotificationToast';
+import { BirthdayCelebrantPopup } from './components/common/BirthdayCelebrantPopup';
 import { isUserAdmin, isStrictSuperAdmin, getEffectiveUser } from './lib/supabase';
 import { pb } from './lib/pocketbase';
 import { resolveRoleDisplayTitle } from './types';
@@ -969,6 +970,7 @@ const MainLayout: React.FC = () => {
 
       {/* Interactive Global Modals & Notifications */}
       <NotificationToast />
+      <BirthdayCelebrantPopup />
       <CaseDetailModal />
       <NewCaseModal />
       <ImportExcelModal />

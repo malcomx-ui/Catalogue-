@@ -10,6 +10,39 @@ import {
 export const BIRTHDAY_ALERT_WINDOW_DAYS = 3;
 export const STAFF_BIRTHDAYS_UPDATED_EVENT = 'mk_staff_birthdays_updated';
 
+export interface BirthdayCelebrantPopupPayload {
+  id: string;
+  name: string;
+}
+
+type CelebrantPopupListener = (payload: BirthdayCelebrantPopupPayload) => void;
+const celebrantPopupListeners = new Set<CelebrantPopupListener>();
+const shownCelebrantPopupKeysMemory = new Set<string>();
+
+export function subscribeToBirthdayCelebrantPopup(
+  listener: CelebrantPopupListener
+): () => void {
+  celebrantPopupListeners.add(listener);
+  return () => {
+    celebrantPopupListeners.delete(listener);
+  };
+}
+
+export function triggerBirthdayCelebrantPopup(name: string): void {
+  const cleanName = String(name || '').trim() || 'Friend';
+  const payload: BirthdayCelebrantPopupPayload = {
+    id: `bday-popup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+  };
+  celebrantPopupListeners.forEach((listener) => {
+    try {
+      listener(payload);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
 export interface BirthdayProximity {
   label: string;
   formattedDate: string;
@@ -98,6 +131,47 @@ function markBirthdayToastShown(storageKey: string): void {
   }
 }
 
+function getCelebrantPopupDailyKeys(
+  todayIso: string,
+  user: { id?: string | null; email?: string | null }
+): string[] {
+  const keys: string[] = [];
+  const cleanEmail = String(user.email || '').trim().toLowerCase();
+  const cleanId = String(user.id || '').trim().toLowerCase();
+  if (cleanEmail) keys.push(`mk_birthday_celebrant_popup_v1_${todayIso}_email:${cleanEmail}`);
+  if (cleanId) keys.push(`mk_birthday_celebrant_popup_v1_${todayIso}_id:${cleanId}`);
+  if (keys.length === 0) keys.push(`mk_birthday_celebrant_popup_v1_${todayIso}_staff`);
+  return keys;
+}
+
+function wasCelebrantPopupShownToday(
+  todayIso: string,
+  user: { id?: string | null; email?: string | null }
+): boolean {
+  const keys = getCelebrantPopupDailyKeys(todayIso, user);
+  if (keys.some((k) => shownCelebrantPopupKeysMemory.has(k))) return true;
+  if (typeof window === 'undefined') return false;
+  try {
+    return keys.some((k) => window.localStorage.getItem(k) === '1');
+  } catch {
+    return false;
+  }
+}
+
+function markCelebrantPopupShownToday(
+  todayIso: string,
+  user: { id?: string | null; email?: string | null }
+): void {
+  const keys = getCelebrantPopupDailyKeys(todayIso, user);
+  keys.forEach((k) => shownCelebrantPopupKeysMemory.add(k));
+  if (typeof window === 'undefined') return;
+  try {
+    keys.forEach((k) => window.localStorage.setItem(k, '1'));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 /**
  * Reads firm staff birthdays from the monthly `YYYY-MM` birthday cache (`mk_monthly_staff_birthdays_${YYYY}-${MM}`),
  * identifies birthdays within 3 days (0–3 days) in EAT, and fires system-wide notification toasts
@@ -181,11 +255,24 @@ export async function checkAndTriggerUpcomingBirthdayToasts(params: {
     const firstName = celebrant.name.split(/\s+/)[0] || celebrant.name;
     const { daysUntil, formattedDate } = celebrant.proximity;
 
+    if (isSelf && daysUntil === 0) {
+      const guardUser = {
+        id: currentUser.id || celebrant.id,
+        email: currentUser.email || celebrant.email,
+      };
+      if (wasCelebrantPopupShownToday(todayIso, guardUser)) {
+        markBirthdayToastShown(dedupeKey);
+        return;
+      }
+      markCelebrantPopupShownToday(todayIso, guardUser);
+      markBirthdayToastShown(dedupeKey);
+      triggerBirthdayCelebrantPopup(celebrant.name || currentUser.name || firstName);
+      return;
+    }
+
     let message = '';
     if (isSelf) {
-      if (daysUntil === 0) {
-        message = `Happy Birthday, ${firstName}! Wishing you a wonderful celebration from Muhumuza - Kiiza Advocates.`;
-      } else if (daysUntil === 1) {
+      if (daysUntil === 1) {
         message = `Early Birthday Wishes, ${firstName}! Your birthday is tomorrow (${formattedDate}).`;
       } else {
         message = `Upcoming Birthday Reminder: Your birthday is in ${daysUntil} days (${formattedDate}), ${firstName}!`;
