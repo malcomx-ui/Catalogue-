@@ -2310,17 +2310,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   Staff Birthdays &amp; Wishes
                 </h2>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span
-                  className={`text-[11px] ${
-                    hasBirthdayToday
-                      ? 'font-semibold text-[#0057D2] dark:text-[#93C5FD]'
-                      : 'font-medium text-[#556B82] dark:text-slate-400'
-                  }`}
-                >
-                  Next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} Days
-                </span>
-              </div>
+              {!hasBirthdayToday && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-[11px] font-medium text-[#556B82] dark:text-slate-400">
+                    Next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} Days
+                  </span>
+                </div>
+              )}
             </div>
 
             <div
