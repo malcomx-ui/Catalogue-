@@ -27,11 +27,110 @@ import {
 export const UNIFIED_DIRECTORY_CACHE_KEY = 'pb:unified:directory';
 export const LOCAL_HR_OVERRIDES_STORAGE_KEY = 'mk_hr_employee_overrides_v1';
 export const UNIFIED_DIRECTORY_SNAPSHOT_KEY = 'mk_unified_staff_directory_v1';
+export const DELETED_USERS_STORAGE_KEY = 'mk_deleted_users_v1';
 const UNIFIED_DIRECTORY_MEMORY_TTL_MS = 60000;
 const UNIFIED_DIRECTORY_SNAPSHOT_MAX_AGE_MS = 10 * 60 * 1000;
 
 let memoryUnifiedDirectorySnapshot: { items: UnifiedStaffMember[]; savedAt: number } | null = null;
 let lastUnifiedFetchWasAuthoritative = false;
+
+export interface DeletedUserMarker {
+  id?: string;
+  email?: string;
+}
+
+export function readDeletedUsersLocally(): DeletedUserMarker[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(DELETED_USERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordDeletedUserLocally(match: {
+  id?: string | null;
+  userId?: string | null;
+  employeeId?: string | null;
+  email?: string | null;
+}): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const cleanEmail = String(match.email || '').trim().toLowerCase();
+    const ids = [match.id, match.userId, match.employeeId]
+      .map((v) => String(v || '').trim())
+      .filter((v) => v && v !== 'user-admin');
+    if (cleanEmail === 'infosightug@gmail.com') return;
+    if (!cleanEmail && ids.length === 0) return;
+
+    const current = readDeletedUsersLocally();
+    const next = [...current];
+    if (cleanEmail && !next.some((d) => String(d?.email || '').trim().toLowerCase() === cleanEmail)) {
+      next.push({ email: cleanEmail, ...(ids[0] ? { id: ids[0] } : {}) });
+    }
+    ids.forEach((id) => {
+      if (!next.some((d) => String(d?.id || '').trim() === id)) {
+        next.push({ id, ...(cleanEmail ? { email: cleanEmail } : {}) });
+      }
+    });
+    window.localStorage.setItem(DELETED_USERS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearDeletedUserLocally(match: {
+  id?: string | null;
+  userId?: string | null;
+  email?: string | null;
+}): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const cleanEmail = String(match.email || '').trim().toLowerCase();
+    const ids = new Set(
+      [match.id, match.userId].map((v) => String(v || '').trim()).filter(Boolean)
+    );
+    if (!cleanEmail && ids.size === 0) return;
+    const current = readDeletedUsersLocally();
+    const next = current.filter((d) => {
+      const dEmail = String(d?.email || '').trim().toLowerCase();
+      const dId = String(d?.id || '').trim();
+      if (cleanEmail && dEmail === cleanEmail) return false;
+      if (dId && ids.has(dId)) return false;
+      return true;
+    });
+    if (next.length !== current.length) {
+      window.localStorage.setItem(DELETED_USERS_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isDeletedUserMatch(
+  candidate: Record<string, any> | null | undefined,
+  deletedEmailSet: Set<string>,
+  deletedIdSet: Set<string>
+): boolean {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const em = String(candidate.email || '').trim().toLowerCase();
+  if (em === 'infosightug@gmail.com') return false;
+  if (em && deletedEmailSet.has(em)) return true;
+  const ids = [
+    candidate.id,
+    candidate.userId,
+    candidate.user_id,
+    candidate.employeeId,
+    candidate.employee_id,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  if (ids.includes('user-admin')) return false;
+  return ids.some((id) => deletedIdSet.has(id));
+}
 
 export interface UnifiedStaffMember {
   key: string;
@@ -236,9 +335,13 @@ export function pruneStaleUserLocalOverrides(
     employeeId?: string | null;
     employee_id?: string | null;
     email?: string | null;
-  }>
+  }>,
+  options?: { allowSingleUserPrune?: boolean }
 ): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
+  if (!Array.isArray(liveUsers) || (!options?.allowSingleUserPrune && liveUsers.length <= 1)) {
+    return;
+  }
   try {
     const existing = readLocalHrOverrides();
     const liveEmails = new Set(
@@ -950,6 +1053,17 @@ export async function loadUnifiedDirectory(options?: {
       const [, empRes] = await Promise.all([usersFetchPromise, employeesFetchPromise]);
       let empRows: any[] = !empRes.missingCollection && Array.isArray(empRes.data) ? empRes.data : [];
 
+      const serverDeletedEmails = new Set<string>(
+        readDeletedUsersLocally()
+          .map((d) => String(d?.email || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const serverDeletedIds = new Set<string>(
+        readDeletedUsersLocally()
+          .map((d) => String(d?.id || '').trim())
+          .filter(Boolean)
+      );
+
       if (typeof window !== 'undefined') {
         try {
           const token = pb.authStore.token || '';
@@ -959,13 +1073,35 @@ export async function loadUnifiedDirectory(options?: {
           if (res.ok) {
             const json = await res.json().catch(() => null);
             serverAuthoritative = Boolean(json?.authoritative);
+            if (Array.isArray(json?.deletedEmails)) {
+              json.deletedEmails.forEach((em: any) => {
+                const clean = String(em || '').trim().toLowerCase();
+                if (clean && clean !== 'infosightug@gmail.com') serverDeletedEmails.add(clean);
+              });
+            }
+            if (Array.isArray(json?.deletedIds)) {
+              json.deletedIds.forEach((id: any) => {
+                const clean = String(id || '').trim();
+                if (clean && clean !== 'user-admin') serverDeletedIds.add(clean);
+              });
+            }
             if (Array.isArray(json?.data)) {
               if (serverAuthoritative && !pbUsersFetchedOk) {
-                pbUsers = json.data.filter((p: any) => p && !isPlaceholderFirmStaffRecord(p));
+                pbUsers = json.data.filter(
+                  (p: any) =>
+                    p &&
+                    !isPlaceholderFirmStaffRecord(p) &&
+                    !isDeletedUserMatch(p, serverDeletedEmails, serverDeletedIds)
+                );
                 pbUsersCount = pbUsers.length;
                 pbUsersFetchedOk = true;
               } else {
-                const serverProfiles = json.data.filter((p: any) => p && !isPlaceholderFirmStaffRecord(p));
+                const serverProfiles = json.data.filter(
+                  (p: any) =>
+                    p &&
+                    !isPlaceholderFirmStaffRecord(p) &&
+                    !isDeletedUserMatch(p, serverDeletedEmails, serverDeletedIds)
+                );
                 serverProfiles.forEach((p: any) => {
                   const pEmail = String(p.email || '').trim().toLowerCase();
                   const pId = String(p.id || '').trim();
@@ -1026,19 +1162,14 @@ export async function loadUnifiedDirectory(options?: {
         }
       }
 
+      if (serverDeletedEmails.size > 0 || serverDeletedIds.size > 0) {
+        pbUsers = pbUsers.filter((u) => !isDeletedUserMatch(u, serverDeletedEmails, serverDeletedIds));
+      }
+
       const authRec = pb.authStore.record as Record<string, any> | null;
-      const authRoleLower = String(authRec?.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
-      const authIsSuperAdmin = Boolean(
-        pb.authStore.isValid &&
-          authRec &&
-          (authRec.is_super_admin === true ||
-            String(authRec.email || '').trim().toLowerCase() === 'infosightug@gmail.com' ||
-            authRoleLower === 'super_admin' ||
-            authRoleLower === 'superadmin' ||
-            authRoleLower === 'system_admin')
-      );
+      // Only treat PocketBase users as authoritative when server confirmed via superuser token OR >1 records returned
       const isAuthoritativeUsers = Boolean(
-        serverAuthoritative || (pbUsersFetchedOk && (pbUsersCount > 1 || authIsSuperAdmin))
+        serverAuthoritative || (pbUsersFetchedOk && pbUsersCount > 1)
       );
       lastUnifiedFetchWasAuthoritative = isAuthoritativeUsers;
 
@@ -1054,7 +1185,7 @@ export async function loadUnifiedDirectory(options?: {
       }
 
       if (isAuthoritativeUsers) {
-        pruneStaleUserLocalOverrides(pbUsers);
+        pruneStaleUserLocalOverrides(pbUsers, { allowSingleUserPrune: serverAuthoritative });
       }
 
       const canReconcileWrites =
@@ -1070,7 +1201,7 @@ export async function loadUnifiedDirectory(options?: {
       if (reconcile && canReconcileWrites && (pbUsers.length > 0 || isAuthoritativeUsers)) {
         try {
           const rec = await reconcileUserEmployeeLinks(pbUsers, empRows, {
-            authoritativeUsersList: isAuthoritativeUsers,
+            authoritativeUsersList: isAuthoritativeUsers && (serverAuthoritative || pbUsers.length > 1),
           });
           if (Array.isArray(rec.employees) && rec.employees.length > 0) {
             empRows = rec.employees;
@@ -1080,8 +1211,12 @@ export async function loadUnifiedDirectory(options?: {
         }
       }
 
+      const filteredFallbackUsers = fallbackUsers.filter(
+        (f) => !isDeletedUserMatch(f, serverDeletedEmails, serverDeletedIds)
+      );
+
       const merged = mergeUnifiedStaffRecords(pbUsers, empRows, {
-        fallbackUsers,
+        fallbackUsers: filteredFallbackUsers,
         localOverrides: readLocalHrOverrides(),
         authoritativeUsers: isAuthoritativeUsers,
       });

@@ -34,10 +34,14 @@ import {
   emitStaffEmployeesUpdated,
 } from './staffEmployeeLink';
 import {
+  clearDeletedUserLocally,
   invalidateUnifiedDirectoryCache,
+  isDeletedUserMatch,
   patchCachedUnifiedDirectoryEntry,
   pruneStaleUserLocalOverrides,
+  readDeletedUsersLocally,
   readLocalHrOverrides,
+  recordDeletedUserLocally,
   removeCachedUnifiedDirectoryEntry,
   removeLocalHrOverride,
   writeLocalHrOverride,
@@ -2482,7 +2486,12 @@ export const PocketBaseService = {
     return res.users;
   },
 
-  async fetchStaffWithMeta(options?: { skipCache?: boolean }): Promise<{ users: User[]; authoritative: boolean }> {
+  async fetchStaffWithMeta(options?: { skipCache?: boolean }): Promise<{
+    users: User[];
+    authoritative: boolean;
+    deletedEmails: string[];
+    deletedIds: string[];
+  }> {
     const staffList: User[] = [];
     const skipCache = Boolean(options?.skipCache);
 
@@ -2559,6 +2568,16 @@ export const PocketBaseService = {
     // even if PocketBase users listRule omits custom fields or limits visibility to self.
     const serverProfilesById = new Map<string, any>();
     const serverProfilesByEmail = new Map<string, any>();
+    const deletedEmailSet = new Set<string>(
+      readDeletedUsersLocally()
+        .map((d) => String(d?.email || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const deletedIdSet = new Set<string>(
+      readDeletedUsersLocally()
+        .map((d) => String(d?.id || '').trim())
+        .filter(Boolean)
+    );
     let serverAuthoritative = false;
     if (typeof window !== 'undefined') {
       try {
@@ -2569,8 +2588,25 @@ export const PocketBaseService = {
         if (res.ok) {
           const json = await res.json().catch(() => null);
           serverAuthoritative = Boolean(json?.authoritative);
+          if (Array.isArray(json?.deletedEmails)) {
+            json.deletedEmails.forEach((em: any) => {
+              const clean = String(em || '').trim().toLowerCase();
+              if (clean && clean !== 'infosightug@gmail.com') deletedEmailSet.add(clean);
+            });
+          }
+          if (Array.isArray(json?.deletedIds)) {
+            json.deletedIds.forEach((id: any) => {
+              const clean = String(id || '').trim();
+              if (clean && clean !== 'user-admin') deletedIdSet.add(clean);
+            });
+          }
           if (Array.isArray(json?.data)) {
-            const validProfiles = json.data.filter((p: any) => p && !isPlaceholderFirmStaffRecord(p));
+            const validProfiles = json.data.filter(
+              (p: any) =>
+                p &&
+                !isPlaceholderFirmStaffRecord(p) &&
+                !isDeletedUserMatch(p, deletedEmailSet, deletedIdSet)
+            );
             validProfiles.forEach((p: any) => {
               if (p.id) serverProfilesById.set(String(p.id), p);
               const pem = String(p.email || '').trim().toLowerCase();
@@ -2591,14 +2627,17 @@ export const PocketBaseService = {
       }
     }
 
+    // PocketBase `users` listRule restricts regular user tokens (including Super Admin without _superusers token)
+    // to self-only (`pbUsersCount <= 1`). Only treat the users list as authoritative when the server had
+    // superuser access or PocketBase actually returned multiple users.
     const isAuthoritative = Boolean(
-      serverAuthoritative || (pbUsersFetchedOk && (pbUsersCount > 1 || isStrictSuperAdmin(getEffectiveUser())))
+      serverAuthoritative || (pbUsersFetchedOk && pbUsersCount > 1)
     );
 
     if (isStrictSuperAdmin(getEffectiveUser()) && (rawPbUsers.length > 0 || isAuthoritative)) {
       try {
         const reconciled = await reconcileUserEmployeeLinks(rawPbUsers, empRows, {
-          authoritativeUsersList: isAuthoritative,
+          authoritativeUsersList: isAuthoritative && (serverAuthoritative || rawPbUsers.length > 1),
         });
         empRows = reconciled.employees;
       } catch {
@@ -2607,22 +2646,15 @@ export const PocketBaseService = {
     }
 
     if (isAuthoritative) {
-      pruneStaleUserLocalOverrides(rawPbUsers);
+      pruneStaleUserLocalOverrides(rawPbUsers, { allowSingleUserPrune: serverAuthoritative });
     }
 
-    // If PocketBase `users` listRule restricts visibility to self and is NOT authoritative, check linked `employees`
+    // If PocketBase `users` listRule restricts visibility to self and is NOT authoritative, hydrate active firm
+    // staff from `employees` while skipping placeholders and explicitly deleted user accounts.
     if (!isAuthoritative && pbUsersCount <= 1 && typeof window !== 'undefined') {
       empRows.forEach((emp: any) => {
         if (!emp || isPlaceholderFirmStaffRecord(emp)) return;
-        const hasSystemAccount = Boolean(
-          emp?.has_user_account ??
-            emp?.hasUserAccount ??
-            emp?.is_system_user ??
-            emp?.isSystemUser ??
-            isValidPocketBaseId(emp?.user_id || emp?.userId)
-        );
-        // Never leak HR-only employee records (without system user access) into the /roles users directory
-        if (!hasSystemAccount) return;
+        if (isDeletedUserMatch(emp, deletedEmailSet, deletedIdSet)) return;
 
         const em = String(emp?.email || '').trim().toLowerCase();
         const linkedUid = String(emp?.user_id || emp?.userId || '').trim();
@@ -2634,6 +2666,14 @@ export const PocketBaseService = {
             (emp?.id && u.employeeId === emp.id)
         );
         if (!alreadyPresent) {
+          const rawEmpTitle = String(emp.job_title || emp.role_title || '').trim();
+          const empRoleMeta = resolveUserRoleMeta(
+            emp.role,
+            emp.role_id || emp.roleId,
+            undefined,
+            em,
+            rawEmpTitle
+          );
           addRecord({
             id: isValidPocketBaseId(linkedUid) ? linkedUid : emp.id,
             email: em,
@@ -2644,13 +2684,19 @@ export const PocketBaseService = {
               last_name: emp.last_name,
               email: em,
             }),
-            role_title: resolveRoleDisplayTitle(emp.role, emp.job_title, emp.role_id, 'Unassigned Role'),
-            branch_name: emp.department || 'Kampala Central (Head Office)',
+            role: empRoleMeta.role,
+            role_id: empRoleMeta.roleId,
+            role_title: resolveRoleDisplayTitle(empRoleMeta.role, rawEmpTitle || empRoleMeta.roleTitle, empRoleMeta.roleId, 'Unassigned Role'),
+            branch_id: emp.branch_id || emp.branchId,
+            branch_name: emp.branch_name || emp.branchName || emp.department || 'Kampala Central (Head Office)',
             is_suspended: String(emp.status || '').toLowerCase() === 'inactive',
             employee_id: emp.id,
             is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
             has_user_account: true,
             is_system_user: true,
+            is_level1_approver: Boolean(emp.is_level1_approver),
+            is_level2_approver: Boolean(emp.is_level2_approver),
+            is_final_approver: Boolean(emp.is_final_approver),
             date_of_birth: extractDobFromRecord(emp),
           });
         }
@@ -2666,6 +2712,7 @@ export const PocketBaseService = {
     if (!isAuthoritative && pbUsersCount <= 1) {
       Object.values(localOverrides).forEach((ov: any) => {
         if (!ov || typeof ov !== 'object' || isPlaceholderFirmStaffRecord(ov)) return;
+        if (isDeletedUserMatch(ov, deletedEmailSet, deletedIdSet)) return;
         const hasAccount = Boolean(
           ov.has_user_account ??
             ov.hasUserAccount ??
@@ -2861,14 +2908,20 @@ export const PocketBaseService = {
         camelKey: 'hasUserAccount' | 'isSystemUser',
         fallbackVal: boolean = true
       ): boolean => {
+        if (rawPb && (rawPb[snakeKey] !== undefined || rawPb[camelKey] !== undefined)) {
+          return Boolean(rawPb[snakeKey] ?? rawPb[camelKey]);
+        }
+        if (serverProf && (serverProf[snakeKey] !== undefined || serverProf[camelKey] !== undefined)) {
+          return Boolean(serverProf[snakeKey] ?? serverProf[camelKey]);
+        }
+        if (!isAuthoritative && u.email && !isDeletedUserMatch(u, deletedEmailSet, deletedIdSet)) {
+          return true;
+        }
         if (ov && (ov[snakeKey] !== undefined || ov[camelKey] !== undefined)) {
           return Boolean(ov[snakeKey] ?? ov[camelKey]);
         }
         if (matchedEmp && (matchedEmp[snakeKey] !== undefined || matchedEmp[camelKey] !== undefined)) {
           return Boolean(matchedEmp[snakeKey] ?? matchedEmp[camelKey]);
-        }
-        if (rawPb && (rawPb[snakeKey] !== undefined || rawPb[camelKey] !== undefined)) {
-          return Boolean(rawPb[snakeKey] ?? rawPb[camelKey]);
         }
         if ((u as any)[camelKey] !== undefined || (u as any)[snakeKey] !== undefined) {
           return Boolean((u as any)[camelKey] ?? (u as any)[snakeKey]);
@@ -2967,9 +3020,16 @@ export const PocketBaseService = {
       };
     });
 
-    const filteredStaff = staffList.filter((u) => !isPlaceholderFirmStaffRecord(u));
+    const filteredStaff = staffList.filter(
+      (u) => !isPlaceholderFirmStaffRecord(u) && !isDeletedUserMatch(u, deletedEmailSet, deletedIdSet)
+    );
     filteredStaff.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
-    return { users: filteredStaff, authoritative: isAuthoritative };
+    return {
+      users: filteredStaff,
+      authoritative: isAuthoritative,
+      deletedEmails: Array.from(deletedEmailSet),
+      deletedIds: Array.from(deletedIdSet),
+    };
   },
 
   async updateStaff(
@@ -3143,8 +3203,11 @@ export const PocketBaseService = {
         if (found?.id) targetId = found.id;
       }
 
-      if (!targetId) {
+      if (!targetId && !(actorIsStrictSuperAdmin && !updates.skipApi && lookupEmail)) {
         return { success: false, profileUpdated: false, error: 'Staff record ID not found in PocketBase.' };
+      }
+      if (!targetId) {
+        targetId = staffId || lookupEmail || '';
       }
 
       const protectedPayload = stripProtectedSystemFlagsForNonSuperAdmin(payload, currentActor, {
@@ -3608,6 +3671,7 @@ export const PocketBaseService = {
         userId: targetId || staffId,
         email: resolvedEmail || cleanEmail,
       };
+      recordDeletedUserLocally(matchCriteria);
       removeLocalHrOverride(matchCriteria);
       removeCachedUnifiedDirectoryEntry(matchCriteria);
       invalidateUnifiedDirectoryCache();
@@ -3723,6 +3787,7 @@ export const PocketBaseService = {
         forceStatusSync: true,
       }).catch(() => null);
 
+      clearDeletedUserLocally({ id: created?.id ? String(created.id) : undefined, email: cleanEmail });
       invalidatePbCache('pb:list:users');
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:list:employees');
@@ -3891,6 +3956,10 @@ export const PocketBaseService = {
         is_level2_approver: isL2,
         is_final_approver: isFinal,
       };
+      clearDeletedUserLocally({
+        id: savedRecord?.id ? String(savedRecord.id) : undefined,
+        email: cleanEmail,
+      });
       if (cleanEmail) writeLocalHrOverride(cleanEmail, staffOverridePatch);
       if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, staffOverridePatch);
       if (savedRecord?.id) writeLocalHrOverride(String(savedRecord.id), staffOverridePatch);

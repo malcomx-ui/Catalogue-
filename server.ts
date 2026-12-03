@@ -425,6 +425,7 @@ const DEFAULT_DATABASE = {
   mortgages: [] as any[],
   requisitions: [] as any[],
   loginSessions: [] as any[],
+  deletedUsers: [] as Array<{ id?: string; email?: string; deletedAt: string }>,
   branches: [
     {
       id: 'kla-hq',
@@ -860,6 +861,7 @@ function readDatabase(): typeof DEFAULT_DATABASE {
         mortgages: Array.isArray(parsed.mortgages) ? parsed.mortgages : [],
         requisitions: Array.isArray(parsed.requisitions) ? parsed.requisitions : [],
         loginSessions: Array.isArray(parsed.loginSessions) ? parsed.loginSessions : [],
+        deletedUsers: Array.isArray(parsed.deletedUsers) ? parsed.deletedUsers : [],
         branches: Array.isArray(parsed.branches) && parsed.branches.length > 0 ? parsed.branches : DEFAULT_DATABASE.branches,
         users: Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : DEFAULT_DATABASE.users,
         roles: mergedRoles,
@@ -1017,6 +1019,66 @@ function isRecentlyDeletedUser(id?: string | null, email?: string | null): boole
   return false;
 }
 
+function isPersistedDeletedUser(
+  db: { deletedUsers?: Array<{ id?: string; email?: string }> } | null | undefined,
+  id?: string | null,
+  email?: string | null
+): boolean {
+  const cleanId = String(id || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail === 'infosightug@gmail.com' || cleanId === 'user-admin') return false;
+  const list = Array.isArray(db?.deletedUsers) ? db!.deletedUsers! : [];
+  return list.some(
+    (entry) =>
+      (cleanId && entry?.id && String(entry.id).trim() === cleanId) ||
+      (cleanEmail && entry?.email && String(entry.email).trim().toLowerCase() === cleanEmail)
+  );
+}
+
+function persistDeletedUser(
+  db: { deletedUsers?: Array<{ id?: string; email?: string; deletedAt: string }> },
+  id?: string | null,
+  email?: string | null
+): void {
+  const cleanId = String(id || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanId && !cleanEmail) return;
+  if (cleanEmail === 'infosightug@gmail.com' || cleanId === 'user-admin') return;
+  markDeletedUserTombstone(cleanId, cleanEmail);
+  const current = Array.isArray(db.deletedUsers) ? [...db.deletedUsers] : [];
+  const already = current.some(
+    (entry) =>
+      (cleanId && entry?.id && String(entry.id).trim() === cleanId) ||
+      (cleanEmail && entry?.email && String(entry.email).trim().toLowerCase() === cleanEmail)
+  );
+  if (!already) {
+    current.push({
+      ...(cleanId ? { id: cleanId } : {}),
+      ...(cleanEmail ? { email: cleanEmail } : {}),
+      deletedAt: new Date().toISOString(),
+    });
+    db.deletedUsers = current;
+  }
+}
+
+function clearPersistedDeletedUser(
+  db: { deletedUsers?: Array<{ id?: string; email?: string; deletedAt?: string }> },
+  id?: string | null,
+  email?: string | null
+): void {
+  clearDeletedUserTombstone(id, email);
+  if (!Array.isArray(db.deletedUsers) || db.deletedUsers.length === 0) return;
+  const cleanId = String(id || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  db.deletedUsers = db.deletedUsers.filter(
+    (entry) =>
+      !(
+        (cleanId && entry?.id && String(entry.id).trim() === cleanId) ||
+        (cleanEmail && entry?.email && String(entry.email).trim().toLowerCase() === cleanEmail)
+      )
+  );
+}
+
 app.post('/api/database', (req: Request, res: Response) => {
   const { cases, hearings, documents, mortgages, branches, users, roles, systemSettings } = req.body;
   const current = readDatabase();
@@ -1026,13 +1088,13 @@ app.post('/api/database', (req: Request, res: Response) => {
   if (Array.isArray(users)) {
     const mergedByEmail = new Map<string, any>();
     (current.users || []).forEach((u: any) => {
-      if (isRecentlyDeletedUser(u?.id, u?.email)) return;
+      if (isRecentlyDeletedUser(u?.id, u?.email) || isPersistedDeletedUser(current, u?.id, u?.email)) return;
       const em = String(u?.email || '').trim().toLowerCase();
       const key = em || (u?.id ? `id:${u.id}` : '');
       if (key) mergedByEmail.set(key, u);
     });
     users.forEach((incoming: any) => {
-      if (isRecentlyDeletedUser(incoming?.id, incoming?.email)) return;
+      if (isRecentlyDeletedUser(incoming?.id, incoming?.email) || isPersistedDeletedUser(current, incoming?.id, incoming?.email)) return;
       const em = String(incoming?.email || '').trim().toLowerCase();
       const key = em || (incoming?.id ? `id:${incoming.id}` : '');
       if (!key) return;
@@ -2706,7 +2768,7 @@ const handleUserCreate = async (req: Request, res: Response) => {
     } else {
       db.users = [newUserRecord, ...(db.users || [])];
     }
-    clearDeletedUserTombstone(finalRecordId, resolvedEmail);
+    clearPersistedDeletedUser(db, finalRecordId, resolvedEmail);
     writeDatabase(db);
 
     return res.json({
@@ -2772,6 +2834,12 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
 
     if (pbAuth.ok && pbAuth.data?.record) {
       const rec = pbAuth.data.record;
+      if (isPersistedDeletedUser(db, rec.id, cleanEmail) || isRecentlyDeletedUser(rec.id, cleanEmail)) {
+        return res.status(403).json({
+          success: false,
+          error: 'This account has been removed by a Super Administrator.',
+        });
+      }
       const dbUpdatedMs = Date.parse(String((dbUser as any)?.updatedAt || (dbUser as any)?.updated_at || '')) || 0;
       const pbUpdatedMs = Date.parse(String(rec.updated || rec.updated_at || '')) || 0;
       const preferDbSuspension = Boolean(
@@ -3489,7 +3557,7 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
     }
 
     const deletedIds = new Set([targetId, pbDeleteId].filter(Boolean));
-    markDeletedUserTombstone(pbDeleteId || targetId, effectiveEmail || pbUserRecord?.email);
+    persistDeletedUser(db, pbDeleteId || targetId, effectiveEmail || pbUserRecord?.email);
 
     db.users = (db.users || []).filter(
       (u) => !(
@@ -3513,15 +3581,6 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
   try {
     const bearerToken = extractBearerToken(req);
     const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-    const verifiedActorRole = verifiedPbActor
-      ? resolveCanonicalRole(
-          verifiedPbActor.role_id || verifiedPbActor.role,
-          verifiedPbActor.role_title,
-          verifiedPbActor.is_super_admin,
-          verifiedPbActor.email
-        )
-      : null;
-    const callerIsVerifiedSuperAdmin = Boolean(verifiedPbActor && verifiedActorRole?.isSuperAdmin);
     const superuserToken = verifiedPbActor ? await getPbSuperuserToken() : null;
     const effectiveReadToken = superuserToken || bearerToken || undefined;
 
@@ -3530,9 +3589,11 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       pbListCollection<any>('employees', effectiveReadToken).catch(() => []),
     ]);
     const pbUsers = pbUsersResult.items;
+    // PocketBase `users` listRule (`id = @request.auth.id`) returns only 1 record even for Super Admins
+    // when no `_superusers` admin token is configured. Only treat a users response as authoritative
+    // when a real superuser token was used OR PocketBase actually returned > 1 user records.
     const isAuthoritativePbList = Boolean(
-      pbUsersResult.ok &&
-        (Boolean(superuserToken) || pbUsers.length > 1 || (callerIsVerifiedSuperAdmin && pbUsers.length >= 1))
+      pbUsersResult.ok && (Boolean(superuserToken) || pbUsers.length > 1)
     );
 
     const empByEmail = new Map<string, any>();
@@ -3551,7 +3612,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       pbUsers.map((p: any) => String(p?.email || '').trim().toLowerCase()).filter(Boolean)
     );
 
-    // When PocketBase returned an authoritative live users list, prune any db.users entries deleted directly in PocketBase
+    // Only prune db.users against PocketBase when PocketBase genuinely returned a full authoritative users list
     if (isAuthoritativePbList) {
       const beforeCount = (db.users || []).length;
       const prunedUsers = (db.users || []).filter((u: any) => {
@@ -3559,7 +3620,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         const em = String(u?.email || '').trim().toLowerCase();
         const existsInPb = Boolean((uid && pbLiveIds.has(uid)) || (em && pbLiveEmails.has(em)));
         if (!existsInPb) {
-          markDeletedUserTombstone(uid, em);
+          persistDeletedUser(db, uid, em);
         }
         return existsInPb;
       });
@@ -3572,7 +3633,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
     const dbUsersByEmail = new Map<string, any>();
     const dbUsersById = new Map<string, any>();
     (db.users || []).forEach((u: any) => {
-      if (isRecentlyDeletedUser(u?.id, u?.email)) return;
+      if (isRecentlyDeletedUser(u?.id, u?.email) || isPersistedDeletedUser(db, u?.id, u?.email)) return;
       const em = String(u.email || '').trim().toLowerCase();
       if (em) dbUsersByEmail.set(em, { ...u, full_name: u.name });
       if (u.id) dbUsersById.set(String(u.id), { ...u, full_name: u.name });
@@ -3580,10 +3641,81 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
 
     const mergedByEmail = new Map<string, any>();
 
-    // Only seed from db.users when PocketBase did NOT return an authoritative full directory list
+    // When PocketBase users listRule restricts visibility to self, seed from central db.users + active PocketBase employees
     if (!isAuthoritativePbList) {
       dbUsersByEmail.forEach((u, em) => {
         mergedByEmail.set(em, u);
+      });
+
+      (pbEmployees || []).forEach((emp: any) => {
+        const em = String(emp?.email || '').trim().toLowerCase();
+        if (!em || em === 'staff@mkadvocates.ug' || em.startsWith('firm_staff') || em.startsWith('firmstaff')) return;
+        const empId = String(emp?.id || '').trim();
+        const linkedUid = String(emp?.user_id || emp?.userId || '').trim();
+        if (
+          isRecentlyDeletedUser(empId, em) ||
+          isRecentlyDeletedUser(linkedUid, em) ||
+          isPersistedDeletedUser(db, empId, em) ||
+          isPersistedDeletedUser(db, linkedUid, em)
+        ) {
+          return;
+        }
+        if (mergedByEmail.has(em)) return;
+
+        const fullName = String(
+          emp?.full_name ||
+            emp?.name ||
+            `${String(emp?.first_name || '').trim()} ${String(emp?.last_name || '').trim()}`.trim() ||
+            em.split('@')[0]
+        ).trim();
+        const rawEmpTitle = String(emp?.job_title || emp?.role_title || '').trim();
+        const rMeta = resolveCanonicalRole(
+          emp?.role_id || emp?.role,
+          rawEmpTitle,
+          undefined,
+          em
+        );
+        const bMeta = resolveCanonicalBranch(
+          emp?.branch_id || emp?.branchId,
+          emp?.branch_name || emp?.branchName || emp?.branch || emp?.department
+        );
+        const empSuspended = String(emp?.status || '').trim().toLowerCase() === 'inactive';
+
+        mergedByEmail.set(em, {
+          id: linkedUid || empId,
+          employee_id: empId || undefined,
+          employeeId: empId || undefined,
+          email: em,
+          full_name: fullName,
+          name: fullName,
+          role: rMeta.role,
+          role_id: rMeta.roleId,
+          roleId: rMeta.roleId,
+          role_title: rawEmpTitle || rMeta.roleTitle,
+          roleTitle: rawEmpTitle || rMeta.roleTitle,
+          branch_id: bMeta.id,
+          branchId: bMeta.id,
+          branch_name: bMeta.name,
+          branchName: bMeta.name,
+          branch: bMeta.name,
+          is_super_admin: rMeta.isSuperAdmin,
+          isSuperAdmin: rMeta.isSuperAdmin,
+          is_branch_admin: rMeta.isBranchAdmin,
+          isBranchAdmin: rMeta.isBranchAdmin,
+          can_import_mortgages: Boolean(rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em)),
+          canImportMortgages: Boolean(rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em)),
+          is_suspended: empSuspended,
+          isSuspended: empSuspended,
+          is_employee: emp?.is_employee !== undefined ? Boolean(emp.is_employee) : true,
+          has_user_account: true,
+          is_system_user: true,
+          is_level1_approver: Boolean(emp?.is_level1_approver),
+          is_level2_approver: Boolean(emp?.is_level2_approver),
+          is_final_approver: Boolean(emp?.is_final_approver),
+          date_of_birth:
+            emp?.date_of_birth || emp?.birth_date || emp?.dob || emp?.birthday || undefined,
+          updatedAt: emp?.updated || emp?.updated_at || undefined,
+        });
       });
     }
 
@@ -3591,6 +3723,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
     pbUsers.forEach((p: any) => {
       const em = String(p.email || '').trim().toLowerCase();
       if (!em || em === 'staff@mkadvocates.ug') return;
+      if (isRecentlyDeletedUser(p.id, em) || isPersistedDeletedUser(db, p.id, em)) return;
       const prev = dbUsersByEmail.get(em) || (p.id ? dbUsersById.get(String(p.id)) : undefined) || {};
       const matchedEmp =
         (p.id ? empByUserId.get(String(p.id)) : undefined) ||
@@ -3705,14 +3838,31 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       });
     });
 
+    const deletedEmails = Array.from(
+      new Set(
+        (db.deletedUsers || [])
+          .map((d: any) => String(d?.email || '').trim().toLowerCase())
+          .filter((em: string) => em && em !== 'infosightug@gmail.com')
+      )
+    );
+    const deletedIds = Array.from(
+      new Set(
+        (db.deletedUsers || [])
+          .map((d: any) => String(d?.id || '').trim())
+          .filter((id: string) => id && id !== 'user-admin')
+      )
+    );
+
     return res.json({
       success: true,
       authoritative: isAuthoritativePbList,
+      deletedEmails,
+      deletedIds,
       data: Array.from(mergedByEmail.values()),
     });
   } catch {
     const db = readDatabase();
-    return res.json({ success: true, authoritative: false, data: db.users || [] });
+    return res.json({ success: true, authoritative: false, deletedEmails: [], deletedIds: [], data: db.users || [] });
   }
 });
 

@@ -281,8 +281,8 @@ export async function reconcileUserEmployeeLinks(
   options?: { authoritativeUsersList?: boolean }
 ): Promise<{ updated: boolean; employees: Record<string, any>[] }> {
   const workingEmployees = Array.isArray(employeesList) ? [...employeesList] : [];
-  const isAuthoritative = Boolean(options?.authoritativeUsersList);
-  if (!Array.isArray(usersList) || (usersList.length === 0 && !isAuthoritative)) {
+  const isAuthoritative = Boolean(options?.authoritativeUsersList) && usersList.length > 1;
+  if (!Array.isArray(usersList) || (usersList.length === 0 && !options?.authoritativeUsersList)) {
     return { updated: false, employees: workingEmployees };
   }
 

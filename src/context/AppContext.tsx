@@ -1485,22 +1485,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Helper to merge freshly fetched staff; prunes missing cached users when PocketBase list is authoritative
+  // Helper to merge freshly fetched staff; prunes missing cached users when PocketBase list is authoritative,
+  // and always removes explicitly deleted users passed via deletedEmails/deletedIds.
   const mergeStaffDirectory = (
     prev: User[],
     liveStaff: User[],
-    options?: { pruneMissing?: boolean }
+    options?: { pruneMissing?: boolean; deletedEmails?: string[]; deletedIds?: string[] }
   ): User[] => {
     const pruneMissing = Boolean(options?.pruneMissing);
+    const deletedEmailSet = new Set(
+      (options?.deletedEmails || [])
+        .map((e) => String(e || '').trim().toLowerCase())
+        .filter((e) => e && e !== 'infosightug@gmail.com')
+    );
+    const deletedIdSet = new Set(
+      (options?.deletedIds || [])
+        .map((id) => String(id || '').trim())
+        .filter((id) => id && id !== 'user-admin')
+    );
+    const isExplicitlyDeleted = (u: User | null | undefined): boolean => {
+      if (!u) return false;
+      const em = String(u.email || '').trim().toLowerCase();
+      if (em === 'infosightug@gmail.com') return false;
+      if (em && deletedEmailSet.has(em)) return true;
+      const ids = [u.id, u.userId, u.user_id, u.employeeId, u.employee_id]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      if (ids.includes('user-admin')) return false;
+      return ids.some((id) => deletedIdSet.has(id));
+    };
+
     const cleanLive = liveStaff.filter(
-      (u) => u && (u.email || u.id) && !isDemoLawyerName(u.name) && !isPlaceholderFirmStaffRecord(u)
+      (u) =>
+        u &&
+        (u.email || u.id) &&
+        !isDemoLawyerName(u.name) &&
+        !isPlaceholderFirmStaffRecord(u) &&
+        !isExplicitlyDeleted(u)
+    );
+    const cleanPrev = prev.filter(
+      (p) =>
+        p &&
+        (p.email || p.id) &&
+        !isDemoLawyerName(p.name) &&
+        !isPlaceholderFirmStaffRecord(p) &&
+        !isExplicitlyDeleted(p)
     );
     if (cleanLive.length === 0) {
-      return pruneMissing ? [] : prev;
+      return pruneMissing ? [] : cleanPrev;
     }
 
     const findExistingInPrev = (u: User) =>
-      prev.find(
+      cleanPrev.find(
         (p) => (u.email && p.email.toLowerCase() === u.email.toLowerCase()) || (u.id && p.id === u.id)
       );
 
@@ -1556,12 +1592,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     }
 
-    // When listRule restricts visibility to self, merge live records into prev without dropping other cached staff
-    const next = [
-      ...prev.filter(
-        (p) => p && (p.email || p.id) && !isDemoLawyerName(p.name) && !isPlaceholderFirmStaffRecord(p)
-      ),
-    ];
+    // When listRule restricts visibility to self, merge live records into cleanPrev without dropping other cached staff
+    const next = [...cleanPrev];
     cleanLive.forEach((fresh) => {
       const enriched = enrichWithSavedPasswords(fresh);
       const idx = next.findIndex(
@@ -2062,13 +2094,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const run = (async () => {
       try {
-        const { users: liveStaff, authoritative } = await SupabaseService.fetchStaffWithMeta({
+        const {
+          users: liveStaff,
+          authoritative,
+          deletedEmails,
+          deletedIds,
+        } = await SupabaseService.fetchStaffWithMeta({
           skipCache: forceRefresh,
         });
         hasReconciledStaffRef.current = true;
         if (Array.isArray(liveStaff) && (liveStaff.length > 0 || authoritative)) {
           setAvailableUsers((prev) => {
-            const merged = mergeStaffDirectory(prev, liveStaff, { pruneMissing: authoritative });
+            const merged = mergeStaffDirectory(prev, liveStaff, {
+              pruneMissing: authoritative,
+              deletedEmails,
+              deletedIds,
+            });
             try {
               localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(merged));
             } catch (e) {}
