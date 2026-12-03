@@ -635,7 +635,7 @@ export function exportRequisitionReportToCsv(
     'Created At',
   ];
   const rows = (items || []).map((item) => {
-    const status = normalizeRequisitionStatus(item.status || item.stage);
+    const status = resolveRequisitionItemStatus(item);
     const standardItemsList = (item.budgetDetails || [])
       .map((r) => r.standardItems)
       .filter(Boolean)
@@ -1335,17 +1335,45 @@ function parseRequisitionNotesMeta(rawNotes: any): {
   }
   const text = String(rawNotes).trim();
   if (!text) return { meta: null, plainText: '' };
-  if (text.startsWith('{') && text.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return { meta: parsed as RequisitionNotesMeta, plainText: '' };
+
+  const decoded = text
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&quot;|&#34;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .trim();
+
+  for (const candidate of [text, decoded]) {
+    if (!candidate) continue;
+    if (candidate.startsWith('{') && candidate.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return { meta: parsed as RequisitionNotesMeta, plainText: '' };
+        }
+      } catch {
+        // continue
       }
-    } catch {
-      // Treat as plain text note below
+    }
+    const startIdx = candidate.indexOf('{');
+    const endIdx = candidate.lastIndexOf('}');
+    if (startIdx !== -1 && endIdx > startIdx) {
+      try {
+        const parsed = JSON.parse(candidate.slice(startIdx, endIdx + 1));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const surrounding = `${candidate.slice(0, startIdx)} ${candidate.slice(endIdx + 1)}`
+            .replace(/\s+/g, ' ')
+            .trim();
+          return { meta: parsed as RequisitionNotesMeta, plainText: surrounding };
+        }
+      } catch {
+        // continue
+      }
     }
   }
-  return { meta: null, plainText: text };
+  return { meta: null, plainText: decoded || text };
 }
 
 function serializeRequisitionNotesMeta(input: {
@@ -1911,7 +1939,7 @@ export function applyRequisitionDecision(
     now.getMinutes()
   ).padStart(2, '0')}`;
 
-  const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+  const currentStatus = resolveRequisitionItemStatus(req);
   const cleanReason = reason.trim();
   if (currentStatus === 'Approved') {
     throw new Error(
@@ -2271,22 +2299,25 @@ export async function fetchRequisitionsFromPocketBase(options?: {
       }
     }
 
-    // Also run requester- and approver-scoped queries when unfiltered returned empty or errored,
-    // using the actual PocketBase `requisitions` fields (`requested_by_id`, `approved_by`, `approver`, etc.).
-    if (byId.size === 0 && (allRawCandidateIds.length > 0 || authEmail || authName)) {
+    const directPbRecords = Array.from(byId.values());
+
+    // Always run approver-focused queries if caller identity is known (covers cases where
+    // unfiltered query returned only requester's own records or partial subset).
+    if (allRawCandidateIds.length > 0 || authEmail || authName) {
       const scopedAttempts: Array<{ sort?: string; filter: string }> = [];
 
       if (candidateIds.length > 0) {
-        const idOrExpr = candidateIds
-          .map((id) => `requested_by_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
-          .join(' || ');
-        scopedAttempts.push({ sort: '-created', filter: idOrExpr });
-        scopedAttempts.push({ filter: idOrExpr });
+        if (byId.size === 0) {
+          const idOrExpr = candidateIds
+            .map((id) => `requested_by_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+            .join(' || ');
+          scopedAttempts.push({ sort: '-created', filter: idOrExpr });
+          scopedAttempts.push({ filter: idOrExpr });
+        }
 
         const approvedByOrExpr = candidateIds
           .map((id) => `approved_by="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
           .join(' || ');
-        scopedAttempts.push({ sort: '-created', filter: approvedByOrExpr });
         scopedAttempts.push({ filter: approvedByOrExpr });
 
         const approverOrExpr = candidateIds
@@ -2313,22 +2344,20 @@ export async function fetchRequisitionsFromPocketBase(options?: {
       }
 
       if (
+        byId.size === 0 &&
         authName &&
         !['firm staff', 'staff member', 'staff', 'user', 'authorised staff'].includes(
           authName.toLowerCase()
         )
       ) {
         const safeName = authName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        scopedAttempts.push({ sort: '-created', filter: `requested_by_name="${safeName}"` });
         scopedAttempts.push({ filter: `requested_by_name="${safeName}"` });
-        scopedAttempts.push({ sort: '-created', filter: `approver_name="${safeName}"` });
         scopedAttempts.push({ filter: `approver_name="${safeName}"` });
         scopedAttempts.push({ filter: `notes~"${safeName}"` });
       }
 
       if (authEmail) {
         const safeEmail = authEmail.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        scopedAttempts.push({ sort: '-created', filter: `notes~"${safeEmail}"` });
         scopedAttempts.push({ filter: `notes~"${safeEmail}"` });
         scopedAttempts.push({ filter: `approver_email="${safeEmail}"` });
         scopedAttempts.push({ filter: `assigned_approver_email="${safeEmail}"` });
@@ -2372,9 +2401,24 @@ export async function fetchRequisitionsFromPocketBase(options?: {
       }
     }
 
-    // Verified server relay merge: ensures Super Admin and assigned approvers receive
-    // all permitted requisitions even when PocketBase collection listRules scope regular user tokens.
+    // Verified server relay sync & merge:
+    // 1) Mirror directly fetched PocketBase records so Super Admin & assigned approvers see them even under strict PB listRules.
+    // 2) Fetch permitted records from /api/requisitions/pb and prefer newer/terminal decisions.
     if (typeof fetch === 'function' && typeof window !== 'undefined') {
+      const pbRecordsToMirror = Array.from(byId.values());
+      if (pbRecordsToMirror.length > 0 || directPbRecords.length > 0) {
+        void fetch('/api/requisitions/pb/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${pb.authStore.token}`,
+          },
+          body: JSON.stringify({ items: pbRecordsToMirror }),
+        }).catch(() => {
+          // non-blocking mirror
+        });
+      }
+
       try {
         const relayRes = await fetch('/api/requisitions/pb', {
           method: 'GET',
@@ -2389,7 +2433,20 @@ export async function fetchRequisitionsFromPocketBase(options?: {
             anyQuerySucceeded = true;
             relayItems.forEach((item: any) => {
               const id = String(item?.id || '').trim();
-              if (id && !byId.has(id)) {
+              if (!id) return;
+              const existing = byId.get(id);
+              if (!existing) {
+                byId.set(id, item);
+                return;
+              }
+              const existingStatus = resolveRequisitionItemStatus(existing);
+              const incomingStatus = resolveRequisitionItemStatus(item);
+              const existingTs = Date.parse(String(existing?.updated || existing?.updatedAt || '')) || 0;
+              const incomingTs = Date.parse(String(item?.updated || item?.updatedAt || '')) || 0;
+              if (
+                (incomingStatus !== 'Pending Approval' && existingStatus === 'Pending Approval') ||
+                incomingTs > existingTs
+              ) {
                 byId.set(id, item);
               }
             });
@@ -2530,10 +2587,11 @@ export async function createRequisitionInPocketBase(
     }
     return false;
   });
-  const resolvedApproverPbId = isValidPocketBaseId(rawApproverId)
-    ? rawApproverId
-    : isValidPocketBaseId(matchedApproverDir?.userId)
+  // Prefer the PocketBase `users` collection ID (`userId`) first so `approved_by` relation never fails with an `employees` ID
+  const resolvedApproverPbId = isValidPocketBaseId(matchedApproverDir?.userId)
     ? String(matchedApproverDir!.userId)
+    : isValidPocketBaseId(rawApproverId)
+    ? rawApproverId
     : isValidPocketBaseId(matchedApproverDir?.id)
     ? String(matchedApproverDir!.id)
     : undefined;
@@ -2729,6 +2787,37 @@ export async function createRequisitionInPocketBase(
     };
 
     invalidatePbCache('pb:');
+    if (typeof fetch === 'function' && typeof window !== 'undefined' && pb.authStore.token) {
+      void fetch('/api/requisitions/pb/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${pb.authStore.token}`,
+        },
+        body: JSON.stringify({
+          items: [
+            {
+              ...record,
+              notes: record?.notes || serializedNotes,
+              requesterId: enriched.requesterId,
+              requesterEmail: enriched.requesterEmail,
+              requesterName: enriched.requesterName,
+              assignedApproverId: enriched.assignedApproverId,
+              assignedApproverName: enriched.assignedApproverName,
+              assignedApproverEmail: enriched.assignedApproverEmail,
+              assignedApproverRole: enriched.assignedApproverRole,
+              ccPartnerId: enriched.ccPartnerId,
+              ccPartnerName: enriched.ccPartnerName,
+              ccPartnerEmail: enriched.ccPartnerEmail,
+              notifiedRecipients: enriched.notifiedRecipients,
+              approvalSteps: enriched.approvalSteps,
+            },
+          ],
+        }),
+      }).catch(() => {
+        // non-blocking server mirror
+      });
+    }
     return { ok: true, requisition: enriched };
   } catch (err: any) {
     return {
@@ -2764,7 +2853,7 @@ export async function updateRequisitionStatusInPocketBase(
     };
   }
 
-  const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+  const currentStatus = resolveRequisitionItemStatus(req);
   if (currentStatus === 'Approved') {
     return {
       ok: false,
@@ -2795,9 +2884,7 @@ export async function updateRequisitionStatusInPocketBase(
   // Verify live PocketBase status before writing so stale UI state cannot alter an approved requisition
   try {
     const liveRecord = await pb.collection('requisitions').getOne(req.id, { requestKey: null });
-    const liveStatus = normalizeRequisitionStatus(
-      String(liveRecord?.status ?? liveRecord?.stage ?? '')
-    );
+    const liveStatus = resolveRequisitionItemStatus(liveRecord);
     if (liveStatus === 'Approved') {
       return {
         ok: false,
@@ -3004,8 +3091,82 @@ export async function updateRequisitionStatusInPocketBase(
       assignedApproverEmail: normalized.assignedApproverEmail || req.assignedApproverEmail,
       logs: normalized.logs.length > 0 ? normalized.logs : updatedLogs,
     };
+    if (typeof fetch === 'function' && typeof window !== 'undefined' && pb.authStore.token) {
+      void fetch('/api/requisitions/pb/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${pb.authStore.token}`,
+        },
+        body: JSON.stringify({
+          items: [
+            {
+              ...record,
+              status: action,
+              stage: action,
+              notes: record?.notes || updatedNotesMeta,
+              logs: merged.logs,
+            },
+          ],
+        }),
+      }).catch(() => {
+        // non-blocking server mirror
+      });
+    }
     return { ok: true, requisition: merged };
   } catch (err: any) {
+    const httpStatus = Number(err?.status ?? err?.response?.code ?? 0);
+    // Fallback to verified server decision route when PocketBase updateRule blocks assigned approvers/Super Admin
+    if (
+      (httpStatus === 403 || httpStatus === 404) &&
+      typeof fetch === 'function' &&
+      typeof window !== 'undefined' &&
+      pb.authStore.token
+    ) {
+      try {
+        const relayRes = await fetch(`/api/requisitions/pb/${encodeURIComponent(req.id)}/decision`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${pb.authStore.token}`,
+          },
+          body: JSON.stringify({
+            action,
+            reason: cleanReason,
+            actorName,
+            actorRole,
+            notes: updatedNotesMeta,
+            logs: updatedLogs,
+          }),
+        });
+        const relayJson = await relayRes.json().catch(() => null);
+        if (relayRes.ok && relayJson?.success && relayJson?.item) {
+          invalidatePbCache('pb:');
+          const normalized = normalizeRequisitionItem(relayJson.item);
+          return {
+            ok: true,
+            requisition: {
+              ...req,
+              ...normalized,
+              status: action,
+              stage: action,
+              approverNote: normalized.approverNote || cleanReason || req.approverNote,
+              declineReason:
+                action === 'Declined'
+                  ? normalized.declineReason || cleanReason
+                  : normalized.declineReason || req.declineReason,
+              cancelReason:
+                action === 'Canceled'
+                  ? normalized.cancelReason || cleanReason || 'Canceled'
+                  : normalized.cancelReason || req.cancelReason,
+              logs: normalized.logs.length > 0 ? normalized.logs : updatedLogs,
+            },
+          };
+        }
+      } catch {
+        // fall through to original error
+      }
+    }
     return {
       ok: false,
       error: formatPocketBaseError(err, `Failed to mark requisition as ${action}.`),
@@ -3146,7 +3307,7 @@ export function getRequisitionApprovalSummary(
 ): RequisitionApprovalSummary {
   const logs = Array.isArray(req.logs) ? req.logs : [];
   const latestLog = logs.length > 0 ? logs[logs.length - 1] : undefined;
-  const status = normalizeRequisitionStatus(req.status || req.stage);
+  const status = resolveRequisitionItemStatus(req);
   const cleanCcTarget = String(req.ccPartnerName || '')
     .replace(/\s*\((?:Firm Partner|Managing Partner(?:\s*\(Super Admin\))?|Super Admin)\)\s*$/i, '')
     .trim();
@@ -3750,7 +3911,7 @@ export function synthesizePendingRequisitionNotifications(
   }
 
   for (const req of requisitions || []) {
-    if (normalizeRequisitionStatus(req.status || req.stage) !== 'Pending Approval') continue;
+    if (resolveRequisitionItemStatus(req) !== 'Pending Approval') continue;
     const subNotif = buildSubmissionRequisitionNotification(req);
     const key = subNotif.dedupeKey || `req_sub::${req.id}`;
     const existing =

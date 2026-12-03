@@ -4336,25 +4336,58 @@ function parsePbRelayNotesMeta(notes: unknown): Record<string, any> | null {
   if (typeof notes === 'object') return notes as Record<string, any>;
   const raw = String(notes || '').trim();
   if (!raw) return null;
-  if (raw.startsWith('{') && raw.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch {
-      return null;
+  const decoded = raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&quot;|&#34;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .trim();
+  for (const candidate of [raw, decoded]) {
+    if (!candidate) continue;
+    if (candidate.startsWith('{') && candidate.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      } catch {
+        // continue
+      }
     }
-  }
-  const idx = raw.indexOf('{');
-  const last = raw.lastIndexOf('}');
-  if (idx !== -1 && last > idx) {
-    try {
-      const parsed = JSON.parse(raw.slice(idx, last + 1));
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch {
-      return null;
+    const idx = candidate.indexOf('{');
+    const last = candidate.lastIndexOf('}');
+    if (idx !== -1 && last > idx) {
+      try {
+        const parsed = JSON.parse(candidate.slice(idx, last + 1));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      } catch {
+        // continue
+      }
     }
   }
   return null;
+}
+
+function getPbRelayRecordUpdatedMs(rec: any): number {
+  const raw = rec?.updated || rec?.updatedAt || rec?.updated_at || rec?.created || rec?.createdAt || '';
+  const ms = Date.parse(String(raw || ''));
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function shouldReplacePbRelayRecord(existing: any, incoming: any): boolean {
+  if (!existing) return true;
+  if (!incoming) return false;
+  const existingStatus = normalizeServerRequisitionStatus(
+    existing?.status || existing?.stage || parsePbRelayNotesMeta(existing?.notes)?.stage
+  );
+  const incomingStatus = normalizeServerRequisitionStatus(
+    incoming?.status || incoming?.stage || parsePbRelayNotesMeta(incoming?.notes)?.stage
+  );
+  const existingTerminal = existingStatus !== 'Pending Approval';
+  const incomingTerminal = incomingStatus !== 'Pending Approval';
+  if (incomingTerminal && !existingTerminal) return true;
+  if (existingTerminal && !incomingTerminal) return false;
+  return getPbRelayRecordUpdatedMs(incoming) >= getPbRelayRecordUpdatedMs(existing);
 }
 
 function hasBroadRequisitionRelayVisibility(
@@ -4660,11 +4693,13 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
       if (attemptFound) break;
     }
 
-    // Merge any server-stored requisitions not yet present in PocketBase map
+    // Merge server-mirrored requisitions (preferring terminal decision status or newer updates)
     const dbReqs = Array.isArray((db as any).requisitions) ? (db as any).requisitions : [];
     dbReqs.forEach((item: any) => {
       const id = String(item?.id || '').trim();
-      if (id && !byId.has(id)) {
+      if (!id) return;
+      const existing = byId.get(id);
+      if (!existing || shouldReplacePbRelayRecord(existing, item)) {
         byId.set(id, item);
       }
     });
@@ -4724,6 +4759,365 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
     return res.status(500).json({
       success: false,
       error: err?.message || 'Failed to relay PocketBase requisitions.',
+    });
+  }
+});
+
+app.post('/api/requisitions/pb/sync', async (req: Request, res: Response) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const verifiedUser = await pbVerifyUserToken(token);
+    if (!verifiedUser?.id) {
+      return res.status(401).json({ success: false, error: 'Invalid or expired session token.' });
+    }
+
+    const rawItems = Array.isArray(req.body?.items)
+      ? req.body.items
+      : req.body?.item && typeof req.body.item === 'object'
+      ? [req.body.item]
+      : [];
+    if (rawItems.length === 0) {
+      return res.json({ success: true, synced: 0 });
+    }
+
+    const db = readDatabase();
+    const dbUsers = Array.isArray((db as any).users) ? (db as any).users : [];
+    const verifiedEmailLower = String(verifiedUser.email || '').trim().toLowerCase();
+    const matchedDbUser = dbUsers.find(
+      (u: any) =>
+        String(u?.id || '').trim() === String(verifiedUser.id).trim() ||
+        (verifiedEmailLower && String(u?.email || '').trim().toLowerCase() === verifiedEmailLower)
+    );
+    const broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser);
+
+    const userIds = new Set<string>(
+      [
+        verifiedUser?.id,
+        verifiedUser?.employee_id,
+        verifiedUser?.employeeId,
+        matchedDbUser?.id,
+        matchedDbUser?.employeeId,
+        matchedDbUser?.employee_id,
+      ]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+    );
+    const userEmails = new Set<string>(
+      [verifiedUser?.email, matchedDbUser?.email]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const userNames = new Set<string>(
+      [
+        verifiedUser?.name,
+        verifiedUser?.full_name,
+        matchedDbUser?.name,
+        matchedDbUser?.fullName,
+      ]
+        .map((v) => normalizePbRelayName(v))
+        .filter((v) => v.length >= 3)
+    );
+    const userRoles = new Set<string>(
+      [
+        verifiedUser?.role,
+        verifiedUser?.role_id,
+        verifiedUser?.title,
+        verifiedUser?.position,
+        matchedDbUser?.role,
+        matchedDbUser?.roleId,
+        matchedDbUser?.title,
+      ]
+        .map((v) => normalizePbRelayRole(v))
+        .filter(Boolean)
+    );
+
+    const existingList: any[] = Array.isArray((db as any).requisitions)
+      ? [...(db as any).requisitions]
+      : [];
+    const byId = new Map<string, any>();
+    existingList.forEach((entry) => {
+      const id = String(entry?.id || '').trim();
+      if (id) byId.set(id, entry);
+    });
+
+    let syncedCount = 0;
+    for (const incoming of rawItems.slice(0, 200)) {
+      if (!incoming || typeof incoming !== 'object') continue;
+      const id = String(incoming.id || '').trim();
+      if (!id || !/^[a-zA-Z0-9_-]{4,64}$/.test(id)) continue;
+
+      if (
+        !broadVisibility &&
+        !pbRelayRecordVisibleToUser(incoming, userIds, userEmails, userNames, userRoles)
+      ) {
+        continue;
+      }
+
+      const existing = byId.get(id);
+      if (!existing || shouldReplacePbRelayRecord(existing, incoming)) {
+        byId.set(id, {
+          ...(existing || {}),
+          ...incoming,
+          id,
+          updated: incoming.updated || incoming.updatedAt || new Date().toISOString(),
+        });
+        syncedCount += 1;
+      }
+    }
+
+    if (syncedCount > 0) {
+      (db as any).requisitions = Array.from(byId.values());
+      writeDatabase(db);
+    }
+
+    return res.json({ success: true, synced: syncedCount });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to sync requisitions.',
+    });
+  }
+});
+
+app.post('/api/requisitions/pb/:id/decision', async (req: Request, res: Response) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const verifiedUser = await pbVerifyUserToken(token);
+    if (!verifiedUser?.id) {
+      return res.status(401).json({ success: false, error: 'Invalid or expired session token.' });
+    }
+
+    const reqId = String(req.params.id || '').trim();
+    if (!reqId || !/^[a-zA-Z0-9_-]{4,64}$/.test(reqId)) {
+      return res.status(400).json({ success: false, error: 'Invalid requisition ID.' });
+    }
+
+    const actionRaw = String(req.body?.action || '').trim();
+    const action: 'Approved' | 'Declined' | 'Canceled' | null =
+      actionRaw === 'Approved'
+        ? 'Approved'
+        : actionRaw === 'Declined'
+        ? 'Declined'
+        : actionRaw === 'Canceled'
+        ? 'Canceled'
+        : null;
+    if (!action) {
+      return res.status(400).json({ success: false, error: 'Valid decision action is required.' });
+    }
+    const reason = String(req.body?.reason || '').trim().slice(0, 1500);
+    if (action === 'Declined' && !reason) {
+      return res.status(400).json({ success: false, error: 'Decline reason is required.' });
+    }
+
+    const db = readDatabase();
+    const dbUsers = Array.isArray((db as any).users) ? (db as any).users : [];
+    const verifiedEmailLower = String(verifiedUser.email || '').trim().toLowerCase();
+    const matchedDbUser = dbUsers.find(
+      (u: any) =>
+        String(u?.id || '').trim() === String(verifiedUser.id).trim() ||
+        (verifiedEmailLower && String(u?.email || '').trim().toLowerCase() === verifiedEmailLower)
+    );
+    const broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser);
+
+    const existingList: any[] = Array.isArray((db as any).requisitions)
+      ? [...(db as any).requisitions]
+      : [];
+    const idx = existingList.findIndex((r: any) => String(r?.id || '').trim() === reqId);
+    const pbAuthToken = (await getPbSuperuserToken()) || token;
+
+    let currentRecord: any = idx >= 0 ? existingList[idx] : null;
+    if (!currentRecord) {
+      const pbOne = await pbRequest<any>(`/api/collections/requisitions/records/${encodeURIComponent(reqId)}`, {
+        method: 'GET',
+        token: pbAuthToken,
+      });
+      if (pbOne.ok && pbOne.data?.id) {
+        currentRecord = pbOne.data;
+      }
+    }
+    if (!currentRecord) {
+      return res.status(404).json({ success: false, error: 'Requisition not found.' });
+    }
+
+    const currentStatus = normalizeServerRequisitionStatus(
+      currentRecord?.status || currentRecord?.stage || parsePbRelayNotesMeta(currentRecord?.notes)?.stage
+    );
+    if (currentStatus !== 'Pending Approval') {
+      return res.status(409).json({
+        success: false,
+        error: `Only Pending Approval requisitions can be ${action === 'Canceled' ? 'withdrawn' : action.toLowerCase()} (current status: ${currentStatus}).`,
+      });
+    }
+
+    const userIds = new Set<string>(
+      [
+        verifiedUser?.id,
+        verifiedUser?.employee_id,
+        verifiedUser?.employeeId,
+        matchedDbUser?.id,
+        matchedDbUser?.employeeId,
+        matchedDbUser?.employee_id,
+      ]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+    );
+    const userEmails = new Set<string>(
+      [verifiedUser?.email, matchedDbUser?.email]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const userNames = new Set<string>(
+      [
+        verifiedUser?.name,
+        verifiedUser?.full_name,
+        matchedDbUser?.name,
+        matchedDbUser?.fullName,
+      ]
+        .map((v) => normalizePbRelayName(v))
+        .filter((v) => v.length >= 3)
+    );
+    const userRoles = new Set<string>(
+      [
+        verifiedUser?.role,
+        verifiedUser?.role_id,
+        verifiedUser?.title,
+        verifiedUser?.position,
+        matchedDbUser?.role,
+        matchedDbUser?.roleId,
+        matchedDbUser?.title,
+      ]
+        .map((v) => normalizePbRelayRole(v))
+        .filter(Boolean)
+    );
+
+    const notesMeta = parsePbRelayNotesMeta(currentRecord?.notes) || {};
+    const reqOwnerIds = [
+      currentRecord?.requested_by_id,
+      currentRecord?.requester_id,
+      currentRecord?.requesterId,
+      currentRecord?.requester,
+      notesMeta?.requesterId,
+    ]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+    const reqOwnerEmails = [
+      currentRecord?.requester_email,
+      currentRecord?.requesterEmail,
+      notesMeta?.requesterEmail,
+    ]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    const isRequester =
+      reqOwnerIds.some((id) => userIds.has(id)) || reqOwnerEmails.some((em) => userEmails.has(em));
+
+    if (action === 'Canceled') {
+      if (!isRequester && !broadVisibility) {
+        return res.status(403).json({
+          success: false,
+          error: 'Only the requester or an authorized administrator can withdraw this requisition.',
+        });
+      }
+    } else {
+      if (isRequester) {
+        return res.status(403).json({
+          success: false,
+          error: 'Requesters cannot approve or decline their own requisition.',
+        });
+      }
+      const isParticipant = pbRelayRecordVisibleToUser(
+        currentRecord,
+        userIds,
+        userEmails,
+        userNames,
+        userRoles
+      );
+      if (!broadVisibility && !isParticipant) {
+        return res.status(403).json({
+          success: false,
+          error: 'You are not assigned to approve this requisition.',
+        });
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorName = String(
+      req.body?.actorName || verifiedUser?.name || verifiedUser?.full_name || verifiedUser?.email || 'Approver'
+    ).trim();
+    const actorRole = String(
+      req.body?.actorRole || verifiedUser?.role_title || verifiedUser?.role || 'Approver'
+    ).trim();
+    const incomingNotes = typeof req.body?.notes === 'string' && req.body.notes.trim() ? req.body.notes.trim() : null;
+    const mergedNotesObj = {
+      ...notesMeta,
+      stage: action,
+      status: action,
+      approverNote: reason || notesMeta?.approverNote,
+      ...(action === 'Declined' ? { declineReason: reason } : {}),
+      ...(action === 'Canceled' ? { cancelReason: reason || 'Withdrawn by requester.' } : {}),
+    };
+    const nextNotes = incomingNotes || JSON.stringify(mergedNotesObj);
+
+    // Best-effort sync back to PocketBase (succeeds whenever superuser token is configured or PB updateRule permits)
+    const pbPatchPayload: Record<string, any> = {
+      status: action,
+      notes: nextNotes,
+      ...(action !== 'Canceled' ? { approved_by: verifiedUser.id } : {}),
+    };
+    const pbUpdateRes = await pbRequest<any>(
+      `/api/collections/requisitions/records/${encodeURIComponent(reqId)}`,
+      {
+        method: 'PATCH',
+        token: pbAuthToken,
+        body: pbPatchPayload,
+      }
+    );
+
+    const updatedRecord = {
+      ...currentRecord,
+      ...(pbUpdateRes.ok && pbUpdateRes.data ? pbUpdateRes.data : {}),
+      id: reqId,
+      status: action,
+      stage: action,
+      notes: nextNotes,
+      approver_comment: reason || currentRecord.approver_comment,
+      approverNote: reason || currentRecord.approverNote,
+      ...(action === 'Declined' ? { decline_reason: reason, declineReason: reason } : {}),
+      ...(action === 'Canceled'
+        ? { cancel_reason: reason || 'Withdrawn by requester.', cancelReason: reason || 'Withdrawn by requester.' }
+        : {}),
+      ...(action !== 'Canceled'
+        ? {
+            approved_by: verifiedUser.id,
+            approver_name: actorName,
+            approver_role: actorRole,
+            assignedApproverName: actorName,
+            assignedApproverRole: actorRole,
+          }
+        : {}),
+      ...(Array.isArray(req.body?.logs) ? { logs: req.body.logs } : {}),
+      updated: nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (idx >= 0) {
+      existingList[idx] = updatedRecord;
+    } else {
+      existingList.unshift(updatedRecord);
+    }
+    (db as any).requisitions = existingList;
+    writeDatabase(db);
+
+    return res.json({ success: true, item: updatedRecord });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to persist requisition decision.',
     });
   }
 });
