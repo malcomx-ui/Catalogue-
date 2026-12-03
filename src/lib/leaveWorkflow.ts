@@ -154,15 +154,84 @@ function cleanToken(v?: string | null): string {
 
 /**
  * Extracts a canonical calendar `YYYY-MM-DD` string from date-only strings,
- * PocketBase timestamps, or `Date` values without UTC timezone day-shift bugs.
+ * PocketBase timestamps (including non-midnight UTC timestamps representing EAT midnight),
+ * or `Date` values without timezone day-shift bugs.
  */
 export function normalizeLeaveCalendarDate(raw?: unknown): string {
   if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    // Non-midnight timestamp with explicit timezone offset (e.g. "2026-12-02 21:00:00.000Z" = "2026-12-03 00:00 EAT")
+    const tzTimestamp = trimmed.match(
+      /^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i
+    );
+    if (tzTimestamp) {
+      const hh = Number(tzTimestamp[2]);
+      const mm = Number(tzTimestamp[3]);
+      const ss = Number(tzTimestamp[4] || 0);
+      const zone = tzTimestamp[5].toUpperCase();
+      // Midnight UTC (00:00:00Z) is how PocketBase stores date-only strings; preserve the calendar date directly
+      if (zone === 'Z' && hh === 0 && mm === 0 && ss === 0) {
+        return tzTimestamp[1];
+      }
+      const isoForDate = trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T');
+      const parsed = new Date(isoForDate);
+      if (!Number.isNaN(parsed.getTime())) {
+        const eatIso = formatCalendarIsoDate(extractBirthDateParts(parsed));
+        if (eatIso) return eatIso;
+      }
+    }
+  }
   const parts = extractBirthDateParts(raw);
   const iso = formatCalendarIsoDate(parts);
   if (iso) return iso;
   const fallback = String(raw).trim().slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(fallback) ? fallback : '';
+}
+
+/**
+ * Resolves canonical start, end, and optional explicit return-to-duty ISO dates
+ * across PocketBase/local leave field variants (`start_date`/`from_date`, `end_date`/`to_date`/`return_date`).
+ */
+export function resolveLeaveDateRange(row?: Record<string, any> | null): {
+  startDate: string;
+  endDate: string;
+  explicitReturnDate: string | null;
+} {
+  if (!row || typeof row !== 'object') {
+    return { startDate: '', endDate: '', explicitReturnDate: null };
+  }
+  const startDate = normalizeLeaveCalendarDate(
+    row.start_date ||
+      row.startDate ||
+      row.from_date ||
+      row.fromDate ||
+      row.leave_start_date ||
+      row.date_from
+  );
+  const rawEndDate = normalizeLeaveCalendarDate(
+    row.end_date ||
+      row.endDate ||
+      row.to_date ||
+      row.toDate ||
+      row.leave_end_date ||
+      row.date_to
+  );
+  const rawReturnDate = normalizeLeaveCalendarDate(
+    row.return_date || row.returnDate || row.resumption_date || row.resumptionDate
+  );
+
+  let endDate = rawEndDate || rawReturnDate || startDate;
+  if (startDate && endDate && endDate < startDate) {
+    endDate = startDate;
+  }
+
+  // Only treat `return_date` as an explicit return-to-duty date when it is strictly after `endDate`
+  const explicitReturnDate =
+    rawReturnDate && endDate && rawReturnDate > endDate ? rawReturnDate : null;
+
+  return { startDate, endDate, explicitReturnDate };
 }
 
 export function extractCleanLeaveReason(rawReason?: string | null): string {
@@ -172,6 +241,38 @@ export function extractCleanLeaveReason(rawReason?: string | null): string {
   return text.slice(0, idx).trim();
 }
 
+function extractBalancedJsonObject(input: string): string | null {
+  const startIdx = input.indexOf('{');
+  if (startIdx === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIdx; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return input.slice(startIdx, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
 function parseEmbeddedLeaveMeta(rawInput?: any): Partial<LeaveWorkflowMetadata> | null {
   if (!rawInput) return null;
   if (typeof rawInput === 'object' && !Array.isArray(rawInput)) {
@@ -179,7 +280,7 @@ function parseEmbeddedLeaveMeta(rawInput?: any): Partial<LeaveWorkflowMetadata> 
   }
   const text = String(rawInput).trim();
   if (!text) return null;
-  const markerIdx = text.indexOf(LEAVE_META_MARKER);
+  const markerIdx = text.lastIndexOf(LEAVE_META_MARKER);
   let jsonPart = '';
   if (markerIdx !== -1) {
     jsonPart = text.slice(markerIdx + LEAVE_META_MARKER.length).trim();
@@ -188,15 +289,59 @@ function parseEmbeddedLeaveMeta(rawInput?: any): Partial<LeaveWorkflowMetadata> 
   } else {
     return null;
   }
-  try {
-    const parsed = JSON.parse(jsonPart);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return mapCompactOrFullMeta(parsed);
+  const tryParse = (candidate: string): Partial<LeaveWorkflowMetadata> | null => {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return mapCompactOrFullMeta(parsed);
+      }
+    } catch {
+      // ignore malformed json
     }
-  } catch {
-    // ignore malformed embedded meta
+    return null;
+  };
+  const direct = tryParse(jsonPart);
+  if (direct) return direct;
+  const balanced = extractBalancedJsonObject(jsonPart);
+  return balanced ? tryParse(balanced) : null;
+}
+
+function getStageProgressionRank(stage?: string | null): number {
+  const s = cleanToken(stage);
+  if (s === 'cancelled' || s === 'canceled' || s === 'withdrawn') return 4;
+  if (s === 'rejected' || s === 'declined' || s === 'denied') return 4;
+  if (s === 'approved' || s === 'final_approved' || s === 'final approved') return 4;
+  if (s === 'awaiting_final_approval' || s === 'awaiting final approval') return 2;
+  if (s === 'level1_approved' || s === 'level 1 approved') return 1;
+  if (s === 'pending_level1' || s === 'pending') return 0;
+  return -1;
+}
+
+function extractBestEmbeddedLeaveMeta(
+  row?: Record<string, any> | null
+): Partial<LeaveWorkflowMetadata> | null {
+  if (!row || typeof row !== 'object') return null;
+  const candidates = [
+    parseEmbeddedLeaveMeta(row.reason),
+    parseEmbeddedLeaveMeta(row.notes),
+    parseEmbeddedLeaveMeta(row.workflow_meta),
+  ].filter(Boolean) as Partial<LeaveWorkflowMetadata>[];
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0];
+
+  // Merge all embedded sources, ensuring the most progressed workflow stage wins
+  candidates.sort(
+    (a, b) => getStageProgressionRank(a.workflowStage) - getStageProgressionRank(b.workflowStage)
+  );
+  const merged: Partial<LeaveWorkflowMetadata> = {};
+  for (const cand of candidates) {
+    for (const [k, v] of Object.entries(cand)) {
+      if (v !== undefined && v !== null && v !== '') {
+        (merged as any)[k] = v;
+      }
+    }
   }
-  return null;
+  return merged;
 }
 
 function mapCompactOrFullMeta(raw: Record<string, any>): Partial<LeaveWorkflowMetadata> {
@@ -278,20 +423,40 @@ function serializeCompactLeaveMeta(meta: Partial<LeaveWorkflowMetadata>): string
 
 export function normalizeLeaveRecord<T extends Record<string, any>>(row: T): T {
   if (!row || typeof row !== 'object') return row;
-  const embedded =
-    parseEmbeddedLeaveMeta(row.workflow_meta) ||
-    parseEmbeddedLeaveMeta(row.notes) ||
-    parseEmbeddedLeaveMeta(row.reason) ||
-    null;
+  const embedded = extractBestEmbeddedLeaveMeta(row);
   const cleanReason = extractCleanLeaveReason(row.reason);
+  const { startDate, endDate } = resolveLeaveDateRange(row);
+  const datePatch: Record<string, any> = {
+    ...(startDate && !row.start_date ? { start_date: startDate } : {}),
+    ...(endDate && !row.end_date ? { end_date: endDate } : {}),
+  };
   if (!embedded) {
-    return cleanReason !== String(row.reason || '').trim()
-      ? ({ ...row, reason: cleanReason } as T)
-      : row;
+    if (cleanReason !== String(row.reason || '').trim() || Object.keys(datePatch).length > 0) {
+      return { ...row, ...datePatch, reason: cleanReason } as T;
+    }
+    return row;
   }
-  const mergedStage = row.workflow_stage || row.workflowStage || embedded.workflowStage;
+  const rawStatus = cleanToken(row.status);
+  const explicitRowStage = cleanToken(row.workflow_stage || row.workflowStage);
+  const embeddedStage = cleanToken(embedded.workflowStage);
+  const isApprovedStatus =
+    rawStatus === 'approved' ||
+    rawStatus === 'final approved' ||
+    rawStatus === 'final_approved' ||
+    rawStatus === 'active' ||
+    rawStatus === 'on leave';
+  // Never let a stale embedded intermediate stage overwrite an authoritative Approved DB status
+  const mergedStage =
+    explicitRowStage ||
+    (isApprovedStatus &&
+    (embeddedStage === 'pending_level1' ||
+      embeddedStage === 'level1_approved' ||
+      embeddedStage === 'awaiting_final_approval')
+      ? 'approved'
+      : embedded.workflowStage);
   return {
     ...row,
+    ...datePatch,
     reason: cleanReason,
     ...(mergedStage ? { workflow_stage: mergedStage } : {}),
     requester_user_id: row.requester_user_id ?? embedded.requesterUserId ?? null,
@@ -385,13 +550,18 @@ export function inferStageFromRow(
   row?: Record<string, any> | null,
   meta?: LeaveWorkflowMetadata | null
 ): LeaveWorkflowStage {
-  const embedded =
-    parseEmbeddedLeaveMeta(row?.workflow_meta) ||
-    parseEmbeddedLeaveMeta(row?.notes) ||
-    parseEmbeddedLeaveMeta(row?.reason);
-  const rowStage = cleanToken(row?.workflow_stage || row?.workflowStage || embedded?.workflowStage);
+  const embedded = extractBestEmbeddedLeaveMeta(row);
+  const explicitColumnStage = cleanToken(row?.workflow_stage || row?.workflowStage);
+  const embeddedStage = cleanToken(embedded?.workflowStage);
+  const rowStage =
+    getStageProgressionRank(embeddedStage) > getStageProgressionRank(explicitColumnStage)
+      ? embeddedStage
+      : explicitColumnStage || embeddedStage;
   const metaStage = cleanToken(meta?.workflowStage);
   const rawStatus = cleanToken(row?.status);
+  const finalDecision = cleanToken(
+    row?.final_decision || embedded?.finalDecision || meta?.finalDecision
+  );
 
   // 1. Explicit Canceled / Withdrawn always releases lock & balance
   if (
@@ -408,28 +578,36 @@ export function inferStageFromRow(
   if (
     (metaStage === 'cancelled' || metaStage === 'canceled' || metaStage === 'withdrawn') &&
     rawStatus !== 'approved' &&
+    rawStatus !== 'final approved' &&
+    rawStatus !== 'final_approved' &&
     rawStatus !== 'active' &&
     rawStatus !== 'on leave'
   ) {
     return 'cancelled';
   }
 
-  // 2. Explicit terminal PocketBase row statuses take precedence over stale local pending cache
+  // 2. Explicit terminal PocketBase row statuses / final decisions take precedence over stale pending cache
+  const isApprovedRowStage =
+    rowStage === 'approved' || rowStage === 'final_approved' || rowStage === 'final approved';
+  const isApprovedRawStatus =
+    rawStatus === 'approved' ||
+    rawStatus === 'final approved' ||
+    rawStatus === 'final_approved' ||
+    rawStatus === 'active' ||
+    rawStatus === 'on leave';
   if (
-    rowStage === 'approved' ||
-    ((rawStatus === 'approved' ||
-      rawStatus === 'final approved' ||
-      rawStatus === 'final_approved' ||
-      rawStatus === 'active' ||
-      rawStatus === 'on leave') &&
-      rowStage !== 'level1_approved' &&
-      rowStage !== 'awaiting_final_approval')
+    isApprovedRowStage ||
+    finalDecision === 'approved' ||
+    (isApprovedRawStatus &&
+      explicitColumnStage !== 'level1_approved' &&
+      explicitColumnStage !== 'awaiting_final_approval')
   ) {
     return 'approved';
   }
   if (
     rowStage === 'rejected' ||
     rowStage === 'declined' ||
+    finalDecision === 'rejected' ||
     rawStatus === 'rejected' ||
     rawStatus === 'declined' ||
     rawStatus === 'denied'
@@ -437,8 +615,11 @@ export function inferStageFromRow(
     return 'rejected';
   }
 
-  // 3. Explicit multi-stage workflow states from row or metadata
-  const stageCandidate = rowStage || metaStage;
+  // 3. Explicit multi-stage workflow states from row or metadata (prefer more progressed stage)
+  const stageCandidate =
+    getStageProgressionRank(metaStage) > getStageProgressionRank(rowStage)
+      ? metaStage
+      : rowStage || metaStage;
   if (
     stageCandidate === 'pending_level1' ||
     stageCandidate === 'level1_approved' ||
@@ -696,10 +877,7 @@ export function getLeaveWorkflowMeta(
 ): LeaveWorkflowMetadata {
   const key = String(leaveId || '').trim();
   const stored = key ? readLeaveWorkflowMetaMap()[key] : undefined;
-  const embedded =
-    parseEmbeddedLeaveMeta(row?.workflow_meta) ||
-    parseEmbeddedLeaveMeta(row?.notes) ||
-    parseEmbeddedLeaveMeta(row?.reason);
+  const embedded = extractBestEmbeddedLeaveMeta(row);
   const stage = inferStageFromRow(row, stored);
 
   const rawApprovedById =
@@ -1051,7 +1229,9 @@ export function isApprovedLeaveStatus(
   const stored = leaveId ? readLeaveWorkflowMetaMap()[String(leaveId).trim()] : undefined;
   const s = cleanToken(status);
   const rowStage = cleanToken(workflowStage);
-  if (rowStage === 'approved') return true;
+  if (rowStage === 'approved' || rowStage === 'final_approved' || rowStage === 'final approved') {
+    return true;
+  }
   if (
     (s === 'approved' ||
       s === 'final approved' ||
@@ -1064,7 +1244,7 @@ export function isApprovedLeaveStatus(
     return true;
   }
   const stage = cleanToken(workflowStage || stored?.workflowStage);
-  if (stage === 'approved') return true;
+  if (stage === 'approved' || stage === 'final_approved' || stage === 'final approved') return true;
   if (
     stage === 'pending_level1' ||
     stage === 'level1_approved' ||
@@ -3394,8 +3574,7 @@ export function syncStartedLeaveNotifications(params?: {
     const meta = display.meta;
     if (display.statusBucket !== 'Approved') return;
 
-    const startDate = normalizeLeaveCalendarDate(row?.start_date || row?.startDate);
-    const endDate = normalizeLeaveCalendarDate(row?.end_date || row?.endDate) || startDate;
+    const { startDate, endDate } = resolveLeaveDateRange(row);
     if (!startDate || !endDate) {
       return;
     }

@@ -12,8 +12,8 @@ import {
   LEAVE_WORKFLOW_UPDATED_EVENT,
   getLeaveDisplayStatus,
   isLeaveFullyApproved,
-  normalizeLeaveCalendarDate,
   normalizeLeaveRecord,
+  resolveLeaveDateRange,
 } from '../lib/leaveWorkflow';
 import { useApp } from '../context/AppContext';
 
@@ -115,7 +115,7 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
   onOpenHrModule,
   onRequestLeave,
 }) => {
-  const { availableUsers, branches } = useApp();
+  const { availableUsers, branches, currentUser } = useApp();
   const [records, setRecords] = useState<StaffOnLeaveRecord[]>(() => readLeaveSnapshot());
   const [loading, setLoading] = useState<boolean>(() => readLeaveSnapshot().length === 0);
   const availableUsersRef = useRef(availableUsers);
@@ -128,7 +128,7 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
     try {
       const todayIso = getTodayIso();
 
-      const [leavesRes, unifiedStaff] = await Promise.all([
+      const [initialLeavesRes, unifiedStaff] = await Promise.all([
         safePbGetFullList<any>('leave_requests', {
           sort: '-created',
           pageSize: 200,
@@ -139,8 +139,17 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
           forceRefresh,
           reconcile: false,
           fallbackUsers: availableUsersRef.current,
-        }),
+        }).catch(() => []),
       ]);
+
+      // If sorted query errored (e.g. collection lacks created field or transient issue), retry bare list
+      const leavesRes = initialLeavesRes.error
+        ? await safePbGetFullList<any>('leave_requests', {
+            pageSize: 200,
+            cacheTtlMs: 5000,
+            skipCache: true,
+          })
+        : initialLeavesRes;
 
       // Build unified lookup maps for staff metadata (firm-wide across all branches)
       const branchMap = new Map<string, string>();
@@ -234,11 +243,11 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
         const row = normalizeLeaveRecord(rawRow);
         if (!isLeaveFullyApproved(row)) return;
 
-        const startIso = normalizeLeaveCalendarDate(
-          row.start_date || row.startDate || row.from_date
-        );
-        const endIso =
-          normalizeLeaveCalendarDate(row.end_date || row.endDate) || startIso;
+        const {
+          startDate: startIso,
+          endDate: endIso,
+          explicitReturnDate,
+        } = resolveLeaveDateRange(row);
         if (!startIso || !endIso) return;
 
         // Include every fully approved leave that has not yet ended (active window + approved upcoming)
@@ -323,7 +332,7 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
           if (meta.name) activeEmployeeKeys.add(meta.name.trim().toLowerCase());
         }
 
-        const returnDate = getNextWorkingReturnDate(endIso);
+        const returnDate = explicitReturnDate || getNextWorkingReturnDate(endIso);
         const daysUntilReturn = returnDate ? diffCalendarDays(todayIso, returnDate) : null;
 
         collected.push({
@@ -408,6 +417,11 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
         return a.startDate.localeCompare(b.startDate);
       });
 
+      // Avoid overwriting a hydrated snapshot with an empty list if PocketBase fetch failed
+      if (leavesRes.error && collected.length === 0) {
+        return;
+      }
+
       setRecords(collected);
       writeLeaveSnapshot(collected);
     } catch {
@@ -419,7 +433,7 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
 
   useEffect(() => {
     void loadFirmWideLeaves(true);
-  }, [loadFirmWideLeaves, refreshKey, availableUsers.length, branches.length]);
+  }, [loadFirmWideLeaves, refreshKey, availableUsers.length, branches.length, currentUser?.id]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

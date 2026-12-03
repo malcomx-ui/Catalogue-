@@ -48,8 +48,8 @@ import {
   checkActiveLeaveRequestRestriction,
   getLeaveDisplayStatus,
   isLeaveFullyApproved,
-  normalizeLeaveCalendarDate,
   normalizeLeaveRecord,
+  resolveLeaveDateRange,
 } from './leaveWorkflow';
 
 /**
@@ -2564,8 +2564,7 @@ export function isAdminFinanceAssistantOnLeave(options?: {
     const display = getLeaveDisplayStatus(req);
     if (!isLeaveFullyApproved(req)) continue;
 
-    const startDate = normalizeLeaveCalendarDate(req.start_date || req.startDate);
-    const endDate = normalizeLeaveCalendarDate(req.end_date || req.endDate) || startDate;
+    const { startDate, endDate } = resolveLeaveDateRange(req);
     if (!startDate || !endDate) continue;
     if (todayIso < startDate || todayIso > endDate) continue;
 
@@ -2701,8 +2700,7 @@ export async function syncAdminFinanceLeaveStatusFromPocketBase(): Promise<{
       const display = getLeaveDisplayStatus(req);
       if (!isLeaveFullyApproved(req)) continue;
 
-      const startDate = normalizeLeaveCalendarDate(req.start_date || req.startDate);
-      const endDate = normalizeLeaveCalendarDate(req.end_date || req.endDate) || startDate;
+      const { startDate, endDate } = resolveLeaveDateRange(req);
       if (!startDate || !endDate) continue;
       if (todayIso < startDate || todayIso > endDate) continue;
 
