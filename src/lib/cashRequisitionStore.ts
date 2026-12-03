@@ -226,8 +226,11 @@ export interface CashRequisitionItem {
   referenceCode: string;
   requisitionNo?: string;
   requesterId?: string;
+  requesterIds?: string[];
   requesterEmail?: string;
+  requesterEmails?: string[];
   requesterName: string;
+  requesterNames?: string[];
   requesterRole: string;
   branchId: string;
   branchName: string;
@@ -253,8 +256,11 @@ export interface CashRequisitionItem {
   declineReason?: string;
   cancelReason?: string;
   assignedApproverId?: string;
+  assignedApproverIds?: string[];
   assignedApproverName?: string;
+  assignedApproverNames?: string[];
   assignedApproverEmail?: string;
+  assignedApproverEmails?: string[];
   assignedApproverRole?: string;
   ccPartnerId?: string;
   ccPartnerName?: string;
@@ -1282,27 +1288,80 @@ function parseLogsField(raw: any): ApprovalLogEntry[] {
   return [];
 }
 
-function extractPbRelationId(raw: any): string {
-  if (!raw) return '';
-  if (Array.isArray(raw)) {
-    for (const entry of raw) {
-      const id = extractPbRelationId(entry);
-      if (id) return id;
+function extractPbRelationIds(raw: any): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const addClean = (val: unknown) => {
+    const clean = String(val ?? '').trim();
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    if (lower === 'null' || lower === 'undefined') return;
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      out.push(clean);
     }
-    return '';
+  };
+  const visit = (entry: any, depth = 0) => {
+    if (!entry || depth > 3) return;
+    if (Array.isArray(entry)) {
+      entry.forEach((item) => visit(item, depth + 1));
+      return;
+    }
+    if (typeof entry === 'object') {
+      addClean(entry.id);
+      addClean(entry.userId);
+      addClean(entry.user_id);
+      addClean(entry.employeeId);
+      addClean(entry.employee_id);
+      return;
+    }
+    addClean(entry);
+  };
+  visit(raw);
+  return out;
+}
+
+function extractPbRelationId(raw: any): string {
+  return extractPbRelationIds(raw)[0] || '';
+}
+
+function extractExpandedRecords(raw: any): Record<string, any>[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.filter((item) => item && typeof item === 'object');
   }
-  if (typeof raw === 'object') {
-    return String(raw?.id ?? raw?.userId ?? raw?.user_id ?? raw?.employeeId ?? raw?.employee_id ?? '').trim();
-  }
-  return String(raw).trim();
+  return typeof raw === 'object' ? [raw] : [];
 }
 
 function extractExpandedRecord(raw: any): Record<string, any> | null {
-  if (!raw) return null;
-  if (Array.isArray(raw)) {
-    return raw.find((item) => item && typeof item === 'object') || null;
+  return extractExpandedRecords(raw)[0] || null;
+}
+
+function collectDistinctStrings(values: unknown[], lowercase = false): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const val of values) {
+    if (Array.isArray(val)) {
+      collectDistinctStrings(val, lowercase).forEach((item) => {
+        const key = item.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(item);
+        }
+      });
+      continue;
+    }
+    if (val === null || val === undefined) continue;
+    const clean = String(val).trim();
+    const lower = clean.toLowerCase();
+    if (!clean || lower === 'null' || lower === 'undefined') continue;
+    const normalized = lowercase ? lower : clean;
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      out.push(normalized);
+    }
   }
-  return typeof raw === 'object' ? raw : null;
+  return out;
 }
 
 interface RequisitionNotesMeta {
@@ -1488,12 +1547,17 @@ function firstNonEmptyArray<T = any>(...values: unknown[]): T[] | undefined {
 }
 
 export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
-  const expandedRequester = extractExpandedRecord(
-    raw?.expand?.requested_by_id ?? raw?.expand?.requester
+  const expandedRequesters = extractExpandedRecords(
+    raw?.expand?.requested_by_id ?? raw?.expand?.requester ?? raw?.expand?.requester_id
   );
-  const expandedApprover = extractExpandedRecord(
-    raw?.expand?.approved_by ?? raw?.expand?.approver
-  );
+  const expandedRequester = expandedRequesters[0] || null;
+  const expandedApprovers = [
+    ...extractExpandedRecords(raw?.expand?.approved_by),
+    ...extractExpandedRecords(raw?.expand?.approver),
+    ...extractExpandedRecords(raw?.expand?.assigned_approver_id),
+    ...extractExpandedRecords(raw?.expand?.approver_id),
+  ];
+  const expandedApprover = expandedApprovers[0] || null;
   const { meta: notesMeta, plainText: plainNotesText } = parseRequisitionNotesMeta(raw?.notes);
 
   const activityName =
@@ -1534,69 +1598,105 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     firstNonEmptyString(raw?.branch_name, raw?.branchName, raw?.branch, expandedRequester?.branch_name)
   );
 
-  const requesterId = firstNonEmptyRelationId(
-    raw?.requested_by_id,
-    raw?.requestedById,
-    raw?.requester,
-    raw?.requester_id,
-    raw?.requesterId,
-    raw?.user,
-    raw?.user_id,
-    raw?.employee,
-    raw?.employee_id,
-    raw?.submitted_by,
+  const rawRequesterIds = collectDistinctStrings([
+    ...extractPbRelationIds(raw?.requested_by_id),
+    ...extractPbRelationIds(raw?.requestedById),
+    ...extractPbRelationIds(raw?.requester),
+    ...extractPbRelationIds(raw?.requester_id),
+    ...extractPbRelationIds(raw?.requesterId),
+    ...extractPbRelationIds(raw?.requesterIds),
+    ...extractPbRelationIds(raw?.requester_employee_id),
+    ...extractPbRelationIds(raw?.requesterEmployeeId),
+    ...extractPbRelationIds(raw?.user),
+    ...extractPbRelationIds(raw?.user_id),
+    ...extractPbRelationIds(raw?.employee),
+    ...extractPbRelationIds(raw?.employee_id),
+    ...extractPbRelationIds(raw?.submitted_by),
     notesMeta?.requesterId,
-    expandedRequester?.id
+    (notesMeta as any)?.requesterEmployeeId,
+    ...expandedRequesters.flatMap((rec) => [
+      rec?.id,
+      rec?.user_id,
+      rec?.userId,
+      rec?.employee_id,
+      rec?.employeeId,
+    ]),
+  ]);
+  const requesterId = rawRequesterIds[0] || '';
+
+  const rawRequesterEmails = collectDistinctStrings(
+    [
+      raw?.requester_email,
+      raw?.requesterEmail,
+      raw?.requesterEmails,
+      raw?.requested_by_email,
+      raw?.email,
+      raw?.user_email,
+      notesMeta?.requesterEmail,
+      ...expandedRequesters.map((rec) => rec?.email),
+    ],
+    true
   );
+  const rawRequesterEmail = rawRequesterEmails[0] || '';
 
-  const rawRequesterEmail = firstNonEmptyString(
-    raw?.requester_email,
-    raw?.requesterEmail,
-    raw?.requested_by_email,
-    raw?.email,
-    raw?.user_email,
-    notesMeta?.requesterEmail,
-    expandedRequester?.email
-  ).toLowerCase();
-
-  const rawRequesterNameCandidate = firstNonEmptyString(
+  const rawRequesterNames = collectDistinctStrings([
     raw?.requested_by_name,
     raw?.requestedByName,
     raw?.requester_name,
     raw?.requesterName,
+    raw?.requesterNames,
     raw?.submitted_by_name,
     raw?.staff_name,
     notesMeta?.requesterName,
-    expandedRequester?.name,
-    expandedRequester?.full_name
-  );
+    ...expandedRequesters.flatMap((rec) => [
+      rec?.full_name,
+      rec?.fullName,
+      rec?.name,
+      `${String(rec?.first_name || '').trim()} ${String(rec?.last_name || '').trim()}`.trim(),
+    ]),
+  ]);
+  const rawRequesterNameCandidate = rawRequesterNames[0] || '';
 
   const unifiedDir = readCachedUnifiedDirectory() || [];
-  const cachedStaff = unifiedDir.find((m) => {
-    if (
-      requesterId &&
-      (String(m.userId || '').trim() === requesterId ||
-        String(m.id || '').trim() === requesterId ||
-        String(m.employeeId || '').trim() === requesterId)
-    ) {
+  const requesterIdLowerSet = new Set(rawRequesterIds.map((v) => v.toLowerCase()));
+  const requesterEmailLowerSet = new Set(rawRequesterEmails.map((v) => v.toLowerCase()));
+  const cachedStaffMatches = unifiedDir.filter((m) => {
+    const mIds = [m.userId, m.id, m.employeeId]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (mIds.some((id) => requesterIdLowerSet.has(id))) {
       return true;
     }
-    if (rawRequesterEmail && String(m.email || '').trim().toLowerCase() === rawRequesterEmail) {
+    const mEmail = String(m.email || '').trim().toLowerCase();
+    if (mEmail && requesterEmailLowerSet.has(mEmail)) {
       return true;
     }
     if (
       rawRequesterNameCandidate &&
       rawRequesterNameCandidate.toLowerCase() !== 'firm staff' &&
-      String(m.fullName || '').trim().toLowerCase() === rawRequesterNameCandidate.toLowerCase()
+      (String(m.fullName || '').trim().toLowerCase() === rawRequesterNameCandidate.toLowerCase() ||
+        personNameMatchesStrict(m.fullName, rawRequesterNameCandidate, rawRequesterEmail))
     ) {
       return true;
     }
     return false;
   });
+  const cachedStaff = cachedStaffMatches[0];
 
-  const resolvedRequesterId =
-    requesterId ||
-    String(cachedStaff?.userId || cachedStaff?.id || cachedStaff?.employeeId || '').trim();
+  const requesterIds = collectDistinctStrings([
+    ...rawRequesterIds,
+    ...cachedStaffMatches.flatMap((m) => [m.userId, m.id, m.employeeId]),
+  ]);
+  const requesterEmails = collectDistinctStrings(
+    [...rawRequesterEmails, ...cachedStaffMatches.map((m) => m.email)],
+    true
+  );
+  const requesterNames = collectDistinctStrings([
+    ...rawRequesterNames,
+    ...cachedStaffMatches.map((m) => m.fullName),
+  ]);
+
+  const resolvedRequesterId = requesterIds[0] || '';
 
   const requesterName =
     firstNonEmptyString(
@@ -1621,40 +1721,63 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     .reverse()
     .find((entry) => entry?.action === 'Approved' || entry?.action === 'Declined');
 
-  const assignedApproverId = firstNonEmptyRelationId(
-    raw?.approved_by,
-    raw?.approver,
-    raw?.approver_id,
-    raw?.assigned_approver_id,
-    raw?.assignedApproverId,
+  const rawApproverIds = collectDistinctStrings([
+    ...extractPbRelationIds(raw?.approved_by),
+    ...extractPbRelationIds(raw?.approver),
+    ...extractPbRelationIds(raw?.approver_id),
+    ...extractPbRelationIds(raw?.assigned_approver_id),
+    ...extractPbRelationIds(raw?.assignedApproverId),
+    ...extractPbRelationIds(raw?.assignedApproverIds),
+    ...extractPbRelationIds(raw?.assigned_approver_employee_id),
+    ...extractPbRelationIds(raw?.assignedApproverEmployeeId),
     notesMeta?.assignedApproverId,
-    expandedApprover?.id
+    (notesMeta as any)?.assignedApproverEmployeeId,
+    ...expandedApprovers.flatMap((rec) => [
+      rec?.id,
+      rec?.user_id,
+      rec?.userId,
+      rec?.employee_id,
+      rec?.employeeId,
+    ]),
+  ]);
+  const rawApproverEmails = collectDistinctStrings(
+    [
+      raw?.approver_email,
+      raw?.assigned_approver_email,
+      raw?.assignedApproverEmail,
+      raw?.assignedApproverEmails,
+      notesMeta?.assignedApproverEmail,
+      ...expandedApprovers.map((rec) => rec?.email),
+    ],
+    true
   );
-  const rawApproverEmail = firstNonEmptyString(
-    raw?.approver_email,
-    raw?.assigned_approver_email,
-    raw?.assignedApproverEmail,
-    notesMeta?.assignedApproverEmail,
-    expandedApprover?.email
-  ).toLowerCase();
-  const rawApproverNameCandidate = firstNonEmptyString(
+  const rawApproverEmail = rawApproverEmails[0] || '';
+  const rawApproverNames = collectDistinctStrings([
     raw?.approver_name,
     raw?.assigned_approver_name,
     raw?.assignedApproverName,
+    raw?.assignedApproverNames,
     notesMeta?.assignedApproverName,
-    expandedApprover?.name,
-    expandedApprover?.full_name
-  );
-  const cachedApprover = unifiedDir.find((m) => {
-    if (
-      assignedApproverId &&
-      (String(m.userId || '').trim() === assignedApproverId ||
-        String(m.id || '').trim() === assignedApproverId ||
-        String(m.employeeId || '').trim() === assignedApproverId)
-    ) {
+    ...expandedApprovers.flatMap((rec) => [
+      rec?.full_name,
+      rec?.fullName,
+      rec?.name,
+      `${String(rec?.first_name || '').trim()} ${String(rec?.last_name || '').trim()}`.trim(),
+    ]),
+  ]);
+  const rawApproverNameCandidate = rawApproverNames[0] || '';
+
+  const approverIdLowerSet = new Set(rawApproverIds.map((v) => v.toLowerCase()));
+  const approverEmailLowerSet = new Set(rawApproverEmails.map((v) => v.toLowerCase()));
+  const cachedApproverMatches = unifiedDir.filter((m) => {
+    const mIds = [m.userId, m.id, m.employeeId]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (mIds.some((id) => approverIdLowerSet.has(id))) {
       return true;
     }
-    if (rawApproverEmail && String(m.email || '').trim().toLowerCase() === rawApproverEmail) {
+    const mEmail = String(m.email || '').trim().toLowerCase();
+    if (mEmail && approverEmailLowerSet.has(mEmail)) {
       return true;
     }
     if (
@@ -1667,15 +1790,27 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     }
     return false;
   });
-  const assignedApproverEmail = firstNonEmptyString(
-    rawApproverEmail,
-    cachedApprover?.email
-  ).toLowerCase();
+  const cachedApprover = cachedApproverMatches[0];
+
+  const assignedApproverIds = collectDistinctStrings([
+    ...rawApproverIds,
+    ...cachedApproverMatches.flatMap((m) => [m.userId, m.id, m.employeeId]),
+  ]);
+  const assignedApproverId = assignedApproverIds[0] || '';
+  const assignedApproverEmails = collectDistinctStrings(
+    [...rawApproverEmails, ...cachedApproverMatches.map((m) => m.email)],
+    true
+  );
+  const assignedApproverEmail = assignedApproverEmails[0] || '';
+  const assignedApproverNames = collectDistinctStrings([
+    ...rawApproverNames,
+    ...cachedApproverMatches.map((m) => m.fullName),
+  ]);
   const assignedApproverName =
     firstNonEmptyString(
       rawApproverNameCandidate,
-      expandedApprover?.email,
       cachedApprover?.fullName,
+      expandedApprover?.email,
       cachedApprover?.email,
       latestDecisionLog?.actorName
     ) || 'Managing Partner';
@@ -1805,8 +1940,11 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     referenceCode: refCode,
     requisitionNo: refCode,
     requesterId: resolvedRequesterId || undefined,
+    ...(requesterIds.length > 0 ? { requesterIds } : {}),
     requesterEmail: requesterEmail || undefined,
+    ...(requesterEmails.length > 0 ? { requesterEmails } : {}),
     requesterName,
+    ...(requesterNames.length > 0 ? { requesterNames } : {}),
     requesterRole,
     branchId: branchMeta.id,
     branchName: branchMeta.name,
@@ -1834,8 +1972,11 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     declineReason: declineReason || undefined,
     cancelReason: cancelReason || undefined,
     assignedApproverId: assignedApproverId || undefined,
+    ...(assignedApproverIds.length > 0 ? { assignedApproverIds } : {}),
     assignedApproverName: assignedApproverName || undefined,
+    ...(assignedApproverNames.length > 0 ? { assignedApproverNames } : {}),
     assignedApproverEmail: assignedApproverEmail || undefined,
+    ...(assignedApproverEmails.length > 0 ? { assignedApproverEmails } : {}),
     assignedApproverRole: assignedApproverRole || undefined,
     ccPartnerId,
     ccPartnerName,
@@ -2227,11 +2368,32 @@ export function mergeRequisitionListsWithLocalCache(
       branchName: remote.branchName || local.branchName,
       branch: remote.branch || local.branch,
       requesterId: remote.requesterId || local.requesterId,
+      requesterIds: collectDistinctStrings([
+        ...(remote.requesterIds || []),
+        remote.requesterId,
+        ...(local.requesterIds || []),
+        local.requesterId,
+      ]),
       requesterEmail: remote.requesterEmail || local.requesterEmail,
+      requesterEmails: collectDistinctStrings(
+        [
+          ...(remote.requesterEmails || []),
+          remote.requesterEmail,
+          ...(local.requesterEmails || []),
+          local.requesterEmail,
+        ],
+        true
+      ),
       requesterName:
         remote.requesterName && remote.requesterName !== 'Firm Staff'
           ? remote.requesterName
           : local.requesterName || remote.requesterName,
+      requesterNames: collectDistinctStrings([
+        ...(remote.requesterNames || []),
+        remote.requesterName,
+        ...(local.requesterNames || []),
+        local.requesterName,
+      ]),
       requesterRole:
         remote.requesterRole && remote.requesterRole !== 'Staff'
           ? remote.requesterRole
@@ -2242,11 +2404,32 @@ export function mergeRequisitionListsWithLocalCache(
       dateRequired: remote.dateRequired || local.dateRequired,
       budgetDetails: remoteHasGenericBudget ? local.budgetDetails : remote.budgetDetails,
       assignedApproverId: remote.assignedApproverId || local.assignedApproverId,
+      assignedApproverIds: collectDistinctStrings([
+        ...(remote.assignedApproverIds || []),
+        remote.assignedApproverId,
+        ...(local.assignedApproverIds || []),
+        local.assignedApproverId,
+      ]),
       assignedApproverName:
         remote.assignedApproverName && remote.assignedApproverName !== 'Managing Partner'
           ? remote.assignedApproverName
           : local.assignedApproverName || remote.assignedApproverName,
+      assignedApproverNames: collectDistinctStrings([
+        ...(remote.assignedApproverNames || []),
+        remote.assignedApproverName,
+        ...(local.assignedApproverNames || []),
+        local.assignedApproverName,
+      ]),
       assignedApproverEmail: remote.assignedApproverEmail || local.assignedApproverEmail,
+      assignedApproverEmails: collectDistinctStrings(
+        [
+          ...(remote.assignedApproverEmails || []),
+          remote.assignedApproverEmail,
+          ...(local.assignedApproverEmails || []),
+          local.assignedApproverEmail,
+        ],
+        true
+      ),
       assignedApproverRole: remote.assignedApproverRole || local.assignedApproverRole,
       ccPartnerId: remote.ccPartnerId || local.ccPartnerId,
       ccPartnerName: remote.ccPartnerName || local.ccPartnerName,
@@ -2412,7 +2595,7 @@ export async function fetchRequisitionsFromPocketBase(options?: {
       ).trim();
 
       const unifiedDir = readCachedUnifiedDirectory() || [];
-      const matchedDirRecord = unifiedDir.find((m) => {
+      const matchedDirRecords = unifiedDir.filter((m) => {
         const mIds = [m.userId, m.id, m.employeeId]
           .map((v) => String(v || '').trim().toLowerCase())
           .filter(Boolean);
@@ -2428,24 +2611,29 @@ export async function fetchRequisitionsFromPocketBase(options?: {
         }
         return false;
       });
+      const matchedDirRecord = matchedDirRecords[0];
 
       const allRawCandidateIds = Array.from(
         new Set(
           [
             ...rawCandidateIds,
-            matchedDirRecord?.userId,
-            matchedDirRecord?.id,
-            matchedDirRecord?.employeeId,
+            ...matchedDirRecords.flatMap((m) => [m.userId, m.id, m.employeeId]),
           ]
             .map((id) => String(id || '').trim())
             .filter(Boolean)
         )
       );
       const candidateIds = allRawCandidateIds.filter((id) => isValidPocketBaseId(id));
-      const authEmail = String(rawAuthEmail || matchedDirRecord?.email || '')
-        .trim()
-        .toLowerCase();
-      const authName = String(rawAuthName || matchedDirRecord?.fullName || '').trim();
+      const allCandidateEmails = collectDistinctStrings(
+        [rawAuthEmail, ...matchedDirRecords.map((m) => m.email)],
+        true
+      );
+      const allCandidateNames = collectDistinctStrings([
+        rawAuthName,
+        ...matchedDirRecords.map((m) => m.fullName),
+      ]);
+      const authEmail = allCandidateEmails[0] || '';
+      const authName = allCandidateNames[0] || '';
 
       const byId = new Map<string, any>();
       const directPbById = new Map<string, any>();
@@ -2584,6 +2772,13 @@ export async function fetchRequisitionsFromPocketBase(options?: {
             scopedTasks.push({ fieldKey: 'approver', params: { filter: approverOrExpr } });
           }
 
+          if (!pbRequisitionsUnsupportedFilterFields.has('approver_id')) {
+            const approverIdOrExpr = candidateIds
+              .map((id) => `approver_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+              .join(' || ');
+            scopedTasks.push({ fieldKey: 'approver_id', params: { filter: approverIdOrExpr } });
+          }
+
           if (!pbRequisitionsUnsupportedFilterFields.has('assigned_approver_id')) {
             const assignedApproverIdOrExpr = candidateIds
               .map((id) => `assigned_approver_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
@@ -2591,6 +2786,16 @@ export async function fetchRequisitionsFromPocketBase(options?: {
             scopedTasks.push({
               fieldKey: 'assigned_approver_id',
               params: { filter: assignedApproverIdOrExpr },
+            });
+          }
+
+          if (!pbRequisitionsUnsupportedFilterFields.has('assigned_approver_employee_id')) {
+            const assignedEmpIdOrExpr = candidateIds
+              .map((id) => `assigned_approver_employee_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+              .join(' || ');
+            scopedTasks.push({
+              fieldKey: 'assigned_approver_employee_id',
+              params: { filter: assignedEmpIdOrExpr },
             });
           }
 
@@ -2602,52 +2807,75 @@ export async function fetchRequisitionsFromPocketBase(options?: {
           }
         }
 
-        // Combine all notes~ checks (IDs, name, email) into one single PocketBase filter round-trip
+        // Combine all notes~ checks (IDs, names, emails) into one single PocketBase filter round-trip
         const notesClauses: string[] = [];
         allRawCandidateIds.forEach((id) => {
           notesClauses.push(`notes~"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
         });
-        const isUsableName = Boolean(
-          authName &&
+        const usableNames = allCandidateNames.filter(
+          (n) =>
+            n &&
             !['firm staff', 'staff member', 'staff', 'user', 'authorised staff'].includes(
-              authName.toLowerCase()
+              n.toLowerCase()
             )
         );
-        if (isUsableName) {
-          const safeName = authName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-          notesClauses.push(`notes~"${safeName}"`);
+        if (usableNames.length > 0) {
+          usableNames.forEach((n) => {
+            notesClauses.push(`notes~"${n.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+          });
           if (!pbRequisitionsUnsupportedFilterFields.has('approver_name')) {
             scopedTasks.push({
               fieldKey: 'approver_name',
-              params: { filter: `approver_name~"${safeName}"` },
+              params: {
+                filter: usableNames
+                  .map((n) => `approver_name~"${n.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+                  .join(' || '),
+              },
             });
           }
           if (!pbRequisitionsUnsupportedFilterFields.has('assigned_approver_name')) {
             scopedTasks.push({
               fieldKey: 'assigned_approver_name',
-              params: { filter: `assigned_approver_name~"${safeName}"` },
+              params: {
+                filter: usableNames
+                  .map((n) => `assigned_approver_name~"${n.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+                  .join(' || '),
+              },
             });
           }
         }
-        if (authEmail) {
-          const safeEmail = authEmail.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-          notesClauses.push(`notes~"${safeEmail}"`);
+        if (allCandidateEmails.length > 0) {
+          allCandidateEmails.forEach((em) => {
+            notesClauses.push(`notes~"${em.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+          });
           if (!pbRequisitionsUnsupportedFilterFields.has('approver_email')) {
             scopedTasks.push({
               fieldKey: 'approver_email',
-              params: { filter: `approver_email~"${safeEmail}"` },
+              params: {
+                filter: allCandidateEmails
+                  .map((em) => `approver_email~"${em.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+                  .join(' || '),
+              },
             });
           }
           if (!pbRequisitionsUnsupportedFilterFields.has('assigned_approver_email')) {
             scopedTasks.push({
               fieldKey: 'assigned_approver_email',
-              params: { filter: `assigned_approver_email~"${safeEmail}"` },
+              params: {
+                filter: allCandidateEmails
+                  .map((em) => `assigned_approver_email~"${em.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+                  .join(' || '),
+              },
             });
           }
           if (!pbRequisitionsUnsupportedFilterFields.has('cc_partner_email')) {
             scopedTasks.push({
               fieldKey: 'cc_partner_email',
-              params: { filter: `cc_partner_email~"${safeEmail}"` },
+              params: {
+                filter: allCandidateEmails
+                  .map((em) => `cc_partner_email~"${em.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+                  .join(' || '),
+              },
             });
           }
         }
@@ -3533,7 +3761,12 @@ export function requisitionBelongsToStaff(
   req: CashRequisitionItem,
   staff: RequisitionStaffIdentity
 ): boolean {
-  const reqId = String(req.requesterId || '').trim().toLowerCase();
+  const reqIdCandidates = [
+    req.requesterId,
+    ...(Array.isArray(req.requesterIds) ? req.requesterIds : []),
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
   const staffIdCandidates = [
     staff.id,
     staff.employeeId,
@@ -3543,36 +3776,47 @@ export function requisitionBelongsToStaff(
     .map((v) => String(v || '').trim().toLowerCase())
     .filter((v) => Boolean(v) && v !== 'me' && v !== 'current-staff');
 
-  if (reqId && staffIdCandidates.includes(reqId)) {
+  if (reqIdCandidates.some((reqId) => staffIdCandidates.includes(reqId))) {
     return true;
   }
 
-  const reqEmail = String(req.requesterEmail || '').trim().toLowerCase();
+  const reqEmailCandidates = [
+    req.requesterEmail,
+    ...(Array.isArray(req.requesterEmails) ? req.requesterEmails : []),
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
   const staffEmailCandidates = [
     staff.email,
     ...(Array.isArray(staff.emails) ? staff.emails : []),
   ]
     .map((v) => String(v || '').trim().toLowerCase())
     .filter(Boolean);
-  if (reqEmail && staffEmailCandidates.includes(reqEmail)) {
+  if (reqEmailCandidates.some((reqEmail) => staffEmailCandidates.includes(reqEmail))) {
     return true;
   }
 
-  const reqName = normalizeIdentityToken(req.requesterName);
-  if (!reqName || reqName === 'firm staff' || reqName === 'staff member') return false;
+  const reqNameCandidates = [
+    req.requesterName,
+    ...(Array.isArray(req.requesterNames) ? req.requesterNames : []),
+  ]
+    .map((n) => normalizeIdentityToken(n))
+    .filter((n) => Boolean(n) && n !== 'firm staff' && n !== 'staff member');
 
   const staffNameCandidates = [staff.name, ...(Array.isArray(staff.aliases) ? staff.aliases : [])]
     .map((n) => normalizeIdentityToken(n))
     .filter((n) => Boolean(n) && n !== 'firm staff' && n !== 'staff member');
 
-  for (const staffName of staffNameCandidates) {
-    if (reqName === staffName) return true;
+  for (const reqName of reqNameCandidates) {
+    for (const staffName of staffNameCandidates) {
+      if (reqName === staffName) return true;
 
-    const reqParts = reqName.split(' ').filter((p) => p.length > 1);
-    const staffParts = staffName.split(' ').filter((p) => p.length > 1);
-    if (reqParts.length >= 2 && staffParts.length >= 2) {
-      const overlap = reqParts.filter((p) => staffParts.includes(p));
-      if (overlap.length >= 2) return true;
+      const reqParts = reqName.split(' ').filter((p) => p.length > 1);
+      const staffParts = staffName.split(' ').filter((p) => p.length > 1);
+      if (reqParts.length >= 2 && staffParts.length >= 2) {
+        const overlap = reqParts.filter((p) => staffParts.includes(p));
+        if (overlap.length >= 2) return true;
+      }
     }
   }
 
@@ -3753,13 +3997,22 @@ export function getRequisitionApprovalSummary(
 export interface RequisitionApprovalActor {
   id?: string | null;
   userId?: string | null;
+  user_id?: string | null;
   employeeId?: string | null;
+  employee_id?: string | null;
+  ids?: Array<string | null | undefined>;
   email?: string | null;
+  emails?: Array<string | null | undefined>;
   name?: string | null;
+  names?: Array<string | null | undefined>;
   role?: string | null;
   roleId?: string | null;
+  role_id?: string | null;
   roleTitle?: string | null;
+  role_title?: string | null;
   jobTitle?: string | null;
+  job_title?: string | null;
+  roles?: Array<string | null | undefined>;
   isSuperAdmin?: boolean;
   isApproverRole?: boolean;
   directoryUsers?: ApproverDirectoryCandidate[];
@@ -3806,8 +4059,11 @@ export function hasFinanceAdminRequisitionAccess(
     user_id?: string | null;
     employeeId?: string | null;
     employee_id?: string | null;
+    ids?: Array<string | null | undefined>;
     email?: string | null;
+    emails?: Array<string | null | undefined>;
     name?: string | null;
+    names?: Array<string | null | undefined>;
     role?: string | null;
     roleId?: string | null;
     role_id?: string | null;
@@ -3817,6 +4073,7 @@ export function hasFinanceAdminRequisitionAccess(
     jobTitle?: string | null;
     job_title?: string | null;
     position?: string | null;
+    roles?: Array<string | null | undefined>;
   } | null,
   directoryUsers?: ApproverDirectoryCandidate[]
 ): boolean {
@@ -3832,17 +4089,33 @@ export function hasFinanceAdminRequisitionAccess(
     user.jobTitle,
     user.job_title,
     user.position,
+    ...(Array.isArray(user.roles) ? user.roles : []),
   ];
   if (directValues.some((v) => isFinanceAdminRequisitionRole(v))) {
     return true;
   }
 
   const seedIds = new Set(
-    [user.id, user.userId, user.user_id, user.employeeId, user.employee_id]
+    [
+      user.id,
+      user.userId,
+      user.user_id,
+      user.employeeId,
+      user.employee_id,
+      ...(Array.isArray(user.ids) ? user.ids : []),
+    ]
       .map((v) => String(v || '').trim().toLowerCase())
       .filter(Boolean)
   );
-  const seedEmail = String(user.email || '').trim().toLowerCase();
+  const seedEmails = new Set(
+    [user.email, ...(Array.isArray(user.emails) ? user.emails : [])]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const seedNames = collectDistinctStrings([
+    user.name,
+    ...(Array.isArray(user.names) ? user.names : []),
+  ]);
 
   const authRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
   if (authRecord) {
@@ -3850,8 +4123,14 @@ export function hasFinanceAdminRequisitionAccess(
       .map((v) => String(v || '').trim().toLowerCase())
       .filter(Boolean);
     const authEmail = String(authRecord.email || '').trim().toLowerCase();
+    const authName = String(authRecord.name || authRecord.full_name || '').trim();
     const matchesAuth =
-      authIds.some((id) => seedIds.has(id)) || Boolean(seedEmail && authEmail && seedEmail === authEmail);
+      authIds.some((id) => seedIds.has(id)) ||
+      Boolean(authEmail && seedEmails.has(authEmail)) ||
+      Boolean(
+        authName &&
+          seedNames.some((n) => personNameMatchesStrict(authName, n, authEmail || undefined))
+      );
     if (matchesAuth) {
       const authValues = [
         authRecord.role,
@@ -3870,14 +4149,19 @@ export function hasFinanceAdminRequisitionAccess(
     }
   }
 
-  if (seedIds.size > 0 || seedEmail) {
+  if (seedIds.size > 0 || seedEmails.size > 0 || seedNames.length > 0) {
     for (const u of directoryUsers || []) {
       if (!u) continue;
       const uIds = [u.id, u.userId, u.user_id, (u as any).employeeId, (u as any).employee_id]
         .map((v) => String(v || '').trim().toLowerCase())
         .filter(Boolean);
       const uEmail = String(u.email || '').trim().toLowerCase();
-      if (uIds.some((id) => seedIds.has(id)) || (seedEmail && uEmail && seedEmail === uEmail)) {
+      const uName = String(u.name || u.full_name || (u as any).fullName || '').trim();
+      const matchesDir =
+        uIds.some((id) => seedIds.has(id)) ||
+        Boolean(uEmail && seedEmails.has(uEmail)) ||
+        Boolean(uName && seedNames.some((n) => personNameMatchesStrict(uName, n, uEmail || undefined)));
+      if (matchesDir) {
         const uValues = [
           u.role,
           u.roleId,
@@ -3900,7 +4184,12 @@ export function hasFinanceAdminRequisitionAccess(
         .map((v) => String(v || '').trim().toLowerCase())
         .filter(Boolean);
       const mEmail = String(m.email || '').trim().toLowerCase();
-      if (mIds.some((id) => seedIds.has(id)) || (seedEmail && mEmail && seedEmail === mEmail)) {
+      const mName = String(m.fullName || '').trim();
+      const matchesCached =
+        mIds.some((id) => seedIds.has(id)) ||
+        Boolean(mEmail && seedEmails.has(mEmail)) ||
+        Boolean(mName && seedNames.some((n) => personNameMatchesStrict(mName, n, mEmail || undefined)));
+      if (matchesCached) {
         const mValues = [m.role, m.roleId, m.roleTitle, m.jobTitle];
         if (mValues.some((v) => isFinanceAdminRequisitionRole(v))) {
           return true;
@@ -3943,8 +4232,11 @@ export function hasRequisitionSuperAdminParityAccess(
     user_id?: string | null;
     employeeId?: string | null;
     employee_id?: string | null;
+    ids?: Array<string | null | undefined>;
     email?: string | null;
+    emails?: Array<string | null | undefined>;
     name?: string | null;
+    names?: Array<string | null | undefined>;
     role?: string | null;
     roleId?: string | null;
     role_id?: string | null;
@@ -3954,6 +4246,7 @@ export function hasRequisitionSuperAdminParityAccess(
     jobTitle?: string | null;
     job_title?: string | null;
     position?: string | null;
+    roles?: Array<string | null | undefined>;
     isSuperAdmin?: boolean;
     is_super_admin?: boolean;
   } | null,
@@ -3963,8 +4256,12 @@ export function hasRequisitionSuperAdminParityAccess(
   if (user.isSuperAdmin || user.is_super_admin) return true;
   if (hasFinanceAdminRequisitionAccess(user, directoryUsers)) return true;
 
-  const seedEmail = String(user.email || '').trim().toLowerCase();
-  if (seedEmail === 'infosightug@gmail.com') return true;
+  const seedEmails = new Set(
+    [user.email, ...(Array.isArray(user.emails) ? user.emails : [])]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (seedEmails.has('infosightug@gmail.com')) return true;
 
   const directValues = [
     user.role,
@@ -3976,16 +4273,28 @@ export function hasRequisitionSuperAdminParityAccess(
     user.jobTitle,
     user.job_title,
     user.position,
+    ...(Array.isArray(user.roles) ? user.roles : []),
   ];
   if (directValues.some((v) => isRequisitionSuperAdminParityRole(v))) {
     return true;
   }
 
   const seedIds = new Set(
-    [user.id, user.userId, user.user_id, user.employeeId, user.employee_id]
+    [
+      user.id,
+      user.userId,
+      user.user_id,
+      user.employeeId,
+      user.employee_id,
+      ...(Array.isArray(user.ids) ? user.ids : []),
+    ]
       .map((v) => String(v || '').trim().toLowerCase())
       .filter(Boolean)
   );
+  const seedNames = collectDistinctStrings([
+    user.name,
+    ...(Array.isArray(user.names) ? user.names : []),
+  ]);
 
   const authRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
   if (authRecord) {
@@ -3993,8 +4302,14 @@ export function hasRequisitionSuperAdminParityAccess(
       .map((v) => String(v || '').trim().toLowerCase())
       .filter(Boolean);
     const authEmail = String(authRecord.email || '').trim().toLowerCase();
+    const authName = String(authRecord.name || authRecord.full_name || '').trim();
     const matchesAuth =
-      authIds.some((id) => seedIds.has(id)) || Boolean(seedEmail && authEmail && seedEmail === authEmail);
+      authIds.some((id) => seedIds.has(id)) ||
+      Boolean(authEmail && seedEmails.has(authEmail)) ||
+      Boolean(
+        authName &&
+          seedNames.some((n) => personNameMatchesStrict(authName, n, authEmail || undefined))
+      );
     if (matchesAuth) {
       if (authRecord.is_super_admin || authRecord.isSuperAdmin || authEmail === 'infosightug@gmail.com') {
         return true;
@@ -4016,14 +4331,19 @@ export function hasRequisitionSuperAdminParityAccess(
     }
   }
 
-  if (seedIds.size > 0 || seedEmail) {
+  if (seedIds.size > 0 || seedEmails.size > 0 || seedNames.length > 0) {
     for (const u of directoryUsers || []) {
       if (!u) continue;
       const uIds = [u.id, u.userId, u.user_id, (u as any).employeeId, (u as any).employee_id]
         .map((v) => String(v || '').trim().toLowerCase())
         .filter(Boolean);
       const uEmail = String(u.email || '').trim().toLowerCase();
-      if (uIds.some((id) => seedIds.has(id)) || (seedEmail && uEmail && seedEmail === uEmail)) {
+      const uName = String(u.name || u.full_name || (u as any).fullName || '').trim();
+      const matchesDir =
+        uIds.some((id) => seedIds.has(id)) ||
+        Boolean(uEmail && seedEmails.has(uEmail)) ||
+        Boolean(uName && seedNames.some((n) => personNameMatchesStrict(uName, n, uEmail || undefined)));
+      if (matchesDir) {
         if ((u as any).isSuperAdmin || (u as any).is_super_admin) return true;
         const uValues = [
           u.role,
@@ -4047,7 +4367,12 @@ export function hasRequisitionSuperAdminParityAccess(
         .map((v) => String(v || '').trim().toLowerCase())
         .filter(Boolean);
       const mEmail = String(m.email || '').trim().toLowerCase();
-      if (mIds.some((id) => seedIds.has(id)) || (seedEmail && mEmail && seedEmail === mEmail)) {
+      const mName = String(m.fullName || '').trim();
+      const matchesCached =
+        mIds.some((id) => seedIds.has(id)) ||
+        Boolean(mEmail && seedEmails.has(mEmail)) ||
+        Boolean(mName && seedNames.some((n) => personNameMatchesStrict(mName, n, mEmail || undefined)));
+      if (matchesCached) {
         const mValues = [m.role, m.roleId, m.roleTitle, m.jobTitle];
         if (mValues.some((v) => isRequisitionSuperAdminParityRole(v))) {
           return true;
@@ -4178,13 +4503,25 @@ function expandRequisitionIdentity(
 
   for (const u of directoryUsers || []) {
     if (!u) continue;
+    const uAny = u as any;
+    const combinedFirstLast = `${String(uAny.firstName || uAny.first_name || '').trim()} ${String(
+      uAny.lastName || uAny.last_name || ''
+    ).trim()}`.trim();
     directoryPool.push({
-      ids: [u.id, u.userId, u.user_id, (u as any).employeeId, (u as any).employee_id]
+      ids: [
+        u.id,
+        u.userId,
+        u.user_id,
+        uAny.employeeId,
+        uAny.employee_id,
+        uAny.pbUserId,
+        uAny.authUserId,
+      ]
         .map((v) => String(v || '').trim().toLowerCase())
         .filter(Boolean),
       email: String(u.email || '').trim().toLowerCase(),
-      name: String(u.name || u.full_name || '').trim(),
-      roles: [u.role, u.roleId, u.role_id, u.roleTitle, u.role_title],
+      name: String(u.name || u.full_name || uAny.fullName || combinedFirstLast || '').trim(),
+      roles: [u.role, u.roleId, u.role_id, u.roleTitle, u.role_title, uAny.jobTitle, uAny.job_title],
     });
   }
 
@@ -4195,7 +4532,7 @@ function expandRequisitionIdentity(
         .map((v) => String(v || '').trim().toLowerCase())
         .filter(Boolean),
       email: String(m.email || '').trim().toLowerCase(),
-      name: String(m.fullName || '').trim(),
+      name: String(m.fullName || `${m.firstName || ''} ${m.lastName || ''}`.trim()).trim(),
       roles: [m.role, m.roleId, m.roleTitle, m.jobTitle],
     });
   }
@@ -4257,6 +4594,146 @@ function identitiesOverlap(
   return false;
 }
 
+function buildExpandedActorIdentity(actor: RequisitionApprovalActor): ExpandedRequisitionIdentity {
+  const seedIds: Array<string | null | undefined> = [
+    actor.id,
+    actor.userId,
+    actor.user_id,
+    actor.employeeId,
+    actor.employee_id,
+    ...(Array.isArray(actor.ids) ? actor.ids : []),
+  ];
+  const seedEmails: Array<string | null | undefined> = [
+    actor.email,
+    ...(Array.isArray(actor.emails) ? actor.emails : []),
+  ];
+  const seedNames: Array<string | null | undefined> = [
+    actor.name,
+    ...(Array.isArray(actor.names) ? actor.names : []),
+  ];
+  const seedRoles: Array<string | null | undefined> = [
+    actor.role,
+    actor.roleId,
+    actor.role_id,
+    actor.roleTitle,
+    actor.role_title,
+    actor.jobTitle,
+    actor.job_title,
+    ...(Array.isArray(actor.roles) ? actor.roles : []),
+  ];
+
+  // Safely merge live PocketBase authStore identifiers when pb.authStore.record matches the actor
+  // (or when the actor carries no explicit identifiers), so linked users.id <-> employee_id
+  // are never lost by scalar `||` shadowing.
+  const authRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+  if (authRecord) {
+    const authIds = [
+      authRecord.id,
+      authRecord.user_id,
+      authRecord.userId,
+      authRecord.employee_id,
+      authRecord.employeeId,
+    ]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    const authEmail = String(authRecord.email || '').trim().toLowerCase();
+    const authName = String(authRecord.name || authRecord.full_name || '').trim();
+
+    const seedIdSet = new Set(
+      seedIds.map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const seedEmailSet = new Set(
+      seedEmails.map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const cleanSeedNames = seedNames.map((v) => String(v || '').trim()).filter(Boolean);
+    const matchesAuth =
+      authIds.some((id) => seedIdSet.has(id)) ||
+      Boolean(authEmail && seedEmailSet.has(authEmail)) ||
+      Boolean(
+        authName &&
+          cleanSeedNames.some((n) => personNameMatchesStrict(authName, n, authEmail || undefined))
+      ) ||
+      (seedIdSet.size === 0 && seedEmailSet.size === 0 && cleanSeedNames.length === 0);
+
+    if (matchesAuth) {
+      seedIds.push(...authIds);
+      if (authEmail) seedEmails.push(authEmail);
+      if (authName) seedNames.push(authName);
+      seedRoles.push(
+        authRecord.role,
+        authRecord.role_id,
+        authRecord.roleId,
+        authRecord.role_title,
+        authRecord.roleTitle,
+        authRecord.title,
+        authRecord.job_title,
+        authRecord.jobTitle
+      );
+    }
+  }
+
+  return expandRequisitionIdentity(
+    {
+      ids: seedIds,
+      emails: seedEmails,
+      names: seedNames,
+      roles: seedRoles,
+    },
+    actor.directoryUsers
+  );
+}
+
+function buildExpandedRequesterIdentity(
+  req: CashRequisitionItem,
+  directoryUsers?: ApproverDirectoryCandidate[]
+): ExpandedRequisitionIdentity {
+  const rawReq = req as any;
+  const notesMeta =
+    rawReq?.notes !== undefined && rawReq?.notes !== null
+      ? parseRequisitionNotesMeta(rawReq.notes).meta
+      : null;
+  const expandedRequesters = extractExpandedRecords(
+    rawReq?.expand?.requested_by_id ?? rawReq?.expand?.requester ?? rawReq?.expand?.requester_id
+  );
+  return expandRequisitionIdentity(
+    {
+      ids: [
+        req.requesterId,
+        ...(Array.isArray(req.requesterIds) ? req.requesterIds : []),
+        ...extractPbRelationIds(rawReq?.requested_by_id),
+        ...extractPbRelationIds(rawReq?.requester),
+        rawReq?.requester_id,
+        rawReq?.requester_employee_id,
+        notesMeta?.requesterId,
+        (notesMeta as any)?.requesterEmployeeId,
+        ...expandedRequesters.flatMap((rec) => [
+          rec?.id,
+          rec?.user_id,
+          rec?.userId,
+          rec?.employee_id,
+          rec?.employeeId,
+        ]),
+      ],
+      emails: [
+        req.requesterEmail,
+        ...(Array.isArray(req.requesterEmails) ? req.requesterEmails : []),
+        rawReq?.requester_email,
+        notesMeta?.requesterEmail,
+        ...expandedRequesters.map((rec) => rec?.email),
+      ],
+      names: [
+        req.requesterName,
+        ...(Array.isArray(req.requesterNames) ? req.requesterNames : []),
+        rawReq?.requested_by_name,
+        rawReq?.requester_name,
+        notesMeta?.requesterName,
+        ...expandedRequesters.flatMap((rec) => [rec?.name, rec?.full_name, rec?.fullName]),
+      ],
+    },
+    directoryUsers
+  );
+}
+
 function extractRequisitionApprovalParticipants(req: CashRequisitionItem): Array<{
   ids: Array<string | null | undefined>;
   emails: Array<string | null | undefined>;
@@ -4276,40 +4753,53 @@ function extractRequisitionApprovalParticipants(req: CashRequisitionItem): Array
       : null;
 
   const rawReq = req as any;
-  const expandedApprover = extractExpandedRecord(
-    rawReq?.expand?.approved_by ?? rawReq?.expand?.approver
-  );
+  const expandedApprovers = [
+    ...extractExpandedRecords(rawReq?.expand?.approved_by),
+    ...extractExpandedRecords(rawReq?.expand?.approver),
+    ...extractExpandedRecords(rawReq?.expand?.assigned_approver_id),
+    ...extractExpandedRecords(rawReq?.expand?.approver_id),
+  ];
   const assignedIds = [
     req.assignedApproverId,
+    ...(Array.isArray(req.assignedApproverIds) ? req.assignedApproverIds : []),
     notesMeta?.assignedApproverId,
-    extractPbRelationId(rawReq?.approved_by),
-    extractPbRelationId(rawReq?.approver),
+    (notesMeta as any)?.assignedApproverEmployeeId,
+    ...extractPbRelationIds(rawReq?.approved_by),
+    ...extractPbRelationIds(rawReq?.approver),
     rawReq?.approver_id,
     rawReq?.assigned_approver_id,
-    expandedApprover?.id,
+    rawReq?.assigned_approver_employee_id,
+    rawReq?.assignedApproverEmployeeId,
+    ...expandedApprovers.flatMap((rec) => [
+      rec?.id,
+      rec?.user_id,
+      rec?.userId,
+      rec?.employee_id,
+      rec?.employeeId,
+    ]),
   ];
   const assignedEmails = [
     req.assignedApproverEmail,
+    ...(Array.isArray(req.assignedApproverEmails) ? req.assignedApproverEmails : []),
     notesMeta?.assignedApproverEmail,
     rawReq?.approver_email,
     rawReq?.assigned_approver_email,
-    expandedApprover?.email,
+    ...expandedApprovers.map((rec) => rec?.email),
   ];
   const assignedNames = [
     req.assignedApproverName,
+    ...(Array.isArray(req.assignedApproverNames) ? req.assignedApproverNames : []),
     notesMeta?.assignedApproverName,
     rawReq?.approver_name,
     rawReq?.assigned_approver_name,
-    expandedApprover?.name,
-    expandedApprover?.full_name,
+    ...expandedApprovers.flatMap((rec) => [rec?.name, rec?.full_name, rec?.fullName]),
   ];
   const assignedRoles = [
     req.assignedApproverRole,
     notesMeta?.assignedApproverRole,
     rawReq?.approver_role,
     rawReq?.assigned_approver_role,
-    expandedApprover?.role_title,
-    expandedApprover?.role,
+    ...expandedApprovers.flatMap((rec) => [rec?.role_title, rec?.role]),
   ];
   if (
     assignedIds.some(Boolean) ||
@@ -4384,7 +4874,17 @@ function extractRequisitionApprovalParticipants(req: CashRequisitionItem): Array
   ];
   for (const step of rawSteps) {
     if (!step) continue;
-    const stepIds = [step.approverId, (step as any).approver_id, (step as any).id, (step as any).userId, (step as any).employeeId];
+    const stepIds = [
+      step.approverId,
+      (step as any).approver_id,
+      (step as any).approverEmployeeId,
+      (step as any).approver_employee_id,
+      (step as any).id,
+      (step as any).userId,
+      (step as any).user_id,
+      (step as any).employeeId,
+      (step as any).employee_id,
+    ];
     const stepEmails = [(step as any).approverEmail, (step as any).approver_email, (step as any).email];
     const stepNames = [step.approverName, (step as any).approver_name, (step as any).name];
     const stepRoles = [step.approverRole, (step as any).approver_role, (step as any).roleTitle];
@@ -4417,15 +4917,7 @@ export function isUserInRequisitionApprovalProcess(
 ): boolean {
   if (!actor) return false;
 
-  const actorIdentity = expandRequisitionIdentity(
-    {
-      ids: [actor.id, actor.userId, actor.employeeId],
-      emails: [actor.email],
-      names: [actor.name],
-      roles: [actor.role, actor.roleId, actor.roleTitle],
-    },
-    actor.directoryUsers
-  );
+  const actorIdentity = buildExpandedActorIdentity(actor);
 
   if (
     actorIdentity.ids.size === 0 &&
@@ -4436,14 +4928,7 @@ export function isUserInRequisitionApprovalProcess(
     return false;
   }
 
-  const requesterIdentity = expandRequisitionIdentity(
-    {
-      ids: [req.requesterId],
-      emails: [req.requesterEmail],
-      names: [req.requesterName],
-    },
-    actor.directoryUsers
-  );
+  const requesterIdentity = buildExpandedRequesterIdentity(req, actor.directoryUsers);
 
   if (identitiesOverlap(actorIdentity, requesterIdentity)) {
     return false;
@@ -4493,15 +4978,7 @@ export function isRequisitionAssignedToApprover(
 ): boolean {
   if (!actor) return false;
 
-  const actorIdentity = expandRequisitionIdentity(
-    {
-      ids: [actor.id, actor.userId, actor.employeeId],
-      emails: [actor.email],
-      names: [actor.name],
-      roles: [actor.role, actor.roleId, actor.roleTitle],
-    },
-    actor.directoryUsers
-  );
+  const actorIdentity = buildExpandedActorIdentity(actor);
 
   if (
     actorIdentity.ids.size === 0 &&
@@ -4513,14 +4990,7 @@ export function isRequisitionAssignedToApprover(
   }
 
   // Self-approval protection: a requester can never match as their own pending approver
-  const requesterIdentity = expandRequisitionIdentity(
-    {
-      ids: [req.requesterId],
-      emails: [req.requesterEmail],
-      names: [req.requesterName],
-    },
-    actor.directoryUsers
-  );
+  const requesterIdentity = buildExpandedRequesterIdentity(req, actor.directoryUsers);
   if (identitiesOverlap(actorIdentity, requesterIdentity)) {
     return false;
   }
@@ -4530,9 +5000,12 @@ export function isRequisitionAssignedToApprover(
     rawReq?.notes !== undefined && rawReq?.notes !== null
       ? parseRequisitionNotesMeta(rawReq.notes).meta
       : null;
-  const expandedApprover = extractExpandedRecord(
-    rawReq?.expand?.approved_by ?? rawReq?.expand?.approver
-  );
+  const expandedApprovers = [
+    ...extractExpandedRecords(rawReq?.expand?.approved_by),
+    ...extractExpandedRecords(rawReq?.expand?.approver),
+    ...extractExpandedRecords(rawReq?.expand?.assigned_approver_id),
+    ...extractExpandedRecords(rawReq?.expand?.approver_id),
+  ];
 
   const rawSteps = [
     ...(Array.isArray(rawReq?.steps) ? rawReq.steps : []),
@@ -4541,39 +5014,87 @@ export function isRequisitionAssignedToApprover(
     ...(Array.isArray(notesMeta?.steps) ? notesMeta.steps : []),
     ...(Array.isArray(notesMeta?.approvalSteps) ? notesMeta.approvalSteps : []),
   ];
+  const rawApproversList = [
+    ...(Array.isArray(rawReq?.approvers) ? rawReq.approvers : []),
+    ...(Array.isArray(rawReq?.assigned_approvers) ? rawReq.assigned_approvers : []),
+    ...(Array.isArray((notesMeta as any)?.approvers) ? (notesMeta as any).approvers : []),
+  ];
 
   const assignedIds: Array<string | null | undefined> = [
     req.assignedApproverId,
+    ...(Array.isArray(req.assignedApproverIds) ? req.assignedApproverIds : []),
     notesMeta?.assignedApproverId,
-    extractPbRelationId(rawReq?.approved_by),
-    extractPbRelationId(rawReq?.approver),
+    (notesMeta as any)?.assignedApproverEmployeeId,
+    ...extractPbRelationIds(rawReq?.approved_by),
+    ...extractPbRelationIds(rawReq?.approver),
     rawReq?.approver_id,
     rawReq?.assigned_approver_id,
-    expandedApprover?.id,
-    expandedApprover?.employee_id,
+    rawReq?.assigned_approver_employee_id,
+    rawReq?.assignedApproverEmployeeId,
+    ...expandedApprovers.flatMap((rec) => [
+      rec?.id,
+      rec?.user_id,
+      rec?.userId,
+      rec?.employee_id,
+      rec?.employeeId,
+    ]),
     ...rawSteps.flatMap((step: any) => [
       step?.approverId,
       step?.approver_id,
+      step?.approverEmployeeId,
+      step?.approver_employee_id,
+      step?.id,
       step?.userId,
+      step?.user_id,
       step?.employeeId,
+      step?.employee_id,
     ]),
+    ...rawApproversList.flatMap((entry: any) => {
+      if (!entry) return [];
+      if (typeof entry === 'string') return [entry];
+      return [
+        entry.id,
+        entry.userId,
+        entry.user_id,
+        entry.employeeId,
+        entry.employee_id,
+        entry.approverId,
+        entry.approver_id,
+      ];
+    }),
   ];
   const assignedEmails: Array<string | null | undefined> = [
     req.assignedApproverEmail,
+    ...(Array.isArray(req.assignedApproverEmails) ? req.assignedApproverEmails : []),
     notesMeta?.assignedApproverEmail,
     rawReq?.approver_email,
     rawReq?.assigned_approver_email,
-    expandedApprover?.email,
+    ...expandedApprovers.map((rec) => rec?.email),
     ...rawSteps.flatMap((step: any) => [step?.approverEmail, step?.approver_email, step?.email]),
+    ...rawApproversList.flatMap((entry: any) => {
+      if (!entry) return [];
+      if (typeof entry === 'string') return entry.includes('@') ? [entry] : [];
+      return [entry.email, entry.approverEmail, entry.approver_email];
+    }),
   ];
   const rawAssignedNames: Array<string | null | undefined> = [
     req.assignedApproverName,
+    ...(Array.isArray(req.assignedApproverNames) ? req.assignedApproverNames : []),
     notesMeta?.assignedApproverName,
     rawReq?.approver_name,
     rawReq?.assigned_approver_name,
-    expandedApprover?.name,
-    expandedApprover?.full_name,
-    ...rawSteps.flatMap((step: any) => [step?.approverName, step?.approver_name]),
+    ...expandedApprovers.flatMap((rec) => [
+      rec?.name,
+      rec?.full_name,
+      rec?.fullName,
+      `${String(rec?.first_name || '').trim()} ${String(rec?.last_name || '').trim()}`.trim(),
+    ]),
+    ...rawSteps.flatMap((step: any) => [step?.approverName, step?.approver_name, step?.name]),
+    ...rawApproversList.flatMap((entry: any) => {
+      if (!entry) return [];
+      if (typeof entry === 'string') return entry.includes('@') ? [] : [entry];
+      return [entry.name, entry.fullName, entry.full_name, entry.approverName, entry.approver_name];
+    }),
   ];
   const specificAssignedNames = rawAssignedNames.filter((n) => {
     const clean = String(n || '').trim().toLowerCase();
@@ -4584,9 +5105,13 @@ export function isRequisitionAssignedToApprover(
     notesMeta?.assignedApproverRole,
     rawReq?.approver_role,
     rawReq?.assigned_approver_role,
-    expandedApprover?.role_title,
-    expandedApprover?.role,
+    ...expandedApprovers.flatMap((rec) => [rec?.role_title, rec?.role]),
     ...rawSteps.map((step: any) => step?.approverRole || step?.approver_role),
+    ...rawApproversList.flatMap((entry: any) =>
+      entry && typeof entry === 'object'
+        ? [entry.role, entry.roleId, entry.roleTitle, entry.approverRole]
+        : []
+    ),
   ];
 
   const assignedIdentity = expandRequisitionIdentity(
@@ -4664,24 +5189,8 @@ export function canUserApproveRequisition(
     return false;
   }
 
-  const actorIdentity = expandRequisitionIdentity(
-    {
-      ids: [actor.id, actor.userId, actor.employeeId],
-      emails: [actor.email],
-      names: [actor.name],
-      roles: [actor.role, actor.roleId, actor.roleTitle],
-    },
-    actor.directoryUsers
-  );
-
-  const requesterIdentity = expandRequisitionIdentity(
-    {
-      ids: [req.requesterId],
-      emails: [req.requesterEmail],
-      names: [req.requesterName],
-    },
-    actor.directoryUsers
-  );
+  const actorIdentity = buildExpandedActorIdentity(actor);
+  const requesterIdentity = buildExpandedRequesterIdentity(req, actor.directoryUsers);
 
   if (identitiesOverlap(actorIdentity, requesterIdentity)) {
     return false;

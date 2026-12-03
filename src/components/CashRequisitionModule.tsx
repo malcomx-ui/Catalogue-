@@ -1506,7 +1506,7 @@ export default function CashRequisitionModule({
       {/* MODAL: NEW MK eREQUISITION (mirrors Log Staff Leave Request modal pattern) */}
       {isNewModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-950/60 backdrop-blur-xs overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-2.5 sm:p-6 bg-slate-950/60 backdrop-blur-xs overflow-y-auto overscroll-contain"
           onClick={() => setIsNewModalOpen(false)}
         >
           <div
@@ -1514,13 +1514,13 @@ export default function CashRequisitionModule({
             aria-modal="true"
             aria-label="New MK eRequisition"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto my-auto relative rounded-xl shadow-2xl"
+            className="w-full max-w-2xl max-h-[calc(100dvh-1.25rem)] sm:max-h-[90dvh] overflow-y-auto overflow-x-hidden overscroll-contain my-auto relative rounded-xl shadow-2xl"
           >
             <button
               type="button"
               onClick={() => setIsNewModalOpen(false)}
               aria-label="Close eRequisition modal"
-              className="absolute right-4 top-4 z-10 p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-700/60 transition-colors cursor-pointer"
+              className="absolute right-3.5 top-3.5 z-10 p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-700/60 transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
