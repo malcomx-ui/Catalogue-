@@ -11,7 +11,11 @@ import {
 import CashRequisitionModule from './CashRequisitionModule';
 import { HrModuleEntry } from './HrModuleBundle';
 import type { ActiveUser } from '../lib/hrSupabase';
-import { isAdminFinanceAssistantUser } from '../lib/hrSupabase';
+import {
+  canApproveCashRequisitions,
+  isAdminFinanceAssistantUser,
+  isSuperAdminUser,
+} from '../lib/hrSupabase';
 import { canAccessApprovalsModule } from '../utils/permissions';
 import {
   countPendingLeaveApprovalsForActor,
@@ -168,7 +172,7 @@ export const ApprovalsQueueView: React.FC<{
               (resolvedCurrentUser as any)?.isBranchAdmin ??
                 (resolvedCurrentUser as any)?.is_branch_admin
             ),
-            isSuperAdmin: Boolean((resolvedCurrentUser as any)?.isSuperAdmin),
+            isSuperAdmin: isSuperAdminUser(resolvedCurrentUser),
             isAdminFinanceAssistant: isAdminFinanceAssistantUser(resolvedCurrentUser),
             branchId: (resolvedCurrentUser as any)?.branchId || null,
             branchName: (resolvedCurrentUser as any)?.branchName || null,
@@ -221,7 +225,10 @@ export const ApprovalsQueueView: React.FC<{
   );
 
   const hasBroadRequisitionVisibility = Boolean(
-    isApprover || canViewApprovals || approverActor?.isSuperAdmin
+    isApprover ||
+      canViewApprovals ||
+      approverActor?.isSuperAdmin ||
+      canApproveCashRequisitions(resolvedCurrentUser)
   );
   const visibleCashRequisitions = useMemo(() => {
     if (hasBroadRequisitionVisibility) return cashRequisitions;
@@ -236,6 +243,9 @@ export const ApprovalsQueueView: React.FC<{
         null,
       email: currentUserEmail || approverActor?.email || null,
       name: currentUserName || approverActor?.name || null,
+      role: (resolvedCurrentUser as any)?.role || currentUserRole || null,
+      roleId: (resolvedCurrentUser as any)?.roleId || (resolvedCurrentUser as any)?.role_id || null,
+      roleTitle: currentUserRole || (resolvedCurrentUser as any)?.title || null,
       directoryUsers,
     };
     return cashRequisitions.filter((r) => isUserInRequisitionApprovalProcess(r, actor));
@@ -246,6 +256,7 @@ export const ApprovalsQueueView: React.FC<{
     currentUserEmployeeId,
     currentUserEmail,
     currentUserName,
+    currentUserRole,
     approverActor,
     resolvedCurrentUser,
     directoryUsers,

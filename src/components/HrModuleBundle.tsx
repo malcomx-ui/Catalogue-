@@ -22,7 +22,7 @@ import {
   type CashRequisitionItem,
   type CreateCashRequisitionInput,
   type RequisitionNotification,
-  normalizeRequisitionStatus,
+  resolveRequisitionItemStatus,
 } from '../lib/cashRequisitionStore';
 import {
   pb,
@@ -1166,7 +1166,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const pendingRequisitionsCount = useMemo(
     () =>
       (requisitions || []).filter(
-        (r) => normalizeRequisitionStatus(r.status || r.stage) === 'Pending Approval'
+        (r) => resolveRequisitionItemStatus(r) === 'Pending Approval'
       ).length,
     [requisitions]
   );

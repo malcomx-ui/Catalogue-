@@ -260,6 +260,7 @@ export interface CashRequisitionItem {
   ccPartnerName?: string;
   ccPartnerEmail?: string;
   notifiedRecipients?: RequisitionNotifiedRecipient[];
+  approvalSteps?: RequisitionApproverStep[];
   logs: ApprovalLogEntry[];
 }
 
@@ -401,35 +402,137 @@ export function computeBudgetRowsTotal(
 }
 
 export function normalizeRequisitionStatus(
-  stageOrStatus: string | undefined | null
+  stageOrStatus: unknown
 ): RequisitionStatus {
-  const raw = String(stageOrStatus || '')
+  const unwrapped = Array.isArray(stageOrStatus) ? stageOrStatus[0] : stageOrStatus;
+  const raw = String(unwrapped ?? '')
     .trim()
     .toLowerCase()
-    .replace(/[\s_-]+/g, ' ');
-  if (raw === 'approved') return 'Approved';
-  if (raw === 'declined' || raw === 'denied' || raw === 'rejected') return 'Declined';
-  if (raw === 'canceled' || raw === 'cancelled' || raw === 'withdrawn') return 'Canceled';
+    .replace(/[\s_/:;-]+/g, ' ')
+    .trim();
+
+  if (!raw) return 'Pending Approval';
+
+  // Pending / in-review / partial approval stages must always normalize to Pending Approval
+  if (
+    raw === 'pending' ||
+    raw === 'pending approval' ||
+    raw === 'pending review' ||
+    raw === 'pending level 1' ||
+    raw === 'pending level 2' ||
+    raw === 'pending final approval' ||
+    raw === 'pending partner approval' ||
+    raw === 'awaiting approval' ||
+    raw === 'awaiting review' ||
+    raw === 'submitted' ||
+    raw === 'in review' ||
+    raw === 'under review' ||
+    raw === 'in progress' ||
+    raw === 'open' ||
+    raw === 'draft' ||
+    raw === 'new' ||
+    raw === 'requested' ||
+    raw === 'level 1 approved' ||
+    raw === 'level 2 approved' ||
+    raw === 'partially approved' ||
+    raw.includes('pending') ||
+    raw.includes('awaiting') ||
+    raw.includes('in review') ||
+    raw.includes('under review') ||
+    raw.includes('level 1') ||
+    raw.includes('level 2') ||
+    raw.includes('partial')
+  ) {
+    return 'Pending Approval';
+  }
+
+  if (
+    raw === 'approved' ||
+    raw === 'final approved' ||
+    raw === 'fully approved' ||
+    raw === 'disbursed' ||
+    raw === 'approved disbursed' ||
+    raw === 'approved and disbursed'
+  ) {
+    return 'Approved';
+  }
+
+  if (
+    raw === 'declined' ||
+    raw === 'denied' ||
+    raw === 'rejected'
+  ) {
+    return 'Declined';
+  }
+
+  if (
+    raw === 'canceled' ||
+    raw === 'cancelled' ||
+    raw === 'withdrawn'
+  ) {
+    return 'Canceled';
+  }
+
   return 'Pending Approval';
 }
 
+export function resolveRequisitionItemStatus(
+  item?: (Partial<CashRequisitionItem> & Record<string, any>) | null
+): RequisitionStatus {
+  if (!item) return 'Pending Approval';
+
+  const extractNonEmpty = (val: unknown): string => {
+    const unwrapped = Array.isArray(val) ? val[0] : val;
+    return String(unwrapped ?? '').trim();
+  };
+
+  let notesMetaStage = '';
+  let notesMetaStatus = '';
+  if (item.notes !== undefined && item.notes !== null) {
+    const { meta } = parseRequisitionNotesMeta(item.notes);
+    notesMetaStatus = extractNonEmpty(meta?.status);
+    notesMetaStage = extractNonEmpty(meta?.stage);
+  }
+
+  const candidate = [
+    item.status,
+    item.workflow_status,
+    item.workflowStatus,
+    item.approval_status,
+    item.approvalStatus,
+    item.stage,
+    item.workflow_stage,
+    item.workflowStage,
+    notesMetaStatus,
+    notesMetaStage,
+  ]
+    .map(extractNonEmpty)
+    .find(Boolean);
+
+  return normalizeRequisitionStatus(candidate);
+}
+
 export function isActivePendingCommitment(
-  item: Pick<CashRequisitionItem, 'status' | 'stage'>
+  item: Pick<CashRequisitionItem, 'status' | 'stage'> & Record<string, any>
 ): boolean {
-  return normalizeRequisitionStatus(item.status || item.stage) === 'Pending Approval';
+  return resolveRequisitionItemStatus(item) === 'Pending Approval';
 }
 
 export function matchesRequisitionStatusFilter(
-  item: Pick<CashRequisitionItem, 'status' | 'stage'>,
+  item: Pick<CashRequisitionItem, 'status' | 'stage'> & Record<string, any>,
   filterKey: RequisitionStatusFilterKey | string
 ): boolean {
-  const clean = String(filterKey || '').trim().toLowerCase();
+  const clean = String(filterKey || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_/:;-]+/g, ' ')
+    .trim();
   if (!clean || clean === 'all' || clean === 'all requests') return true;
-  const itemStatus = normalizeRequisitionStatus(item.status || item.stage);
+  const itemStatus = resolveRequisitionItemStatus(item);
   if (clean === 'withdrawn' || clean === 'canceled' || clean === 'cancelled') {
     return itemStatus === 'Canceled';
   }
-  return itemStatus === normalizeRequisitionStatus(filterKey);
+  return itemStatus === normalizeRequisitionStatus(clean);
 }
 
 export function computeRequisitionCommitments(items: CashRequisitionItem[]): {
@@ -449,7 +552,7 @@ export function computeRequisitionCommitments(items: CashRequisitionItem[]): {
   let approvedUgx = 0;
 
   items.forEach((item) => {
-    const status = normalizeRequisitionStatus(item.status || item.stage);
+    const status = resolveRequisitionItemStatus(item);
     counts[status] += 1;
     const total = Number(item.totalAmount ?? item.amount ?? 0) || 0;
     // Declined and Canceled never count as active pending commitments
@@ -473,7 +576,7 @@ export function getRequisitionYears(
 ): number[] {
   const years = new Set<number>();
   for (const raw of [item.dateRequired, item.createdAt]) {
-    const match = String(raw || '').trim().match(/^(\d{4})/);
+    const match = String(raw || '').trim().match(/(20\d{2})/);
     if (match) {
       const yr = Number(match[1]);
       if (Number.isFinite(yr) && yr >= 2000 && yr <= 2100) {
@@ -1215,7 +1318,10 @@ interface RequisitionNotesMeta {
   declineReason?: string;
   cancelReason?: string;
   currentLevel?: 1 | 2 | 3;
+  status?: string;
   stage?: string;
+  steps?: RequisitionApproverStep[];
+  approvalSteps?: RequisitionApproverStep[];
   logs?: ApprovalLogEntry[];
 }
 
@@ -1318,7 +1424,12 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
       raw?.purpose ??
       'Activity Requisition'
   ).trim();
-  const status = normalizeRequisitionStatus(raw?.status ?? raw?.stage ?? notesMeta?.stage);
+  const status = resolveRequisitionItemStatus({
+    ...raw,
+    status: raw?.status,
+    stage: raw?.stage,
+    notes: notesMeta || raw?.notes,
+  });
   const activityInfo = String(
     raw?.activity_info ??
       raw?.activityInfo ??
@@ -1588,6 +1699,15 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
   const notifiedRecipients = Array.isArray(raw?.notified_recipients ?? raw?.notifiedRecipients ?? notesMeta?.notifiedRecipients)
     ? (raw?.notified_recipients ?? raw?.notifiedRecipients ?? notesMeta?.notifiedRecipients)
     : undefined;
+  const rawApprovalSteps =
+    raw?.approval_steps ??
+    raw?.approvalSteps ??
+    raw?.steps ??
+    notesMeta?.approvalSteps ??
+    notesMeta?.steps;
+  const approvalSteps = Array.isArray(rawApprovalSteps) && rawApprovalSteps.length > 0
+    ? rawApprovalSteps
+    : undefined;
 
   return {
     id: String(raw?.id || `req-${Date.now()}`),
@@ -1628,6 +1748,7 @@ export function normalizeRequisitionItem(raw: any): CashRequisitionItem {
     ccPartnerName,
     ccPartnerEmail,
     notifiedRecipients,
+    ...(approvalSteps ? { approvalSteps } : {}),
     logs: parsedLogs,
   };
 }
@@ -2026,6 +2147,10 @@ export function mergeRequisitionListsWithLocalCache(
         remote.notifiedRecipients && remote.notifiedRecipients.length > 0
           ? remote.notifiedRecipients
           : local.notifiedRecipients,
+      approvalSteps:
+        remote.approvalSteps && remote.approvalSteps.length > 0
+          ? remote.approvalSteps
+          : local.approvalSteps,
       approverNote: remote.approverNote || local.approverNote,
       declineReason: remote.declineReason || local.declineReason,
       cancelReason: remote.cancelReason || local.cancelReason,
@@ -2105,7 +2230,7 @@ export async function fetchRequisitionsFromPocketBase(options?: {
       return false;
     });
 
-    const candidateIds = Array.from(
+    const allRawCandidateIds = Array.from(
       new Set(
         [
           ...rawCandidateIds,
@@ -2114,9 +2239,10 @@ export async function fetchRequisitionsFromPocketBase(options?: {
           matchedDirRecord?.employeeId,
         ]
           .map((id) => String(id || '').trim())
-          .filter((id) => Boolean(id) && isValidPocketBaseId(id))
+          .filter(Boolean)
       )
     );
+    const candidateIds = allRawCandidateIds.filter((id) => isValidPocketBaseId(id));
     const authEmail = String(rawAuthEmail || matchedDirRecord?.email || '')
       .trim()
       .toLowerCase();
@@ -2139,13 +2265,15 @@ export async function fetchRequisitionsFromPocketBase(options?: {
         res.items.forEach((item) => {
           if (item?.id) byId.set(String(item.id), item);
         });
-        break;
+        if (res.items.length > 0) {
+          break;
+        }
       }
     }
 
     // Also run requester- and approver-scoped queries when unfiltered returned empty or errored,
     // using the actual PocketBase `requisitions` fields (`requested_by_id`, `approved_by`, `approver`, etc.).
-    if (byId.size === 0 && (candidateIds.length > 0 || authEmail || authName)) {
+    if (byId.size === 0 && (allRawCandidateIds.length > 0 || authEmail || authName)) {
       const scopedAttempts: Array<{ sort?: string; filter: string }> = [];
 
       if (candidateIds.length > 0) {
@@ -2175,8 +2303,10 @@ export async function fetchRequisitionsFromPocketBase(options?: {
           .map((id) => `cc_partner_id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
           .join(' || ');
         scopedAttempts.push({ filter: ccPartnerIdOrExpr });
+      }
 
-        const notesIdExpr = candidateIds
+      if (allRawCandidateIds.length > 0) {
+        const notesIdExpr = allRawCandidateIds
           .map((id) => `notes~"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
           .join(' || ');
         scopedAttempts.push({ filter: notesIdExpr });
@@ -2239,6 +2369,36 @@ export async function fetchRequisitionsFromPocketBase(options?: {
             if (byId.size > 0) break;
           }
         }
+      }
+    }
+
+    // Verified server relay merge: ensures Super Admin and assigned approvers receive
+    // all permitted requisitions even when PocketBase collection listRules scope regular user tokens.
+    if (typeof fetch === 'function' && typeof window !== 'undefined') {
+      try {
+        const relayRes = await fetch('/api/requisitions/pb', {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${pb.authStore.token}`,
+          },
+        });
+        if (relayRes.ok) {
+          const relayJson = await relayRes.json().catch(() => null);
+          const relayItems = Array.isArray(relayJson?.items) ? relayJson.items : [];
+          if (relayItems.length > 0) {
+            anyQuerySucceeded = true;
+            relayItems.forEach((item: any) => {
+              const id = String(item?.id || '').trim();
+              if (id && !byId.has(id)) {
+                byId.set(id, item);
+              }
+            });
+          } else if (relayJson?.success === true && !anyQuerySucceeded) {
+            anyQuerySucceeded = true;
+          }
+        }
+      } catch {
+        // Non-blocking fallback; direct PocketBase results still apply
       }
     }
 
@@ -3134,6 +3294,9 @@ export interface RequisitionApprovalActor {
   employeeId?: string | null;
   email?: string | null;
   name?: string | null;
+  role?: string | null;
+  roleId?: string | null;
+  roleTitle?: string | null;
   isApproverRole?: boolean;
   directoryUsers?: ApproverDirectoryCandidate[];
 }
@@ -3152,11 +3315,37 @@ const GENERIC_REQUISITION_PERSON_LABELS = new Set([
   'authorised staff',
 ]);
 
+function normalizeRequisitionRoleKey(val?: string | null): string {
+  const clean = String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  if (clean.includes('managing partner')) return 'managing partner';
+  if (
+    (clean.includes('admin') && clean.includes('finance') && clean.includes('assistant')) ||
+    (clean.includes('administration') && clean.includes('finance')) ||
+    clean === 'finance admin'
+  ) {
+    return 'admin finance assistant';
+  }
+  if (clean.includes('finance') && clean.includes('assistant')) return 'finance assistant';
+  if (clean === 'super admin' || clean === 'superadmin' || clean === 'system admin') return 'super admin';
+  if (clean === 'branch admin' || clean === 'office admin') return 'branch admin';
+  if (clean === 'partner' || clean === 'firm partner' || clean === 'senior partner') return 'partner';
+  return '';
+}
+
 interface ExpandedRequisitionIdentity {
   ids: Set<string>;
   emails: Set<string>;
   names: string[];
   nameNorms: Set<string>;
+  roles: Set<string>;
 }
 
 function expandRequisitionIdentity(
@@ -3164,6 +3353,7 @@ function expandRequisitionIdentity(
     ids?: Array<string | null | undefined>;
     emails?: Array<string | null | undefined>;
     names?: Array<string | null | undefined>;
+    roles?: Array<string | null | undefined>;
   },
   directoryUsers?: ApproverDirectoryCandidate[]
 ): ExpandedRequisitionIdentity {
@@ -3171,6 +3361,7 @@ function expandRequisitionIdentity(
   const emails = new Set<string>();
   const names: string[] = [];
   const nameNorms = new Set<string>();
+  const roles = new Set<string>();
 
   const addId = (val?: string | null) => {
     const clean = String(val || '').trim().toLowerCase();
@@ -3180,25 +3371,48 @@ function expandRequisitionIdentity(
     const clean = String(val || '').trim().toLowerCase();
     if (clean && clean.includes('@')) emails.add(clean);
   };
+  const addRole = (val?: string | null) => {
+    const key = normalizeRequisitionRoleKey(val);
+    if (key) roles.add(key);
+  };
   const addName = (val?: string | null) => {
-    const clean = String(val || '').trim();
-    if (!clean) return;
-    const norm = normalizeIdentityToken(clean);
-    if (!norm || GENERIC_REQUISITION_PERSON_LABELS.has(norm)) return;
-    if (!nameNorms.has(norm)) {
-      nameNorms.add(norm);
-      names.push(clean);
+    const raw = String(val || '').trim();
+    if (!raw) return;
+    const embeddedEmails = raw.match(/[^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+/g);
+    if (embeddedEmails) {
+      embeddedEmails.forEach(addEmail);
+    }
+    const stripped = raw
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    for (const candidate of [raw, stripped]) {
+      const clean = candidate.trim();
+      if (!clean) continue;
+      const norm = normalizeIdentityToken(clean);
+      if (!norm) continue;
+      if (GENERIC_REQUISITION_PERSON_LABELS.has(norm)) {
+        addRole(clean);
+        continue;
+      }
+      if (!nameNorms.has(norm)) {
+        nameNorms.add(norm);
+        names.push(clean);
+      }
     }
   };
 
   (seed.ids || []).forEach(addId);
   (seed.emails || []).forEach(addEmail);
   (seed.names || []).forEach(addName);
+  (seed.roles || []).forEach(addRole);
 
   const directoryPool: Array<{
     ids: string[];
     email: string;
     name: string;
+    roles: Array<string | null | undefined>;
   }> = [];
 
   for (const u of directoryUsers || []) {
@@ -3209,6 +3423,7 @@ function expandRequisitionIdentity(
         .filter(Boolean),
       email: String(u.email || '').trim().toLowerCase(),
       name: String(u.name || u.full_name || '').trim(),
+      roles: [u.role, u.roleId, u.role_id, u.roleTitle, u.role_title],
     });
   }
 
@@ -3220,6 +3435,7 @@ function expandRequisitionIdentity(
         .filter(Boolean),
       email: String(m.email || '').trim().toLowerCase(),
       name: String(m.fullName || '').trim(),
+      roles: [m.role, m.roleId, m.roleTitle, m.jobTitle],
     });
   }
 
@@ -3237,10 +3453,11 @@ function expandRequisitionIdentity(
       entry.ids.forEach(addId);
       addEmail(entry.email);
       addName(entry.name);
+      entry.roles.forEach(addRole);
     }
   }
 
-  return { ids, emails, names, nameNorms };
+  return { ids, emails, names, nameNorms, roles };
 }
 
 function identitiesOverlap(
@@ -3275,56 +3492,90 @@ function extractRequisitionApprovalParticipants(req: CashRequisitionItem): Array
   ids: Array<string | null | undefined>;
   emails: Array<string | null | undefined>;
   names: Array<string | null | undefined>;
+  roles?: Array<string | null | undefined>;
 }> {
   const participants: Array<{
     ids: Array<string | null | undefined>;
     emails: Array<string | null | undefined>;
     names: Array<string | null | undefined>;
+    roles?: Array<string | null | undefined>;
   }> = [];
 
-  if (req.assignedApproverId || req.assignedApproverEmail || req.assignedApproverName) {
+  const notesMeta =
+    (req as any)?.notes !== undefined && (req as any)?.notes !== null
+      ? parseRequisitionNotesMeta((req as any).notes).meta
+      : null;
+
+  const assignedIds = [req.assignedApproverId, notesMeta?.assignedApproverId];
+  const assignedEmails = [req.assignedApproverEmail, notesMeta?.assignedApproverEmail];
+  const assignedNames = [req.assignedApproverName, notesMeta?.assignedApproverName];
+  const assignedRoles = [req.assignedApproverRole, notesMeta?.assignedApproverRole];
+  if (
+    assignedIds.some(Boolean) ||
+    assignedEmails.some(Boolean) ||
+    assignedNames.some(Boolean) ||
+    assignedRoles.some(Boolean)
+  ) {
     participants.push({
-      ids: [req.assignedApproverId],
-      emails: [req.assignedApproverEmail],
-      names: [req.assignedApproverName],
+      ids: assignedIds,
+      emails: assignedEmails,
+      names: assignedNames,
+      roles: assignedRoles,
     });
   }
 
-  if (req.ccPartnerId || req.ccPartnerEmail || req.ccPartnerName) {
+  const ccIds = [req.ccPartnerId, notesMeta?.ccPartnerId];
+  const ccEmails = [req.ccPartnerEmail, notesMeta?.ccPartnerEmail];
+  const ccNames = [req.ccPartnerName, notesMeta?.ccPartnerName];
+  if (ccIds.some(Boolean) || ccEmails.some(Boolean) || ccNames.some(Boolean)) {
     participants.push({
-      ids: [req.ccPartnerId],
-      emails: [req.ccPartnerEmail],
-      names: [req.ccPartnerName],
+      ids: ccIds,
+      emails: ccEmails,
+      names: ccNames,
     });
   }
 
-  if (Array.isArray(req.notifiedRecipients)) {
-    for (const recipient of req.notifiedRecipients) {
-      if (!recipient) continue;
-      if (recipient.id || recipient.email || recipient.name) {
-        participants.push({
-          ids: [recipient.id, (recipient as any).userId, (recipient as any).employeeId],
-          emails: [recipient.email],
-          names: [recipient.name],
-        });
-      }
+  const allNotified = [
+    ...(Array.isArray(req.notifiedRecipients) ? req.notifiedRecipients : []),
+    ...(Array.isArray(notesMeta?.notifiedRecipients) ? notesMeta.notifiedRecipients : []),
+  ];
+  for (const recipient of allNotified) {
+    if (!recipient) continue;
+    if (recipient.id || recipient.email || recipient.name || recipient.roleTitle) {
+      participants.push({
+        ids: [recipient.id, (recipient as any).userId, (recipient as any).employeeId],
+        emails: [recipient.email],
+        names: [recipient.name],
+        roles: [recipient.roleTitle],
+      });
     }
   }
 
-  const rawSteps = (req as any)?.steps ?? (req as any)?.approvalSteps ?? (req as any)?.approval_steps;
-  if (Array.isArray(rawSteps)) {
-    for (const step of rawSteps) {
-      if (!step) continue;
-      const stepIds = [step.approverId, step.approver_id, step.id, step.userId, step.employeeId];
-      const stepEmails = [step.approverEmail, step.approver_email, step.email];
-      const stepNames = [step.approverName, step.approver_name, step.name];
-      if (stepIds.some(Boolean) || stepEmails.some(Boolean) || stepNames.some(Boolean)) {
-        participants.push({
-          ids: stepIds,
-          emails: stepEmails,
-          names: stepNames,
-        });
-      }
+  const rawSteps = [
+    ...(Array.isArray((req as any)?.steps) ? (req as any).steps : []),
+    ...(Array.isArray(req.approvalSteps) ? req.approvalSteps : []),
+    ...(Array.isArray((req as any)?.approval_steps) ? (req as any).approval_steps : []),
+    ...(Array.isArray(notesMeta?.steps) ? notesMeta.steps : []),
+    ...(Array.isArray(notesMeta?.approvalSteps) ? notesMeta.approvalSteps : []),
+  ];
+  for (const step of rawSteps) {
+    if (!step) continue;
+    const stepIds = [step.approverId, (step as any).approver_id, (step as any).id, (step as any).userId, (step as any).employeeId];
+    const stepEmails = [(step as any).approverEmail, (step as any).approver_email, (step as any).email];
+    const stepNames = [step.approverName, (step as any).approver_name, (step as any).name];
+    const stepRoles = [step.approverRole, (step as any).approver_role, (step as any).roleTitle];
+    if (
+      stepIds.some(Boolean) ||
+      stepEmails.some(Boolean) ||
+      stepNames.some(Boolean) ||
+      stepRoles.some(Boolean)
+    ) {
+      participants.push({
+        ids: stepIds,
+        emails: stepEmails,
+        names: stepNames,
+        roles: stepRoles,
+      });
     }
   }
 
@@ -3333,7 +3584,8 @@ function extractRequisitionApprovalParticipants(req: CashRequisitionItem): Array
 
 /**
  * Returns true if the given actor is mentioned anywhere in the requisition's approval process
- * (assigned approver, CC partner, notified recipients, or approval steps) and is not the requester.
+ * (assigned approver, CC partner, notified recipients, approval steps, or role-routed metadata)
+ * and is not the requester.
  */
 export function isUserInRequisitionApprovalProcess(
   req: CashRequisitionItem,
@@ -3346,6 +3598,7 @@ export function isUserInRequisitionApprovalProcess(
       ids: [actor.id, actor.userId, actor.employeeId],
       emails: [actor.email],
       names: [actor.name],
+      roles: [actor.role, actor.roleId, actor.roleTitle],
     },
     actor.directoryUsers
   );
@@ -3353,7 +3606,8 @@ export function isUserInRequisitionApprovalProcess(
   if (
     actorIdentity.ids.size === 0 &&
     actorIdentity.emails.size === 0 &&
-    actorIdentity.names.length === 0
+    actorIdentity.names.length === 0 &&
+    actorIdentity.roles.size === 0
   ) {
     return false;
   }
@@ -3377,6 +3631,18 @@ export function isUserInRequisitionApprovalProcess(
     if (identitiesOverlap(actorIdentity, participantIdentity)) {
       return true;
     }
+    // Role-based fallback when a requisition routes to a role without pinning a different specific person
+    const hasSpecificPersonIdentity =
+      participantIdentity.ids.size > 0 ||
+      participantIdentity.emails.size > 0 ||
+      participantIdentity.names.length > 0;
+    if (!hasSpecificPersonIdentity && participantIdentity.roles.size > 0 && actorIdentity.roles.size > 0) {
+      for (const roleKey of participantIdentity.roles) {
+        if (actorIdentity.roles.has(roleKey)) {
+          return true;
+        }
+      }
+    }
   }
 
   return false;
@@ -3387,7 +3653,7 @@ export function canUserApproveRequisition(
   actor?: RequisitionApprovalActor | null
 ): boolean {
   if (!actor) return false;
-  if (normalizeRequisitionStatus(req.status || req.stage) !== 'Pending Approval') {
+  if (resolveRequisitionItemStatus(req) !== 'Pending Approval') {
     return false;
   }
 
@@ -3396,6 +3662,7 @@ export function canUserApproveRequisition(
       ids: [actor.id, actor.userId, actor.employeeId],
       emails: [actor.email],
       names: [actor.name],
+      roles: [actor.role, actor.roleId, actor.roleTitle],
     },
     actor.directoryUsers
   );

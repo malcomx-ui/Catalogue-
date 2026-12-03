@@ -29,7 +29,7 @@ import {
   applyRequisitionDecision,
   buildSubmissionRequisitionNotification,
   formatRequisitionMoney,
-  normalizeRequisitionStatus,
+  resolveRequisitionItemStatus,
   fetchRequisitionsFromPocketBase,
   createRequisitionInPocketBase,
   updateRequisitionStatusInPocketBase,
@@ -224,7 +224,7 @@ const MainLayout: React.FC = () => {
   const unifiedApprovalsForStaff = useMemo<ApprovalWorkflowItem[]>(() => {
     const mappedCash: ApprovalWorkflowItem[] = cashRequisitions.map((req) => {
       const latestLog = req.logs[req.logs.length - 1];
-      const normalizedStatus = normalizeRequisitionStatus(req.status || req.stage);
+      const normalizedStatus = resolveRequisitionItemStatus(req);
       const mappedStatus: ApprovalWorkflowItem['status'] =
         normalizedStatus === 'Approved'
           ? 'Approved'
@@ -390,6 +390,9 @@ const MainLayout: React.FC = () => {
         (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || null,
       email: effectiveUser?.email || null,
       name: effectiveUser?.name || null,
+      role: effectiveUser?.role || null,
+      roleId: (effectiveUser as any)?.roleId || (effectiveUser as any)?.role_id || null,
+      roleTitle: resolveRoleDisplayTitle(effectiveUser?.role || '') || null,
       isApproverRole: isCashApprover,
       directoryUsers: availableUsers,
     }),
@@ -411,7 +414,7 @@ const MainLayout: React.FC = () => {
     () =>
       cashRequisitions.filter(
         (r) =>
-          normalizeRequisitionStatus(r.status || r.stage) === 'Pending Approval' &&
+          resolveRequisitionItemStatus(r) === 'Pending Approval' &&
           (isCashApprover ||
             hasNativeApprovalsAccess ||
             isUserInRequisitionApprovalProcess(r, currentRequisitionActor))
@@ -571,7 +574,7 @@ const MainLayout: React.FC = () => {
 
   const handleDecideCashRequisition = useCallback(
     async (req: CashRequisitionItem, action: ApprovalActionType, reason: string) => {
-      const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+      const currentStatus = resolveRequisitionItemStatus(req);
       if (currentStatus !== 'Pending Approval') {
         showCleanMessage(
           currentStatus === 'Approved'

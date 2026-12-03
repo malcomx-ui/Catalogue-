@@ -46,6 +46,7 @@ import {
   formatRequisitionMoney,
   matchesRequisitionStatusFilter,
   normalizeRequisitionStatus,
+  resolveRequisitionItemStatus,
   computeRequisitionCommitments,
   applyRequisitionDecision,
   buildSubmissionRequisitionNotification,
@@ -215,7 +216,7 @@ export default function CashRequisitionModule({
 
   const filteredRequisitions = useMemo(() => {
     return requisitions.filter((item) => {
-      const normalized = normalizeRequisitionStatus(item.status || item.stage);
+      const normalized = resolveRequisitionItemStatus(item);
       if (!matchesRequisitionStatusFilter(item, filterStatus)) return false;
       if (!doesRequisitionMatchYear(item, requestsYearFilter)) return false;
       if (!combinedSearch) return true;
@@ -229,6 +230,10 @@ export default function CashRequisitionModule({
         item.branchName || item.branch,
         item.dateRequired,
         item.assignedApproverName,
+        item.assignedApproverEmail,
+        item.ccPartnerName,
+        item.ccPartnerEmail,
+        ...(item.notifiedRecipients || []).map((r) => `${r.name} ${r.email || ''}`),
         normalized,
         ...(item.budgetDetails || []).map((r) => `${r.content} ${r.standardItems}`),
       ]
@@ -299,7 +304,7 @@ export default function CashRequisitionModule({
     }
 
     for (const item of filteredReportRequisitions) {
-      const status = normalizeRequisitionStatus(item.status || item.stage);
+      const status = resolveRequisitionItemStatus(item);
       const rows =
         Array.isArray(item.budgetDetails) && item.budgetDetails.length > 0
           ? item.budgetDetails
@@ -412,7 +417,7 @@ export default function CashRequisitionModule({
     req: CashRequisitionItem,
     action: 'Approved' | 'Declined' | 'Canceled'
   ) {
-    const currentStatus = normalizeRequisitionStatus(req.status || req.stage);
+    const currentStatus = resolveRequisitionItemStatus(req);
     if (currentStatus !== 'Pending Approval') {
       setDecisionErrors((prev) => ({
         ...prev,
@@ -780,7 +785,7 @@ export default function CashRequisitionModule({
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredRequisitions.map((req) => {
-                    const status = normalizeRequisitionStatus(req.status || req.stage);
+                    const status = resolveRequisitionItemStatus(req);
                     const displayStatus = getDisplayStatusLabel(status);
                     const isExpanded = expandedId === req.id;
                     const isPending = status === 'Pending Approval';
@@ -792,6 +797,8 @@ export default function CashRequisitionModule({
                       employeeId: currentUserEmployeeId,
                       email: currentUserEmail,
                       name: currentUserName,
+                      role: currentUserRole,
+                      roleTitle: currentUserRole,
                       isApproverRole: isApprover,
                       directoryUsers,
                     });

@@ -212,6 +212,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id || null,
           email: effectiveUser?.email || null,
           name: effectiveUser?.name || null,
+          role: effectiveUser?.role || null,
+          roleId: (effectiveUser as any)?.roleId || (effectiveUser as any)?.role_id || null,
+          roleTitle: (effectiveUser as any)?.title || null,
           directoryUsers: availableUsers,
         })
       ),
