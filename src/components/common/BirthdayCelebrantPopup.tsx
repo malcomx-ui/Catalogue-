@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Cake, X } from 'lucide-react';
+import { Cake, Scale, X } from 'lucide-react';
 import {
   subscribeToBirthdayCelebrantPopup,
   type BirthdayCelebrantPopupPayload,
@@ -123,10 +123,20 @@ const BalloonSvg: React.FC<{ color: string; accent: string; scale?: number }> = 
 
 export const BirthdayCelebrantPopup: React.FC = () => {
   const [popup, setPopup] = useState<BirthdayCelebrantPopupPayload | null>(null);
+  const [logoErrorStep, setLogoErrorStep] = useState<number>(0);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   });
+
+  const firmLogoSrc =
+    logoErrorStep === 0
+      ? '/logo.png'
+      : logoErrorStep === 1
+      ? '/mk_firm_logo.png'
+      : logoErrorStep === 2
+      ? '/seal.png'
+      : null;
 
   const dismiss = useCallback(() => {
     setPopup(null);
@@ -134,6 +144,7 @@ export const BirthdayCelebrantPopup: React.FC = () => {
 
   useEffect(() => {
     const unsubscribe = subscribeToBirthdayCelebrantPopup((payload) => {
+      setLogoErrorStep(0);
       setPopup(payload);
     });
     return () => unsubscribe();
@@ -219,7 +230,7 @@ export const BirthdayCelebrantPopup: React.FC = () => {
       {/* Large Centered Celebration Card */}
       <div
         onClick={dismiss}
-        className={`relative z-10 w-full max-w-xl rounded-2xl overflow-hidden bg-white dark:bg-[#1B2430] border border-[#BFDBFE] dark:border-[#2E435C] shadow-[0_24px_64px_-12px_rgba(15,23,42,0.5)] ${
+        className={`relative z-10 w-full max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl bg-white dark:bg-[#1B2430] border border-[#BFDBFE] dark:border-[#2E435C] shadow-[0_28px_72px_-12px_rgba(15,23,42,0.55)] ${
           prefersReducedMotion ? '' : 'mk-bday-card-enter'
         }`}
       >
@@ -235,23 +246,41 @@ export const BirthdayCelebrantPopup: React.FC = () => {
           <X className="w-5 h-5" />
         </button>
 
-        {/* Celebratory Banner */}
-        <div className="relative px-6 sm:px-10 pt-10 pb-8 bg-gradient-to-br from-[#0F2942] via-[#0057D2] to-[#0070F2] text-center text-white overflow-hidden">
-          <div className="pointer-events-none absolute -top-6 -left-6 opacity-35" aria-hidden="true">
-            <FireworkBurstSvg primaryColor="#FDE68A" secondaryColor="#60A5FA" size={96} />
+        {/* Celebratory Banner with Prominent Firm Logo */}
+        <div className="relative px-6 sm:px-10 pt-9 sm:pt-11 pb-8 sm:pb-9 bg-gradient-to-br from-[#0F2942] via-[#0057D2] to-[#0070F2] text-center text-white overflow-hidden">
+          <div className="pointer-events-none absolute -top-6 -left-6 opacity-40" aria-hidden="true">
+            <FireworkBurstSvg primaryColor="#FDE68A" secondaryColor="#60A5FA" size={112} />
           </div>
-          <div className="pointer-events-none absolute -bottom-6 -right-6 opacity-35" aria-hidden="true">
-            <FireworkBurstSvg primaryColor="#FDA4AF" secondaryColor="#F59E0B" size={96} />
+          <div className="pointer-events-none absolute -bottom-6 -right-6 opacity-40" aria-hidden="true">
+            <FireworkBurstSvg primaryColor="#FDA4AF" secondaryColor="#F59E0B" size={112} />
           </div>
 
-          <div className="relative z-10 flex flex-col items-center space-y-4">
-            <div className="w-16 h-16 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shadow-sm">
-              <Cake className="w-8 h-8 text-[#FDE68A]" />
+          <div className="relative z-10 flex flex-col items-center space-y-5">
+            <div className="relative">
+              <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-3xl bg-white p-3.5 sm:p-4 ring-4 ring-white/25 shadow-[0_14px_36px_-8px_rgba(15,23,42,0.45)] flex items-center justify-center overflow-hidden">
+                {firmLogoSrc ? (
+                  <img
+                    src={firmLogoSrc}
+                    alt="Muhumuza - Kiiza Advocates"
+                    referrerPolicy="no-referrer"
+                    onError={() => setLogoErrorStep((s) => s + 1)}
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <Scale className="w-12 h-12 sm:w-14 sm:h-14 text-[#0070F2]" />
+                )}
+              </div>
+              <div
+                aria-hidden="true"
+                className="absolute -bottom-2 -right-2 w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#0F2942] border-2 border-white/80 flex items-center justify-center shadow-md"
+              >
+                <Cake className="w-4 h-4 sm:w-5 sm:h-5 text-[#FDE68A]" />
+              </div>
             </div>
 
             <h2
               id="birthday-celebrant-heading"
-              className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white leading-tight text-balance max-w-md"
+              className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight text-balance max-w-lg"
             >
               Happy Birthday, {popup.name}!
             </h2>
@@ -259,12 +288,12 @@ export const BirthdayCelebrantPopup: React.FC = () => {
         </div>
 
         {/* Name-Only Warm Greeting Body */}
-        <div className="px-6 sm:px-10 py-6 sm:py-7 text-center space-y-4">
-          <p className="text-sm sm:text-base font-medium text-[#1D2D3E] dark:text-slate-100 leading-relaxed max-w-md mx-auto">
+        <div className="px-6 sm:px-10 py-6 sm:py-8 text-center space-y-4">
+          <p className="text-sm sm:text-lg font-medium text-[#1D2D3E] dark:text-slate-100 leading-relaxed max-w-lg mx-auto">
             Wishing you a wonderful birthday and a bright, joyful year ahead filled with good health and happiness!
           </p>
 
-          <p className="text-xs font-semibold text-[#0057D2] dark:text-[#60A5FA]">
+          <p className="text-xs sm:text-sm font-semibold text-[#0057D2] dark:text-[#60A5FA]">
             Muhumuza - Kiiza Advocates
           </p>
 
