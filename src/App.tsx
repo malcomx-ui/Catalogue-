@@ -34,7 +34,7 @@ import {
   createRequisitionInPocketBase,
   updateRequisitionStatusInPocketBase,
   isUserInRequisitionApprovalProcess,
-  hasFinanceAdminRequisitionAccess,
+  hasRequisitionSuperAdminParityAccess,
 } from './lib/cashRequisitionStore';
 import { CaseList } from './components/catalogue/CaseList';
 import { CaseDetailModal } from './components/catalogue/CaseDetailModal';
@@ -255,7 +255,10 @@ const MainLayout: React.FC = () => {
     (id: string, decision: 'Approved' | 'Rejected') => {
       if (id.startsWith('cash-')) {
         const effUser = getEffectiveUser(currentUser);
-        if (canAccessCashRequisitionsNav(effUser)) {
+        if (
+          canAccessCashRequisitionsNav(effUser) ||
+          hasRequisitionSuperAdminParityAccess(effUser, availableUsers)
+        ) {
           setActiveTab('cash_requisitions');
         } else if (canAccessHrManagement(effUser)) {
           if (typeof window !== 'undefined') {
@@ -279,7 +282,7 @@ const MainLayout: React.FC = () => {
         decision === 'Approved' ? 'success' : 'warning'
       );
     },
-    [currentUser, setActiveTab]
+    [currentUser, availableUsers, setActiveTab]
   );
 
   // Preserve mk_case_catalogue_cases_v2 snapshot for instant UI hydration; only clear legacy obsolete keys once
@@ -380,9 +383,9 @@ const MainLayout: React.FC = () => {
     return canAccessHrManagement(effectiveUser);
   }, [effectiveUser, adminFinanceLeaveTick]);
   const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
-  const hasFinanceAdminRequisitionRole = useMemo(
+  const hasRequisitionParityAccess = useMemo(
     () =>
-      hasFinanceAdminRequisitionAccess(
+      hasRequisitionSuperAdminParityAccess(
         {
           id: effectiveUser?.id || pbAuthRecord?.id || null,
           userId: (effectiveUser as any)?.userId || effectiveUser?.id || pbAuthRecord?.id || null,
@@ -411,17 +414,19 @@ const MainLayout: React.FC = () => {
             (effectiveUser as any)?.job_title ||
             pbAuthRecord?.job_title ||
             null,
+          isSuperAdmin: Boolean(isSuperAdmin || pbAuthRecord?.is_super_admin),
         },
         availableUsers
       ),
-    [effectiveUser, pbAuthRecord, availableUsers]
+    [effectiveUser, pbAuthRecord, isSuperAdmin, availableUsers]
   );
   const isCashApprover = Boolean(
     isSuperAdmin ||
+      isManagingPartner ||
       isPilotTesterUser(effectiveUser) ||
       isPartnerOrSuperadmin ||
       canApproveCashRequisitions(effectiveUser) ||
-      hasFinanceAdminRequisitionRole
+      hasRequisitionParityAccess
   );
   const currentRequisitionActor = useMemo(
     () => ({
@@ -448,10 +453,11 @@ const MainLayout: React.FC = () => {
           (effectiveUser as any)?.roleId
         ) ||
         null,
+      isSuperAdmin: Boolean(isSuperAdmin || pbAuthRecord?.is_super_admin),
       isApproverRole: isCashApprover,
       directoryUsers: availableUsers,
     }),
-    [effectiveUser, pbAuthRecord, isCashApprover, availableUsers]
+    [effectiveUser, pbAuthRecord, isSuperAdmin, isCashApprover, availableUsers]
   );
   const hasRequisitionApprovalItems = useMemo(
     () =>
@@ -463,7 +469,8 @@ const MainLayout: React.FC = () => {
   const hasNativeApprovalsAccess = canAccessApprovalsNav(effectiveUser);
   const canAccessApprovals = hasNativeApprovalsAccess || isCashApprover || hasRequisitionApprovalItems;
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
-  const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
+  const canAccessCashRequisitions =
+    canAccessCashRequisitionsNav(effectiveUser) || hasRequisitionParityAccess;
 
   const pendingCashRequisitionsCount = useMemo(
     () =>

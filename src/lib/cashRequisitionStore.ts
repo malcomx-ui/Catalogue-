@@ -2209,8 +2209,23 @@ export function mergeRequisitionListsWithLocalCache(
       local.budgetDetails.length > 0 &&
       (local.budgetDetails.length > 1 || Boolean(local.budgetDetails[0]?.standardItems));
 
+    const remoteStatus = resolveRequisitionItemStatus(remote);
+    const localStatus = resolveRequisitionItemStatus(local);
+    const remoteTs = Date.parse(String(remote.updatedAt || remote.createdAt || '')) || 0;
+    const localTs = Date.parse(String(local.updatedAt || local.createdAt || '')) || 0;
+    const preserveLocalTerminalDecision =
+      remoteStatus === 'Pending Approval' &&
+      localStatus !== 'Pending Approval' &&
+      (localTs >= remoteTs || remoteTs === 0);
+
     return {
       ...remote,
+      status: preserveLocalTerminalDecision ? localStatus : remote.status,
+      stage: preserveLocalTerminalDecision ? localStatus : remote.stage,
+      currentLevel: preserveLocalTerminalDecision ? local.currentLevel : remote.currentLevel,
+      branchId: remote.branchId || local.branchId,
+      branchName: remote.branchName || local.branchName,
+      branch: remote.branch || local.branch,
       requesterId: remote.requesterId || local.requesterId,
       requesterEmail: remote.requesterEmail || local.requesterEmail,
       requesterName:
@@ -2244,10 +2259,21 @@ export function mergeRequisitionListsWithLocalCache(
         remote.approvalSteps && remote.approvalSteps.length > 0
           ? remote.approvalSteps
           : local.approvalSteps,
-      approverNote: remote.approverNote || local.approverNote,
-      declineReason: remote.declineReason || local.declineReason,
-      cancelReason: remote.cancelReason || local.cancelReason,
-      logs: remote.logs.length > 0 ? remote.logs : local.logs,
+      approverNote: preserveLocalTerminalDecision
+        ? local.approverNote || remote.approverNote
+        : remote.approverNote || local.approverNote,
+      declineReason: preserveLocalTerminalDecision
+        ? local.declineReason || remote.declineReason
+        : remote.declineReason || local.declineReason,
+      cancelReason: preserveLocalTerminalDecision
+        ? local.cancelReason || remote.cancelReason
+        : remote.cancelReason || local.cancelReason,
+      logs:
+        preserveLocalTerminalDecision && local.logs.length > 0
+          ? local.logs
+          : remote.logs.length > 0
+          ? remote.logs
+          : local.logs,
     };
   });
 }
@@ -2506,8 +2532,10 @@ export async function fetchRequisitionsFromPocketBase(options?: {
       try {
         const relayRes = await fetch('/api/requisitions/pb', {
           method: 'GET',
+          cache: 'no-store',
           headers: {
             Authorization: `Bearer ${pb.authStore.token}`,
+            'Cache-Control': 'no-cache',
           },
         });
         if (relayRes.ok) {
@@ -3178,33 +3206,35 @@ export async function updateRequisitionStatusInPocketBase(
       logs: normalized.logs.length > 0 ? normalized.logs : updatedLogs,
     };
     if (typeof fetch === 'function' && typeof window !== 'undefined' && pb.authStore.token) {
-      void fetch('/api/requisitions/pb/sync', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${pb.authStore.token}`,
-        },
-        body: JSON.stringify({
-          items: [
-            {
-              ...record,
-              status: action,
-              stage: action,
-              notes: record?.notes || updatedNotesMeta,
-              logs: merged.logs,
-            },
-          ],
-        }),
-      }).catch(() => {
+      try {
+        await fetch('/api/requisitions/pb/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${pb.authStore.token}`,
+          },
+          body: JSON.stringify({
+            items: [
+              {
+                ...record,
+                status: action,
+                stage: action,
+                notes: record?.notes || updatedNotesMeta,
+                logs: merged.logs,
+              },
+            ],
+          }),
+        });
+      } catch {
         // non-blocking server mirror
-      });
+      }
     }
     return { ok: true, requisition: merged };
   } catch (err: any) {
     const httpStatus = Number(err?.status ?? err?.response?.code ?? 0);
-    // Fallback to verified server decision route when PocketBase updateRule blocks assigned approvers/Super Admin
+    // Fallback to verified server decision route when PocketBase updateRule or schema validation blocks approvers
     if (
-      (httpStatus === 403 || httpStatus === 404) &&
+      (httpStatus === 400 || httpStatus === 403 || httpStatus === 404) &&
       typeof fetch === 'function' &&
       typeof window !== 'undefined' &&
       pb.authStore.token
@@ -3544,6 +3574,8 @@ export interface RequisitionApprovalActor {
   role?: string | null;
   roleId?: string | null;
   roleTitle?: string | null;
+  jobTitle?: string | null;
+  isSuperAdmin?: boolean;
   isApproverRole?: boolean;
   directoryUsers?: ApproverDirectoryCandidate[];
 }
@@ -3686,6 +3718,153 @@ export function hasFinanceAdminRequisitionAccess(
       if (mIds.some((id) => seedIds.has(id)) || (seedEmail && mEmail && seedEmail === mEmail)) {
         const mValues = [m.role, m.roleId, m.roleTitle, m.jobTitle];
         if (mValues.some((v) => isFinanceAdminRequisitionRole(v))) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+export function isRequisitionSuperAdminParityRole(value?: string | null): boolean {
+  if (isFinanceAdminRequisitionRole(value)) return true;
+  const clean = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^role\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return false;
+  if (
+    clean === 'super admin' ||
+    clean === 'superadmin' ||
+    clean === 'system admin' ||
+    clean === 'managing partner'
+  ) {
+    return true;
+  }
+  const tokens = new Set(clean.split(' '));
+  return (tokens.has('managing') && tokens.has('partner')) || (tokens.has('super') && tokens.has('admin'));
+}
+
+export function hasRequisitionSuperAdminParityAccess(
+  user?: {
+    id?: string | null;
+    userId?: string | null;
+    user_id?: string | null;
+    employeeId?: string | null;
+    employee_id?: string | null;
+    email?: string | null;
+    name?: string | null;
+    role?: string | null;
+    roleId?: string | null;
+    role_id?: string | null;
+    roleTitle?: string | null;
+    role_title?: string | null;
+    title?: string | null;
+    jobTitle?: string | null;
+    job_title?: string | null;
+    position?: string | null;
+    isSuperAdmin?: boolean;
+    is_super_admin?: boolean;
+  } | null,
+  directoryUsers?: ApproverDirectoryCandidate[]
+): boolean {
+  if (!user) return false;
+  if (user.isSuperAdmin || user.is_super_admin) return true;
+  if (hasFinanceAdminRequisitionAccess(user, directoryUsers)) return true;
+
+  const seedEmail = String(user.email || '').trim().toLowerCase();
+  if (seedEmail === 'infosightug@gmail.com') return true;
+
+  const directValues = [
+    user.role,
+    user.roleId,
+    user.role_id,
+    user.roleTitle,
+    user.role_title,
+    user.title,
+    user.jobTitle,
+    user.job_title,
+    user.position,
+  ];
+  if (directValues.some((v) => isRequisitionSuperAdminParityRole(v))) {
+    return true;
+  }
+
+  const seedIds = new Set(
+    [user.id, user.userId, user.user_id, user.employeeId, user.employee_id]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  const authRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+  if (authRecord) {
+    const authIds = [authRecord.id, authRecord.employee_id, authRecord.employeeId]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    const authEmail = String(authRecord.email || '').trim().toLowerCase();
+    const matchesAuth =
+      authIds.some((id) => seedIds.has(id)) || Boolean(seedEmail && authEmail && seedEmail === authEmail);
+    if (matchesAuth) {
+      if (authRecord.is_super_admin || authRecord.isSuperAdmin || authEmail === 'infosightug@gmail.com') {
+        return true;
+      }
+      const authValues = [
+        authRecord.role,
+        authRecord.role_id,
+        authRecord.roleId,
+        authRecord.role_title,
+        authRecord.roleTitle,
+        authRecord.title,
+        authRecord.job_title,
+        authRecord.jobTitle,
+        authRecord.position,
+      ];
+      if (authValues.some((v) => isRequisitionSuperAdminParityRole(v))) {
+        return true;
+      }
+    }
+  }
+
+  if (seedIds.size > 0 || seedEmail) {
+    for (const u of directoryUsers || []) {
+      if (!u) continue;
+      const uIds = [u.id, u.userId, u.user_id, (u as any).employeeId, (u as any).employee_id]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      const uEmail = String(u.email || '').trim().toLowerCase();
+      if (uIds.some((id) => seedIds.has(id)) || (seedEmail && uEmail && seedEmail === uEmail)) {
+        if ((u as any).isSuperAdmin || (u as any).is_super_admin) return true;
+        const uValues = [
+          u.role,
+          u.roleId,
+          u.role_id,
+          u.roleTitle,
+          u.role_title,
+          (u as any).title,
+          (u as any).jobTitle,
+          (u as any).job_title,
+        ];
+        if (uValues.some((v) => isRequisitionSuperAdminParityRole(v))) {
+          return true;
+        }
+      }
+    }
+
+    for (const m of readCachedUnifiedDirectory() || []) {
+      if (!m) continue;
+      const mIds = [m.id, m.userId, m.employeeId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      const mEmail = String(m.email || '').trim().toLowerCase();
+      if (mIds.some((id) => seedIds.has(id)) || (seedEmail && mEmail && seedEmail === mEmail)) {
+        const mValues = [m.role, m.roleId, m.roleTitle, m.jobTitle];
+        if (mValues.some((v) => isRequisitionSuperAdminParityRole(v))) {
           return true;
         }
       }
@@ -4140,7 +4319,11 @@ export function canUserApproveRequisition(
     return false;
   }
 
-  if (actor.isApproverRole || hasFinanceAdminRequisitionAccess(actor, actor.directoryUsers)) {
+  if (
+    actor.isApproverRole ||
+    hasRequisitionSuperAdminParityAccess(actor, actor.directoryUsers) ||
+    hasFinanceAdminRequisitionAccess(actor, actor.directoryUsers)
+  ) {
     return true;
   }
 

@@ -16,7 +16,7 @@ import {
   syncAdminFinanceLeaveStatusFromPocketBase,
 } from '../lib/hrSupabase';
 import {
-  hasFinanceAdminRequisitionAccess,
+  hasRequisitionSuperAdminParityAccess,
   isUserInRequisitionApprovalProcess,
   synthesizePendingRequisitionNotifications,
   type CashRequisitionItem,
@@ -204,9 +204,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   }, [effectiveUser, adminFinanceLeaveTick]);
   const isAdmin = isUserAdmin(effectiveUser);
   const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
-  const canApproveRequisitions = Boolean(
-    canApproveCashRequisitions(effectiveUser) ||
-      hasFinanceAdminRequisitionAccess(
+  const hasRequisitionParityAccess = useMemo(
+    () =>
+      hasRequisitionSuperAdminParityAccess(
         {
           id: effectiveUser?.id || pbAuthRecord?.id || null,
           userId:
@@ -236,9 +236,17 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             (effectiveUser as any)?.job_title ||
             pbAuthRecord?.job_title ||
             null,
+          isSuperAdmin: Boolean(isSuperAdmin || pbAuthRecord?.is_super_admin),
         },
         availableUsers
-      )
+      ),
+    [effectiveUser, pbAuthRecord, isSuperAdmin, availableUsers]
+  );
+  const canApproveRequisitions = Boolean(
+    isSuperAdmin ||
+      isManagingPartner ||
+      canApproveCashRequisitions(effectiveUser) ||
+      hasRequisitionParityAccess
   );
   const hasRequisitionApprovalItems = useMemo(
     () =>
@@ -270,16 +278,18 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             ) ||
             (effectiveUser as any)?.title ||
             null,
+          isSuperAdmin: Boolean(isSuperAdmin || pbAuthRecord?.is_super_admin),
           isApproverRole: canApproveRequisitions,
           directoryUsers: availableUsers,
         })
       ),
-    [cashRequisitions, effectiveUser, pbAuthRecord, canApproveRequisitions, availableUsers]
+    [cashRequisitions, effectiveUser, pbAuthRecord, isSuperAdmin, canApproveRequisitions, availableUsers]
   );
   const canAccessApprovals =
     canAccessApprovalsNav(effectiveUser) || canApproveRequisitions || hasRequisitionApprovalItems;
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
-  const canAccessCashRequisitions = canAccessCashRequisitionsNav(effectiveUser);
+  const canAccessCashRequisitions =
+    canAccessCashRequisitionsNav(effectiveUser) || hasRequisitionParityAccess;
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [logoErrorStep, setLogoErrorStep] = useState(0);

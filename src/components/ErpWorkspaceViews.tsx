@@ -26,7 +26,7 @@ import {
 } from '../lib/leaveWorkflow';
 import {
   canUserApproveRequisition,
-  hasFinanceAdminRequisitionAccess,
+  hasRequisitionSuperAdminParityAccess,
   isActivePendingCommitment,
   isUserInRequisitionApprovalProcess,
   type ApproverDirectoryCandidate,
@@ -230,9 +230,9 @@ export const ApprovalsQueueView: React.FC<{
   );
 
   const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
-  const hasFinanceAdminRequisitionRole = useMemo(
+  const hasRequisitionParityAccess = useMemo(
     () =>
-      hasFinanceAdminRequisitionAccess(
+      hasRequisitionSuperAdminParityAccess(
         {
           id: currentUserId || approverActor?.id || pbAuthRecord?.id || null,
           userId:
@@ -274,6 +274,7 @@ export const ApprovalsQueueView: React.FC<{
             (resolvedCurrentUser as any)?.job_title ||
             pbAuthRecord?.job_title ||
             null,
+          isSuperAdmin: Boolean(approverActor?.isSuperAdmin || pbAuthRecord?.is_super_admin),
         },
         resolvedDirectoryUsers
       ),
@@ -294,7 +295,7 @@ export const ApprovalsQueueView: React.FC<{
       canViewApprovals ||
       approverActor?.isSuperAdmin ||
       canApproveCashRequisitions(resolvedCurrentUser) ||
-      hasFinanceAdminRequisitionRole
+      hasRequisitionParityAccess
   );
   const cashApprovalActor = useMemo(
     () => ({
@@ -432,11 +433,7 @@ export const ApprovalsQueueView: React.FC<{
             activeBranchId={activeBranchId}
             activeBranch={activeBranch}
             directoryUsers={resolvedDirectoryUsers}
-            isApprover={Boolean(
-              isApprover ||
-                canApproveCashRequisitions(resolvedCurrentUser) ||
-                hasFinanceAdminRequisitionRole
-            )}
+            isApprover={hasBroadRequisitionVisibility}
             searchQuery={searchQuery}
             requisitions={visibleCashRequisitions}
             notifications={cashNotifications}

@@ -4305,15 +4305,39 @@ function isFinanceAdminRequisitionRoleServer(val: unknown): boolean {
   return tokens.has('assistant') || tokens.has('admin') || tokens.has('administration');
 }
 
+function isRequisitionSuperAdminParityRoleServer(val: unknown): boolean {
+  if (isFinanceAdminRequisitionRoleServer(val)) return true;
+  const clean = String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^role\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return false;
+  if (
+    clean === 'super admin' ||
+    clean === 'superadmin' ||
+    clean === 'system admin' ||
+    clean === 'managing partner'
+  ) {
+    return true;
+  }
+  const tokens = new Set(clean.split(' '));
+  return (tokens.has('managing') && tokens.has('partner')) || (tokens.has('super') && tokens.has('admin'));
+}
+
 function isApproverActor(actor: ReturnType<typeof resolveRequestActor>): boolean {
   if (!actor.hasActor) return true;
   if (actor.isSuperAdmin) return true;
   const role = String(actor.role || '').toLowerCase();
   const roleId = String(actor.roleId || '').toLowerCase();
   if (
-    isFinanceAdminRequisitionRoleServer(actor.role) ||
-    isFinanceAdminRequisitionRoleServer(actor.roleId) ||
-    isFinanceAdminRequisitionRoleServer((actor as any).roleTitle)
+    isRequisitionSuperAdminParityRoleServer(actor.role) ||
+    isRequisitionSuperAdminParityRoleServer(actor.roleId) ||
+    isRequisitionSuperAdminParityRoleServer((actor as any).roleTitle)
   ) {
     return true;
   }
@@ -4329,6 +4353,7 @@ function isApproverActor(actor: ReturnType<typeof resolveRequestActor>): boolean
     role === 'finance_assistant' ||
     roleId === 'role-super-admin' ||
     roleId === 'role-superadmin' ||
+    roleId === 'role-managing-partner' ||
     roleId === 'role-partner' ||
     roleId === 'role-admin' ||
     roleId === 'role-administration-finance' ||
@@ -4535,7 +4560,7 @@ function hasBroadRequisitionRelayVisibility(
     });
   }
 
-  if (rawRoleValues.some((v) => isFinanceAdminRequisitionRoleServer(v))) {
+  if (rawRoleValues.some((v) => isRequisitionSuperAdminParityRoleServer(v))) {
     return true;
   }
 
@@ -4931,6 +4956,7 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
       }
     });
 
+    res.setHeader('Cache-Control', 'no-store');
     const allItems = Array.from(byId.values());
     if (broadVisibility) {
       return res.json({ success: true, items: allItems });
@@ -5028,10 +5054,11 @@ app.post('/api/requisitions/pb/sync', async (req: Request, res: Response) => {
         String(u?.id || '').trim() === String(verifiedUser.id).trim() ||
         (verifiedEmailLower && String(u?.email || '').trim().toLowerCase() === verifiedEmailLower)
     );
+    let matchedPbEmployee: any = null;
     let broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser, db);
     if (!broadVisibility) {
       const pbSyncToken = (await getPbSuperuserToken()) || token;
-      const matchedPbEmployee = await resolvePbEmployeeForRequisitionRelay(verifiedUser, pbSyncToken);
+      matchedPbEmployee = await resolvePbEmployeeForRequisitionRelay(verifiedUser, pbSyncToken);
       if (matchedPbEmployee) {
         broadVisibility = hasBroadRequisitionRelayVisibility(
           verifiedUser,
@@ -5050,6 +5077,8 @@ app.post('/api/requisitions/pb/sync', async (req: Request, res: Response) => {
         matchedDbUser?.id,
         matchedDbUser?.employeeId,
         matchedDbUser?.employee_id,
+        matchedPbEmployee?.id,
+        matchedPbEmployee?.employee_id,
       ]
         .map((v) => String(v || '').trim())
         .filter(Boolean)
@@ -5185,18 +5214,13 @@ app.post('/api/requisitions/pb/:id/decision', async (req: Request, res: Response
       : [];
     const idx = existingList.findIndex((r: any) => String(r?.id || '').trim() === reqId);
     const pbAuthToken = (await getPbSuperuserToken()) || token;
-    let broadVisibility = hasBroadRequisitionRelayVisibility(verifiedUser, matchedDbUser, db);
-    if (!broadVisibility) {
-      const matchedPbEmployee = await resolvePbEmployeeForRequisitionRelay(verifiedUser, pbAuthToken);
-      if (matchedPbEmployee) {
-        broadVisibility = hasBroadRequisitionRelayVisibility(
-          verifiedUser,
-          matchedDbUser,
-          db,
-          matchedPbEmployee
-        );
-      }
-    }
+    const matchedPbEmployee = await resolvePbEmployeeForRequisitionRelay(verifiedUser, pbAuthToken);
+    let broadVisibility = hasBroadRequisitionRelayVisibility(
+      verifiedUser,
+      matchedDbUser,
+      db,
+      matchedPbEmployee
+    );
 
     let currentRecord: any = idx >= 0 ? existingList[idx] : null;
     if (!currentRecord) {
@@ -5230,6 +5254,8 @@ app.post('/api/requisitions/pb/:id/decision', async (req: Request, res: Response
         matchedDbUser?.id,
         matchedDbUser?.employeeId,
         matchedDbUser?.employee_id,
+        matchedPbEmployee?.id,
+        matchedPbEmployee?.employee_id,
       ]
         .map((v) => String(v || '').trim())
         .filter(Boolean)

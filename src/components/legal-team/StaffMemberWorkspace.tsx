@@ -71,6 +71,7 @@ import {
   fetchRequisitionsFromPocketBase,
   formatRequisitionMoney,
   getRequisitionApprovalSummary,
+  hasRequisitionSuperAdminParityAccess,
   isUserInRequisitionApprovalProcess,
   loadLocalRequisitions,
   matchesRequisitionStatusFilter,
@@ -409,7 +410,54 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   const configuredHolidays = systemSettings?.publicHolidays;
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isAdmin = !isPersonalMode && isUserAdmin(effectiveUser);
-  const isCashApprover = canApproveCashRequisitions(effectiveUser);
+  const pbAuthForRequisitionRole = (pb?.authStore?.record as Record<string, any> | null) || null;
+  const hasRequisitionParityAccess = useMemo(
+    () =>
+      hasRequisitionSuperAdminParityAccess(
+        {
+          id: effectiveUser?.id || pbAuthForRequisitionRole?.id || null,
+          userId:
+            (effectiveUser as any)?.userId || effectiveUser?.id || pbAuthForRequisitionRole?.id || null,
+          employeeId:
+            (effectiveUser as any)?.employeeId ||
+            (effectiveUser as any)?.employee_id ||
+            pbAuthForRequisitionRole?.employee_id ||
+            null,
+          email: effectiveUser?.email || pbAuthForRequisitionRole?.email || null,
+          name:
+            effectiveUser?.name ||
+            pbAuthForRequisitionRole?.name ||
+            pbAuthForRequisitionRole?.full_name ||
+            null,
+          role: effectiveUser?.role || pbAuthForRequisitionRole?.role || null,
+          roleId:
+            (effectiveUser as any)?.roleId ||
+            (effectiveUser as any)?.role_id ||
+            pbAuthForRequisitionRole?.role_id ||
+            null,
+          roleTitle:
+            (effectiveUser as any)?.roleTitle ||
+            (effectiveUser as any)?.role_title ||
+            pbAuthForRequisitionRole?.role_title ||
+            (effectiveUser as any)?.title ||
+            pbAuthForRequisitionRole?.title ||
+            null,
+          jobTitle:
+            (effectiveUser as any)?.jobTitle ||
+            (effectiveUser as any)?.job_title ||
+            pbAuthForRequisitionRole?.job_title ||
+            null,
+          isSuperAdmin: Boolean(
+            (effectiveUser as any)?.isSuperAdmin || pbAuthForRequisitionRole?.is_super_admin
+          ),
+        },
+        availableUsers
+      ),
+    [effectiveUser, pbAuthForRequisitionRole, availableUsers]
+  );
+  const isCashApprover = Boolean(
+    canApproveCashRequisitions(effectiveUser) || hasRequisitionParityAccess
+  );
   const hasBaseApprovalsAccess = canAccessApprovalsNav(effectiveUser) || isCashApprover;
   const isOnlyFinanceAssistant = useMemo(
     () =>
@@ -1039,18 +1087,41 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         staff.name ||
         pbAuthUserName ||
         null,
-      role: (isPersonalMode ? effectiveUser?.role : staff.role) || staff.role || null,
+      role:
+        (isPersonalMode ? effectiveUser?.role || pbAuthRecord?.role : staff.role) ||
+        staff.role ||
+        null,
       roleId:
         (isPersonalMode
-          ? (effectiveUser as any)?.roleId || (effectiveUser as any)?.role_id
+          ? (effectiveUser as any)?.roleId ||
+            (effectiveUser as any)?.role_id ||
+            pbAuthRecord?.role_id
           : null) || null,
-      roleTitle: staff.roleTitle || (isPersonalMode ? (effectiveUser as any)?.title : null) || null,
+      roleTitle:
+        (isPersonalMode
+          ? (effectiveUser as any)?.roleTitle ||
+            (effectiveUser as any)?.role_title ||
+            pbAuthRecord?.role_title ||
+            (effectiveUser as any)?.title
+          : null) ||
+        staff.roleTitle ||
+        null,
+      jobTitle:
+        (isPersonalMode
+          ? (effectiveUser as any)?.jobTitle ||
+            (effectiveUser as any)?.job_title ||
+            pbAuthRecord?.job_title
+          : null) || null,
+      isSuperAdmin: Boolean(
+        isPersonalMode && ((effectiveUser as any)?.isSuperAdmin || pbAuthRecord?.is_super_admin)
+      ),
       isApproverRole: isCashApprover,
       directoryUsers: availableUsers,
     }),
     [
       isPersonalMode,
       effectiveUser,
+      pbAuthRecord,
       staff.userId,
       staff.id,
       staff.employeeId,

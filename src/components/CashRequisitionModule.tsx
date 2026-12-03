@@ -52,7 +52,7 @@ import {
   applyRequisitionDecision,
   buildSubmissionRequisitionNotification,
   canUserApproveRequisition,
-  hasFinanceAdminRequisitionAccess,
+  hasRequisitionSuperAdminParityAccess,
   fetchRequisitionsFromPocketBase,
   createRequisitionInPocketBase,
   updateRequisitionStatusInPocketBase,
@@ -146,7 +146,7 @@ export default function CashRequisitionModule({
     () =>
       Boolean(
         isApprover ||
-          hasFinanceAdminRequisitionAccess(
+          hasRequisitionSuperAdminParityAccess(
             {
               id: currentUserId || pbAuthRecord?.id || null,
               userId: currentUserId || pbAuthRecord?.id || null,
@@ -157,6 +157,7 @@ export default function CashRequisitionModule({
               roleId: currentUserRoleId || pbAuthRecord?.role_id || null,
               roleTitle: currentUserRole || pbAuthRecord?.role_title || null,
               jobTitle: pbAuthRecord?.job_title || null,
+              isSuperAdmin: Boolean(pbAuthRecord?.is_super_admin),
             },
             directoryUsers
           )
@@ -410,7 +411,12 @@ export default function CashRequisitionModule({
       if (onRefreshRequisitions) {
         await onRefreshRequisitions();
       } else {
-        const remote = await fetchRequisitionsFromPocketBase();
+        const remote = await fetchRequisitionsFromPocketBase({
+          requesterId: currentUserId || currentUserEmployeeId,
+          requesterIds: [currentUserId, currentUserEmployeeId],
+          requesterEmail: currentUserEmail,
+          requesterName: currentUserName,
+        });
         if (remote !== null) {
           setLocalRequisitions(remote);
         }
