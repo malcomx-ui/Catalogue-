@@ -957,6 +957,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     [celebrants]
   );
 
+  const displayedCelebrants = useMemo(
+    () => (hasBirthdayToday ? celebrants.filter((c) => c.isToday) : celebrants),
+    [celebrants, hasBirthdayToday]
+  );
+
   const upcomingCelebrantIdsKey = useMemo(
     () => upcomingBirthdayRecords.map((r) => r.id).join(','),
     [upcomingBirthdayRecords]
@@ -2325,42 +2330,51 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   : 'divide-[#E5E8EC] dark:divide-[#2E3742]'
               }`}
             >
-              {celebrants.length === 0 ? (
+              {displayedCelebrants.length === 0 ? (
                 <div className="px-5 py-6 text-center text-xs text-[#556B82] dark:text-slate-400">
                   No staff birthdays in the next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} days.
                 </div>
-              ) : celebrants.map((celebrant) => {
+              ) : displayedCelebrants.map((celebrant) => {
                 const isWishOpen = activeWishId === celebrant.id;
+                const isTodayRow = celebrant.isToday;
                 return (
                   <div
                     key={celebrant.id}
                     className={`p-4 space-y-2.5 transition-colors duration-150 ${
-                      hasBirthdayToday
-                        ? celebrant.isToday
-                          ? 'bg-[#DBEAFE]/45 dark:bg-[#0070F2]/15 hover:bg-[#DBEAFE]/70 dark:hover:bg-[#0070F2]/25'
-                          : 'hover:bg-[#DBEAFE]/35 dark:hover:bg-[#0070F2]/10'
+                      isTodayRow
+                        ? 'bg-gradient-to-br from-[#0057D2] to-[#0070F2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]'
                         : 'hover:bg-[#F5F6F7]/75 dark:hover:bg-[#242C35]/50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div
-                          className={`w-8 h-8 rounded-md text-white text-[11px] font-display font-bold flex items-center justify-center shrink-0 ${
-                            hasBirthdayToday && celebrant.isToday
-                              ? 'bg-[#0070F2]'
-                              : 'bg-[#1B2A38] dark:bg-[#0070F2]'
+                          className={`w-8 h-8 rounded-md text-[11px] font-display font-bold flex items-center justify-center shrink-0 ${
+                            isTodayRow
+                              ? 'bg-white/20 text-white border border-white/25'
+                              : 'bg-[#1B2A38] dark:bg-[#0070F2] text-white'
                           }`}
                         >
                           {getInitials(celebrant.name)}
                         </div>
                         <div className="min-w-0">
-                          <p className="text-xs font-bold text-[#1D2D3E] dark:text-white truncate">
+                          <p
+                            className={`text-xs font-bold truncate ${
+                              isTodayRow ? 'text-white' : 'text-[#1D2D3E] dark:text-white'
+                            }`}
+                          >
                             {celebrant.name}
                           </p>
-                          <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate">
+                          <p
+                            className={`text-[11px] truncate ${
+                              isTodayRow ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'
+                            }`}
+                          >
                             <span
                               className={
-                                celebrant.isToday || celebrant.isWithinThreeDays
+                                isTodayRow
+                                  ? 'font-semibold text-white'
+                                  : celebrant.isWithinThreeDays
                                   ? 'font-semibold text-[#0070F2] dark:text-[#4DB1FF]'
                                   : ''
                               }
@@ -2379,7 +2393,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           setActiveWishId(isWishOpen ? null : celebrant.id);
                           setWishDraft('');
                         }}
-                        className="px-2.5 py-1 rounded-md bg-white dark:bg-[#242C35] hover:bg-[#0070F2] hover:text-white border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-[11px] font-semibold text-[#1D2D3E] dark:text-slate-200 transition-all duration-150 cursor-pointer shrink-0"
+                        className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-all duration-150 cursor-pointer shrink-0 ${
+                          isTodayRow
+                            ? 'bg-white/15 hover:bg-white text-white hover:text-[#0057D2] border-white/30 hover:border-white'
+                            : 'bg-white dark:bg-[#242C35] hover:bg-[#0070F2] hover:text-white border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-[#1D2D3E] dark:text-slate-200'
+                        }`}
                       >
                         {isWishOpen ? 'Close' : 'Wish'}
                       </button>
@@ -2398,13 +2416,21 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                             }
                           }}
                           placeholder={`Wish ${celebrant.name.split(' ')[0]}...`}
-                          className="flex-1 h-8 px-2.5 text-xs rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100 focus:outline-none focus:border-[#0070F2] focus:ring-2 focus:ring-[#0070F2]/15 transition-all duration-150"
+                          className={`flex-1 h-8 px-2.5 text-xs rounded-md border focus:outline-none focus:ring-2 transition-all duration-150 ${
+                            isTodayRow
+                              ? 'bg-white/95 border-white/60 text-[#1D2D3E] placeholder:text-[#556B82] focus:border-white focus:ring-white/30'
+                              : 'bg-white dark:bg-[#242C35] border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100 focus:border-[#0070F2] focus:ring-[#0070F2]/15'
+                          }`}
                         />
                         <button
                           type="button"
                           disabled={sendingWishId === celebrant.id || !wishDraft.trim()}
                           onClick={() => void handleSendBirthdayWish(celebrant)}
-                          className="h-8 px-2.5 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors duration-150 cursor-pointer shrink-0"
+                          className={`h-8 px-2.5 rounded-md disabled:opacity-50 text-xs font-semibold inline-flex items-center gap-1 transition-colors duration-150 cursor-pointer shrink-0 ${
+                            isTodayRow
+                              ? 'bg-white text-[#0057D2] hover:bg-[#EBF5FF]'
+                              : 'bg-[#0070F2] hover:bg-[#0057D2] text-white'
+                          }`}
                         >
                           {sendingWishId === celebrant.id ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2421,16 +2447,34 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           <div
                             key={w.id}
                             className={`px-2.5 py-1.5 rounded-md border text-[11px] ${
-                              hasBirthdayToday
-                                ? 'bg-white/90 dark:bg-[#172536] border-[#BFDBFE] dark:border-[#0070F2]/30'
+                              isTodayRow
+                                ? 'bg-white/15 border-white/25'
                                 : 'bg-[#F5F6F7] dark:bg-[#242C35] border-[#E5E8EC] dark:border-[#2E3742]'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-[#1D2D3E] dark:text-slate-200">{w.sender}</span>
-                              <span className="text-[10px] text-[#556B82] tabular-nums">{w.createdAt}</span>
+                              <span
+                                className={`font-semibold ${
+                                  isTodayRow ? 'text-white' : 'text-[#1D2D3E] dark:text-slate-200'
+                                }`}
+                              >
+                                {w.sender}
+                              </span>
+                              <span
+                                className={`text-[10px] tabular-nums ${
+                                  isTodayRow ? 'text-[#D6EAFF]' : 'text-[#556B82]'
+                                }`}
+                              >
+                                {w.createdAt}
+                              </span>
                             </div>
-                            <p className="text-[#556B82] dark:text-slate-300 mt-0.5">{w.message}</p>
+                            <p
+                              className={`mt-0.5 ${
+                                isTodayRow ? 'text-[#EBF5FF]' : 'text-[#556B82] dark:text-slate-300'
+                              }`}
+                            >
+                              {w.message}
+                            </p>
                           </div>
                         ))}
                       </div>
