@@ -11,9 +11,29 @@ export const DOB_CANDIDATE_KEYS = [
   'birthday',
   'dateOfBirth',
   'birthDate',
+  'birthdate',
+  'birthDay',
+  'birth_day',
+  'dob_iso',
+  'date_of_birth_iso',
 ] as const;
 
 export type DobCandidateKey = (typeof DOB_CANDIDATE_KEYS)[number];
+
+const NESTED_DOB_CONTAINER_KEYS = [
+  'employee',
+  'hrEmployee',
+  'hr_employee',
+  'profile',
+  'user',
+  'staff',
+  'personal',
+  'personal_info',
+  'personalInfo',
+  'metadata',
+  'meta',
+  'expand',
+] as const;
 
 const SHORT_MONTHS = [
   'Jan',
@@ -155,6 +175,11 @@ export function extractBirthDateParts(raw?: unknown): BirthDateParts | null {
     return extractEatPartsFromDateObject(raw);
   }
 
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || Math.abs(raw) < 86400000) return null;
+    return extractEatPartsFromDateObject(new Date(raw));
+  }
+
   const trimmed = String(raw).trim();
   if (!trimmed) return null;
 
@@ -170,8 +195,43 @@ export function extractBirthDateParts(raw?: unknown): BirthDateParts | null {
     return null;
   }
 
-  // 1. ISO date or PocketBase datetime prefix: YYYY-MM-DD or YYYY-MM-DD[T ]HH:mm:ss...
-  const isoPrefix = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|[T\s])/);
+  // 1. ISO date or PocketBase datetime: YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD or with time/timezone
+  const isoDateTimeMatch = trimmed.match(
+    /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i
+  );
+  if (isoDateTimeMatch) {
+    const year = Number(isoDateTimeMatch[1]);
+    const month = Number(isoDateTimeMatch[2]);
+    const day = Number(isoDateTimeMatch[3]);
+    const hourStr = isoDateTimeMatch[4];
+    const minStr = isoDateTimeMatch[5];
+    const secStr = isoDateTimeMatch[6];
+    const tzStr = isoDateTimeMatch[7];
+
+    // If an explicit timezone is present and time is non-midnight (e.g. "1992-12-02 21:00:00.000Z"
+    // representing midnight EAT "1992-12-03 00:00:00+03:00") or has a non-Z offset, resolve in EAT
+    // so EAT dates stored as UTC timestamps never shift backward by 1 day.
+    if (tzStr) {
+      const hour = Number(hourStr ?? 0);
+      const min = Number(minStr ?? 0);
+      const sec = Number(secStr ?? 0);
+      const isUtcMidnight =
+        tzStr.toUpperCase() === 'Z' && hour === 0 && min === 0 && sec === 0;
+      if (!isUtcMidnight) {
+        const isoNormalized = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}${tzStr.toUpperCase() === 'Z' ? 'Z' : tzStr}`;
+        const parsedTs = new Date(isoNormalized);
+        if (!Number.isNaN(parsedTs.getTime())) {
+          const eatParts = extractEatPartsFromDateObject(parsedTs);
+          if (eatParts) return eatParts;
+        }
+      }
+    }
+
+    return validateBirthDateParts(year, month, day);
+  }
+
+  // Fallback for ISO prefix followed by trailing metadata text
+  const isoPrefix = trimmed.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[T\s])/);
   if (isoPrefix) {
     return validateBirthDateParts(
       Number(isoPrefix[1]),
@@ -180,8 +240,8 @@ export function extractBirthDateParts(raw?: unknown): BirthDateParts | null {
     );
   }
 
-  // 2. East Africa / UK day-first format: DD/MM/YYYY or DD-MM-YYYY
-  const dmyMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  // 2. East Africa / UK day-first format: DD/MM/YYYY, DD-MM-YYYY, or DD.MM.YYYY
+  const dmyMatch = trimmed.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
   if (dmyMatch) {
     const first = Number(dmyMatch[1]);
     const second = Number(dmyMatch[2]);
@@ -191,34 +251,63 @@ export function extractBirthDateParts(raw?: unknown): BirthDateParts | null {
     return validateBirthDateParts(year, first, second);
   }
 
-  // 3. Natural calendar strings (e.g., "10 Dec 1985", "December 10, 1985") parsed directly
-  const dayMonthYearMatch = trimmed.match(/^(\d{1,2})\s+([A-Za-z]{3,9}),?\s+(\d{4})$/);
+  // 3. Natural calendar strings (e.g., "10 Dec 1985", "3rd Dec 1985", "December 10, 1985")
+  const resolveMonthIndex = (token: string): number => {
+    const clean = token.replace(/\.$/, '').toLowerCase();
+    return LONG_MONTHS.findIndex(
+      (m, idx) => m.toLowerCase() === clean || SHORT_MONTHS[idx].toLowerCase() === clean
+    );
+  };
+
+  const dayMonthYearMatch = trimmed.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9}\.?),?\s+(\d{4})$/i);
   if (dayMonthYearMatch) {
     const day = Number(dayMonthYearMatch[1]);
-    const monthToken = dayMonthYearMatch[2].toLowerCase();
     const year = Number(dayMonthYearMatch[3]);
-    const monthIdx = LONG_MONTHS.findIndex(
-      (m, idx) => m.toLowerCase() === monthToken || SHORT_MONTHS[idx].toLowerCase() === monthToken
-    );
+    const monthIdx = resolveMonthIndex(dayMonthYearMatch[2]);
     if (monthIdx >= 0) {
       return validateBirthDateParts(year, monthIdx + 1, day);
     }
   }
 
-  const monthDayYearMatch = trimmed.match(/^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})$/);
+  const monthDayYearMatch = trimmed.match(/^([A-Za-z]{3,9}\.?)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/i);
   if (monthDayYearMatch) {
-    const monthToken = monthDayYearMatch[1].toLowerCase();
+    const monthIdx = resolveMonthIndex(monthDayYearMatch[1]);
     const day = Number(monthDayYearMatch[2]);
     const year = Number(monthDayYearMatch[3]);
-    const monthIdx = LONG_MONTHS.findIndex(
-      (m, idx) => m.toLowerCase() === monthToken || SHORT_MONTHS[idx].toLowerCase() === monthToken
-    );
     if (monthIdx >= 0) {
       return validateBirthDateParts(year, monthIdx + 1, day);
     }
   }
 
-  // 4. Fallback for other Date-parseable values using Africa/Kampala
+  // 4. Month-day-only birthday formats without year (e.g. "12-03", "03 Dec", "Dec 3", "December 3rd")
+  const monthDayIsoMatch = trimmed.match(/^(\d{1,2})-(\d{1,2})$/);
+  if (monthDayIsoMatch) {
+    const month = Number(monthDayIsoMatch[1]);
+    const day = Number(monthDayIsoMatch[2]);
+    const monthFirst = validateBirthDateParts(2000, month, day);
+    if (monthFirst) return monthFirst;
+    return validateBirthDateParts(2000, day, month);
+  }
+
+  const dayMonthOnlyMatch = trimmed.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9}\.?)$/i);
+  if (dayMonthOnlyMatch) {
+    const day = Number(dayMonthOnlyMatch[1]);
+    const monthIdx = resolveMonthIndex(dayMonthOnlyMatch[2]);
+    if (monthIdx >= 0) {
+      return validateBirthDateParts(2000, monthIdx + 1, day);
+    }
+  }
+
+  const monthDayOnlyMatch = trimmed.match(/^([A-Za-z]{3,9}\.?)\s+(\d{1,2})(?:st|nd|rd|th)?$/i);
+  if (monthDayOnlyMatch) {
+    const monthIdx = resolveMonthIndex(monthDayOnlyMatch[1]);
+    const day = Number(monthDayOnlyMatch[2]);
+    if (monthIdx >= 0) {
+      return validateBirthDateParts(2000, monthIdx + 1, day);
+    }
+  }
+
+  // 5. Fallback for other Date-parseable values using Africa/Kampala
   const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
   return extractEatPartsFromDateObject(parsed);
@@ -388,15 +477,48 @@ export function extractExplicitDobUpdate(
  * checking all supported candidate keys (`date_of_birth`, `birth_date`, `dob`, `birthday`,
  * `dateOfBirth`, `birthDate`) in priority order.
  */
+function extractDobFromObjectWithDepth(
+  record: Record<string, any> | null | undefined,
+  depth: number,
+  seen: Set<object>
+): string | null {
+  if (!record || typeof record !== 'object' || seen.has(record)) return null;
+  seen.add(record);
+
+  for (const key of DOB_CANDIDATE_KEYS) {
+    const normalized = normalizeDobIsoValue(record[key]);
+    if (normalized) return normalized;
+  }
+
+  if (depth >= 2) return null;
+
+  for (const containerKey of NESTED_DOB_CONTAINER_KEYS) {
+    const nested = record[containerKey];
+    if (!nested || typeof nested !== 'object') continue;
+    if (containerKey === 'expand') {
+      for (const expandedVal of Object.values(nested)) {
+        if (expandedVal && typeof expandedVal === 'object') {
+          const found = extractDobFromObjectWithDepth(expandedVal as Record<string, any>, depth + 1, seen);
+          if (found) return found;
+        }
+      }
+      continue;
+    }
+    const found = extractDobFromObjectWithDepth(nested as Record<string, any>, depth + 1, seen);
+    if (found) return found;
+  }
+
+  return null;
+}
+
 export function extractDobFromRecord(
   ...records: Array<Record<string, any> | null | undefined>
 ): string | null {
+  const seen = new Set<object>();
   for (const record of records) {
     if (!record || typeof record !== 'object') continue;
-    for (const key of DOB_CANDIDATE_KEYS) {
-      const normalized = normalizeDobIsoValue(record[key]);
-      if (normalized) return normalized;
-    }
+    const found = extractDobFromObjectWithDepth(record, 0, seen);
+    if (found) return found;
   }
   return null;
 }

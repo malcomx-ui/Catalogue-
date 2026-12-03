@@ -2618,6 +2618,7 @@ export const PocketBaseService = {
             is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
             has_user_account: true,
             is_system_user: true,
+            date_of_birth: extractDobFromRecord(emp),
           });
         }
       });
@@ -2670,6 +2671,7 @@ export const PocketBaseService = {
             is_level1_approver: Boolean(ov.is_level1_approver ?? ov.isLevel1Approver),
             is_level2_approver: Boolean(ov.is_level2_approver ?? ov.isLevel2Approver),
             is_final_approver: Boolean(ov.is_final_approver ?? ov.isFinalApprover),
+            date_of_birth: extractDobFromRecord(ov),
           });
         }
       });
@@ -2842,6 +2844,17 @@ export const PocketBaseService = {
       const hasUserAccountFlag = resolveSystemFlag('has_user_account', 'hasUserAccount', true);
       const isSystemUserFlag = resolveSystemFlag('is_system_user', 'isSystemUser', hasUserAccountFlag);
 
+      const empUpdatedMs = Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || matchedEmp?.updatedAt || '')) || 0;
+      const latestRemoteDobMs = Math.max(pbUpdatedMs, serverUpdatedMs, empUpdatedMs);
+      const remoteDob = extractDobFromRecord(matchedEmp, rawPb, serverProf, u);
+      const explicitOvDob = extractExplicitDobUpdate(ov);
+      const preferOvDob =
+        explicitOvDob.present &&
+        (explicitOvDob.value !== null
+          ? !remoteDob || ovUpdatedMs >= latestRemoteDobMs - 5000
+          : ovUpdatedMs > 0 && latestRemoteDobMs > 0 && ovUpdatedMs > latestRemoteDobMs + 5000);
+      const resolvedDob = preferOvDob ? explicitOvDob.value : (remoteDob || explicitOvDob.value);
+
       staffList[idx] = {
         ...u,
         role: hydratedRoleMeta.role as any,
@@ -2868,6 +2881,8 @@ export const PocketBaseService = {
         is_level2_approver: isL2,
         isFinalApprover: isFinal,
         is_final_approver: isFinal,
+        dateOfBirth: resolvedDob,
+        date_of_birth: resolvedDob,
       };
     });
 

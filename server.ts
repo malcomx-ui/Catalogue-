@@ -3415,6 +3415,22 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         ? resolveCanonicalBranch(prev.branchId || prev.branch_id, prev.branchName || prev.branch_name || prev.branch)
         : resolveCanonicalBranch(p.branch_id || prev.branchId, p.branch_name || p.branch || prev.branchName);
 
+      const resolvedProfileDob =
+        matchedEmp?.date_of_birth ||
+        matchedEmp?.birth_date ||
+        matchedEmp?.dob ||
+        matchedEmp?.birthday ||
+        p.date_of_birth ||
+        p.birth_date ||
+        p.dob ||
+        p.birthday ||
+        prev.date_of_birth ||
+        prev.dateOfBirth ||
+        prev.birth_date ||
+        prev.dob ||
+        prev.birthday ||
+        null;
+
       mergedByEmail.set(em, {
         ...prev,
         ...p,
@@ -3445,6 +3461,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         is_level1_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isLevel1Approver !== undefined ? Boolean(prev.isLevel1Approver) : Boolean(p.is_level1_approver ?? prev.isLevel1Approver),
         is_level2_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isLevel2Approver !== undefined ? Boolean(prev.isLevel2Approver) : Boolean(p.is_level2_approver ?? prev.isLevel2Approver),
         is_final_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isFinalApprover !== undefined ? Boolean(prev.isFinalApprover) : Boolean(p.is_final_approver ?? prev.isFinalApprover),
+        ...(resolvedProfileDob ? { date_of_birth: resolvedProfileDob, dateOfBirth: resolvedProfileDob } : {}),
         updatedAt: prevUpdatedMs > pbUpdatedMs ? (prev.updatedAt || prev.updated_at) : (p.updated || p.updated_at || prev.updatedAt),
       });
     });

@@ -559,6 +559,18 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           // ignore
         }
       }
+      if (Array.isArray(unifiedRes) && unifiedRes.length > 0) {
+        unifiedRes.forEach((member) => {
+          const memberDob = extractDobFromRecord(member as any);
+          if (!memberDob) return;
+          const keys = [member.id, member.employeeId, member.userId, member.email]
+            .map((k) => String(k || '').trim().toLowerCase())
+            .filter(Boolean);
+          keys.forEach((k) => {
+            if (!dobLookup[k]) dobLookup[k] = memberDob;
+          });
+        });
+      }
       setEmployeeDobMap(dobLookup);
       setEmployeePhoneMap(phoneLookup);
       setEmployeeJoinedMap(joinedLookup);
@@ -898,8 +910,12 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
           (effectiveUser?.id && String(effectiveUser.id) === idStr)
       );
 
+      const empIdKey = String((u as any).employeeId || (u as any).employee_id || '').trim().toLowerCase();
+      const userIdKey = String((u as any).userId || (u as any).user_id || '').trim().toLowerCase();
       const dob =
         employeeDobMap[idStr.toLowerCase()] ||
+        (empIdKey ? employeeDobMap[empIdKey] : undefined) ||
+        (userIdKey ? employeeDobMap[userIdKey] : undefined) ||
         (em ? employeeDobMap[em] : undefined) ||
         extractDobFromRecord(u);
       const bdayMeta = isBirthdayUpcomingWithin30Days(dob);

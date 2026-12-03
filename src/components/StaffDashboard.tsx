@@ -807,9 +807,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     effectiveUser?.branchName,
   ]);
 
-  // Next-10-days Staff Birthdays & Wishes (derived synchronously from cached/memoized staff in EAT without extra fetches or flicker)
+  // Next-10-days Staff Birthdays & Wishes (derived in EAT from unified firm staff directory + fallback users)
   const [eatTodayKey, setEatTodayKey] = useState<string>(() => getEatDateParts().dateKey);
   const [birthdayRevision, setBirthdayRevision] = useState<number>(0);
+  const [unifiedStaffDirectory, setUnifiedStaffDirectory] = useState<UnifiedStaffMember[]>(
+    () => readCachedUnifiedDirectory() || []
+  );
   const [dbWishesByCelebrant, setDbWishesByCelebrant] = useState<
     Record<string, Array<{ id: string; sender: string; message: string; createdAt: string }>>
   >({});
@@ -817,19 +820,45 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [wishDraft, setWishDraft] = useState<string>('');
   const [sendingWishId, setSendingWishId] = useState<string | null>(null);
 
+  const refreshBirthdayDirectory = useCallback(
+    async (forceRefresh: boolean = false) => {
+      try {
+        const list = await loadUnifiedDirectory({
+          forceRefresh,
+          reconcile: false,
+          fallbackUsers: availableUsers,
+        });
+        if (Array.isArray(list) && list.length > 0) {
+          setUnifiedStaffDirectory(list);
+        } else {
+          const fallbackCached = readCachedUnifiedDirectory();
+          if (Array.isArray(fallbackCached) && fallbackCached.length > 0) {
+            setUnifiedStaffDirectory(fallbackCached);
+          }
+        }
+        setBirthdayRevision((r) => r + 1);
+      } catch {
+        // Keep current cached directory + fallbackUsers without disrupting dashboard render
+      }
+    },
+    [availableUsers]
+  );
+
   const upcomingBirthdayRecords = useMemo<UpcomingWindowBirthdayRecord[]>(() => {
-    // Re-evaluate whenever cached unified directory or EAT calendar day changes
+    // Re-evaluate whenever unified directory, cached directory, or EAT calendar day changes
     void eatTodayKey;
     void birthdayRevision;
     const cachedUnified = readCachedUnifiedDirectory();
+    const effectiveUnifiedStaff =
+      unifiedStaffDirectory.length > 0 ? unifiedStaffDirectory : cachedUnified;
     return computeUpcomingStaffBirthdaysWithinDays(
       {
-        unifiedStaff: cachedUnified,
+        unifiedStaff: effectiveUnifiedStaff,
         fallbackUsers: availableUsers,
       },
       UPCOMING_BIRTHDAYS_WINDOW_DAYS
     );
-  }, [availableUsers, eatTodayKey, birthdayRevision]);
+  }, [unifiedStaffDirectory, availableUsers, eatTodayKey, birthdayRevision]);
 
   const celebrants = useMemo<BirthdayCelebrant[]>(() => {
     void birthdayRevision;
@@ -935,15 +964,29 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   }, [loadBirthdayWishes]);
 
   useEffect(() => {
+    void refreshBirthdayDirectory(true);
+  }, [refreshBirthdayDirectory, effectiveUser?.id]);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const handleBirthdaysUpdated = () => {
+      const cached = readCachedUnifiedDirectory();
+      if (Array.isArray(cached) && cached.length > 0) {
+        setUnifiedStaffDirectory(cached);
+      }
       setBirthdayRevision((r) => r + 1);
+      void refreshBirthdayDirectory(true);
       void loadBirthdayWishes({ skipCache: true });
     };
 
     const handleEmployeesUpdated = () => {
+      const cached = readCachedUnifiedDirectory();
+      if (Array.isArray(cached) && cached.length > 0) {
+        setUnifiedStaffDirectory(cached);
+      }
       setBirthdayRevision((r) => r + 1);
+      void refreshBirthdayDirectory(true);
     };
 
     const checkDayRollover = () => {
@@ -951,26 +994,32 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       setEatTodayKey((prev) => (prev === nextKey ? prev : nextKey));
     };
 
+    const handleFocusRefresh = () => {
+      checkDayRollover();
+      void refreshBirthdayDirectory(true);
+    };
+
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         checkDayRollover();
+        void refreshBirthdayDirectory(true);
       }
     };
 
     const intervalId = window.setInterval(checkDayRollover, 15 * 60 * 1000);
     window.addEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleBirthdaysUpdated);
     window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleEmployeesUpdated);
-    window.addEventListener('focus', checkDayRollover);
+    window.addEventListener('focus', handleFocusRefresh);
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       window.clearInterval(intervalId);
       window.removeEventListener(STAFF_BIRTHDAYS_UPDATED_EVENT, handleBirthdaysUpdated);
       window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleEmployeesUpdated);
-      window.removeEventListener('focus', checkDayRollover);
+      window.removeEventListener('focus', handleFocusRefresh);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [loadBirthdayWishes]);
+  }, [loadBirthdayWishes, refreshBirthdayDirectory]);
 
   const handleSendBirthdayWish = async (celebrant: BirthdayCelebrant) => {
     const cleanMsg = wishDraft.trim();
@@ -1101,9 +1150,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [myLeaveHistory, setMyLeaveHistory] = useState<
     Array<{ id: string; employee_id: string; leave_type: string; start_date: string; end_date: string; status: string; employeeEmail?: string }>
   >([]);
-  const [unifiedStaffDirectory, setUnifiedStaffDirectory] = useState<UnifiedStaffMember[]>(
-    () => readCachedUnifiedDirectory() || []
-  );
   const [submittingLeave, setSubmittingLeave] = useState(false);
   const [myLeaveSnapshots, setMyLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
     readCachedLeaveYearSnapshots()

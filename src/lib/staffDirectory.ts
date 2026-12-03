@@ -524,10 +524,16 @@ export function mergeUnifiedStaffRecords(
     const department =
       String(ov.department || e.department || '').trim() || branchMeta.name;
 
+    const serverDob = extractDobFromRecord(e, u, cluster.fallbackRow);
+    const empUpdatedMs = Date.parse(String(e.updated || e.updated_at || e.updatedAt || '')) || 0;
+    const latestRemoteUpdatedMs = Math.max(userUpdatedMs, empUpdatedMs);
     const explicitOverrideDob = extractExplicitDobUpdate(ov);
-    const dob = explicitOverrideDob.present
-      ? explicitOverrideDob.value
-      : extractDobFromRecord(e, u, cluster.fallbackRow);
+    const preferOvDob =
+      explicitOverrideDob.present &&
+      (explicitOverrideDob.value !== null
+        ? !serverDob || ovUpdatedMs >= latestRemoteUpdatedMs - 5000
+        : ovUpdatedMs > 0 && latestRemoteUpdatedMs > 0 && ovUpdatedMs > latestRemoteUpdatedMs + 5000);
+    const dob = preferOvDob ? explicitOverrideDob.value : (serverDob || explicitOverrideDob.value);
     const phone = String(ov.phone_number || e.phone_number || u.phone || u.phone_number || '').trim() || null;
 
     const isSuspended = Boolean(u.is_suspended ?? u.isSuspended) ||
@@ -757,13 +763,17 @@ export async function loadUnifiedDirectory(options?: {
                 );
                 if (matchIdx >= 0) {
                   const existingPb = pbUsers[matchIdx];
+                  const existingDob = extractDobFromRecord(existingPb);
+                  const serverDob = extractDobFromRecord(p);
                   const serverMs = Date.parse(String(p.updatedAt || p.updated_at || '')) || 0;
                   const pbMs = Date.parse(String(existingPb?.updated || existingPb?.updated_at || '')) || 0;
                   if (
                     serverMs >= pbMs - 5000 ||
                     (!existingPb?.role_id && p.role_id) ||
-                    (!existingPb?.role_title && p.role_title)
+                    (!existingPb?.role_title && p.role_title) ||
+                    (!existingDob && serverDob)
                   ) {
+                    const mergedDob = existingDob || serverDob || null;
                     pbUsers[matchIdx] = {
                       ...existingPb,
                       role: p.role || existingPb.role,
@@ -777,6 +787,7 @@ export async function loadUnifiedDirectory(options?: {
                       is_level1_approver: p.is_level1_approver ?? existingPb.is_level1_approver,
                       is_level2_approver: p.is_level2_approver ?? existingPb.is_level2_approver,
                       is_final_approver: p.is_final_approver ?? existingPb.is_final_approver,
+                      ...(mergedDob ? { date_of_birth: mergedDob, dateOfBirth: mergedDob } : {}),
                       updatedAt: p.updatedAt || existingPb.updatedAt,
                     };
                   }
