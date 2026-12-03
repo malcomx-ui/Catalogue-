@@ -287,6 +287,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   );
   const canAccessApprovals =
     canAccessApprovalsNav(effectiveUser) || canApproveRequisitions || hasRequisitionApprovalItems;
+  const showApprovalsNav = Boolean(
+    isSuperAdmin || isManagingPartner || hasRequisitionParityAccess
+  );
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions =
     canAccessCashRequisitionsNav(effectiveUser) || hasRequisitionParityAccess;
@@ -725,7 +728,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       });
     }
 
-    if (canAccessApprovals) {
+    if (showApprovalsNav) {
       financeItems.push({
         id: 'approvals',
         label: 'Approvals',
@@ -801,7 +804,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       { id: 'operations', label: 'Firm & Operations', items: operationsItems },
     ];
   }, [
-    canAccessApprovals,
+    showApprovalsNav,
     canAccessRestrictedWorkflow,
     canAccessCashRequisitions,
     canAccessHr,

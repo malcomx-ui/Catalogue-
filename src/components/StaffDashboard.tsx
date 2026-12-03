@@ -77,6 +77,7 @@ import { selectUpcomingCases, UPCOMING_CASES_LIMIT } from '../utils/upcomingCase
 import { resolveRoleDisplayTitle, type CaseItem, type PleadingDocument, type ProgressiveNote } from '../types';
 import {
   createRequisitionInPocketBase,
+  hasRequisitionSuperAdminParityAccess,
   loadLocalRequisitions,
   saveLocalRequisitions,
   type CashRequisitionItem,
@@ -409,6 +410,49 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const canCreateNewCase = Boolean(userPermissions?.canCreateCases && !isManagingPartnerRole);
   const isOnlyFinanceAssistant = isFinanceAssistantUser(effectiveUser);
   const canAccessHr = canAccessHrManagement(effectiveUser);
+  const pbAuthRecord = (pb?.authStore?.record as Record<string, any> | null) || null;
+  const showApprovalsNav = useMemo(
+    () =>
+      Boolean(
+        isSuperAdmin ||
+          isManagingPartnerRole ||
+          hasRequisitionSuperAdminParityAccess(
+            {
+              id: effectiveUser?.id || pbAuthRecord?.id || null,
+              userId:
+                (effectiveUser as any)?.userId || effectiveUser?.id || pbAuthRecord?.id || null,
+              employeeId:
+                (effectiveUser as any)?.employeeId ||
+                (effectiveUser as any)?.employee_id ||
+                pbAuthRecord?.employee_id ||
+                null,
+              email: effectiveUser?.email || pbAuthRecord?.email || null,
+              name: effectiveUser?.name || pbAuthRecord?.name || pbAuthRecord?.full_name || null,
+              role: effectiveUser?.role || pbAuthRecord?.role || null,
+              roleId:
+                (effectiveUser as any)?.roleId ||
+                (effectiveUser as any)?.role_id ||
+                pbAuthRecord?.role_id ||
+                null,
+              roleTitle:
+                (effectiveUser as any)?.roleTitle ||
+                (effectiveUser as any)?.role_title ||
+                pbAuthRecord?.role_title ||
+                (effectiveUser as any)?.title ||
+                pbAuthRecord?.title ||
+                null,
+              jobTitle:
+                (effectiveUser as any)?.jobTitle ||
+                (effectiveUser as any)?.job_title ||
+                pbAuthRecord?.job_title ||
+                null,
+              isSuperAdmin: Boolean(isSuperAdmin || pbAuthRecord?.is_super_admin),
+            },
+            availableUsers
+          )
+      ),
+    [isSuperAdmin, isManagingPartnerRole, effectiveUser, pbAuthRecord, availableUsers]
+  );
   const canAccessApprovals =
     canAccessApprovalsNav(effectiveUser) ||
     canApproveCashRequisitions(effectiveUser) ||
@@ -1783,7 +1827,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         <button
           type="button"
           onClick={() => {
-            if (canAccessApprovals) {
+            if (showApprovalsNav) {
               if (onOpenApprovals) onOpenApprovals();
               else setActiveTab('approvals');
             } else {
@@ -1795,14 +1839,14 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           <div className="flex items-start justify-between gap-2">
             <div>
               <span className="font-display text-[13px] font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors">
-                {canAccessApprovals ? 'Pending Approvals' : 'Branch Mortgages'}
+                {showApprovalsNav ? 'Pending Approvals' : 'Branch Mortgages'}
               </span>
               <p className="text-[11px] text-[#556B82] dark:text-slate-400 mt-0.5">
-                {canAccessApprovals ? 'Workflow Inbox' : 'Securities Portfolio'}
+                {showApprovalsNav ? 'Workflow Inbox' : 'Securities Portfolio'}
               </p>
             </div>
             <div className="w-8 h-8 rounded-md bg-[#FFF4E5] dark:bg-amber-950/50 text-[#C35500] dark:text-amber-400 group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
-              {canAccessApprovals ? (
+              {showApprovalsNav ? (
                 <ClipboardList className="w-4 h-4" />
               ) : (
                 <Landmark className="w-4 h-4" />
@@ -1812,19 +1856,19 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
           <div className="mt-3">
             <span className="font-display text-[32px] font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none">
-              {canAccessApprovals ? kpiMetrics.approvals : kpiMetrics.mortgagesCount}
+              {showApprovalsNav ? kpiMetrics.approvals : kpiMetrics.mortgagesCount}
             </span>
           </div>
 
           <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px]">
             <span
               className={`font-semibold ${
-                (canAccessApprovals ? kpiMetrics.approvals : kpiMetrics.mortgagesCount) > 0
+                (showApprovalsNav ? kpiMetrics.approvals : kpiMetrics.mortgagesCount) > 0
                   ? 'text-[#C35500] dark:text-amber-300'
                   : 'text-[#188918] dark:text-emerald-400'
               }`}
             >
-              {canAccessApprovals
+              {showApprovalsNav
                 ? kpiMetrics.approvals > 0
                   ? 'Awaiting authorization'
                   : 'Queue cleared'

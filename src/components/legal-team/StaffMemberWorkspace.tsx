@@ -1158,6 +1158,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
   ]);
 
   const canAccessApprovals = hasBaseApprovalsAccess || assignedPendingRequisitions.length > 0;
+  const showApprovalsNav = Boolean(hasRequisitionParityAccess);
 
   const handleAssignedRequisitionDecision = async (
     req: CashRequisitionItem,
@@ -1742,7 +1743,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {canAccessApprovals && (
+              {showApprovalsNav && (
                 <button
                   type="button"
                   onClick={() => setActiveTab('approvals')}
@@ -3791,7 +3792,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 </p>
               </div>
             </div>
-            {canAccessApprovals && (
+            {showApprovalsNav && (
               <button
                 type="button"
                 onClick={() => setActiveTab('approvals')}
