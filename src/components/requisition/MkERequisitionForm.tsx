@@ -336,26 +336,30 @@ export default function MkERequisitionForm({
   };
 
   const inputBaseClass =
-    'w-full px-3 py-2 rounded-md border bg-white dark:bg-[#171C22] text-sm text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-[#8A9DB2] focus:outline-none focus:ring-2 focus:ring-[#3370FF]/25 focus:border-[#3370FF] transition';
+    'w-full min-h-[40px] px-3.5 py-2 rounded-lg border bg-white dark:bg-[#171C22] text-sm text-[#15222E] dark:text-[#EAECEE] placeholder:text-[#94A3B8] hover:border-[#94A3B8] dark:hover:border-[#4B5B6E] focus:outline-none focus:ring-2 focus:ring-[#3370FF]/20 focus:border-[#3370FF] transition-colors';
 
   return (
     <form
       onSubmit={handleFormSubmit}
       noValidate
-      className={`rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]`}
+      className="rounded-xl border border-[#E2E8F0] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.05)]"
     >
-      {/* Lark-Style Template Header */}
-      <div className="px-4 sm:px-5 py-3.5 border-b border-[#E5E8EC] dark:border-[#2E3742] bg-[#F7F9FC] dark:bg-[#171C22] flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-base font-bold text-[#1D2D3E] dark:text-white leading-tight">
+      {/* Header */}
+      <div className="px-5 sm:px-6 py-4 border-b border-[#EDF1F5] dark:border-[#2A333E] bg-[#FAFBFC] dark:bg-[#181D24] flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-[#0F172A] dark:text-white leading-snug">
             MK eRequisition
           </h2>
-          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2]">
+          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
             Used for requesting activity funds
           </p>
         </div>
-        <div className="text-right text-xs text-[#556B82] dark:text-[#8A9DB2]">
-          <div className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+        <div
+          className={`text-right text-xs text-[#64748B] dark:text-[#94A3B8] leading-snug ${
+            compact ? 'pr-8' : ''
+          }`}
+        >
+          <div className="font-medium text-[#1E293B] dark:text-[#EAECEE]">
             {resolvedRequesterName}
           </div>
           <div>
@@ -364,20 +368,20 @@ export default function MkERequisitionForm({
         </div>
       </div>
 
-      <div className={compact ? 'p-4 space-y-5' : 'p-4 sm:p-5 space-y-5'}>
+      <div className={compact ? 'p-5 space-y-6' : 'p-5 sm:p-6 space-y-7'}>
         {/* 1. Application Details */}
-        <section className="space-y-3.5">
-          <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] uppercase tracking-wider">
+        <section className="space-y-4">
+          <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[#0F172A] dark:text-white">
             Application Details
           </h3>
 
-          <div className="space-y-3.5">
+          <div className="space-y-4">
             <div>
               <label
                 htmlFor="mk-req-activity-name"
-                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                className="block text-[13px] font-medium text-[#334155] dark:text-[#E2E8F0] mb-1.5"
               >
-                <span className="text-[#AA0808] mr-0.5">*</span>Activity name
+                <span className="text-[#DC2626] mr-1">*</span>Activity name
               </label>
               <input
                 id="mk-req-activity-name"
@@ -391,12 +395,12 @@ export default function MkERequisitionForm({
                 placeholder="Please enter"
                 className={`${inputBaseClass} ${
                   attemptedSubmit && validation.errors.activityName
-                    ? 'border-[#AA0808] dark:border-rose-500'
-                    : 'border-[#D0D7DE] dark:border-[#394553]'
+                    ? 'border-[#DC2626] dark:border-rose-500'
+                    : 'border-[#D5DDE6] dark:border-[#374350]'
                 }`}
               />
               {attemptedSubmit && validation.errors.activityName && (
-                <p className="mt-1 text-xs text-[#AA0808] dark:text-rose-400">
+                <p className="mt-1.5 text-xs text-[#DC2626] dark:text-rose-400">
                   {validation.errors.activityName}
                 </p>
               )}
@@ -405,7 +409,7 @@ export default function MkERequisitionForm({
             <div>
               <label
                 htmlFor="mk-req-activity-info"
-                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                className="block text-[13px] font-medium text-[#334155] dark:text-[#E2E8F0] mb-1.5"
               >
                 Activity info
               </label>
@@ -415,16 +419,16 @@ export default function MkERequisitionForm({
                 value={activityInfo}
                 onChange={(e) => setActivityInfo(e.target.value)}
                 placeholder="Please enter"
-                className={`${inputBaseClass} border-[#D0D7DE] dark:border-[#394553] resize-y`}
+                className={`${inputBaseClass} py-2.5 border-[#D5DDE6] dark:border-[#374350] resize-y`}
               />
             </div>
 
             <div>
               <label
                 htmlFor="mk-req-fee-note-status"
-                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                className="block text-[13px] font-medium text-[#334155] dark:text-[#E2E8F0] mb-1.5"
               >
-                <span className="text-[#AA0808] mr-0.5">*</span>Fee note Status
+                <span className="text-[#DC2626] mr-1">*</span>Fee note Status
               </label>
               <select
                 id="mk-req-fee-note-status"
@@ -436,8 +440,8 @@ export default function MkERequisitionForm({
                 }}
                 className={`${inputBaseClass} ${
                   attemptedSubmit && validation.errors.feeNoteStatus
-                    ? 'border-[#AA0808] dark:border-rose-500'
-                    : 'border-[#D0D7DE] dark:border-[#394553]'
+                    ? 'border-[#DC2626] dark:border-rose-500'
+                    : 'border-[#D5DDE6] dark:border-[#374350]'
                 }`}
               >
                 <option value="">Please select</option>
@@ -448,7 +452,7 @@ export default function MkERequisitionForm({
                 ))}
               </select>
               {attemptedSubmit && validation.errors.feeNoteStatus && (
-                <p className="mt-1 text-xs text-[#AA0808] dark:text-rose-400">
+                <p className="mt-1.5 text-xs text-[#DC2626] dark:text-rose-400">
                   {validation.errors.feeNoteStatus}
                 </p>
               )}
@@ -458,17 +462,17 @@ export default function MkERequisitionForm({
 
         {/* 2. Budget details (Repeatable Lark-Style Blocks — gated on Application Details completeness) */}
         {isApplicationDetailsComplete && (
-        <section className="space-y-3 pt-1 border-t border-[#E5E8EC] dark:border-[#2E3742]">
-          <div className="flex items-center justify-between gap-2 pt-3">
-            <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] uppercase tracking-wider">
+        <section className="space-y-4 pt-6 border-t border-[#EDF1F5] dark:border-[#2A333E]">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[#0F172A] dark:text-white">
               Budget details
             </h3>
-            <span className="text-xs font-medium text-[#556B82] dark:text-[#8A9DB2] tabular-nums">
+            <span className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8] tabular-nums">
               {budgetRows.length}
             </span>
           </div>
 
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             {budgetRows.map((row, index) => {
               const rowAmountError = attemptedSubmit ? validation.errors.rowAmounts[row.id] : undefined;
               const isOnlyRow = budgetRows.length <= 1;
@@ -476,17 +480,17 @@ export default function MkERequisitionForm({
               return (
                 <div
                   key={row.id}
-                  className="rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-[#F8FAFC] dark:bg-[#171C22] overflow-hidden"
+                  className="rounded-lg border border-[#E2E8F0] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#171C22]/80 overflow-hidden"
                 >
-                  <div className="px-3 py-2 bg-[#F1F4F9] dark:bg-[#1F2630] border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums">
+                  <div className="px-4 py-2.5 bg-[#F4F6F9]/85 dark:bg-[#1F2630]/80 border-b border-[#E8EDF2] dark:border-[#2A333E] flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#1E293B] dark:text-[#EAECEE] tabular-nums">
                       Budget details ({index + 1})
                     </span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-3.5">
                       <button
                         type="button"
                         onClick={() => handleCopyRow(row.id)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#3370FF] dark:text-[#6698FF] hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2563EB] dark:text-[#6698FF] hover:text-[#1D4ED8] hover:underline cursor-pointer transition-colors"
                       >
                         <Copy className="w-3.5 h-3.5" />
                         <span>Copy</span>
@@ -496,10 +500,10 @@ export default function MkERequisitionForm({
                         onClick={() => handleDeleteRow(row.id)}
                         disabled={isOnlyRow}
                         aria-disabled={isOnlyRow}
-                        className={`inline-flex items-center gap-1 text-xs font-semibold transition ${
+                        className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors ${
                           isOnlyRow
-                            ? 'text-[#98A6B5] dark:text-slate-600 cursor-not-allowed'
-                            : 'text-[#AA0808] dark:text-rose-400 hover:underline cursor-pointer'
+                            ? 'text-[#94A3B8] dark:text-slate-600 cursor-not-allowed'
+                            : 'text-[#DC2626] dark:text-rose-400 hover:underline cursor-pointer'
                         }`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -508,11 +512,11 @@ export default function MkERequisitionForm({
                     </div>
                   </div>
 
-                  <div className="p-3 space-y-3">
+                  <div className="p-4 space-y-4">
                     <div>
                       <label
                         htmlFor={`mk-req-content-${row.id}`}
-                        className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                        className="block text-[13px] font-medium text-[#334155] dark:text-[#E2E8F0] mb-1.5"
                       >
                         Content
                       </label>
@@ -522,15 +526,15 @@ export default function MkERequisitionForm({
                         value={row.content}
                         onChange={(e) => handleRowChange(row.id, 'content', e.target.value)}
                         placeholder="Please enter"
-                        className={`${inputBaseClass} border-[#D0D7DE] dark:border-[#394553]`}
+                        className={`${inputBaseClass} border-[#D5DDE6] dark:border-[#374350]`}
                       />
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label
                           htmlFor={`mk-req-standard-${row.id}`}
-                          className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                          className="block text-[13px] font-medium text-[#334155] dark:text-[#E2E8F0] mb-1.5"
                         >
                           Standard items
                         </label>
@@ -538,7 +542,7 @@ export default function MkERequisitionForm({
                           id={`mk-req-standard-${row.id}`}
                           value={row.standardItems}
                           onChange={(e) => handleRowChange(row.id, 'standardItems', e.target.value)}
-                          className={`${inputBaseClass} border-[#D0D7DE] dark:border-[#394553]`}
+                          className={`${inputBaseClass} border-[#D5DDE6] dark:border-[#374350]`}
                         >
                           <option value="">Please select</option>
                           {activeStandardItems.map((item) => (
@@ -552,9 +556,9 @@ export default function MkERequisitionForm({
                       <div>
                         <label
                           htmlFor={`mk-req-amount-${row.id}`}
-                          className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                          className="block text-[13px] font-medium text-[#334155] dark:text-[#E2E8F0] mb-1.5"
                         >
-                          <span className="text-[#AA0808] mr-0.5">*</span>Amount in UGX
+                          <span className="text-[#DC2626] mr-1">*</span>Amount in UGX
                         </label>
                         <input
                           id={`mk-req-amount-${row.id}`}
@@ -568,12 +572,12 @@ export default function MkERequisitionForm({
                           placeholder="0"
                           className={`${inputBaseClass} tabular-nums ${
                             rowAmountError
-                              ? 'border-[#AA0808] dark:border-rose-500'
-                              : 'border-[#D0D7DE] dark:border-[#394553]'
+                              ? 'border-[#DC2626] dark:border-rose-500'
+                              : 'border-[#D5DDE6] dark:border-[#374350]'
                           }`}
                         />
                         {rowAmountError && (
-                          <p className="mt-1 text-xs text-[#AA0808] dark:text-rose-400">
+                          <p className="mt-1.5 text-xs text-[#DC2626] dark:text-rose-400">
                             {rowAmountError}
                           </p>
                         )}
@@ -588,7 +592,7 @@ export default function MkERequisitionForm({
           <button
             type="button"
             onClick={handleAddRow}
-            className="w-full py-2 px-3 rounded-md border border-dashed border-[#3370FF] text-[#3370FF] dark:text-[#6698FF] hover:bg-[#3370FF]/5 text-xs font-semibold transition cursor-pointer"
+            className="w-full py-2.5 px-4 rounded-lg border border-dashed border-[#3370FF]/55 hover:border-[#3370FF] text-[#2563EB] dark:text-[#6698FF] hover:bg-[#3370FF]/[0.04] text-xs font-semibold transition-colors cursor-pointer"
           >
             + Add details
           </button>
@@ -596,14 +600,14 @@ export default function MkERequisitionForm({
         )}
 
         {/* 3. Date required & 4. Total Amount in UGX */}
-        <section className="space-y-3.5 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742]">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start">
+        <section className="pt-6 border-t border-[#EDF1F5] dark:border-[#2A333E]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
             <div>
               <label
                 htmlFor="mk-req-date-required"
-                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                className="block text-[13px] font-medium text-[#334155] dark:text-[#E2E8F0] mb-1.5"
               >
-                <span className="text-[#AA0808] mr-0.5">*</span>Date required
+                <span className="text-[#DC2626] mr-1">*</span>Date required
               </label>
               <input
                 id="mk-req-date-required"
@@ -616,12 +620,12 @@ export default function MkERequisitionForm({
                 }}
                 className={`${inputBaseClass} ${
                   attemptedSubmit && validation.errors.dateRequired
-                    ? 'border-[#AA0808] dark:border-rose-500'
-                    : 'border-[#D0D7DE] dark:border-[#394553]'
+                    ? 'border-[#DC2626] dark:border-rose-500'
+                    : 'border-[#D5DDE6] dark:border-[#374350]'
                 }`}
               />
               {attemptedSubmit && validation.errors.dateRequired && (
-                <p className="mt-1 text-xs text-[#AA0808] dark:text-rose-400">
+                <p className="mt-1.5 text-xs text-[#DC2626] dark:text-rose-400">
                   {validation.errors.dateRequired}
                 </p>
               )}
@@ -630,13 +634,13 @@ export default function MkERequisitionForm({
             <div>
               <label
                 htmlFor="mk-req-total-amount"
-                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                className="block text-[13px] font-medium text-[#334155] dark:text-[#E2E8F0] mb-1.5"
               >
                 Total Amount in UGX
               </label>
               <div
                 id="mk-req-total-amount"
-                className="w-full px-3 py-2 rounded-md border border-[#B3D7FF] dark:border-[#3370FF]/40 bg-[#F0F6FF] dark:bg-[#3370FF]/15 text-sm font-bold text-[#1D4ED8] dark:text-[#6698FF] tabular-nums"
+                className="w-full min-h-[40px] px-3.5 py-2 rounded-lg border border-[#BFDBFE] dark:border-[#3370FF]/35 bg-[#F0F7FF] dark:bg-[#3370FF]/12 text-sm font-semibold text-[#1D4ED8] dark:text-[#6698FF] tabular-nums flex items-center"
               >
                 {formatRequisitionMoney(totalAmount, 'UGX')}
               </div>
@@ -645,26 +649,26 @@ export default function MkERequisitionForm({
         </section>
 
         {/* 5. Approval Process (Direct Approver Selection + Live Lark-Style Timeline) */}
-        <section className="space-y-3 pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742]">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-bold text-[#1D2D3E] dark:text-[#EAECEE] uppercase tracking-wider">
+        <section className="space-y-4 pt-6 border-t border-[#EDF1F5] dark:border-[#2A333E]">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[#0F172A] dark:text-white">
               Approval Process
             </h3>
             <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border text-[11px] font-semibold ${
+              className={`inline-flex items-center gap-1.5 text-xs font-medium ${
                 isReadyForApproval
-                  ? 'bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 border-[#FAD6A5] dark:border-amber-800/60'
-                  : 'bg-[#F5F6F7] dark:bg-[#171C22] text-[#556B82] dark:text-[#8A9DB2] border-[#D9DFE6] dark:border-[#2E3742]'
+                  ? 'text-[#B45309] dark:text-amber-300'
+                  : 'text-[#64748B] dark:text-[#94A3B8]'
               }`}
             >
               {isReadyForApproval ? (
                 <>
-                  <CheckCircle2 className="w-3 h-3 text-[#188918]" />
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A]" />
                   <span>Pending Approval</span>
                 </>
               ) : (
                 <>
-                  <Clock className="w-3 h-3" />
+                  <Clock className="w-3.5 h-3.5" />
                   <span>Pending Required Fields</span>
                 </>
               )}
@@ -675,9 +679,9 @@ export default function MkERequisitionForm({
             <div>
               <label
                 htmlFor="mk-req-approver"
-                className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                className="block text-[13px] font-medium text-[#334155] dark:text-[#E2E8F0] mb-1.5"
               >
-                <span className="text-[#AA0808] mr-0.5">*</span>Approver
+                <span className="text-[#DC2626] mr-1">*</span>Approver
               </label>
               <select
                 id="mk-req-approver"
@@ -689,8 +693,8 @@ export default function MkERequisitionForm({
                 }}
                 className={`${inputBaseClass} ${
                   attemptedSubmit && approverMissing
-                    ? 'border-[#AA0808] dark:border-rose-500'
-                    : 'border-[#D0D7DE] dark:border-[#394553]'
+                    ? 'border-[#DC2626] dark:border-rose-500'
+                    : 'border-[#D5DDE6] dark:border-[#374350]'
                 }`}
               >
                 <option value="">Please select final approver</option>
@@ -704,7 +708,7 @@ export default function MkERequisitionForm({
                 ))}
               </select>
               {attemptedSubmit && approverMissing && (
-                <p className="mt-1 text-xs text-[#AA0808] dark:text-rose-400">
+                <p className="mt-1.5 text-xs text-[#DC2626] dark:text-rose-400">
                   Approver is required.
                 </p>
               )}
@@ -712,33 +716,31 @@ export default function MkERequisitionForm({
           )}
 
           {!isReadyForApproval ? (
-            <div className="flex flex-wrap gap-1.5">
-              {missingLabelsWithApprover.map((label) => (
-                <span
-                  key={label}
-                  className="inline-flex items-center px-2 py-0.5 rounded bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[11px] font-medium text-[#556B82] dark:text-[#A9B7C6]"
-                >
-                  {label}
-                </span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
+              {missingLabelsWithApprover.map((label, idx) => (
+                <React.Fragment key={label}>
+                  {idx > 0 && <span aria-hidden="true" className="text-[#CBD5E1] dark:text-[#475569]">·</span>}
+                  <span>{label}</span>
+                </React.Fragment>
               ))}
             </div>
           ) : (
-            <ol className="relative border-l-2 border-[#D0D7DE] dark:border-[#394553] ml-2.5 pl-4 space-y-3">
+            <ol className="relative border-l border-[#DCE3EC] dark:border-[#334155] ml-2 pl-5 space-y-4 pt-1">
               {/* Node 1: Requester */}
               <li className="relative">
-                <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#3370FF] text-white flex items-center justify-center">
+                <span className="absolute -left-[28.5px] top-0.5 w-4 h-4 rounded-full bg-[#3370FF] text-white flex items-center justify-center">
                   <User className="w-2.5 h-2.5" />
                 </span>
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div>
-                    <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                <div className="flex items-start justify-between gap-3 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-[#0F172A] dark:text-white">
                       {resolvedRequesterName}
                     </div>
-                    <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                    <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                       Requester · {branchMeta.name}
                     </div>
                   </div>
-                  <span className="text-[11px] font-semibold text-[#188918] dark:text-emerald-400">
+                  <span className="text-[11px] font-medium text-[#16A34A] dark:text-emerald-400 whitespace-nowrap shrink-0">
                     Submit
                   </span>
                 </div>
@@ -747,19 +749,19 @@ export default function MkERequisitionForm({
               {/* Node 2: Direct Final Approver (No Level 2 Approval Gate) */}
               {approvalPath.steps.map((step) => (
                 <li key={step.step} className="relative">
-                  <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#F59E0B] text-white flex items-center justify-center">
+                  <span className="absolute -left-[28.5px] top-0.5 w-4 h-4 rounded-full bg-[#F59E0B] text-white flex items-center justify-center">
                     <UserCheck className="w-2.5 h-2.5" />
                   </span>
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <div>
-                      <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                  <div className="flex items-start justify-between gap-3 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-[#0F172A] dark:text-white">
                         {step.approverName}
                       </div>
-                      <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                      <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                         {step.label} · {step.approverRole}
                       </div>
                     </div>
-                    <span className="text-[11px] font-semibold text-[#C35500] dark:text-amber-300">
+                    <span className="text-[11px] font-medium text-[#B45309] dark:text-amber-300 whitespace-nowrap shrink-0">
                       Final Approver
                     </span>
                   </div>
@@ -768,19 +770,19 @@ export default function MkERequisitionForm({
 
               {/* Node 3: Firm Partner Kept in Copy (CC) */}
               <li className="relative">
-                <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#0F766E] text-white flex items-center justify-center text-[9px] font-bold">
+                <span className="absolute -left-[28.5px] top-0.5 w-4 h-4 rounded-full bg-[#0F766E] text-white flex items-center justify-center text-[9px] font-bold">
                   CC
                 </span>
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div>
-                    <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                <div className="flex items-start justify-between gap-3 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-[#0F172A] dark:text-white">
                       {approvalPath.ccPartnerName || 'Managing Partner (Firm Partner)'}
                     </div>
-                    <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                    <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                       Firm Partner in Copy (CC) on submitted &amp; approved requisitions
                     </div>
                   </div>
-                  <span className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400">
+                  <span className="text-[11px] font-medium text-[#0F766E] dark:text-teal-400 whitespace-nowrap shrink-0">
                     In Copy (CC)
                   </span>
                 </div>
@@ -789,19 +791,19 @@ export default function MkERequisitionForm({
               {/* Optional Node 4: Level 2 Notified-Only Recipients (No Approval Gate) */}
               {approvalPath.notifiedRecipients.map((recipient, idx) => (
                 <li key={recipient.id || `notified-${idx}`} className="relative">
-                  <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-slate-400 text-white flex items-center justify-center text-[9px] font-bold">
+                  <span className="absolute -left-[28.5px] top-0.5 w-4 h-4 rounded-full bg-slate-400 text-white flex items-center justify-center text-[9px] font-bold">
                     i
                   </span>
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <div>
-                      <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                  <div className="flex items-start justify-between gap-3 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-[#0F172A] dark:text-white">
                         {recipient.name}
                       </div>
-                      <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                      <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                         {recipient.roleTitle}
                       </div>
                     </div>
-                    <span className="text-[11px] font-semibold text-[#556B82] dark:text-slate-400">
+                    <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-400 whitespace-nowrap shrink-0">
                       Notified Only
                     </span>
                   </div>
@@ -812,19 +814,19 @@ export default function MkERequisitionForm({
         </section>
 
         {submitError && (
-          <div className="flex items-center gap-2 px-3 py-2.5 rounded-md bg-[#FFEFEF] dark:bg-rose-950/40 border border-[#F7B9B9] dark:border-rose-800/60 text-xs font-medium text-[#AA0808] dark:text-rose-300">
+          <div className="flex items-center gap-2.5 px-4 py-3 rounded-lg bg-[#FEF2F2] dark:bg-rose-950/40 border border-[#FECACA] dark:border-rose-800/60 text-xs font-medium text-[#B91C1C] dark:text-rose-300">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{submitError}</span>
           </div>
         )}
 
         {/* Submit / Cancel Footer */}
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E5E8EC] dark:border-[#2E3742]">
+        <div className="flex flex-wrap items-center justify-end gap-2.5 pt-5 border-t border-[#EDF1F5] dark:border-[#2A333E]">
           {onCancel && (
             <button
               type="button"
               onClick={onCancel}
-              className="px-4 py-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#1D232A] text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#242C35] transition cursor-pointer"
+              className="px-4 py-2 rounded-lg border border-[#D5DDE6] dark:border-[#374350] bg-white dark:bg-[#1D232A] text-xs font-semibold text-[#334155] dark:text-[#EAECEE] hover:bg-[#F8FAFC] dark:hover:bg-[#242C35] transition-colors cursor-pointer"
             >
               Cancel
             </button>
@@ -832,7 +834,7 @@ export default function MkERequisitionForm({
           <button
             type="submit"
             disabled={isSubmitting}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-md bg-[#3370FF] hover:bg-[#245BDB] disabled:opacity-60 text-white text-xs font-semibold transition cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#3370FF] hover:bg-[#245BDB] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
           >
             {isSubmitting ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
