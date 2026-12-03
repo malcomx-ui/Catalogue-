@@ -5,7 +5,7 @@ import {
   type BirthdayCelebrantPopupPayload,
 } from '../../utils/birthdayAlerts';
 
-const CELEBRANT_POPUP_DURATION_MS = 4000;
+const CELEBRANT_POPUP_DURATION_MS = 7000;
 
 interface BalloonSpec {
   id: string;
@@ -262,6 +262,10 @@ export const BirthdayCelebrantPopup: React.FC = () => {
         <div className="px-6 sm:px-10 py-6 sm:py-7 text-center space-y-4">
           <p className="text-sm sm:text-base font-medium text-[#1D2D3E] dark:text-slate-100 leading-relaxed max-w-md mx-auto">
             Wishing you a wonderful birthday and a bright, joyful year ahead filled with good health and happiness!
+          </p>
+
+          <p className="text-xs font-semibold text-[#0057D2] dark:text-[#60A5FA]">
+            Muhumuza - Kiiza Advocates
           </p>
 
           <p className="text-xs text-[#556B82] dark:text-slate-400">
