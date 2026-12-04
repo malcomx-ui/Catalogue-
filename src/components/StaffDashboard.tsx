@@ -2707,7 +2707,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('causelist')}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
               >
                 <span>Full Diary</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
@@ -2718,10 +2718,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               {/* Month Controls */}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white truncate">
+                  <span className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white truncate">
                     {diaryCalendarMeta.monthLabel}
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] text-[10px] font-semibold tabular-nums shrink-0">
+                  <span className="px-2 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] text-xs font-semibold tabular-nums shrink-0">
                     {diaryCalendarMeta.monthUpcomingCount} upcoming
                   </span>
                 </div>
@@ -2731,7 +2731,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     <button
                       type="button"
                       onClick={handleResetDiaryToToday}
-                      className="px-2 py-1 rounded text-[10px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:bg-[#EBF5FF] dark:hover:bg-[#242C35] transition-colors cursor-pointer"
+                      className="px-2 py-1 rounded text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:bg-[#EBF5FF] dark:hover:bg-[#242C35] transition-colors cursor-pointer"
                     >
                       Today
                     </button>
@@ -2740,7 +2740,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     type="button"
                     onClick={() => handleShiftDiaryMonth(-1)}
                     aria-label="Previous month"
-                    className="p-1 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-slate-300 hover:border-[#0070F2] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
+                    className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-slate-300 hover:border-[#0070F2] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
@@ -2748,7 +2748,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     type="button"
                     onClick={() => handleShiftDiaryMonth(1)}
                     aria-label="Next month"
-                    className="p-1 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-slate-300 hover:border-[#0070F2] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
+                    className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-slate-300 hover:border-[#0070F2] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
                   >
                     <ChevronRight className="w-3.5 h-3.5" />
                   </button>
@@ -2760,7 +2760,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((dow) => (
                   <span
                     key={dow}
-                    className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400 py-0.5"
+                    className="text-xs font-semibold uppercase tracking-wide text-[#556B82] dark:text-slate-400 py-0.5"
                   >
                     {dow}
                   </span>
@@ -2770,7 +2770,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               {/* Monthly Grid */}
               <div className="grid grid-cols-7 gap-1">
                 {Array.from({ length: diaryCalendarMeta.leadingBlanks }).map((_, idx) => (
-                  <div key={`diary-blank-${idx}`} className="h-8" aria-hidden="true" />
+                  <div key={`diary-blank-${idx}`} className="h-10" aria-hidden="true" />
                 ))}
                 {diaryCalendarMeta.days.map((cell) => {
                   const isSelected = selectedDiaryDateKey === cell.dateKey;
@@ -2781,7 +2781,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       type="button"
                       onClick={() => setSelectedDiaryDateKey(cell.dateKey)}
                       aria-label={`${cell.dateKey}${hasCases ? ` (${cell.count} upcoming)` : ''}`}
-                      className={`h-8 rounded-md flex flex-col items-center justify-center relative text-[11px] tabular-nums transition-colors duration-150 cursor-pointer ${
+                      className={`h-10 rounded-md flex flex-col items-center justify-center relative text-sm font-medium tabular-nums transition-colors duration-150 cursor-pointer ${
                         isSelected
                           ? 'bg-[#0070F2] text-white font-bold shadow-2xs'
                           : cell.isToday
@@ -2794,7 +2794,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       <span className="leading-none">{cell.day}</span>
                       {hasCases && (
                         <span
-                          className={`mt-0.5 w-1.5 h-1.5 rounded-full ${
+                          className={`mt-1 w-1.5 h-1.5 rounded-full ${
                             isSelected ? 'bg-white' : 'bg-[#0070F2] dark:bg-[#4DB1FF]'
                           }`}
                         />
@@ -2809,33 +2809,33 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <div className="border-t border-[#E5E8EC] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#1A2026]">
               <div className="px-4 py-2.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-[11px] font-bold text-[#1D2D3E] dark:text-white truncate">
+                  <span className="text-xs font-bold text-[#1D2D3E] dark:text-white truncate">
                     {selectedDiaryDateLabel}
                   </span>
                   {selectedDiaryDateKey === eatTodayKey && (
-                    <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[10px] font-semibold shrink-0">
+                    <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[11px] font-semibold shrink-0">
                       Today
                     </span>
                   )}
                 </div>
-                <span className="text-[10px] font-semibold text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
+                <span className="text-xs font-semibold text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
                   {selectedDiaryDayCases.length}{' '}
                   {selectedDiaryDayCases.length === 1 ? 'case' : 'cases'}
                 </span>
               </div>
 
               {isOnlyFinanceAssistant ? (
-                <div className="px-4 py-3 text-[11px] text-[#556B82] dark:text-slate-400">
+                <div className="px-4 py-3 text-xs text-[#556B82] dark:text-slate-400">
                   {selectedDiaryDayCases.length > 0
                     ? `${selectedDiaryDayCases.length} firmwide scheduled appearance(s) across branches on this date.`
                     : 'No firmwide scheduled appearances recorded for this date.'}
                 </div>
               ) : selectedDiaryDayCases.length === 0 ? (
-                <div className="px-4 py-3 text-[11px] text-[#556B82] dark:text-slate-400">
+                <div className="px-4 py-3 text-xs text-[#556B82] dark:text-slate-400">
                   No firmwide upcoming cases scheduled for this date.
                 </div>
               ) : (
-                <div className="max-h-56 overflow-y-auto divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                <div className="max-h-60 overflow-y-auto divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
                   {selectedDiaryDayCases.map((item) => (
                     <button
                       key={item.id}
@@ -2845,27 +2845,27 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                         else if (item.isMortgage) setActiveTab('mortgages');
                         else setActiveTab('causelist');
                       }}
-                      className="w-full text-left px-4 py-2.5 hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer space-y-0.5"
+                      className="w-full text-left px-4 py-2.5 hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer space-y-1"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-mono text-[10px] font-semibold text-[#0057D2] dark:text-[#4DB1FF] truncate">
+                          <span className="font-mono text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF] truncate">
                             {item.code}
                           </span>
-                          <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] font-mono text-[9px] font-semibold shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] font-mono text-[11px] font-semibold shrink-0">
                             {item.branchCode}
                           </span>
                         </div>
                         {item.timeLabel && (
-                          <span className="text-[10px] text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
+                          <span className="text-xs text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
                             {item.timeLabel}
                           </span>
                         )}
                       </div>
-                      <p className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
+                      <p className="text-sm font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
                         {item.title}
                       </p>
-                      <p className="text-[10px] text-[#556B82] dark:text-slate-400 truncate">
+                      <p className="text-xs text-[#556B82] dark:text-slate-400 truncate">
                         {item.purpose} · {item.branchName}
                       </p>
                     </button>
