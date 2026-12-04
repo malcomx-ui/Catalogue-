@@ -121,6 +121,14 @@ import {
   Banknote,
   ChevronLeft,
   ChevronRight,
+  Compass,
+  FolderOpen,
+  BookOpen,
+  Activity,
+  Users,
+  Briefcase,
+  Scale,
+  MessageSquare,
 } from 'lucide-react';
 
 export type TaskStatus = 'Todo' | 'In Progress' | 'Completed';
@@ -399,6 +407,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     documents,
     branches,
     availableUsers,
+    auditLogs,
     currentUser: ctxUser,
     selectedBranchFilter,
     setSelectedBranchFilter,
@@ -1423,6 +1432,183 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     if (!isGlobalSearchActive) return [];
     return searchMatchedCases.slice(0, 6);
   }, [isGlobalSearchActive, searchMatchedCases]);
+
+  // Derived metrics for Modular 3-Column Workspace Cards (reusing existing AppContext & dashboard state)
+  const myAssignedActiveCount = useMemo(() => {
+    const userTokens = [
+      effectiveUser?.name,
+      effectiveUser?.email,
+      effectiveUser?.id,
+    ]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase());
+    if (userTokens.length === 0) return 0;
+
+    return cases.filter((c) => {
+      if (isCaseClosed(c)) return false;
+      const assignees = [
+        (c as any).leadCounsel,
+        (c as any).lead_advocate,
+        (c as any).assignedTo,
+        (c as any).assignedAdvocate,
+        (c as any).advocate,
+        (c as any).handlingAdvocate,
+      ]
+        .filter(Boolean)
+        .map((v) => String(v).trim().toLowerCase());
+      return assignees.some((a) => userTokens.some((t) => a === t || (t.length >= 4 && a.includes(t))));
+    }).length;
+  }, [cases, effectiveUser?.name, effectiveUser?.email, effectiveUser?.id]);
+
+  const recentIndexedDocuments = useMemo(() => {
+    const caseById = new Map<string, CaseItem>();
+    cases.forEach((c) => {
+      if (c?.id) caseById.set(c.id, c);
+    });
+    return [...searchMatchedDocuments]
+      .sort((a, b) => String(b.filingDate || '').localeCompare(String(a.filingDate || '')))
+      .slice(0, 3)
+      .map((doc) => ({
+        doc,
+        linkedCase: doc.caseId ? caseById.get(doc.caseId) : undefined,
+      }));
+  }, [searchMatchedDocuments, cases]);
+
+  const recentTeamActivity = useMemo(() => {
+    interface TeamActivityItem {
+      id: string;
+      title: string;
+      meta: string;
+      timeLabel: string;
+      badge: string;
+      rawCase?: CaseItem;
+      targetTab?: string;
+    }
+
+    const caseById = new Map<string, CaseItem>();
+    cases.forEach((c) => {
+      if (c?.id) caseById.set(c.id, c);
+    });
+
+    const items: TeamActivityItem[] = [];
+    const normalizedBranchId = String(activeBranchId || '').trim().toLowerCase();
+    const isBranchFiltered =
+      Boolean(normalizedBranchId) &&
+      normalizedBranchId !== 'all' &&
+      normalizedBranchId !== 'all firm branches';
+
+    // 1. Real audit log trail from AppContext when available
+    if (Array.isArray(auditLogs) && auditLogs.length > 0 && !isOnlyFinanceAssistant) {
+      const targetBranch = branches.find((b) => b.id.toLowerCase() === normalizedBranchId);
+      const filteredLogs = isBranchFiltered
+        ? auditLogs.filter((log) =>
+            !log.branch
+              ? true
+              : matchesBranchRecord(
+                  undefined,
+                  log.branch,
+                  normalizedBranchId,
+                  targetBranch?.name || activeBranchLabel,
+                  targetBranch?.city
+                )
+          )
+        : auditLogs;
+
+      filteredLogs.slice(0, 4).forEach((log) => {
+        const linkedCase = log.case_id ? caseById.get(log.case_id) : undefined;
+        const actionVerb =
+          log.action === 'INSERT'
+            ? 'Created'
+            : log.action === 'DELETE'
+            ? 'Removed'
+            : log.action === 'UPDATE'
+            ? 'Updated'
+            : String(log.action || 'Activity');
+        const createdDate = log.created_at ? new Date(log.created_at) : null;
+        const timeLabel =
+          createdDate && !Number.isNaN(createdDate.getTime())
+            ? createdDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
+            : 'Recent';
+        items.push({
+          id: `act-log-${log.id}`,
+          title: `${actionVerb} ${log.case_number || linkedCase?.suitNumber || linkedCase?.title || 'Firm Record'}`,
+          meta: `${log.performed_by || log.user_email || 'Firm Staff'}${log.branch ? ` · ${log.branch}` : ''}`,
+          timeLabel,
+          badge: actionVerb,
+          rawCase: linkedCase,
+        });
+      });
+    }
+
+    // 2. Fallback / supplement from active branch-scoped matters so activity card stays live
+    if (items.length < 4 && !isOnlyFinanceAssistant) {
+      const sortedCases = [...searchMatchedCases].sort((a, b) => {
+        const aTime = String((a as any).updatedAt || (a as any).updated_at || (a as any).createdAt || (a as any).filingDate || '');
+        const bTime = String((b as any).updatedAt || (b as any).updated_at || (b as any).createdAt || (b as any).filingDate || '');
+        return bTime.localeCompare(aTime);
+      });
+      for (const c of sortedCases) {
+        if (items.length >= 4) break;
+        if (items.some((it) => it.rawCase?.id === c.id)) continue;
+        const matchedBranch = resolveBranchForRecord(c.branchId, c.branch || c.branchName, branches);
+        const branchCode = getBranchCode(
+          c.branchId || matchedBranch?.id,
+          c.branchName || c.branch || matchedBranch?.name,
+          matchedBranch?.city
+        );
+        const rawDate = (c as any).updatedAt || (c as any).updated_at || (c as any).filingDate || '';
+        const parsedDate = rawDate ? new Date(rawDate) : null;
+        const timeLabel =
+          parsedDate && !Number.isNaN(parsedDate.getTime())
+            ? parsedDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
+            : c.status || 'Active';
+        items.push({
+          id: `act-case-${c.id}`,
+          title: `${c.suitNumber || c.firmRefNumber || c.case_number || 'Matter'} · ${c.title || c.clientName || 'Active File'}`,
+          meta: `${branchCode} · ${c.stage || c.status || 'Active Docket'}`,
+          timeLabel,
+          badge: isCaseClosed(c) ? 'Closed' : 'Matter',
+          rawCase: c,
+        });
+      }
+    }
+
+    // 3. Supplement with recent firm announcements (also serves Finance Assistant mode cleanly)
+    if (items.length < 4) {
+      for (const notice of firmAnnouncements) {
+        if (items.length >= 4) break;
+        items.push({
+          id: `act-ann-${notice.id}`,
+          title: notice.title,
+          meta: `${notice.issuer} · ${notice.branchScope}`,
+          timeLabel: formatAnnouncementTimestamp(notice.createdAtIso, notice.date),
+          badge: notice.category || 'Notice',
+          targetTab: 'announcements',
+        });
+      }
+    }
+
+    return items;
+  }, [
+    auditLogs,
+    cases,
+    searchMatchedCases,
+    firmAnnouncements,
+    activeBranchId,
+    activeBranchLabel,
+    branches,
+    isOnlyFinanceAssistant,
+  ]);
+
+  const activeFirmBranchCount = useMemo(
+    () => resolvedBranchOptions.filter((b) => b.id !== 'all').length,
+    [resolvedBranchOptions]
+  );
+
+  const activeFirmStaffCount = useMemo(
+    () => (unifiedStaffDirectory.length > 0 ? unifiedStaffDirectory.length : availableUsers.length),
+    [unifiedStaffDirectory.length, availableUsers.length]
+  );
 
   // Quick Action Modal States
   const defaultCaseId = branchScopedCases[0]?.id || cases[0]?.id || '';
@@ -2873,6 +3059,427 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      </section>
+
+      {/* MODULAR 3-COLUMN WORKSPACE CARD GRID (My Actions & Shortcuts · Important Documents & Guidelines · Team & Branch Activity) */}
+      <section
+        aria-label="Workspace Modules"
+        className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 items-stretch"
+      >
+        {/* Module 1: My Actions & Quick Shortcuts */}
+        <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden flex flex-col h-full">
+          <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Compass className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+              <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                My Actions &amp; Shortcuts
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('my_workspace')}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+            >
+              <span>My Workspace</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="p-4 flex-1 flex flex-col justify-between gap-3.5">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] px-3 py-2">
+                <p className="text-[11px] text-[#556B82] dark:text-slate-400">
+                  {isOnlyFinanceAssistant ? 'Scoped Matters' : 'Assigned Active'}
+                </p>
+                <p className="font-display text-lg font-bold text-[#1D2D3E] dark:text-white tabular-nums mt-0.5 leading-tight">
+                  {isOnlyFinanceAssistant
+                    ? kpiMetrics.pendingCases + kpiMetrics.accomplishedCases
+                    : myAssignedActiveCount}
+                </p>
+              </div>
+              <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] px-3 py-2">
+                <p className="text-[11px] text-[#556B82] dark:text-slate-400">
+                  {canAccessApprovals ? 'Pending Approvals' : 'Month Hearings'}
+                </p>
+                <p className="font-display text-lg font-bold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums mt-0.5 leading-tight">
+                  {canAccessApprovals ? pendingApprovalsCount : diaryCalendarMeta.monthUpcomingCount}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {!isOnlyFinanceAssistant ? (
+                <button
+                  type="button"
+                  onClick={() => (onOpenCases ? onOpenCases() : setActiveTab('catalogue'))}
+                  className="group text-left px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
+                >
+                  <Scale className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
+                    Case Catalogue
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('branches')}
+                  className="group text-left px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
+                >
+                  <Building2 className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
+                    Branches
+                  </span>
+                </button>
+              )}
+
+              {!isOnlyFinanceAssistant ? (
+                <button
+                  type="button"
+                  onClick={() => (onOpenHearings ? onOpenHearings() : setActiveTab('causelist'))}
+                  className="group text-left px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
+                >
+                  <Calendar className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
+                    Cause List
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('announcements')}
+                  className="group text-left px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
+                >
+                  <Megaphone className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
+                    Announcements
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('mortgages')}
+                className="group text-left px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
+              >
+                <Landmark className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
+                  Mortgages
+                </span>
+              </button>
+
+              {canAccessApprovals ? (
+                <button
+                  type="button"
+                  onClick={() => (onOpenApprovals ? onOpenApprovals() : setActiveTab('approvals'))}
+                  className="group text-left px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center justify-between gap-1.5"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <ClipboardList className="w-3.5 h-3.5 text-[#C35500] dark:text-amber-400 shrink-0" />
+                    <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
+                      Approvals
+                    </span>
+                  </span>
+                  {pendingApprovalsCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 text-[10px] font-bold tabular-nums shrink-0">
+                      {pendingApprovalsCount}
+                    </span>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => openQuickModal('requisition')}
+                  className="group text-left px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
+                >
+                  <Banknote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
+                    eRequisition
+                  </span>
+                </button>
+              )}
+
+              {!isOnlyFinanceAssistant ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('clients')}
+                  className="group text-left px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
+                >
+                  <Briefcase className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] dark:text-slate-300 shrink-0" />
+                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
+                    Clients
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => openQuickModal('requisition')}
+                  className="group text-left px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
+                >
+                  <Banknote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
+                    eRequisition
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  canAccessHr
+                    ? onOpenHrModule
+                      ? onOpenHrModule()
+                      : setActiveTab('hr')
+                    : setActiveTab('messenger')
+                }
+                className="group text-left px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
+              >
+                {canAccessHr ? (
+                  <Users className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] dark:text-slate-300 shrink-0" />
+                ) : (
+                  <MessageSquare className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] dark:text-slate-300 shrink-0" />
+                )}
+                <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
+                  {canAccessHr ? 'HR & Leave' : 'Messenger'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Module 2: Important Documents · Firm Guidelines & Templates */}
+        <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden flex flex-col h-full">
+          <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <FolderOpen className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+              <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                Documents &amp; Guidelines
+              </h2>
+              <span className="text-xs text-[#556B82] font-semibold tabular-nums shrink-0">
+                ({searchMatchedDocuments.length})
+              </span>
+            </div>
+            {(isSuperAdmin || isManagingPartnerRole) ? (
+              <button
+                type="button"
+                onClick={() => (onOpenDocuments ? onOpenDocuments() : setActiveTab('documents'))}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+              >
+                <span>Open Vault</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            ) : !isOnlyFinanceAssistant ? (
+              <button
+                type="button"
+                onClick={() => openQuickModal('document')}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+              >
+                <span>Index Doc</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] flex-1 flex flex-col justify-between">
+            <div>
+              <div className="px-4 py-2 bg-[#FAFBFC] dark:bg-[#1A2026] border-b border-[#E5E8EC] dark:border-[#2E3742]">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
+                  Recent Registry Documents
+                </span>
+              </div>
+              {isOnlyFinanceAssistant ? (
+                <div className="px-4 py-3 text-xs text-[#556B82] dark:text-slate-400">
+                  <span className="font-semibold text-[#1D2D3E] dark:text-white tabular-nums">
+                    {searchMatchedDocuments.length}
+                  </span>{' '}
+                  indexed document(s) in {activeBranchLabel} custody registry.
+                </div>
+              ) : recentIndexedDocuments.length === 0 ? (
+                <div className="px-4 py-3 text-xs text-[#556B82] dark:text-slate-400">
+                  No indexed registry filings found for {activeBranchLabel}.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                  {recentIndexedDocuments.map(({ doc, linkedCase }) => (
+                    <button
+                      key={doc.id}
+                      type="button"
+                      onClick={() => {
+                        if (linkedCase) setSelectedCase(linkedCase);
+                        else if (isSuperAdmin || isManagingPartnerRole) {
+                          if (onOpenDocuments) onOpenDocuments();
+                          else setActiveTab('documents');
+                        } else {
+                          openQuickModal('document');
+                        }
+                      }}
+                      className="w-full text-left px-4 py-2.5 hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
+                          {doc.title}
+                        </p>
+                        <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate mt-0.5">
+                          {doc.documentType}
+                          {doc.suitNumber ? ` · ${doc.suitNumber}` : ''}
+                        </p>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] font-mono text-[10px] font-semibold uppercase text-[#556B82] dark:text-slate-300 shrink-0">
+                        {doc.fileFormat || 'pdf'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="px-4 py-2 bg-[#FAFBFC] dark:bg-[#1A2026] border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center gap-1.5">
+                <BookOpen className="w-3 h-3 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
+                  Firm Guidelines &amp; Templates
+                </span>
+              </div>
+              <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                {[
+                  {
+                    id: 'tpl-litigation',
+                    title: 'Litigation Filing & Pleadings Template',
+                    tag: 'Template',
+                    onClick: () =>
+                      isOnlyFinanceAssistant
+                        ? setActiveTab('announcements')
+                        : openQuickModal('document'),
+                  },
+                  {
+                    id: 'tpl-requisition',
+                    title: 'eRequisition & Expense Authorization Guide',
+                    tag: 'Policy',
+                    onClick: () => openQuickModal('requisition'),
+                  },
+                  {
+                    id: 'tpl-hr-leave',
+                    title: 'Staff Leave & HR Handbook Guidelines',
+                    tag: 'SOP',
+                    onClick: () =>
+                      canAccessHr
+                        ? onOpenHrModule
+                          ? onOpenHrModule()
+                          : setActiveTab('hr')
+                        : openQuickModal('leave'),
+                  },
+                ].map((guide) => (
+                  <button
+                    key={guide.id}
+                    type="button"
+                    onClick={guide.onClick}
+                    className="w-full text-left px-4 py-2.5 hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]/70 transition-colors duration-150 cursor-pointer flex items-center justify-between gap-2"
+                  >
+                    <span className="text-xs font-medium text-[#1D2D3E] dark:text-slate-200 truncate">
+                      {guide.title}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[10px] font-semibold shrink-0">
+                      {guide.tag}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Module 3: Team & Branch Activity Overview */}
+        <div className="md:col-span-2 lg:col-span-1 rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden flex flex-col h-full">
+          <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Activity className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+              <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                Team &amp; Branch Activity
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (canAccessRestrictedWorkflow) {
+                  if (onOpenWorkload) onOpenWorkload();
+                  else setActiveTab('legal_team');
+                } else {
+                  setActiveTab('branches');
+                }
+              }}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+            >
+              <span>{canAccessRestrictedWorkflow ? 'Legal Team' : 'Branches'}</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="p-4 border-b border-[#E5E8EC] dark:border-[#2E3742] grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] px-2 py-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
+                Staff
+              </p>
+              <p className="font-display text-base font-bold text-[#1D2D3E] dark:text-white tabular-nums mt-0.5">
+                {activeFirmStaffCount}
+              </p>
+            </div>
+            <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] px-2 py-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
+                Branches
+              </p>
+              <p className="font-display text-base font-bold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums mt-0.5">
+                {activeFirmBranchCount}
+              </p>
+            </div>
+            <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] px-2 py-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
+                Hearings
+              </p>
+              <p className="font-display text-base font-bold text-[#188918] dark:text-emerald-400 tabular-nums mt-0.5">
+                {diaryCalendarMeta.monthUpcomingCount}
+              </p>
+            </div>
+          </div>
+
+          <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] flex-1">
+            {recentTeamActivity.length === 0 ? (
+              <div className="px-4 py-6 text-center text-xs text-[#556B82] dark:text-slate-400">
+                No recent branch activity recorded for {activeBranchLabel}.
+              </div>
+            ) : (
+              recentTeamActivity.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (item.rawCase && !isOnlyFinanceAssistant) {
+                      setSelectedCase(item.rawCase);
+                    } else if (item.targetTab) {
+                      setActiveTab(item.targetTab as any);
+                    } else {
+                      setActiveTab('branches');
+                    }
+                  }}
+                  className="w-full text-left px-4 py-2.5 hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] text-[10px] font-semibold shrink-0">
+                      {item.badge}
+                    </span>
+                    <span className="text-[10px] text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
+                      {item.timeLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
+                    {item.title}
+                  </p>
+                  <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate">
+                    {item.meta}
+                  </p>
+                </button>
+              ))
+            )}
           </div>
         </div>
       </section>
