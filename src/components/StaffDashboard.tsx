@@ -121,14 +121,6 @@ import {
   Banknote,
   ChevronLeft,
   ChevronRight,
-  Compass,
-  FolderOpen,
-  BookOpen,
-  Activity,
-  Users,
-  Briefcase,
-  Scale,
-  MessageSquare,
 } from 'lucide-react';
 
 export type TaskStatus = 'Todo' | 'In Progress' | 'Completed';
@@ -407,7 +399,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     documents,
     branches,
     availableUsers,
-    auditLogs,
     currentUser: ctxUser,
     selectedBranchFilter,
     setSelectedBranchFilter,
@@ -482,8 +473,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const handleSearchChange = onSearchChange || setInternalSearch;
 
   const [activeCaseFilter, setActiveCaseFilter] = useState<CaseFilterTab>('Litigation');
-  const [branchModuleTab, setBranchModuleTab] = useState<'branches' | 'activity'>('branches');
-  const [slot7Tab, setSlot7Tab] = useState<'upcoming' | 'documents'>('upcoming');
   const [activeModal, setActiveModal] = useState<QuickModalType>(null);
   const [mortgages, setMortgages] = useState<any[]>(() =>
     MortgageService.getCachedMortgagesSnapshot(propUser || ctxUser)
@@ -1435,200 +1424,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     return searchMatchedCases.slice(0, 6);
   }, [isGlobalSearchActive, searchMatchedCases]);
 
-  // Derived metrics for Modular 3-Column Workspace Cards (reusing existing AppContext & dashboard state)
-  const myAssignedActiveCount = useMemo(() => {
-    const userTokens = [
-      effectiveUser?.name,
-      effectiveUser?.email,
-      effectiveUser?.id,
-    ]
-      .filter(Boolean)
-      .map((v) => String(v).trim().toLowerCase());
-    if (userTokens.length === 0) return 0;
-
-    return cases.filter((c) => {
-      if (isCaseClosed(c)) return false;
-      const assignees = [
-        (c as any).leadCounsel,
-        (c as any).lead_advocate,
-        (c as any).assignedTo,
-        (c as any).assignedAdvocate,
-        (c as any).advocate,
-        (c as any).handlingAdvocate,
-      ]
-        .filter(Boolean)
-        .map((v) => String(v).trim().toLowerCase());
-      return assignees.some((a) => userTokens.some((t) => a === t || (t.length >= 4 && a.includes(t))));
-    }).length;
-  }, [cases, effectiveUser?.name, effectiveUser?.email, effectiveUser?.id]);
-
-  const recentIndexedDocuments = useMemo(() => {
-    const caseById = new Map<string, CaseItem>();
-    cases.forEach((c) => {
-      if (c?.id) caseById.set(c.id, c);
-    });
-    return [...searchMatchedDocuments]
-      .sort((a, b) => String(b.filingDate || '').localeCompare(String(a.filingDate || '')))
-      .slice(0, 3)
-      .map((doc) => ({
-        doc,
-        linkedCase: doc.caseId ? caseById.get(doc.caseId) : undefined,
-      }));
-  }, [searchMatchedDocuments, cases]);
-
-  const recentTeamActivity = useMemo(() => {
-    interface TeamActivityItem {
-      id: string;
-      title: string;
-      meta: string;
-      timeLabel: string;
-      badge: string;
-      rawCase?: CaseItem;
-      targetTab?: string;
-    }
-
-    const caseById = new Map<string, CaseItem>();
-    cases.forEach((c) => {
-      if (c?.id) caseById.set(c.id, c);
-    });
-
-    const items: TeamActivityItem[] = [];
-    const normalizedBranchId = String(activeBranchId || '').trim().toLowerCase();
-    const isBranchFiltered =
-      Boolean(normalizedBranchId) &&
-      normalizedBranchId !== 'all' &&
-      normalizedBranchId !== 'all firm branches';
-
-    // 1. Real audit log trail from AppContext when available
-    if (Array.isArray(auditLogs) && auditLogs.length > 0 && !isOnlyFinanceAssistant) {
-      const targetBranch = branches.find((b) => b.id.toLowerCase() === normalizedBranchId);
-      const filteredLogs = isBranchFiltered
-        ? auditLogs.filter((log) =>
-            !log.branch
-              ? true
-              : matchesBranchRecord(
-                  undefined,
-                  log.branch,
-                  normalizedBranchId,
-                  targetBranch?.name || activeBranchLabel,
-                  targetBranch?.city
-                )
-          )
-        : auditLogs;
-
-      filteredLogs.slice(0, 4).forEach((log) => {
-        const linkedCase = log.case_id ? caseById.get(log.case_id) : undefined;
-        const actionVerb =
-          log.action === 'INSERT'
-            ? 'Created'
-            : log.action === 'DELETE'
-            ? 'Removed'
-            : log.action === 'UPDATE'
-            ? 'Updated'
-            : String(log.action || 'Activity');
-        const createdDate = log.created_at ? new Date(log.created_at) : null;
-        const timeLabel =
-          createdDate && !Number.isNaN(createdDate.getTime())
-            ? createdDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
-            : 'Recent';
-        items.push({
-          id: `act-log-${log.id}`,
-          title: `${actionVerb} ${log.case_number || linkedCase?.suitNumber || linkedCase?.title || 'Firm Record'}`,
-          meta: `${log.performed_by || log.user_email || 'Firm Staff'}${log.branch ? ` · ${log.branch}` : ''}`,
-          timeLabel,
-          badge: actionVerb,
-          rawCase: linkedCase,
-        });
-      });
-    }
-
-    // 2. Fallback / supplement from active branch-scoped matters so activity card stays live
-    if (items.length < 4 && !isOnlyFinanceAssistant) {
-      const sortedCases = [...searchMatchedCases].sort((a, b) => {
-        const aTime = String((a as any).updatedAt || (a as any).updated_at || (a as any).createdAt || (a as any).filingDate || '');
-        const bTime = String((b as any).updatedAt || (b as any).updated_at || (b as any).createdAt || (b as any).filingDate || '');
-        return bTime.localeCompare(aTime);
-      });
-      for (const c of sortedCases) {
-        if (items.length >= 4) break;
-        if (items.some((it) => it.rawCase?.id === c.id)) continue;
-        const matchedBranch = resolveBranchForRecord(c.branchId, c.branch || c.branchName, branches);
-        const branchCode = getBranchCode(
-          c.branchId || matchedBranch?.id,
-          c.branchName || c.branch || matchedBranch?.name,
-          matchedBranch?.city
-        );
-        const rawDate = (c as any).updatedAt || (c as any).updated_at || (c as any).filingDate || '';
-        const parsedDate = rawDate ? new Date(rawDate) : null;
-        const timeLabel =
-          parsedDate && !Number.isNaN(parsedDate.getTime())
-            ? parsedDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
-            : c.status || 'Active';
-        items.push({
-          id: `act-case-${c.id}`,
-          title: `${c.suitNumber || c.firmRefNumber || c.case_number || 'Matter'} · ${c.title || c.clientName || 'Active File'}`,
-          meta: `${branchCode} · ${c.stage || c.status || 'Active Docket'}`,
-          timeLabel,
-          badge: isCaseClosed(c) ? 'Closed' : 'Matter',
-          rawCase: c,
-        });
-      }
-    }
-
-    // 3. Supplement with recent firm announcements (also serves Finance Assistant mode cleanly)
-    if (items.length < 4) {
-      for (const notice of firmAnnouncements) {
-        if (items.length >= 4) break;
-        items.push({
-          id: `act-ann-${notice.id}`,
-          title: notice.title,
-          meta: `${notice.issuer} · ${notice.branchScope}`,
-          timeLabel: formatAnnouncementTimestamp(notice.createdAtIso, notice.date),
-          badge: notice.category || 'Notice',
-          targetTab: 'announcements',
-        });
-      }
-    }
-
-    return items;
-  }, [
-    auditLogs,
-    cases,
-    searchMatchedCases,
-    firmAnnouncements,
-    activeBranchId,
-    activeBranchLabel,
-    branches,
-    isOnlyFinanceAssistant,
-  ]);
-
-  const activeFirmBranchCount = useMemo(
-    () => resolvedBranchOptions.filter((b) => b.id !== 'all').length,
-    [resolvedBranchOptions]
-  );
-
-  const activeFirmStaffCount = useMemo(
-    () => (unifiedStaffDirectory.length > 0 ? unifiedStaffDirectory.length : availableUsers.length),
-    [unifiedStaffDirectory.length, availableUsers.length]
-  );
-
-  const todayDisplayLabel = useMemo(() => {
-    const parts = eatTodayKey.split('-').map(Number);
-    if (parts.length !== 3 || parts.some(Number.isNaN)) return eatTodayKey;
-    return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])).toLocaleDateString('en-GB', {
-      weekday: 'short',
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      timeZone: 'UTC',
-    });
-  }, [eatTodayKey]);
-
-  const todayFirmwideCases = useMemo(
-    () => firmwideUpcomingByDate.get(eatTodayKey) || [],
-    [firmwideUpcomingByDate, eatTodayKey]
-  );
-
   // Quick Action Modal States
   const defaultCaseId = branchScopedCases[0]?.id || cases[0]?.id || '';
   // Requisition form state is managed inside shared MkERequisitionForm
@@ -1652,27 +1447,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [myLeaveSnapshots, setMyLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
     readCachedLeaveYearSnapshots()
   );
-
-  const myPendingLeaveCount = useMemo(() => {
-    const userTokens = [
-      effectiveUser?.id,
-      effectiveUser?.employeeId,
-      (effectiveUser as any)?.employee_id,
-      effectiveUser?.email,
-    ]
-      .filter(Boolean)
-      .map((v) => String(v).trim().toLowerCase());
-    if (userTokens.length === 0) return 0;
-
-    return myLeaveHistory.filter((rec) => {
-      const status = String(rec.status || '').toLowerCase();
-      if (!status.includes('pending')) return false;
-      const recTokens = [rec.employee_id, rec.employeeEmail]
-        .filter(Boolean)
-        .map((v) => String(v).trim().toLowerCase());
-      return recTokens.some((t) => userTokens.includes(t));
-    }).length;
-  }, [myLeaveHistory, effectiveUser]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -2128,1096 +1902,360 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </section>
       )}
 
-      {/* 3x3 MODULAR WORKSPACE CARD GRID */}
+      {/* TOP LAUNCHPAD QUICK ACTIONS BAR */}
       <section
-        aria-label="Firm Workspace 3x3 Grid"
-        className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 items-stretch"
+        aria-label="Launchpad Quick Actions"
+        className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] px-4 py-3 shadow-[0_1px_3px_rgba(29,45,62,0.04)] flex flex-wrap items-center justify-between gap-3"
       >
-        {/* ================= ROW 1 ================= */}
-
-        {/* SLOT 1 (Row 1, Left): Profile & Summary Block (Signed-In User + Existing 3 KPI Summary Blocks) */}
-        <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden flex flex-col h-full">
-          <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-[#0070F2] text-white font-display text-xs font-bold flex items-center justify-center shrink-0 shadow-[0_2px_6px_rgba(0,112,242,0.25)]">
-                {getInitials(effectiveUser?.name)}
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate leading-tight">
-                  {effectiveUser?.name || 'Firm Staff'}
-                </h2>
-                <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate flex items-center gap-1 mt-0.5">
-                  <MapPin className="w-3 h-3 text-[#0070F2] shrink-0" />
-                  <span className="truncate">{activeBranchLabel}</span>
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('my_workspace')}
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
-            >
-              <span>Profile</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border border-[#B3D7FF] dark:border-[#0070F2]/40 flex items-center justify-center shrink-0">
+            <Zap className="w-4 h-4" />
           </div>
-
-          <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-[#556B82] dark:text-slate-400">
-              <span className="truncate font-medium">
-                {resolveRoleDisplayTitle(
-                  effectiveUser?.role,
-                  effectiveUser?.roleTitle,
-                  effectiveUser?.roleId,
-                  'Firm Staff'
-                )}
-              </span>
-              <span className="tabular-nums font-semibold text-[#1D2D3E] dark:text-slate-200 shrink-0">
-                {kpiMetrics.pendingCases + kpiMetrics.accomplishedCases} Total Matters
-              </span>
-            </div>
-
-            <div className="space-y-2.5 flex-1 flex flex-col justify-between">
-              {/* SAP Tile 1: Pending Cases */}
-              <button
-                type="button"
-                onClick={() => (onOpenCases ? onOpenCases() : setActiveTab('catalogue'))}
-                className="group w-full text-left rounded-lg bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-white dark:hover:bg-[#2A333E] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-3.5 flex flex-col justify-between transition-all duration-150 cursor-pointer"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
-                      <FolderClock className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="font-display text-[13px] font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
-                        Pending Cases
-                      </span>
-                      <p className="text-[11px] text-[#556B82] dark:text-slate-400">
-                        Active Docket
-                      </p>
-                    </div>
-                  </div>
-                  <span className="font-display text-2xl font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
-                    {kpiMetrics.pendingCases}
-                  </span>
-                </div>
-
-                <div className="mt-2.5 pt-2 border-t border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 text-[11px] tabular-nums">
-                  <span className="font-semibold text-[#188918] dark:text-emerald-400">
-                    Active: {kpiMetrics.activePendingCases}
-                  </span>
-                  <span aria-hidden="true" className="text-[#C5CED7]">·</span>
-                  <span className="font-semibold text-[#C35500] dark:text-amber-300">
-                    Inactive: {kpiMetrics.inactivePendingCases}
-                  </span>
-                  <span aria-hidden="true" className="text-[#C5CED7]">·</span>
-                  <span className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
-                    At Execution: {kpiMetrics.atExecutionPendingCases}
-                  </span>
-                </div>
-              </button>
-
-              {/* SAP Tile 2: Accomplished Cases (Concluded & Closed separated) */}
-              <button
-                type="button"
-                onClick={() => (onOpenCases ? onOpenCases() : setActiveTab('catalogue'))}
-                className="group w-full text-left rounded-lg bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-white dark:hover:bg-[#2A333E] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-3.5 flex flex-col justify-between transition-all duration-150 cursor-pointer"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-md bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-400 group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
-                      <Award className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="font-display text-[13px] font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
-                        Accomplished Cases
-                      </span>
-                      <p className="text-[11px] text-[#556B82] dark:text-slate-400">
-                        Disposition Breakdown
-                      </p>
-                    </div>
-                  </div>
-                  <span className="font-display text-2xl font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
-                    {kpiMetrics.accomplishedCases}
-                  </span>
-                </div>
-
-                <div className="mt-2.5 pt-2 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px] tabular-nums">
-                  <span className="font-semibold text-[#188918] dark:text-emerald-400">
-                    Concluded: {kpiMetrics.concludedCases}
-                  </span>
-                  <span aria-hidden="true" className="text-[#C5CED7]">·</span>
-                  <span className="font-semibold text-[#556B82] dark:text-slate-300">
-                    Closed: {kpiMetrics.closedCases}
-                  </span>
-                </div>
-              </button>
-
-              {/* SAP Tile 3: Pending Approvals / Branch Mortgages */}
-              <button
-                type="button"
-                onClick={() => {
-                  if (showApprovalsNav) {
-                    if (onOpenApprovals) onOpenApprovals();
-                    else setActiveTab('approvals');
-                  } else {
-                    setActiveTab('mortgages');
-                  }
-                }}
-                className="group w-full text-left rounded-lg bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-white dark:hover:bg-[#2A333E] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-3.5 flex flex-col justify-between transition-all duration-150 cursor-pointer"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-md bg-[#FFF4E5] dark:bg-amber-950/50 text-[#C35500] dark:text-amber-400 group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
-                      {showApprovalsNav ? (
-                        <ClipboardList className="w-4 h-4" />
-                      ) : (
-                        <Landmark className="w-4 h-4" />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <span className="font-display text-[13px] font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
-                        {showApprovalsNav ? 'Pending Approvals' : 'Branch Mortgages'}
-                      </span>
-                      <p className="text-[11px] text-[#556B82] dark:text-slate-400">
-                        {showApprovalsNav ? 'Workflow Inbox' : 'Securities Portfolio'}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="font-display text-2xl font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
-                    {showApprovalsNav ? kpiMetrics.approvals : kpiMetrics.mortgagesCount}
-                  </span>
-                </div>
-
-                <div className="mt-2.5 pt-2 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px]">
-                  <span
-                    className={`font-semibold ${
-                      (showApprovalsNav ? kpiMetrics.approvals : kpiMetrics.mortgagesCount) > 0
-                        ? 'text-[#C35500] dark:text-amber-300'
-                        : 'text-[#188918] dark:text-emerald-400'
-                    }`}
-                  >
-                    {showApprovalsNav
-                      ? kpiMetrics.approvals > 0
-                        ? 'Awaiting authorization'
-                        : 'Queue cleared'
-                      : isGlobalSearchActive
-                      ? 'Search matched'
-                      : 'Securities active'}
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] group-hover:translate-x-0.5 transition-all" />
-                </div>
-              </button>
-            </div>
+          <div className="min-w-0">
+            <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight leading-tight truncate">
+              Launchpad Quick Actions
+            </h2>
+            <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate flex items-center gap-1 mt-0.5">
+              <MapPin className="w-3 h-3 text-[#0070F2] shrink-0" />
+              <span className="truncate">{activeBranchLabel}</span>
+            </p>
           </div>
         </div>
 
-        {/* SLOT 2 (Row 1, Middle): "Today" Block — Today's Date, Firmwide Items Happening Today & Quick Actions */}
-        <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden flex flex-col h-full">
-          <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] border border-[#B3D7FF] dark:border-[#0070F2]/40 flex items-center justify-center shrink-0">
-                <Zap className="w-3.5 h-3.5" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight leading-tight truncate">
-                  Today
-                </h2>
-                <p className="text-[11px] font-medium text-[#556B82] dark:text-slate-400 tabular-nums truncate">
-                  {todayDisplayLabel}
-                </p>
-              </div>
-            </div>
-            <span className="px-2 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[11px] font-semibold tabular-nums shrink-0">
-              {todayFirmwideCases.length} {todayFirmwideCases.length === 1 ? 'case' : 'cases'}
-            </span>
-          </div>
-
-          <div className="p-4 flex-1 flex flex-col justify-between gap-4">
-            {/* Firmwide items happening today */}
-            <div className="space-y-2.5 flex-1">
-              {hasBirthdayToday && displayedCelebrants.length > 0 && (
-                <div className="px-3 py-2 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/20 border border-[#BFDBFE] dark:border-[#0070F2]/40 flex items-center gap-2 text-xs">
-                  <Cake className="w-3.5 h-3.5 text-[#0057D2] dark:text-[#4DB1FF] shrink-0" />
-                  <span className="font-semibold text-[#0F2942] dark:text-white truncate">
-                    Birthday today: {displayedCelebrants.map((c) => c.name).join(', ')}
-                  </span>
-                </div>
-              )}
-
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
-                  Firmwide Schedule Today
-                </span>
-                {!isOnlyFinanceAssistant && (
-                  <button
-                    type="button"
-                    onClick={() => (onOpenHearings ? onOpenHearings() : setActiveTab('causelist'))}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors cursor-pointer"
-                  >
-                    <span>Cause List</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-
-              {isOnlyFinanceAssistant ? (
-                <div className="p-3 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] text-xs text-[#556B82] dark:text-slate-400">
-                  {todayFirmwideCases.length > 0
-                    ? `${todayFirmwideCases.length} firmwide scheduled appearance(s) across branches today.`
-                    : `No firmwide hearings scheduled today (${diaryCalendarMeta.monthUpcomingCount} upcoming this month).`}
-                </div>
-              ) : todayFirmwideCases.length > 0 ? (
-                <div className="max-h-48 overflow-y-auto divide-y divide-[#E5E8EC] dark:divide-[#2E3742] rounded-md border border-[#E5E8EC] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#1A2026]">
-                  {todayFirmwideCases.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        if (item.rawCase) setSelectedCase(item.rawCase);
-                        else if (item.isMortgage) setActiveTab('mortgages');
-                        else setActiveTab('causelist');
-                      }}
-                      className="w-full text-left px-3 py-2.5 hover:bg-[#EBF5FF]/65 dark:hover:bg-[#0070F2]/15 transition-colors duration-150 cursor-pointer space-y-0.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-mono text-[11px] font-semibold text-[#0057D2] dark:text-[#4DB1FF] truncate">
-                            {item.code}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] font-mono text-[10px] font-semibold shrink-0">
-                            {item.branchCode}
-                          </span>
-                        </div>
-                        {item.timeLabel && (
-                          <span className="text-[11px] text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
-                            {item.timeLabel}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
-                        {item.title}
-                      </p>
-                      <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate">
-                        {item.purpose} · {item.branchName}
-                      </p>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <div className="px-3 py-2.5 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] text-xs text-[#556B82] dark:text-slate-400">
-                    No firmwide court appearances scheduled for today.
-                  </div>
-                  {upcomingCasesRows.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextRow = upcomingCasesRows[0];
-                        if (nextRow.rawCase) setSelectedCase(nextRow.rawCase);
-                        else if (nextRow.isMortgage) setActiveTab('mortgages');
-                      }}
-                      className="w-full text-left px-3 py-2.5 rounded-md bg-[#F5F6F7] dark:bg-[#242C35] hover:bg-[#EBF5FF]/70 dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/50 transition-colors cursor-pointer space-y-0.5"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[10px]">
-                        <span className="font-semibold uppercase tracking-wider text-[#0057D2] dark:text-[#4DB1FF]">
-                          Next Upcoming
-                        </span>
-                        <span className="font-semibold text-[#1D2D3E] dark:text-slate-200 tabular-nums">
-                          {upcomingCasesRows[0].nextDateLabel}
-                        </span>
-                      </div>
-                      <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white truncate">
-                        {upcomingCasesRows[0].title}
-                      </p>
-                      <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate">
-                        {upcomingCasesRows[0].code} · {upcomingCasesRows[0].branch}
-                      </p>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Existing Launchpad Quick Actions */}
-            <div className="pt-3 border-t border-[#E5E8EC] dark:border-[#2E3742] space-y-2">
-              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
-                Launchpad Quick Actions
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
-                {!isOnlyFinanceAssistant && canCreateNewCase && (
-                  <button
-                    type="button"
-                    onClick={triggerNewCase}
-                    className="h-8 px-3 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_2px_6px_rgba(0,112,242,0.28)] transition-all duration-150 cursor-pointer whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5 shrink-0" />
-                    <span>New Case File</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => openQuickModal('requisition')}
-                  className="h-8 px-3 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
-                >
-                  <Banknote className="w-3.5 h-3.5 text-[#0070F2] transition-colors duration-150 shrink-0" />
-                  <span>eRequisition</span>
-                </button>
-
-                {!isOnlyFinanceAssistant && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => openQuickModal('document')}
-                      className="h-8 px-3 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
-                    >
-                      <Upload className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
-                      <span>Upload Doc</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => openQuickModal('note')}
-                      className="h-8 px-3 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
-                      <span>Case Note</span>
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => openQuickModal('leave')}
-                  className="h-8 px-3 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
-                >
-                  <CalendarDays className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
-                  <span>Request Leave</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* SLOT 3 (Row 1, Right): Monthly Firm Diary Calendar (Current Month + Firmwide Upcoming Cases by Day) */}
-        <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden flex flex-col h-full">
-          <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <CalendarDays className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-              <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
-                Firm Diary Calendar
-              </h2>
-            </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {!isOnlyFinanceAssistant && canCreateNewCase && (
             <button
               type="button"
-              onClick={() => setActiveTab('causelist')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+              onClick={triggerNewCase}
+              className="h-9 px-3.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_2px_6px_rgba(0,112,242,0.28)] transition-all duration-150 cursor-pointer whitespace-nowrap"
             >
-              <span>Full Diary</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>New Case File</span>
             </button>
-          </div>
+          )}
 
-          <div className="p-4 space-y-3">
-            {/* Month Controls */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white truncate">
-                  {diaryCalendarMeta.monthLabel}
-                </span>
-                <span className="px-2 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] text-xs font-semibold tabular-nums shrink-0">
-                  {diaryCalendarMeta.monthUpcomingCount} upcoming
+          <button
+            type="button"
+            onClick={() => openQuickModal('requisition')}
+            className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
+          >
+            <Banknote className="w-3.5 h-3.5 text-[#0070F2] transition-colors duration-150 shrink-0" />
+            <span>eRequisition</span>
+          </button>
+
+          {!isOnlyFinanceAssistant && (
+            <>
+              <button
+                type="button"
+                onClick={() => openQuickModal('document')}
+                className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
+                <span>Upload Doc</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openQuickModal('note')}
+                className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
+              >
+                <FileText className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
+                <span>Case Note</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => openQuickModal('leave')}
+            className="h-9 px-3.5 rounded-lg bg-white dark:bg-[#242C35] hover:bg-[#EBF5FF] hover:text-[#0057D2] text-[#1D2D3E] dark:text-slate-200 border border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap group"
+          >
+            <CalendarDays className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] transition-colors duration-150 shrink-0" />
+            <span>Request Leave</span>
+          </button>
+        </div>
+      </section>
+
+      {/* MAIN TWO-COLUMN WORKSPACE GRID */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* COLUMN 1 (Left / Primary): Top Three KPI Blocks + Upcoming Cases + Branch Case Blocks */}
+        <div className="lg:col-span-8 space-y-6 min-w-0">
+          {/* TOP THREE KPI SUMMARY BLOCKS */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+            {/* SAP Tile 1: Pending Cases */}
+            <button
+              type="button"
+              onClick={() => (onOpenCases ? onOpenCases() : setActiveTab('catalogue'))}
+              className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] shadow-[0_1px_3px_rgba(29,45,62,0.04)] hover:shadow-[0_8px_22px_-8px_rgba(0,112,242,0.2)] p-4 flex flex-col justify-between transition-all duration-150 cursor-pointer h-full"
+            >
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0070F2] dark:text-[#4DB1FF] group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
+                    <FolderClock className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
+                      Pending Cases
+                    </span>
+                    <p className="text-[11px] text-[#556B82] dark:text-slate-400">
+                      Active Docket
+                    </p>
+                  </div>
+                </div>
+                <span className="font-display text-2xl font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
+                  {kpiMetrics.pendingCases}
                 </span>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {(!eatTodayKey.startsWith(diaryCalendarMeta.monthPrefix) ||
-                  selectedDiaryDateKey !== eatTodayKey) && (
-                  <button
-                    type="button"
-                    onClick={handleResetDiaryToToday}
-                    className="px-2 py-1 rounded text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:bg-[#EBF5FF] dark:hover:bg-[#242C35] transition-colors cursor-pointer"
-                  >
-                    Today
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handleShiftDiaryMonth(-1)}
-                  aria-label="Previous month"
-                  className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-slate-300 hover:border-[#0070F2] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleShiftDiaryMonth(1)}
-                  aria-label="Next month"
-                  className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-slate-300 hover:border-[#0070F2] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
 
-            {/* Weekday Headers */}
-            <div className="grid grid-cols-7 gap-1 text-center">
-              {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((dow) => (
-                <span
-                  key={dow}
-                  className="text-xs font-semibold uppercase tracking-wide text-[#556B82] dark:text-slate-400 py-0.5"
-                >
-                  {dow}
+              <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 text-[11px] tabular-nums">
+                <span className="font-semibold text-[#188918] dark:text-emerald-400">
+                  Active: {kpiMetrics.activePendingCases}
                 </span>
-              ))}
-            </div>
+                <span aria-hidden="true" className="text-[#C5CED7]">·</span>
+                <span className="font-semibold text-[#C35500] dark:text-amber-300">
+                  Inactive: {kpiMetrics.inactivePendingCases}
+                </span>
+                <span aria-hidden="true" className="text-[#C5CED7]">·</span>
+                <span className="font-semibold text-[#0070F2] dark:text-[#4DB1FF]">
+                  At Execution: {kpiMetrics.atExecutionPendingCases}
+                </span>
+              </div>
+            </button>
 
-            {/* Monthly Grid */}
-            <div className="grid grid-cols-7 gap-1">
-              {Array.from({ length: diaryCalendarMeta.leadingBlanks }).map((_, idx) => (
-                <div key={`diary-blank-${idx}`} className="h-10" aria-hidden="true" />
-              ))}
-              {diaryCalendarMeta.days.map((cell) => {
-                const isSelected = selectedDiaryDateKey === cell.dateKey;
-                const hasCases = cell.count > 0;
-                return (
-                  <button
-                    key={cell.dateKey}
-                    type="button"
-                    onClick={() => setSelectedDiaryDateKey(cell.dateKey)}
-                    aria-label={`${cell.dateKey}${hasCases ? ` (${cell.count} upcoming)` : ''}`}
-                    className={`h-10 rounded-md flex flex-col items-center justify-center relative text-sm font-medium tabular-nums transition-colors duration-150 cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#0070F2] text-white font-bold shadow-2xs'
-                        : cell.isToday
-                        ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border border-[#0070F2]/40 font-bold'
-                        : hasCases
-                        ? 'bg-[#F5F6F7] dark:bg-[#242C35] text-[#1D2D3E] dark:text-white font-semibold hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15'
-                        : 'text-[#1D2D3E] dark:text-slate-300 hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]'
-                    }`}
-                  >
-                    <span className="leading-none">{cell.day}</span>
-                    {hasCases && (
-                      <span
-                        className={`mt-1 w-1.5 h-1.5 rounded-full ${
-                          isSelected ? 'bg-white' : 'bg-[#0070F2] dark:bg-[#4DB1FF]'
-                        }`}
-                      />
+            {/* SAP Tile 2: Accomplished Cases (Concluded & Closed separated) */}
+            <button
+              type="button"
+              onClick={() => (onOpenCases ? onOpenCases() : setActiveTab('catalogue'))}
+              className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] shadow-[0_1px_3px_rgba(29,45,62,0.04)] hover:shadow-[0_8px_22px_-8px_rgba(0,112,242,0.2)] p-4 flex flex-col justify-between transition-all duration-150 cursor-pointer h-full"
+            >
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-[#EBF8EE] dark:bg-emerald-950/50 text-[#188918] dark:text-emerald-400 group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
+                    <Award className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
+                      Accomplished Cases
+                    </span>
+                    <p className="text-[11px] text-[#556B82] dark:text-slate-400">
+                      Disposition Breakdown
+                    </p>
+                  </div>
+                </div>
+                <span className="font-display text-2xl font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
+                  {kpiMetrics.accomplishedCases}
+                </span>
+              </div>
+
+              <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                <span className="font-semibold text-[#188918] dark:text-emerald-400">
+                  Concluded: {kpiMetrics.concludedCases}
+                </span>
+                <span aria-hidden="true" className="text-[#C5CED7]">·</span>
+                <span className="font-semibold text-[#556B82] dark:text-slate-300">
+                  Closed: {kpiMetrics.closedCases}
+                </span>
+              </div>
+            </button>
+
+            {/* SAP Tile 3: Pending Approvals / Branch Mortgages */}
+            <button
+              type="button"
+              onClick={() => {
+                if (showApprovalsNav) {
+                  if (onOpenApprovals) onOpenApprovals();
+                  else setActiveTab('approvals');
+                } else {
+                  setActiveTab('mortgages');
+                }
+              }}
+              className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] shadow-[0_1px_3px_rgba(29,45,62,0.04)] hover:shadow-[0_8px_22px_-8px_rgba(0,112,242,0.2)] p-4 flex flex-col justify-between transition-all duration-150 cursor-pointer h-full"
+            >
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-[#FFF4E5] dark:bg-amber-950/50 text-[#C35500] dark:text-amber-400 group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
+                    {showApprovalsNav ? (
+                      <ClipboardList className="w-4 h-4" />
+                    ) : (
+                      <Landmark className="w-4 h-4" />
                     )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Selected Day Firmwide Upcoming Cases */}
-          <div className="mt-auto border-t border-[#E5E8EC] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#1A2026]">
-            <div className="px-4 py-2.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-xs font-bold text-[#1D2D3E] dark:text-white truncate">
-                  {selectedDiaryDateLabel}
+                  </div>
+                  <div className="min-w-0">
+                    <span className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
+                      {showApprovalsNav ? 'Pending Approvals' : 'Branch Mortgages'}
+                    </span>
+                    <p className="text-[11px] text-[#556B82] dark:text-slate-400">
+                      {showApprovalsNav ? 'Workflow Inbox' : 'Securities Portfolio'}
+                    </p>
+                  </div>
+                </div>
+                <span className="font-display text-2xl font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
+                  {showApprovalsNav ? kpiMetrics.approvals : kpiMetrics.mortgagesCount}
                 </span>
-                {selectedDiaryDateKey === eatTodayKey && (
-                  <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[11px] font-semibold shrink-0">
-                    Today
-                  </span>
-                )}
               </div>
-              <span className="text-xs font-semibold text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
-                {selectedDiaryDayCases.length}{' '}
-                {selectedDiaryDayCases.length === 1 ? 'case' : 'cases'}
-              </span>
-            </div>
 
-            {isOnlyFinanceAssistant ? (
-              <div className="px-4 py-3 text-xs text-[#556B82] dark:text-slate-400">
-                {selectedDiaryDayCases.length > 0
-                  ? `${selectedDiaryDayCases.length} firmwide scheduled appearance(s) across branches on this date.`
-                  : 'No firmwide scheduled appearances recorded for this date.'}
+              <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px]">
+                <span
+                  className={`font-semibold ${
+                    (showApprovalsNav ? kpiMetrics.approvals : kpiMetrics.mortgagesCount) > 0
+                      ? 'text-[#C35500] dark:text-amber-300'
+                      : 'text-[#188918] dark:text-emerald-400'
+                  }`}
+                >
+                  {showApprovalsNav
+                    ? kpiMetrics.approvals > 0
+                      ? 'Awaiting authorization'
+                      : 'Queue cleared'
+                    : isGlobalSearchActive
+                    ? 'Search matched'
+                    : 'Securities active'}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] group-hover:translate-x-0.5 transition-all" />
               </div>
-            ) : selectedDiaryDayCases.length === 0 ? (
-              <div className="px-4 py-3 text-xs text-[#556B82] dark:text-slate-400">
-                No firmwide upcoming cases scheduled for this date.
-              </div>
-            ) : (
-              <div className="max-h-40 overflow-y-auto divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
-                {selectedDiaryDayCases.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      if (item.rawCase) setSelectedCase(item.rawCase);
-                      else if (item.isMortgage) setActiveTab('mortgages');
-                      else setActiveTab('causelist');
-                    }}
-                    className="w-full text-left px-4 py-2.5 hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-mono text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF] truncate">
-                          {item.code}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] font-mono text-[11px] font-semibold shrink-0">
-                          {item.branchCode}
-                        </span>
-                      </div>
-                      {item.timeLabel && (
-                        <span className="text-xs text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
-                          {item.timeLabel}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-sm font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
-                      {item.title}
-                    </p>
-                    <p className="text-xs text-[#556B82] dark:text-slate-400 truncate">
-                      {item.purpose} · {item.branchName}
-                    </p>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* ================= ROW 2 ================= */}
-
-        {/* SLOT 4 (Row 2, Left): Actions, Leave Requests & Queues */}
-        <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden flex flex-col h-full">
-          <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Compass className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-              <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
-                Actions &amp; Queues
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('my_workspace')}
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
-            >
-              <span>My Workspace</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="p-4 flex-1 flex flex-col justify-between gap-3.5">
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] px-2 py-2">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
-                  {isOnlyFinanceAssistant ? 'Matters' : 'Assigned'}
-                </p>
-                <p className="font-display text-base font-bold text-[#1D2D3E] dark:text-white tabular-nums mt-0.5">
-                  {isOnlyFinanceAssistant
-                    ? kpiMetrics.pendingCases + kpiMetrics.accomplishedCases
-                    : myAssignedActiveCount}
-                </p>
+          {/* UPCOMING CASES BLOCK */}
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Calendar className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                  Upcoming Cases
+                </h2>
+                <span className="text-xs text-[#556B82] font-semibold tabular-nums shrink-0">
+                  ({upcomingCasesRows.length})
+                </span>
               </div>
-              <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] px-2 py-2">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
-                  Approvals
-                </p>
-                <p className="font-display text-base font-bold text-[#C35500] dark:text-amber-300 tabular-nums mt-0.5">
-                  {pendingApprovalsCount}
-                </p>
-              </div>
-              <div className="rounded-md bg-[#F5F6F7] dark:bg-[#242C35] border border-[#E5E8EC] dark:border-[#2E3742] px-2 py-2">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
-                  My Leave
-                </p>
-                <p className="font-display text-base font-bold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums mt-0.5">
-                  {myPendingLeaveCount}
-                </p>
-              </div>
-            </div>
 
-            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] rounded-md border border-[#E5E8EC] dark:border-[#2E3742] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => openQuickModal('leave')}
-                className="w-full text-left px-3.5 py-2.5 bg-[#FAFBFC] dark:bg-[#242C35]/60 hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 transition-colors cursor-pointer flex items-center justify-between gap-2"
-              >
-                <span className="inline-flex items-center gap-2 min-w-0">
-                  <CalendarDays className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
-                    Submit Leave Request
-                  </span>
-                </span>
-                <ArrowRight className="w-3.5 h-3.5 text-[#556B82] shrink-0" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (canAccessCashRequisitions) {
-                    if (onOpenCashRequisitions) onOpenCashRequisitions();
-                    else setActiveTab('cash_requisitions');
-                  } else {
-                    openQuickModal('requisition');
-                  }
-                }}
-                className="w-full text-left px-3.5 py-2.5 bg-[#FAFBFC] dark:bg-[#242C35]/60 hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 transition-colors cursor-pointer flex items-center justify-between gap-2"
-              >
-                <span className="inline-flex items-center gap-2 min-w-0">
-                  <Banknote className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
-                    {canAccessCashRequisitions ? 'Cash Requisitions Queue' : 'New MK eRequisition'}
-                  </span>
-                </span>
-                <ArrowRight className="w-3.5 h-3.5 text-[#556B82] shrink-0" />
-              </button>
-
-              {canAccessApprovals && (
-                <button
-                  type="button"
-                  onClick={() => (onOpenApprovals ? onOpenApprovals() : setActiveTab('approvals'))}
-                  className="w-full text-left px-3.5 py-2.5 bg-[#FAFBFC] dark:bg-[#242C35]/60 hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 transition-colors cursor-pointer flex items-center justify-between gap-2"
+              <div className="flex items-center gap-3 flex-wrap">
+                <div
+                  role="tablist"
+                  aria-label="Filter upcoming cases by practice"
+                  className="inline-flex items-center p-0.5 rounded-md bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742]"
                 >
-                  <span className="inline-flex items-center gap-2 min-w-0">
-                    <ClipboardList className="w-3.5 h-3.5 text-[#C35500] dark:text-amber-400 shrink-0" />
-                    <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
-                      Approvals Inbox
-                    </span>
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded bg-[#FFF4E5] dark:bg-amber-950/60 text-[#C35500] dark:text-amber-300 text-[10px] font-bold tabular-nums shrink-0">
-                    {pendingApprovalsCount}
-                  </span>
-                </button>
-              )}
-
-              {canAccessHr && (
-                <button
-                  type="button"
-                  onClick={() => (onOpenHrModule ? onOpenHrModule() : setActiveTab('hr'))}
-                  className="w-full text-left px-3.5 py-2.5 bg-[#FAFBFC] dark:bg-[#242C35]/60 hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 transition-colors cursor-pointer flex items-center justify-between gap-2"
-                >
-                  <span className="inline-flex items-center gap-2 min-w-0">
-                    <Users className="w-3.5 h-3.5 text-[#556B82] dark:text-slate-300 shrink-0" />
-                    <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
-                      HR &amp; Leave Management
-                    </span>
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#556B82] shrink-0" />
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {!isOnlyFinanceAssistant && (
-                <button
-                  type="button"
-                  onClick={() => (onOpenCases ? onOpenCases() : setActiveTab('catalogue'))}
-                  className="group text-left px-3 py-2 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
-                >
-                  <Scale className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
-                    Catalogue
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setActiveTab('mortgages')}
-                className="group text-left px-3 py-2 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
-              >
-                <Landmark className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
-                  Mortgages
-                </span>
-              </button>
-              {!isOnlyFinanceAssistant && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('clients')}
-                  className="group text-left px-3 py-2 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
-                >
-                  <Briefcase className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] dark:text-slate-300 shrink-0" />
-                  <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
-                    Clients
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setActiveTab('messenger')}
-                className="group text-left px-3 py-2 rounded-md bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15 border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 transition-all duration-150 cursor-pointer flex items-center gap-2"
-              >
-                <MessageSquare className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] dark:text-slate-300 shrink-0" />
-                <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0057D2] dark:group-hover:text-white truncate">
-                  Messenger
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* SLOT 5 (Row 2, Middle): Branch Case Blocks & Team/Branch Activity Summary */}
-        <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden flex flex-col h-full">
-          <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Building2 className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-              <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
-                Branch Case Blocks
-              </h2>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {activeBranchId !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => handleBranchSelect('all')}
-                  className="text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:text-[#0040B0] dark:hover:text-white transition-colors cursor-pointer"
-                >
-                  All
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setActiveTab('branches')}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors cursor-pointer"
-              >
-                <span>Directory</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <div className="px-4 py-2.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 bg-[#FAFBFC] dark:bg-[#1A2026]">
-            <div className="flex items-center gap-3 text-[11px] text-[#556B82] dark:text-slate-400 tabular-nums">
-              <span>
-                <strong className="text-[#1D2D3E] dark:text-white">{activeFirmStaffCount}</strong> Staff
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                <strong className="text-[#0070F2] dark:text-[#4DB1FF]">{activeFirmBranchCount}</strong> Branches
-              </span>
-            </div>
-
-            <div
-              role="tablist"
-              aria-label="Switch branch view"
-              className="inline-flex items-center p-0.5 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={branchModuleTab === 'branches'}
-                onClick={() => setBranchModuleTab('branches')}
-                className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
-                  branchModuleTab === 'branches'
-                    ? 'bg-[#0070F2] text-white'
-                    : 'text-[#556B82] dark:text-slate-400 hover:text-[#1D2D3E] dark:hover:text-white'
-                }`}
-              >
-                Units
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={branchModuleTab === 'activity'}
-                onClick={() => setBranchModuleTab('activity')}
-                className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
-                  branchModuleTab === 'activity'
-                    ? 'bg-[#0070F2] text-white'
-                    : 'text-[#556B82] dark:text-slate-400 hover:text-[#1D2D3E] dark:hover:text-white'
-                }`}
-              >
-                Activity
-              </button>
-            </div>
-          </div>
-
-          {branchModuleTab === 'branches' ? (
-            <div className="p-4 flex-1">
-              {branchCaseBlocks.length === 0 ? (
-                <div className="p-5 text-center rounded-lg bg-[#F5F6F7] dark:bg-[#242C35] border border-dashed border-[#D9DFE6] dark:border-[#2E3742] text-xs text-[#556B82] dark:text-slate-400">
-                  {isGlobalSearchActive
-                    ? `No other branches matched “${trimmedSearchQuery}”.`
-                    : 'No other firm branches are currently listed.'}
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[310px] overflow-y-auto pr-0.5">
-                  {branchCaseBlocks.map((branch) => {
-                    const isSelected = activeBranchId.toLowerCase() === branch.id.toLowerCase();
+                  {(['Litigation', 'Mortgages'] as CaseFilterTab[]).map((tab) => {
+                    const selected = activeCaseFilter === tab;
                     return (
                       <button
-                        key={branch.id}
+                        key={tab}
                         type="button"
-                        onClick={() => handleBranchSelect(isSelected ? 'all' : branch.id)}
-                        className={`group text-left rounded-lg p-3 border transition-all duration-150 cursor-pointer flex flex-col justify-between gap-2.5 ${
-                          isSelected
-                            ? 'bg-gradient-to-br from-[#0057D2] to-[#0070F2] text-white border-[#0040B0] shadow-[0_8px_20px_-8px_rgba(0,112,242,0.5)]'
-                            : 'bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-white dark:hover:bg-[#2A333E] border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 hover:shadow-[0_6px_16px_-10px_rgba(0,112,242,0.22)]'
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => setActiveCaseFilter(tab)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                          selected
+                            ? 'bg-[#0070F2] text-white shadow-2xs'
+                            : 'text-[#556B82] dark:text-slate-400 hover:text-[#1D2D3E] dark:hover:text-slate-200'
                         }`}
                       >
-                        <div className="flex items-start justify-between gap-1.5">
-                          <div className="min-w-0">
-                            <p
-                              className={`font-display text-xs font-bold truncate ${
-                                isSelected ? 'text-white' : 'text-[#1D2D3E] dark:text-white'
-                              }`}
-                            >
-                              {branch.name}
-                            </p>
-                            <div className="flex items-center gap-1 mt-0.5">
-                              <span
-                                className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold shrink-0 transition-colors duration-150 ${
-                                  isSelected
-                                    ? 'bg-white/20 text-white'
-                                    : 'bg-[#EBF5FF] group-hover:bg-[#0070F2] text-[#0057D2] group-hover:text-white dark:bg-[#1D232A] dark:text-[#4DB1FF]'
-                                }`}
-                              >
-                                {branch.code}
-                              </span>
-                            </div>
-                          </div>
-                          <span
-                            className={`font-display text-base font-bold tabular-nums leading-none shrink-0 ${
-                              isSelected ? 'text-white' : 'text-[#1D2D3E] dark:text-white'
-                            }`}
-                          >
-                            {branch.total}
-                          </span>
-                        </div>
-
-                        <div
-                          className={`pt-2 border-t grid grid-cols-3 gap-1 text-[10px] tabular-nums ${
-                            isSelected ? 'border-white/20' : 'border-[#E5E8EC] dark:border-[#2E3742]'
-                          }`}
-                        >
-                          <div>
-                            <p className={isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'}>
-                              Pend
-                            </p>
-                            <p className={`font-bold ${isSelected ? 'text-white' : 'text-[#1D2D3E] dark:text-slate-100'}`}>
-                              {branch.pending}
-                            </p>
-                          </div>
-                          <div>
-                            <p className={isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'}>
-                              Closed
-                            </p>
-                            <p className={`font-bold ${isSelected ? 'text-emerald-200' : 'text-[#188918] dark:text-emerald-400'}`}>
-                              {branch.accomplished}
-                            </p>
-                          </div>
-                          <div>
-                            <p className={isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'}>
-                              Mortg
-                            </p>
-                            <p className={`font-bold ${isSelected ? 'text-white' : 'text-[#0064D9] dark:text-[#4DB1FF]'}`}>
-                              {branch.mortgages}
-                            </p>
-                          </div>
-                        </div>
+                        {tab}
                       </button>
                     );
                   })}
                 </div>
-              )}
-            </div>
-          ) : (
-            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] flex-1">
-              {recentTeamActivity.length === 0 ? (
-                <div className="px-4 py-6 text-center text-xs text-[#556B82] dark:text-slate-400">
-                  No recent branch activity recorded for {activeBranchLabel}.
-                </div>
-              ) : (
-                recentTeamActivity.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      if (item.rawCase && !isOnlyFinanceAssistant) {
-                        setSelectedCase(item.rawCase);
-                      } else if (item.targetTab) {
-                        setActiveTab(item.targetTab as any);
-                      } else if (canAccessRestrictedWorkflow) {
-                        if (onOpenWorkload) onOpenWorkload();
-                        else setActiveTab('legal_team');
-                      } else {
-                        setActiveTab('branches');
-                      }
-                    }}
-                    className="w-full text-left px-4 py-2.5 hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] text-[10px] font-semibold shrink-0">
-                        {item.badge}
-                      </span>
-                      <span className="text-[10px] text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
-                        {item.timeLabel}
-                      </span>
-                    </div>
-                    <p className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
-                      {item.title}
-                    </p>
-                    <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate">
-                      {item.meta}
-                    </p>
-                  </button>
-                ))
-              )}
-            </div>
-          )}
-        </div>
 
-        {/* SLOT 6 (Row 2, Right): Staff on Leave (StaffOnLeaveCard) */}
-        <div className="h-full [&>div]:h-full [&>div]:flex [&>div]:flex-col">
-          <StaffOnLeaveCard
-            searchQuery={trimmedSearchQuery}
-            refreshKey={leaveRefreshKey}
-            canOpenHrModule={canAccessRestrictedWorkflow || canAccessHr}
-            onOpenHrModule={() => (onOpenHrModule ? onOpenHrModule() : setActiveTab('hr'))}
-            onRequestLeave={() => openQuickModal('leave')}
-          />
-        </div>
-
-        {/* ================= ROW 3 ================= */}
-
-        {/* SLOT 7 (Row 3, Left): Upcoming Cases, Important Documents & Firm Guidelines */}
-        <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden flex flex-col h-full">
-          <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              {slot7Tab === 'upcoming' ? (
-                <Scale className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-              ) : (
-                <FolderOpen className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-              )}
-              <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
-                {slot7Tab === 'upcoming' ? 'Upcoming Cases' : 'Documents & Guides'}
-              </h2>
-              <span className="text-xs text-[#556B82] font-semibold tabular-nums shrink-0">
-                ({slot7Tab === 'upcoming' ? upcomingCasesRows.length : searchMatchedDocuments.length})
-              </span>
-            </div>
-
-            {slot7Tab === 'upcoming' ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (activeCaseFilter === 'Mortgages') setActiveTab('mortgages');
-                  else if (onOpenCases) onOpenCases();
-                  else setActiveTab('catalogue');
-                }}
-                className="group inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:text-[#0040B0] dark:hover:text-white transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <span>View All</span>
-                <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
-              </button>
-            ) : (isSuperAdmin || isManagingPartnerRole) ? (
-              <button
-                type="button"
-                onClick={() => (onOpenDocuments ? onOpenDocuments() : setActiveTab('documents'))}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
-              >
-                <span>Open Vault</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-            ) : !isOnlyFinanceAssistant ? (
-              <button
-                type="button"
-                onClick={() => openQuickModal('document')}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
-              >
-                <span>Index Doc</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-            ) : null}
-          </div>
-
-          <div className="px-4 py-2.5 border-b border-[#E5E8EC] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#1A2026] flex flex-wrap items-center justify-between gap-2">
-            <div
-              role="tablist"
-              aria-label="Switch upcoming cases and documents"
-              className="inline-flex items-center p-0.5 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={slot7Tab === 'upcoming'}
-                onClick={() => setSlot7Tab('upcoming')}
-                className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
-                  slot7Tab === 'upcoming'
-                    ? 'bg-[#0070F2] text-white'
-                    : 'text-[#556B82] dark:text-slate-400 hover:text-[#1D2D3E] dark:hover:text-white'
-                }`}
-              >
-                Upcoming
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={slot7Tab === 'documents'}
-                onClick={() => setSlot7Tab('documents')}
-                className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
-                  slot7Tab === 'documents'
-                    ? 'bg-[#0070F2] text-white'
-                    : 'text-[#556B82] dark:text-slate-400 hover:text-[#1D2D3E] dark:hover:text-white'
-                }`}
-              >
-                Docs &amp; Guides
-              </button>
-            </div>
-
-            {slot7Tab === 'upcoming' && (
-              <div
-                role="tablist"
-                aria-label="Filter upcoming cases by practice"
-                className="inline-flex items-center p-0.5 rounded-md bg-white dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]"
-              >
-                {(['Litigation', 'Mortgages'] as CaseFilterTab[]).map((tab) => {
-                  const selected = activeCaseFilter === tab;
-                  return (
-                    <button
-                      key={tab}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      onClick={() => setActiveCaseFilter(tab)}
-                      className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-all duration-150 cursor-pointer whitespace-nowrap ${
-                        selected
-                          ? 'bg-[#0070F2] text-white shadow-2xs'
-                          : 'text-[#556B82] dark:text-slate-400 hover:text-[#1D2D3E] dark:hover:text-slate-200'
-                      }`}
-                    >
-                      {tab}
-                    </button>
-                  );
-                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeCaseFilter === 'Mortgages') setActiveTab('mortgages');
+                    else if (onOpenCases) onOpenCases();
+                    else setActiveTab('catalogue');
+                  }}
+                  className="group inline-flex items-center gap-1 text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:text-[#0040B0] dark:hover:text-white transition-colors duration-150 cursor-pointer whitespace-nowrap"
+                >
+                  <span>View All</span>
+                  <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
+                </button>
               </div>
-            )}
-          </div>
+            </div>
 
-          {slot7Tab === 'upcoming' ? (
-            <div className="flex-1 flex flex-col justify-between">
-              {isOnlyFinanceAssistant ? (
-                <div className="px-5 py-6 text-center space-y-2">
-                  <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
-                    Firm-Wide Statistics Mode ({upcomingCasesRows.length} scheduled appearances across {activeBranchLabel})
-                  </p>
-                  <p className="text-[11px] text-[#556B82] dark:text-slate-400">
-                    Finance Assistant role provides firm-wide statistical aggregates, branch metrics, requisition approvals, and financial disbursement reports without exposing individual case record particulars.
-                  </p>
+            {isOnlyFinanceAssistant ? (
+              <div className="px-5 py-8 text-center space-y-2">
+                <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
+                  Firm-Wide Statistics Mode ({upcomingCasesRows.length} scheduled appearances across {activeBranchLabel})
+                </p>
+                <p className="text-[11px] text-[#556B82] dark:text-slate-400 max-w-xl mx-auto">
+                  Finance Assistant role provides firm-wide statistical aggregates, branch metrics, requisition approvals, and financial disbursement reports without exposing individual case record particulars.
+                </p>
+              </div>
+            ) : upcomingCasesRows.length === 0 ? (
+              <div className="px-5 py-10 text-center space-y-3">
+                <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
+                  No upcoming hearing dates scheduled for {activeBranchLabel}.
+                </p>
+                {canCreateNewCase && (
+                  <button
+                    type="button"
+                    onClick={triggerNewCase}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>New Case File</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#E5E8EC] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#1A2026] text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
+                        <th className="py-2.5 px-4">Suit / File #</th>
+                        <th className="py-2.5 px-4">Matter &amp; Client</th>
+                        <th className="py-2.5 px-4">Branch</th>
+                        <th className="py-2.5 px-4">Stage / Purpose</th>
+                        <th className="py-2.5 px-4 text-right">Hearing Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                      {upcomingCasesRows.map((row) => (
+                        <tr
+                          key={row.id}
+                          onClick={() => {
+                            if (row.rawCase) setSelectedCase(row.rawCase);
+                            else if (row.isMortgage) setActiveTab('mortgages');
+                          }}
+                          className="group hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer"
+                        >
+                          <td className="py-3 px-4 align-middle whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              {row.isMortgage && <Landmark className="w-3.5 h-3.5 text-[#0070F2] shrink-0" />}
+                              <span className="font-mono text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF] tabular-nums">
+                                {row.code}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 align-middle max-w-[260px]">
+                            <p className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 group-hover:text-[#0070F2] dark:group-hover:text-white truncate transition-colors">
+                              {row.title}
+                            </p>
+                            <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate mt-0.5">
+                              {row.client}
+                            </p>
+                          </td>
+                          <td className="py-3 px-4 align-middle whitespace-nowrap">
+                            <span className="px-2 py-0.5 rounded bg-[#EBF5FF] group-hover:bg-[#0070F2] text-[#0057D2] group-hover:text-white dark:bg-[#242C35] dark:text-[#4DB1FF] font-mono text-[10px] font-semibold transition-colors">
+                              {row.branchCode}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 align-middle">
+                            <span className="inline-block px-2 py-0.5 rounded text-[11px] font-semibold bg-[#F5F6F7] dark:bg-[#242C35] text-[#1D2D3E] dark:text-slate-200 border border-[#D9DFE6] dark:border-[#2E3742] truncate max-w-[160px]">
+                              {row.stage}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 align-middle text-right whitespace-nowrap">
+                            <span className="text-xs font-semibold tabular-nums text-[#1D2D3E] dark:text-slate-200">
+                              {row.nextDateLabel}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              ) : upcomingCasesRows.length === 0 ? (
-                <div className="px-5 py-8 text-center space-y-2.5">
-                  <p className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
-                    No upcoming hearing dates scheduled for {activeBranchLabel}.
-                  </p>
-                  {canCreateNewCase && (
-                    <button
-                      type="button"
-                      onClick={triggerNewCase}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>New Case File</span>
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+
+                <div className="md:hidden divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
                   {upcomingCasesRows.map((row) => (
                     <button
                       key={row.id}
@@ -3254,427 +2292,623 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </button>
                   ))}
                 </div>
-              )}
+              </>
+            )}
+          </div>
 
-              <div className="px-4 py-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#1A2026] flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[#556B82] dark:text-slate-400 truncate">
-                  <strong className="text-[#1D2D3E] dark:text-white tabular-nums">
-                    {searchMatchedDocuments.length}
-                  </strong>{' '}
-                  indexed docs &amp; firm guides
-                </span>
+          {/* BRANCH CASE BLOCKS */}
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Building2 className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                  Branch Case Blocks
+                </h2>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                {activeBranchId !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => handleBranchSelect('all')}
+                    className="text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:text-[#0040B0] dark:hover:text-white transition-colors cursor-pointer"
+                  >
+                    Show All Branches
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setSlot7Tab('documents')}
-                  className="text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:underline shrink-0 cursor-pointer"
+                  onClick={() => setActiveTab('branches')}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors cursor-pointer"
                 >
-                  Open Docs →
+                  <span>Directory</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] flex-1 flex flex-col justify-between">
-              <div>
-                <div className="px-4 py-2 bg-[#FAFBFC] dark:bg-[#1A2026] border-b border-[#E5E8EC] dark:border-[#2E3742]">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
-                    Recent Registry Documents
+
+            <div className="p-4">
+              {branchCaseBlocks.length === 0 ? (
+                <div className="p-6 text-center rounded-lg bg-[#F5F6F7] dark:bg-[#242C35] border border-dashed border-[#D9DFE6] dark:border-[#2E3742] text-xs text-[#556B82] dark:text-slate-400">
+                  {isGlobalSearchActive
+                    ? `No other branches matched “${trimmedSearchQuery}”.`
+                    : 'No other firm branches are currently listed.'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                  {branchCaseBlocks.map((branch) => {
+                    const isSelected = activeBranchId.toLowerCase() === branch.id.toLowerCase();
+                    return (
+                      <button
+                        key={branch.id}
+                        type="button"
+                        onClick={() => handleBranchSelect(isSelected ? 'all' : branch.id)}
+                        className={`group text-left rounded-lg p-3.5 border transition-all duration-150 cursor-pointer flex flex-col justify-between gap-3 ${
+                          isSelected
+                            ? 'bg-gradient-to-br from-[#0057D2] to-[#0070F2] text-white border-[#0040B0] shadow-[0_8px_20px_-8px_rgba(0,112,242,0.5)]'
+                            : 'bg-[#FAFBFC] dark:bg-[#242C35] hover:bg-white dark:hover:bg-[#2A333E] border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2]/60 hover:shadow-[0_6px_16px_-10px_rgba(0,112,242,0.22)]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p
+                              className={`font-display text-xs font-bold truncate ${
+                                isSelected ? 'text-white' : 'text-[#1D2D3E] dark:text-white'
+                              }`}
+                            >
+                              {branch.name}
+                            </p>
+                            <div className="flex items-center gap-1.5 mt-1">
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0 transition-colors duration-150 ${
+                                  isSelected
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-[#EBF5FF] group-hover:bg-[#0070F2] text-[#0057D2] group-hover:text-white dark:bg-[#1D232A] dark:text-[#4DB1FF]'
+                                }`}
+                              >
+                                {branch.code}
+                              </span>
+                              <span
+                                className={`text-[11px] truncate ${
+                                  isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'
+                                }`}
+                              >
+                                {branch.city}
+                              </span>
+                            </div>
+                          </div>
+                          <span
+                            className={`font-display text-lg font-bold tabular-nums leading-none shrink-0 ${
+                              isSelected ? 'text-white' : 'text-[#1D2D3E] dark:text-white'
+                            }`}
+                          >
+                            {branch.total}
+                          </span>
+                        </div>
+
+                        <div
+                          className={`pt-2.5 border-t grid grid-cols-3 gap-1.5 text-[11px] tabular-nums ${
+                            isSelected ? 'border-white/20' : 'border-[#E5E8EC] dark:border-[#2E3742]'
+                          }`}
+                        >
+                          <div>
+                            <p className={isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'}>
+                              Pending
+                            </p>
+                            <p className={`font-bold ${isSelected ? 'text-white' : 'text-[#1D2D3E] dark:text-slate-100'}`}>
+                              {branch.pending}
+                            </p>
+                          </div>
+                          <div>
+                            <p className={isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'}>
+                              Closed
+                            </p>
+                            <p className={`font-bold ${isSelected ? 'text-emerald-200' : 'text-[#188918] dark:text-emerald-400'}`}>
+                              {branch.accomplished}
+                            </p>
+                          </div>
+                          <div>
+                            <p className={isSelected ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'}>
+                              Mortgages
+                            </p>
+                            <p className={`font-bold ${isSelected ? 'text-white' : 'text-[#0064D9] dark:text-[#4DB1FF]'}`}>
+                              {branch.mortgages}
+                            </p>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* COLUMN 2 (Right / Secondary): Firm Announcements -> Staff Birthdays & Wishes -> Staff on Leave -> Monthly Firm Diary Calendar */}
+        <div className="lg:col-span-4 space-y-5 min-w-0">
+          {/* 1ST: FIRM ANNOUNCEMENTS */}
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Megaphone className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                  Firm Announcements
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('announcements')}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+              >
+                <span>Post / View All</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+              {firmAnnouncements.length === 0 ? (
+                <div className="px-5 py-6 text-center text-xs text-[#556B82] dark:text-slate-400">
+                  No firm announcements posted yet.
+                </div>
+              ) : (
+                firmAnnouncements.slice(0, 3).map((notice) => (
+                  <article
+                    key={notice.id}
+                    onClick={() => setActiveTab('announcements')}
+                    className={`px-4 py-3.5 space-y-1.5 transition-colors duration-150 cursor-pointer ${
+                      notice.pinned
+                        ? 'bg-[#EBF5FF]/45 hover:bg-[#EBF5FF]/75 dark:bg-[#0070F2]/10 dark:hover:bg-[#0070F2]/15'
+                        : 'hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {notice.pinned && (
+                          <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-[#0070F2] dark:text-[#4DB1FF] shrink-0">
+                            <Pin className="w-2.5 h-2.5" />
+                            Pinned
+                          </span>
+                        )}
+                        {notice.pinned && <span aria-hidden="true" className="text-[#C5CED7]">·</span>}
+                        {notice.priority === 'Urgent' && (
+                          <>
+                            <span className="font-bold uppercase tracking-wider text-[#AA0808] dark:text-rose-400 shrink-0">
+                              Urgent
+                            </span>
+                            <span aria-hidden="true" className="text-[#C5CED7]">·</span>
+                          </>
+                        )}
+                        <span className="font-semibold text-[#556B82] dark:text-slate-400 truncate">
+                          {notice.category}
+                        </span>
+                      </div>
+                      <span className="text-[#556B82] tabular-nums shrink-0">
+                        {formatAnnouncementTimestamp(notice.createdAtIso, notice.date)}
+                      </span>
+                    </div>
+                    <h3 className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white leading-snug">
+                      {notice.title}
+                    </h3>
+                    <p className="text-[11px] text-[#556B82] dark:text-slate-300 leading-relaxed line-clamp-2">
+                      {notice.body}
+                    </p>
+                    <p className="text-[10px] text-[#556B82]/85 dark:text-slate-400 truncate pt-0.5">
+                      {notice.issuer} · {notice.branchScope}
+                    </p>
+                  </article>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* 2ND: STAFF BIRTHDAYS & WISHES */}
+          <div
+            className={`rounded-lg border overflow-hidden transition-colors duration-200 ${
+              hasBirthdayToday
+                ? 'bg-[#EBF5FF]/85 dark:bg-[#0D2137] border-[#60A5FA] dark:border-[#0070F2]/60 ring-1 ring-[#0070F2]/15 shadow-[0_4px_14px_rgba(0,112,242,0.12)]'
+                : 'bg-white dark:bg-[#1D232A] border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)]'
+            }`}
+          >
+            <div
+              className={`px-5 py-3.5 border-b flex items-center justify-between gap-2 ${
+                hasBirthdayToday
+                  ? 'border-[#BFDBFE] dark:border-[#0070F2]/40 bg-[#DBEAFE]/90 dark:bg-[#0070F2]/20'
+                  : 'border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35]'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Cake
+                  className={`w-4 h-4 shrink-0 ${
+                    hasBirthdayToday
+                      ? 'text-[#0057D2] dark:text-[#60A5FA]'
+                      : 'text-[#0070F2] dark:text-[#4DB1FF]'
+                  }`}
+                />
+                <h2
+                  className={`font-display text-sm font-bold tracking-tight truncate ${
+                    hasBirthdayToday
+                      ? 'text-[#0F2942] dark:text-white'
+                      : 'text-[#1D2D3E] dark:text-white'
+                  }`}
+                >
+                  Staff Birthdays &amp; Wishes
+                </h2>
+              </div>
+              {!hasBirthdayToday && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-[11px] font-medium text-[#556B82] dark:text-slate-400">
+                    Next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} Days
                   </span>
                 </div>
-                {isOnlyFinanceAssistant ? (
-                  <div className="px-4 py-3 text-xs text-[#556B82] dark:text-slate-400">
-                    <span className="font-semibold text-[#1D2D3E] dark:text-white tabular-nums">
-                      {searchMatchedDocuments.length}
-                    </span>{' '}
-                    indexed document(s) in {activeBranchLabel} custody registry.
-                  </div>
-                ) : recentIndexedDocuments.length === 0 ? (
-                  <div className="px-4 py-3 text-xs text-[#556B82] dark:text-slate-400">
-                    No indexed registry filings found for {activeBranchLabel}.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
-                    {recentIndexedDocuments.map(({ doc, linkedCase }) => (
-                      <button
-                        key={doc.id}
-                        type="button"
-                        onClick={() => {
-                          if (linkedCase) setSelectedCase(linkedCase);
-                          else if (isSuperAdmin || isManagingPartnerRole) {
-                            if (onOpenDocuments) onOpenDocuments();
-                            else setActiveTab('documents');
-                          } else {
-                            openQuickModal('document');
-                          }
-                        }}
-                        className="w-full text-left px-4 py-2.5 hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer flex items-center justify-between gap-2"
-                      >
+              )}
+            </div>
+
+            <div
+              className={`divide-y ${
+                hasBirthdayToday
+                  ? 'divide-[#BFDBFE]/80 dark:divide-[#0070F2]/25'
+                  : 'divide-[#E5E8EC] dark:divide-[#2E3742]'
+              }`}
+            >
+              {displayedCelebrants.length === 0 ? (
+                <div className="px-5 py-6 text-center text-xs text-[#556B82] dark:text-slate-400">
+                  No staff birthdays in the next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} days.
+                </div>
+              ) : displayedCelebrants.map((celebrant) => {
+                const isWishOpen = activeWishId === celebrant.id;
+                const isTodayRow = celebrant.isToday;
+                return (
+                  <div
+                    key={celebrant.id}
+                    className={`p-4 transition-colors duration-150 ${
+                      isTodayRow
+                        ? 'space-y-3 bg-gradient-to-br from-[#0F2942] via-[#0057D2] to-[#0070F2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                        : 'space-y-2.5 hover:bg-[#F5F6F7]/75 dark:hover:bg-[#242C35]/50'
+                    }`}
+                  >
+                    {isTodayRow && (
+                      <div className="space-y-2 pb-2.5 border-b border-white/20">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-white text-[#0057D2] font-display text-xs sm:text-sm font-extrabold uppercase tracking-wider shadow-sm">
+                            <Cake className="w-3.5 h-3.5 shrink-0" />
+                            Today
+                          </span>
+                          <span className="text-[11px] font-semibold text-[#D6EAFF] tabular-nums">
+                            {celebrant.dateLabel}
+                          </span>
+                        </div>
+                        <p className="font-display text-[15px] font-bold text-white leading-snug">
+                          Today we celebrate {celebrant.name}!
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={`w-8 h-8 rounded-md text-[11px] font-display font-bold flex items-center justify-center shrink-0 ${
+                            isTodayRow
+                              ? 'bg-white/20 text-white border border-white/30'
+                              : 'bg-[#1B2A38] dark:bg-[#0070F2] text-white'
+                          }`}
+                        >
+                          {getInitials(celebrant.name)}
+                        </div>
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
-                            {doc.title}
+                          <p
+                            className={`text-xs font-bold truncate ${
+                              isTodayRow ? 'text-white' : 'text-[#1D2D3E] dark:text-white'
+                            }`}
+                          >
+                            {celebrant.name}
                           </p>
-                          <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate mt-0.5">
-                            {doc.documentType}
-                            {doc.suitNumber ? ` · ${doc.suitNumber}` : ''}
+                          <p
+                            className={`text-[11px] truncate ${
+                              isTodayRow ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'
+                            }`}
+                          >
+                            <span
+                              className={
+                                isTodayRow
+                                  ? 'font-semibold text-white'
+                                  : celebrant.isWithinThreeDays
+                                  ? 'font-semibold text-[#0070F2] dark:text-[#4DB1FF]'
+                                  : ''
+                              }
+                            >
+                              {celebrant.dateLabel}
+                            </span>
+                            {' · '}
+                            {celebrant.role}
                           </p>
                         </div>
-                        <span className="px-1.5 py-0.5 rounded bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] font-mono text-[10px] font-semibold uppercase text-[#556B82] dark:text-slate-300 shrink-0">
-                          {doc.fileFormat || 'pdf'}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      </div>
 
-              <div>
-                <div className="px-4 py-2 bg-[#FAFBFC] dark:bg-[#1A2026] border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center gap-1.5">
-                  <BookOpen className="w-3 h-3 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
-                    Firm Guidelines &amp; Templates
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveWishId(isWishOpen ? null : celebrant.id);
+                          setWishDraft('');
+                        }}
+                        className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-all duration-150 cursor-pointer shrink-0 ${
+                          isTodayRow
+                            ? 'bg-white/15 hover:bg-white text-white hover:text-[#0057D2] border-white/35 hover:border-white'
+                            : 'bg-white dark:bg-[#242C35] hover:bg-[#0070F2] hover:text-white border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-[#1D2D3E] dark:text-slate-200'
+                        }`}
+                      >
+                        {isWishOpen ? 'Close' : 'Wish'}
+                      </button>
+                    </div>
+
+                    {isWishOpen && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={wishDraft}
+                          onChange={(e) => setWishDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleSendBirthdayWish(celebrant);
+                            }
+                          }}
+                          placeholder={`Wish ${celebrant.name.split(' ')[0]}...`}
+                          className={`flex-1 h-8 px-2.5 text-xs rounded-md border focus:outline-none focus:ring-2 transition-all duration-150 ${
+                            isTodayRow
+                              ? 'bg-white/95 border-white/60 text-[#1D2D3E] placeholder:text-[#556B82] focus:border-white focus:ring-white/30'
+                              : 'bg-white dark:bg-[#242C35] border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100 focus:border-[#0070F2] focus:ring-[#0070F2]/15'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          disabled={sendingWishId === celebrant.id || !wishDraft.trim()}
+                          onClick={() => void handleSendBirthdayWish(celebrant)}
+                          className={`h-8 px-2.5 rounded-md disabled:opacity-50 text-xs font-semibold inline-flex items-center gap-1 transition-colors duration-150 cursor-pointer shrink-0 ${
+                            isTodayRow
+                              ? 'bg-white text-[#0057D2] hover:bg-[#EBF5FF]'
+                              : 'bg-[#0070F2] hover:bg-[#0057D2] text-white'
+                          }`}
+                        >
+                          {sendingWishId === celebrant.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    {celebrant.wishes.length > 0 && (
+                      <div className="space-y-1.5">
+                        {celebrant.wishes.slice(0, 2).map((w) => (
+                          <div
+                            key={w.id}
+                            className={`px-2.5 py-1.5 rounded-md border text-[11px] ${
+                              isTodayRow
+                                ? 'bg-white/15 border-white/25'
+                                : 'bg-[#F5F6F7] dark:bg-[#242C35] border-[#E5E8EC] dark:border-[#2E3742]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`font-semibold ${
+                                  isTodayRow ? 'text-white' : 'text-[#1D2D3E] dark:text-slate-200'
+                                }`}
+                              >
+                                {w.sender}
+                              </span>
+                              <span
+                                className={`text-[10px] tabular-nums ${
+                                  isTodayRow ? 'text-[#D6EAFF]' : 'text-[#556B82]'
+                                }`}
+                              >
+                                {w.createdAt}
+                              </span>
+                            </div>
+                            <p
+                              className={`mt-0.5 ${
+                                isTodayRow ? 'text-[#EBF5FF]' : 'text-[#556B82] dark:text-slate-300'
+                              }`}
+                            >
+                              {w.message}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3RD: STAFF ON LEAVE */}
+          <StaffOnLeaveCard
+            searchQuery={trimmedSearchQuery}
+            refreshKey={leaveRefreshKey}
+            canOpenHrModule={canAccessRestrictedWorkflow || canAccessHr}
+            onOpenHrModule={() => (onOpenHrModule ? onOpenHrModule() : setActiveTab('hr'))}
+            onRequestLeave={() => openQuickModal('leave')}
+          />
+
+          {/* 4TH: MONTHLY FIRM DIARY CALENDAR */}
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <CalendarDays className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                  Firm Diary Calendar
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('causelist')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+              >
+                <span>Full Diary</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              {/* Month Controls */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white truncate">
+                    {diaryCalendarMeta.monthLabel}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] text-xs font-semibold tabular-nums shrink-0">
+                    {diaryCalendarMeta.monthUpcomingCount} upcoming
                   </span>
                 </div>
-                <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
-                  {[
-                    {
-                      id: 'tpl-litigation',
-                      title: 'Litigation Filing & Pleadings Template',
-                      tag: 'Template',
-                      onClick: () =>
-                        isOnlyFinanceAssistant
-                          ? setActiveTab('announcements')
-                          : openQuickModal('document'),
-                    },
-                    {
-                      id: 'tpl-requisition',
-                      title: 'eRequisition & Expense Authorization Guide',
-                      tag: 'Policy',
-                      onClick: () => openQuickModal('requisition'),
-                    },
-                    {
-                      id: 'tpl-hr-leave',
-                      title: 'Staff Leave & HR Handbook Guidelines',
-                      tag: 'SOP',
-                      onClick: () =>
-                        canAccessHr
-                          ? onOpenHrModule
-                            ? onOpenHrModule()
-                            : setActiveTab('hr')
-                          : openQuickModal('leave'),
-                    },
-                  ].map((guide) => (
+                <div className="flex items-center gap-1 shrink-0">
+                  {(!eatTodayKey.startsWith(diaryCalendarMeta.monthPrefix) ||
+                    selectedDiaryDateKey !== eatTodayKey) && (
                     <button
-                      key={guide.id}
                       type="button"
-                      onClick={guide.onClick}
-                      className="w-full text-left px-4 py-2.5 hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]/70 transition-colors duration-150 cursor-pointer flex items-center justify-between gap-2"
+                      onClick={handleResetDiaryToToday}
+                      className="px-2 py-1 rounded text-xs font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:bg-[#EBF5FF] dark:hover:bg-[#242C35] transition-colors cursor-pointer"
                     >
-                      <span className="text-xs font-medium text-[#1D2D3E] dark:text-slate-200 truncate">
-                        {guide.title}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[10px] font-semibold shrink-0">
-                        {guide.tag}
-                      </span>
+                      Today
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleShiftDiaryMonth(-1)}
+                    aria-label="Previous month"
+                    className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-slate-300 hover:border-[#0070F2] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleShiftDiaryMonth(1)}
+                    aria-label="Next month"
+                    className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-slate-300 hover:border-[#0070F2] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Weekday Headers */}
+              <div className="grid grid-cols-7 gap-1 text-center">
+                {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((dow) => (
+                  <span
+                    key={dow}
+                    className="text-xs font-semibold uppercase tracking-wide text-[#556B82] dark:text-slate-400 py-0.5"
+                  >
+                    {dow}
+                  </span>
+                ))}
+              </div>
+
+              {/* Monthly Grid */}
+              <div className="grid grid-cols-7 gap-1">
+                {Array.from({ length: diaryCalendarMeta.leadingBlanks }).map((_, idx) => (
+                  <div key={`diary-blank-${idx}`} className="h-10" aria-hidden="true" />
+                ))}
+                {diaryCalendarMeta.days.map((cell) => {
+                  const isSelected = selectedDiaryDateKey === cell.dateKey;
+                  const hasCases = cell.count > 0;
+                  return (
+                    <button
+                      key={cell.dateKey}
+                      type="button"
+                      onClick={() => setSelectedDiaryDateKey(cell.dateKey)}
+                      aria-label={`${cell.dateKey}${hasCases ? ` (${cell.count} upcoming)` : ''}`}
+                      className={`h-10 rounded-md flex flex-col items-center justify-center relative text-sm font-medium tabular-nums transition-colors duration-150 cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#0070F2] text-white font-bold shadow-2xs'
+                          : cell.isToday
+                          ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border border-[#0070F2]/40 font-bold'
+                          : hasCases
+                          ? 'bg-[#F5F6F7] dark:bg-[#242C35] text-[#1D2D3E] dark:text-white font-semibold hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15'
+                          : 'text-[#1D2D3E] dark:text-slate-300 hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]'
+                      }`}
+                    >
+                      <span className="leading-none">{cell.day}</span>
+                      {hasCases && (
+                        <span
+                          className={`mt-1 w-1.5 h-1.5 rounded-full ${
+                            isSelected ? 'bg-white' : 'bg-[#0070F2] dark:bg-[#4DB1FF]'
+                          }`}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Selected Day Firmwide Upcoming Cases */}
+            <div className="border-t border-[#E5E8EC] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#1A2026]">
+              <div className="px-4 py-2.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-bold text-[#1D2D3E] dark:text-white truncate">
+                    {selectedDiaryDateLabel}
+                  </span>
+                  {selectedDiaryDateKey === eatTodayKey && (
+                    <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[11px] font-semibold shrink-0">
+                      Today
+                    </span>
+                  )}
+                </div>
+                <span className="text-xs font-semibold text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
+                  {selectedDiaryDayCases.length}{' '}
+                  {selectedDiaryDayCases.length === 1 ? 'case' : 'cases'}
+                </span>
+              </div>
+
+              {isOnlyFinanceAssistant ? (
+                <div className="px-4 py-3 text-xs text-[#556B82] dark:text-slate-400">
+                  {selectedDiaryDayCases.length > 0
+                    ? `${selectedDiaryDayCases.length} firmwide scheduled appearance(s) across branches on this date.`
+                    : 'No firmwide scheduled appearances recorded for this date.'}
+                </div>
+              ) : selectedDiaryDayCases.length === 0 ? (
+                <div className="px-4 py-3 text-xs text-[#556B82] dark:text-slate-400">
+                  No firmwide upcoming cases scheduled for this date.
+                </div>
+              ) : (
+                <div className="max-h-48 overflow-y-auto divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                  {selectedDiaryDayCases.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        if (item.rawCase) setSelectedCase(item.rawCase);
+                        else if (item.isMortgage) setActiveTab('mortgages');
+                        else setActiveTab('causelist');
+                      }}
+                      className="w-full text-left px-4 py-2.5 hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF] truncate">
+                            {item.code}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] font-mono text-[11px] font-semibold shrink-0">
+                            {item.branchCode}
+                          </span>
+                        </div>
+                        {item.timeLabel && (
+                          <span className="text-xs text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
+                            {item.timeLabel}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
+                        {item.title}
+                      </p>
+                      <p className="text-xs text-[#556B82] dark:text-slate-400 truncate">
+                        {item.purpose} · {item.branchName}
+                      </p>
                     </button>
                   ))}
                 </div>
-              </div>
+              )}
             </div>
-          )}
-        </div>
-
-        {/* SLOT 8 (Row 3, Middle): Firm Announcements */}
-        <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden flex flex-col h-full">
-          <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Megaphone className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-              <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
-                Firm Announcements
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('announcements')}
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
-            >
-              <span>Post / View All</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] flex-1">
-            {firmAnnouncements.length === 0 ? (
-              <div className="px-5 py-6 text-center text-xs text-[#556B82] dark:text-slate-400">
-                No firm announcements posted yet.
-              </div>
-            ) : (
-              firmAnnouncements.slice(0, 3).map((notice) => (
-                <article
-                  key={notice.id}
-                  onClick={() => setActiveTab('announcements')}
-                  className={`px-4 py-3.5 space-y-1.5 transition-colors duration-150 cursor-pointer ${
-                    notice.pinned
-                      ? 'bg-[#EBF5FF]/45 hover:bg-[#EBF5FF]/75 dark:bg-[#0070F2]/10 dark:hover:bg-[#0070F2]/15'
-                      : 'hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]/60'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {notice.pinned && (
-                        <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-[#0070F2] dark:text-[#4DB1FF] shrink-0">
-                          <Pin className="w-2.5 h-2.5" />
-                          Pinned
-                        </span>
-                      )}
-                      {notice.pinned && <span aria-hidden="true" className="text-[#C5CED7]">·</span>}
-                      {notice.priority === 'Urgent' && (
-                        <>
-                          <span className="font-bold uppercase tracking-wider text-[#AA0808] dark:text-rose-400 shrink-0">
-                            Urgent
-                          </span>
-                          <span aria-hidden="true" className="text-[#C5CED7]">·</span>
-                        </>
-                      )}
-                      <span className="font-semibold text-[#556B82] dark:text-slate-400 truncate">
-                        {notice.category}
-                      </span>
-                    </div>
-                    <span className="text-[#556B82] tabular-nums shrink-0">
-                      {formatAnnouncementTimestamp(notice.createdAtIso, notice.date)}
-                    </span>
-                  </div>
-                  <h3 className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white leading-snug">
-                    {notice.title}
-                  </h3>
-                  <p className="text-[11px] text-[#556B82] dark:text-slate-300 leading-relaxed line-clamp-2">
-                    {notice.body}
-                  </p>
-                  <p className="text-[10px] text-[#556B82]/85 dark:text-slate-400 truncate pt-0.5">
-                    {notice.issuer} · {notice.branchScope}
-                  </p>
-                </article>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* SLOT 9 (Row 3, Right): Staff Birthdays & Wishes */}
-        <div
-          className={`md:col-span-2 lg:col-span-1 rounded-lg border overflow-hidden transition-colors duration-200 flex flex-col h-full ${
-            hasBirthdayToday
-              ? 'bg-[#EBF5FF]/85 dark:bg-[#0D2137] border-[#60A5FA] dark:border-[#0070F2]/60 ring-1 ring-[#0070F2]/15 shadow-[0_4px_14px_rgba(0,112,242,0.12)]'
-              : 'bg-white dark:bg-[#1D232A] border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)]'
-          }`}
-        >
-          <div
-            className={`px-5 py-3.5 border-b flex items-center justify-between gap-2 ${
-              hasBirthdayToday
-                ? 'border-[#BFDBFE] dark:border-[#0070F2]/40 bg-[#DBEAFE]/90 dark:bg-[#0070F2]/20'
-                : 'border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35]'
-            }`}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <Cake
-                className={`w-4 h-4 shrink-0 ${
-                  hasBirthdayToday
-                    ? 'text-[#0057D2] dark:text-[#60A5FA]'
-                    : 'text-[#0070F2] dark:text-[#4DB1FF]'
-                }`}
-              />
-              <h2
-                className={`font-display text-sm font-bold tracking-tight truncate ${
-                  hasBirthdayToday
-                    ? 'text-[#0F2942] dark:text-white'
-                    : 'text-[#1D2D3E] dark:text-white'
-                }`}
-              >
-                Staff Birthdays &amp; Wishes
-              </h2>
-            </div>
-            {!hasBirthdayToday && (
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-[11px] font-medium text-[#556B82] dark:text-slate-400">
-                  Next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} Days
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div
-            className={`divide-y flex-1 ${
-              hasBirthdayToday
-                ? 'divide-[#BFDBFE]/80 dark:divide-[#0070F2]/25'
-                : 'divide-[#E5E8EC] dark:divide-[#2E3742]'
-            }`}
-          >
-            {displayedCelebrants.length === 0 ? (
-              <div className="px-5 py-6 text-center text-xs text-[#556B82] dark:text-slate-400">
-                No staff birthdays in the next {UPCOMING_BIRTHDAYS_WINDOW_DAYS} days.
-              </div>
-            ) : displayedCelebrants.map((celebrant) => {
-              const isWishOpen = activeWishId === celebrant.id;
-              const isTodayRow = celebrant.isToday;
-              return (
-                <div
-                  key={celebrant.id}
-                  className={`p-4 transition-colors duration-150 ${
-                    isTodayRow
-                      ? 'space-y-3 bg-gradient-to-br from-[#0F2942] via-[#0057D2] to-[#0070F2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
-                      : 'space-y-2.5 hover:bg-[#F5F6F7]/75 dark:hover:bg-[#242C35]/50'
-                  }`}
-                >
-                  {isTodayRow && (
-                    <div className="space-y-2 pb-2.5 border-b border-white/20">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-white text-[#0057D2] font-display text-xs sm:text-sm font-extrabold uppercase tracking-wider shadow-sm">
-                          <Cake className="w-3.5 h-3.5 shrink-0" />
-                          Today
-                        </span>
-                        <span className="text-[11px] font-semibold text-[#D6EAFF] tabular-nums">
-                          {celebrant.dateLabel}
-                        </span>
-                      </div>
-                      <p className="font-display text-[15px] font-bold text-white leading-snug">
-                        Today we celebrate {celebrant.name}!
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div
-                        className={`w-8 h-8 rounded-md text-[11px] font-display font-bold flex items-center justify-center shrink-0 ${
-                          isTodayRow
-                            ? 'bg-white/20 text-white border border-white/30'
-                            : 'bg-[#1B2A38] dark:bg-[#0070F2] text-white'
-                        }`}
-                      >
-                        {getInitials(celebrant.name)}
-                      </div>
-                      <div className="min-w-0">
-                        <p
-                          className={`text-xs font-bold truncate ${
-                            isTodayRow ? 'text-white' : 'text-[#1D2D3E] dark:text-white'
-                          }`}
-                        >
-                          {celebrant.name}
-                        </p>
-                        <p
-                          className={`text-[11px] truncate ${
-                            isTodayRow ? 'text-[#D6EAFF]' : 'text-[#556B82] dark:text-slate-400'
-                          }`}
-                        >
-                          <span
-                            className={
-                              isTodayRow
-                                ? 'font-semibold text-white'
-                                : celebrant.isWithinThreeDays
-                                ? 'font-semibold text-[#0070F2] dark:text-[#4DB1FF]'
-                                : ''
-                            }
-                          >
-                            {celebrant.dateLabel}
-                          </span>
-                          {' · '}
-                          {celebrant.role}
-                        </p>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveWishId(isWishOpen ? null : celebrant.id);
-                        setWishDraft('');
-                      }}
-                      className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-all duration-150 cursor-pointer shrink-0 ${
-                        isTodayRow
-                          ? 'bg-white/15 hover:bg-white text-white hover:text-[#0057D2] border-white/35 hover:border-white'
-                          : 'bg-white dark:bg-[#242C35] hover:bg-[#0070F2] hover:text-white border-[#BCC6D2] dark:border-[#2E3742] hover:border-[#0070F2] text-[#1D2D3E] dark:text-slate-200'
-                      }`}
-                    >
-                      {isWishOpen ? 'Close' : 'Wish'}
-                    </button>
-                  </div>
-
-                  {isWishOpen && (
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={wishDraft}
-                        onChange={(e) => setWishDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            void handleSendBirthdayWish(celebrant);
-                          }
-                        }}
-                        placeholder={`Wish ${celebrant.name.split(' ')[0]}...`}
-                        className={`flex-1 h-8 px-2.5 text-xs rounded-md border focus:outline-none focus:ring-2 transition-all duration-150 ${
-                          isTodayRow
-                            ? 'bg-white/95 border-white/60 text-[#1D2D3E] placeholder:text-[#556B82] focus:border-white focus:ring-white/30'
-                            : 'bg-white dark:bg-[#242C35] border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-slate-100 focus:border-[#0070F2] focus:ring-[#0070F2]/15'
-                        }`}
-                      />
-                      <button
-                        type="button"
-                        disabled={sendingWishId === celebrant.id || !wishDraft.trim()}
-                        onClick={() => void handleSendBirthdayWish(celebrant)}
-                        className={`h-8 px-2.5 rounded-md disabled:opacity-50 text-xs font-semibold inline-flex items-center gap-1 transition-colors duration-150 cursor-pointer shrink-0 ${
-                          isTodayRow
-                            ? 'bg-white text-[#0057D2] hover:bg-[#EBF5FF]'
-                            : 'bg-[#0070F2] hover:bg-[#0057D2] text-white'
-                        }`}
-                      >
-                        {sendingWishId === celebrant.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Send className="w-3 h-3" />
-                        )}
-                      </button>
-                    </div>
-                  )}
-
-                  {celebrant.wishes.length > 0 && (
-                    <div className="space-y-1.5">
-                      {celebrant.wishes.slice(0, 2).map((w) => (
-                        <div
-                          key={w.id}
-                          className={`px-2.5 py-1.5 rounded-md border text-[11px] ${
-                            isTodayRow
-                              ? 'bg-white/15 border-white/25'
-                              : 'bg-[#F5F6F7] dark:bg-[#242C35] border-[#E5E8EC] dark:border-[#2E3742]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={`font-semibold ${
-                                isTodayRow ? 'text-white' : 'text-[#1D2D3E] dark:text-slate-200'
-                              }`}
-                            >
-                              {w.sender}
-                            </span>
-                            <span
-                              className={`text-[10px] tabular-nums ${
-                                isTodayRow ? 'text-[#D6EAFF]' : 'text-[#556B82]'
-                              }`}
-                            >
-                              {w.createdAt}
-                            </span>
-                          </div>
-                          <p
-                            className={`mt-0.5 ${
-                              isTodayRow ? 'text-[#EBF5FF]' : 'text-[#556B82] dark:text-slate-300'
-                            }`}
-                          >
-                            {w.message}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
           </div>
         </div>
       </section>
