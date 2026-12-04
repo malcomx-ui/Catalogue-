@@ -1752,8 +1752,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </div>
       </section>
 
-      {/* TIER 1 — Command KPI Strip (3 Balanced Analytical KPI Numeric Tiles) */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      {/* TWO-COLUMN FIRM WORKSPACE (Column 1: KPIs, Upcoming Cases, Branch Case Blocks · Column 2: Birthdays, Announcements, Staff Leave) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Column 1 (Left / Primary) */}
+        <div className="lg:col-span-8 space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {/* SAP Tile 1: Pending Cases */}
         <button
           type="button"
@@ -1888,11 +1891,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <ArrowRight className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] group-hover:translate-x-0.5 transition-all" />
           </div>
         </button>
-      </section>
+          </div>
 
-      {/* ERP/HRMS MAIN WORKSPACE (Left 8-Col Case Operations · Right 4-Col People & Updates Rail) */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-8 space-y-6">
           {/* 1. SAP Smart Table — Upcoming Cases */}
           <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-3">
@@ -2169,7 +2169,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
         </div>
 
-        {/* Dedicated People & Updates Right Rail */}
+        {/* Column 2 (Right / Secondary) */}
         <div className="lg:col-span-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-5 items-start">
           {/* 1. Staff Birthdays & Wishes */}
 
