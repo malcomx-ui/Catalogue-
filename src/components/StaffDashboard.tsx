@@ -1890,8 +1890,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </button>
       </section>
 
-      {/* TIER 2 — Case Operations (Upcoming Cases & Branch Case Blocks) */}
-      <section className="space-y-5">
+      {/* ERP/HRMS MAIN WORKSPACE (Left 8-Col Case Operations · Right 4-Col People & Updates Rail) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-8 space-y-6">
           {/* 1. SAP Smart Table — Upcoming Cases */}
           <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-3">
@@ -2078,7 +2079,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   : 'No other firm branches are currently listed.'}
               </div>
             ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {branchCaseBlocks.map((branch) => {
                 const isSelected = activeBranchId.toLowerCase() === branch.id.toLowerCase();
                 return (
@@ -2166,10 +2167,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             )}
           </div>
 
-      </section>
+        </div>
 
-      {/* TIER 3 — Firm Pulse (Staff Birthdays & Wishes · Firm Announcements · Staff on Leave) */}
-      <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 items-start">
+        {/* Dedicated People & Updates Right Rail */}
+        <div className="lg:col-span-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-5 items-start">
           {/* 1. Staff Birthdays & Wishes */}
 
           <div
@@ -2471,6 +2472,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               onRequestLeave={() => openQuickModal('leave')}
             />
           </div>
+        </div>
       </section>
 
       {/* IN-PLACE QUICK ACTION MODALS */}
