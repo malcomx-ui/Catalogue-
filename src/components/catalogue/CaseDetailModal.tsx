@@ -145,6 +145,19 @@ export function normalizeCaseStatusForForm(raw?: string | null): string {
   return rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1);
 }
 
+function normalizeClosureReasonForForm(raw?: string | null): string {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+  const lower = cleaned.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (lower === 'closed by judgement' || lower === 'closed by judgment') {
+    return 'Closed by Judgement';
+  }
+  if (lower === 'closed by client') {
+    return 'Closed by Client';
+  }
+  return cleaned;
+}
+
 function firstNonEmptyStr(...candidates: any[]): string {
   for (const val of candidates) {
     if (val !== undefined && val !== null) {
@@ -213,6 +226,17 @@ export function buildEditFormFromCase(caseObj: any): CaseEditFormState {
     meta.year_of_closure ??
     (caseObj.closed_date ? String(caseObj.closed_date).slice(0, 4) : null);
 
+  const normalizedYoc =
+    rawYoc != null && String(rawYoc).trim() !== '' ? String(rawYoc).trim() : '';
+  const rawNormalizedStatus = normalizeCaseStatusForForm(caseObj.status || meta.status);
+  const normalizedStatus = normalizedYoc ? 'Closed' : rawNormalizedStatus;
+  const rawClosureReason = firstNonEmptyStr(
+    caseObj.closure_reason,
+    caseObj.closureReason,
+    meta.closure_reason,
+    meta.closureReason
+  );
+
   return {
     title: firstNonEmptyStr(caseObj.title, caseObj.case_title, meta.title, meta.case_title),
     case_number: firstNonEmptyStr(
@@ -255,15 +279,10 @@ export function buildEditFormFromCase(caseObj: any): CaseEditFormState {
         meta.nature_of_case,
         caseObj.division
       ) || 'Civil',
-    status: normalizeCaseStatusForForm(caseObj.status || meta.status),
+    status: normalizedStatus,
     closure_reason:
-      normalizeCaseStatusForForm(caseObj.status || meta.status) === 'Closed'
-        ? firstNonEmptyStr(
-            caseObj.closure_reason,
-            caseObj.closureReason,
-            meta.closure_reason,
-            meta.closureReason
-          )
+      normalizedStatus === 'Closed' || Boolean(normalizedYoc)
+        ? normalizeClosureReasonForForm(rawClosureReason)
         : '',
     date_of_instructions: normalizeDateInputValue(rawInstructions),
     hearing_date: normalizeDateInputValue(rawHearing),
@@ -301,8 +320,7 @@ export function buildEditFormFromCase(caseObj: any): CaseEditFormState {
       meta.brief_summary
     ),
     notes: firstNonEmptyStr(caseObj.notes, meta.notes),
-    year_of_closure:
-      rawYoc != null && String(rawYoc).trim() !== '' ? String(rawYoc).trim() : '',
+    year_of_closure: normalizedYoc,
     billing_status: firstNonEmptyStr(
       caseObj.billing_status,
       caseObj.billingStatus,
@@ -812,7 +830,56 @@ export const CaseDetailModal: React.FC = () => {
     const assistingAdvocates = validPersons.slice(1);
     const combinedPersons = validPersons.join(', ');
 
-    const resolvedStatus = editForm.status || activeCase.status || 'Active';
+    const trimmedYearOfClosure = String(editForm.year_of_closure ?? '').trim();
+    const submitHasYearOfClosure = trimmedYearOfClosure !== '';
+    const resolvedStatus = submitHasYearOfClosure
+      ? 'Closed'
+      : (editForm.status || activeCase.status || 'Active');
+    const submitClosureReason = normalizeClosureReasonForForm(editForm.closure_reason);
+    const focusEditField = (fieldId: string) => {
+      const el = typeof document !== 'undefined' ? document.getElementById(fieldId) : null;
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus();
+      }
+    };
+
+    if (submitHasYearOfClosure && editForm.status !== 'Closed') {
+      setEditForm((prev) => ({ ...prev, status: 'Closed' }));
+    }
+
+    if (submitHasYearOfClosure || resolvedStatus === 'Closed') {
+      if (
+        submitClosureReason !== 'Closed by Judgement' &&
+        submitClosureReason !== 'Closed by Client'
+      ) {
+        const msg =
+          'Closure Type Required: Please choose either "Closed by Judgement" or "Closed by Client" before saving.';
+        setEditError(msg);
+        showCleanMessage(msg, 'warning');
+        focusEditField('edit_yoc_closure_reason');
+        return;
+      }
+
+      if (submitClosureReason === 'Closed by Judgement' && !editForm.verdict.trim()) {
+        const msg =
+          'Verdict Required: Please enter the verdict before saving a case Closed by Judgement.';
+        setEditError(msg);
+        showCleanMessage(msg, 'warning');
+        focusEditField('edit_verdict');
+        return;
+      }
+
+      if (submitClosureReason === 'Closed by Client' && !editForm.notes.trim()) {
+        const msg =
+          'Matter Notes Required: Please state the reason for closure in Matter Notes before saving a case Closed by Client.';
+        setEditError(msg);
+        showCleanMessage(msg, 'warning');
+        focusEditField('edit_notes');
+        return;
+      }
+    }
+
     const selectedBranchMeta = resolveCaseBranchForSave(
       {
         branch: editForm.branch || activeCase.branch_name || activeCase.branch || DEFAULT_HQ_BRANCH_NAME,
@@ -854,7 +921,7 @@ export const CaseDetailModal: React.FC = () => {
         nature_of_case: editForm.case_type,
         division: editForm.case_type as any,
         status: resolvedStatus as any,
-        closure_reason: resolvedStatus === 'Closed' ? editForm.closure_reason : '',
+        closure_reason: resolvedStatus === 'Closed' ? submitClosureReason : '',
         date_of_instructions: editForm.date_of_instructions,
         filingDate: editForm.date_of_instructions,
         hearing_date: editForm.hearing_date,
@@ -876,8 +943,8 @@ export const CaseDetailModal: React.FC = () => {
         subject_matter: editForm.subject_matter.trim(),
         briefSummary: editForm.subject_matter.trim(),
         notes: editForm.notes.trim(),
-        year_of_closure: editForm.year_of_closure
-          ? Number(editForm.year_of_closure)
+        year_of_closure: trimmedYearOfClosure
+          ? Number(trimmedYearOfClosure)
           : (resolvedStatus === 'Closed' || resolvedStatus === 'Archived')
           ? (activeCase.year_of_closure || new Date().getFullYear())
           : null,
@@ -1101,12 +1168,28 @@ export const CaseDetailModal: React.FC = () => {
     } catch (e) {}
   };
 
+  const editHasYearOfClosure = String(editForm.year_of_closure ?? '').trim() !== '';
+  const isEditClosureRequired = editForm.status === 'Closed' || editHasYearOfClosure;
+  const normalizedEditClosureReason = normalizeClosureReasonForForm(editForm.closure_reason);
+  const isEditVerdictRequired =
+    isEditClosureRequired && normalizedEditClosureReason === 'Closed by Judgement';
+  const isEditNotesRequiredForClientClosure =
+    isEditClosureRequired && normalizedEditClosureReason === 'Closed by Client';
+
   const setEdit = (k: string, v: any) => {
-    setEditForm((prev) => ({
-      ...prev,
-      [k]: v,
-      ...(k === 'status' && v !== 'Closed' ? { closure_reason: '' } : {}),
-    }));
+    setEditForm((prev) => {
+      const next = {
+        ...prev,
+        [k]: v,
+      };
+      if (k === 'year_of_closure' && String(v ?? '').trim() !== '') {
+        next.status = 'Closed';
+      }
+      if (k === 'status' && v !== 'Closed' && String(next.year_of_closure ?? '').trim() === '') {
+        next.closure_reason = '';
+      }
+      return next;
+    });
   };
 
   // If no case is selected (modal closed), return null so nothing renders and no null properties are accessed
@@ -1408,24 +1491,35 @@ export const CaseDetailModal: React.FC = () => {
                       </option>
                     ))}
                   </select>
-                  {editForm.status === 'Closed' && (
+                  {isEditClosureRequired && (
                     <div className="pt-1.5 space-y-1">
                       <label htmlFor="edit_closure_reason" className="block font-medium text-slate-700 dark:text-slate-300">
-                        Closure Type
+                        Closure Type <span className="text-rose-600 font-bold">*</span>
                       </label>
                       <select
                         id="edit_closure_reason"
-                        value={editForm.closure_reason}
+                        value={normalizedEditClosureReason}
                         onChange={(e) => setEdit('closure_reason', e.target.value)}
                         className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:border-blue-600"
                       >
                         <option value="">Select closure type...</option>
+                        {normalizedEditClosureReason &&
+                          !CASE_CLOSURE_REASONS.some((opt) => opt.value === normalizedEditClosureReason) && (
+                            <option value={normalizedEditClosureReason}>{normalizedEditClosureReason}</option>
+                          )}
                         {CASE_CLOSURE_REASONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
                           </option>
                         ))}
                       </select>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isEditVerdictRequired
+                          ? 'Verdict is required in Closure & billing below.'
+                          : isEditNotesRequiredForClientClosure
+                          ? 'Reason for closure is required in Matter Notes below (Verdict not required).'
+                          : 'Required: choose Closed by Judgement or Closed by Client.'}
+                      </p>
                     </div>
                   )}
                 </div>
@@ -1572,16 +1666,28 @@ export const CaseDetailModal: React.FC = () => {
 
                 <div className="space-y-1.5">
                   <label htmlFor="edit_notes" className="block font-medium text-slate-700 dark:text-slate-300">
-                    {getField('notes', 'Notes').label}
-                    {getField('notes', 'Notes').isMandatory && <span className="text-rose-600 font-bold ml-1">*</span>}
+                    {getField('notes', 'Matter Notes').label}
+                    {(isEditNotesRequiredForClientClosure || getField('notes', 'Matter Notes').isMandatory) && (
+                      <span className="text-rose-600 font-bold ml-1">*</span>
+                    )}
                   </label>
                   <textarea
                     id="edit_notes"
                     rows={3}
                     value={editForm.notes}
                     onChange={(e) => setEdit('notes', e.target.value)}
+                    placeholder={
+                      isEditNotesRequiredForClientClosure
+                        ? 'Required: state the reason for closure by client...'
+                        : undefined
+                    }
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:border-blue-600"
                   />
+                  {isEditNotesRequiredForClientClosure && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                      Required for Closed by Client: state the reason for closure before saving.
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -1605,7 +1711,44 @@ export const CaseDetailModal: React.FC = () => {
                     onChange={(e) => setEdit('year_of_closure', e.target.value)}
                     className="w-full font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:border-blue-600"
                   />
+                  {editHasYearOfClosure && (
+                    <p className="text-[11px] text-blue-700 dark:text-blue-400">
+                      Case status automatically set to Closed.
+                    </p>
+                  )}
                 </div>
+
+                {isEditClosureRequired && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="edit_yoc_closure_reason" className="block font-medium text-slate-700 dark:text-slate-300">
+                      Closure Type <span className="text-rose-600 font-bold">*</span>
+                    </label>
+                    <select
+                      id="edit_yoc_closure_reason"
+                      value={normalizedEditClosureReason}
+                      onChange={(e) => setEdit('closure_reason', e.target.value)}
+                      className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:border-blue-600"
+                    >
+                      <option value="">Select closure type...</option>
+                      {normalizedEditClosureReason &&
+                        !CASE_CLOSURE_REASONS.some((opt) => opt.value === normalizedEditClosureReason) && (
+                          <option value={normalizedEditClosureReason}>{normalizedEditClosureReason}</option>
+                        )}
+                      {CASE_CLOSURE_REASONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {isEditVerdictRequired
+                        ? 'Enter the verdict below before saving.'
+                        : isEditNotesRequiredForClientClosure
+                        ? 'State the reason for closure in Matter Notes above.'
+                        : 'Choose Closed by Judgement or Closed by Client.'}
+                    </p>
+                  </div>
+                )}
 
                 <div className="space-y-1.5">
                   <label htmlFor="edit_billing" className="block font-medium text-slate-700 dark:text-slate-300">
@@ -1638,18 +1781,41 @@ export const CaseDetailModal: React.FC = () => {
                 <div className="space-y-1.5 md:col-span-2">
                   <label htmlFor="edit_verdict" className="block font-medium text-slate-700 dark:text-slate-300">
                     {getField('verdict', 'Verdict').label}
-                    {getField('verdict', 'Verdict').isMandatory && <span className="text-rose-600 font-bold ml-1">*</span>}
+                    {(isEditVerdictRequired || (!isEditNotesRequiredForClientClosure && getField('verdict', 'Verdict').isMandatory)) && (
+                      <span className="text-rose-600 font-bold ml-1">*</span>
+                    )}
                   </label>
                   <textarea
                     id="edit_verdict"
                     rows={2}
                     value={editForm.verdict}
                     onChange={(e) => setEdit('verdict', e.target.value)}
+                    placeholder={
+                      isEditVerdictRequired
+                        ? 'Required: enter court ruling, judgment, or verdict...'
+                        : undefined
+                    }
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:border-blue-600"
                   />
+                  {isEditVerdictRequired && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                      Required for Closed by Judgement: enter the verdict before saving.
+                    </p>
+                  )}
+                  {isEditNotesRequiredForClientClosure && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Not required for Closed by Client — enter the reason for closure in Matter Notes above.
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
+
+            {editError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-300 text-xs font-medium">
+                {editError}
+              </div>
+            )}
 
             {/* Save Buttons */}
             <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">

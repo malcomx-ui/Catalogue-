@@ -53,6 +53,19 @@ const empty = {
   person_in_conduct_ids: [] as (string | null)[],
 };
 
+function normalizeClosureReasonForForm(raw?: string | null): string {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+  const lower = cleaned.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (lower === 'closed by judgement' || lower === 'closed by judgment') {
+    return 'Closed by Judgement';
+  }
+  if (lower === 'closed by client') {
+    return 'Closed by Client';
+  }
+  return cleaned;
+}
+
 export const NewCaseModal: React.FC = () => {
   const {
     isNewCaseModalOpen,
@@ -203,10 +216,20 @@ export const NewCaseModal: React.FC = () => {
       branchName: form.branch,
     });
 
+  const hasYearOfClosure = String(form.year_of_closure ?? '').trim() !== '';
+  const isClosureRequired = form.status === 'Closed' || hasYearOfClosure;
+  const normalizedClosureReason = normalizeClosureReasonForForm(form.closure_reason);
+  const isVerdictRequired = isClosureRequired && normalizedClosureReason === 'Closed by Judgement';
+  const isNotesRequiredForClientClosure =
+    isClosureRequired && normalizedClosureReason === 'Closed by Client';
+
   const set = (k: string, v: any) => {
     setForm((f) => {
       const updated = { ...f, [k]: v };
-      if (k === 'status' && v !== 'Closed') {
+      if (k === 'year_of_closure' && String(v ?? '').trim() !== '') {
+        updated.status = 'Closed';
+      }
+      if (k === 'status' && v !== 'Closed' && String(updated.year_of_closure ?? '').trim() === '') {
         updated.closure_reason = '';
       }
       if (k === 'branch') {
@@ -278,6 +301,54 @@ export const NewCaseModal: React.FC = () => {
     if (getField('court', 'Court').isMandatory && !form.court.trim()) {
       setError(`${getField('court', 'Court').label} is required by firm intake rules.`);
       return;
+    }
+
+    const trimmedYearOfClosure = String(form.year_of_closure ?? '').trim();
+    const submitHasYearOfClosure = trimmedYearOfClosure !== '';
+    const effectiveStatus = submitHasYearOfClosure ? 'Closed' : (form.status || 'Active');
+    const submitClosureReason = normalizeClosureReasonForForm(form.closure_reason);
+    const focusField = (fieldId: string) => {
+      const el = typeof document !== 'undefined' ? document.getElementById(fieldId) : null;
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus();
+      }
+    };
+
+    if (submitHasYearOfClosure && form.status !== 'Closed') {
+      setForm((prev) => ({ ...prev, status: 'Closed' }));
+    }
+
+    if (submitHasYearOfClosure || effectiveStatus === 'Closed') {
+      if (
+        submitClosureReason !== 'Closed by Judgement' &&
+        submitClosureReason !== 'Closed by Client'
+      ) {
+        const msg =
+          'Closure Type Required: Please choose either "Closed by Judgement" or "Closed by Client" before saving.';
+        setError(msg);
+        showCleanMessage(msg, 'warning');
+        focusField('new_yoc_closure_reason');
+        return;
+      }
+
+      if (submitClosureReason === 'Closed by Judgement' && !form.verdict.trim()) {
+        const msg =
+          'Verdict Required: Please enter the verdict before saving a case Closed by Judgement.';
+        setError(msg);
+        showCleanMessage(msg, 'warning');
+        focusField('new_verdict');
+        return;
+      }
+
+      if (submitClosureReason === 'Closed by Client' && !form.notes.trim()) {
+        const msg =
+          'Matter Notes Required: Please state the reason for closure in Matter Notes before saving a case Closed by Client.';
+        setError(msg);
+        showCleanMessage(msg, 'warning');
+        focusField('notes');
+        return;
+      }
     }
 
     if (!hasActiveBranches) {
@@ -356,8 +427,8 @@ export const NewCaseModal: React.FC = () => {
         client: form.client.trim(),
         clientName: form.client.trim(),
         case_type: form.case_type,
-        status: (form.status || 'Active') as any,
-        closure_reason: form.status === 'Closed' ? form.closure_reason : '',
+        status: effectiveStatus as any,
+        closure_reason: effectiveStatus === 'Closed' ? submitClosureReason : '',
         date_of_instructions: form.date_of_instructions || undefined,
         filingDate: form.date_of_instructions || new Date().toISOString().slice(0, 10),
         court: form.court.trim() || 'High Court of Uganda',
@@ -369,9 +440,11 @@ export const NewCaseModal: React.FC = () => {
         nextHearingDate: form.hearing_date || undefined,
         target: form.target.trim(),
         file_location: form.file_location.trim(),
-        year_of_closure: (form.status === 'Closed' || form.status === 'Archived')
-          ? (form.year_of_closure ? Number(form.year_of_closure) : new Date().getFullYear())
-          : (form.year_of_closure ? Number(form.year_of_closure) : null),
+        year_of_closure: trimmedYearOfClosure
+          ? Number(trimmedYearOfClosure)
+          : (effectiveStatus === 'Closed' || effectiveStatus === 'Archived')
+          ? new Date().getFullYear()
+          : null,
         billing_status: form.billing_status.trim() || 'unbilled',
         payment_status: form.payment_status.trim(),
         verdict: form.verdict.trim(),
@@ -616,14 +689,14 @@ export const NewCaseModal: React.FC = () => {
                     </option>
                   ))}
                 </select>
-                {form.status === 'Closed' && (
+                {isClosureRequired && (
                   <div className="pt-1.5 space-y-1">
                     <label htmlFor="new_closure_reason" className="block font-medium text-slate-700 dark:text-slate-300">
-                      Closure Type
+                      Closure Type <span className="text-rose-600 font-bold">*</span>
                     </label>
                     <select
                       id="new_closure_reason"
-                      value={form.closure_reason}
+                      value={normalizedClosureReason}
                       onChange={(e) => set('closure_reason', e.target.value)}
                       className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-blue-600"
                     >
@@ -634,6 +707,13 @@ export const NewCaseModal: React.FC = () => {
                         </option>
                       ))}
                     </select>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {isVerdictRequired
+                        ? 'Verdict is required in Closure & billing below.'
+                        : isNotesRequiredForClientClosure
+                        ? 'Reason for closure is required in Matter Notes below (Verdict not required).'
+                        : 'Required: choose Closed by Judgement or Closed by Client.'}
+                    </p>
                   </div>
                 )}
               </div>
@@ -773,16 +853,28 @@ export const NewCaseModal: React.FC = () => {
 
               <div className="space-y-1.5">
                 <label htmlFor="notes" className="block font-medium text-slate-700 dark:text-slate-300">
-                  Notes
+                  {getField('notes', 'Matter Notes').label}
+                  {(isNotesRequiredForClientClosure || getField('notes', 'Matter Notes').isMandatory) && (
+                    <span className="text-rose-600 font-bold ml-1">*</span>
+                  )}
                 </label>
                 <textarea
                   id="notes"
                   rows={3}
                   value={form.notes}
                   onChange={(e) => set('notes', e.target.value)}
-                  placeholder="Internal notes or client instructions..."
+                  placeholder={
+                    isNotesRequiredForClientClosure
+                      ? 'Required: state the reason for closure by client...'
+                      : 'Internal notes or client instructions...'
+                  }
                   className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-blue-600"
                 />
+                {isNotesRequiredForClientClosure && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                    Required for Closed by Client: state the reason for closure before saving.
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -806,7 +898,40 @@ export const NewCaseModal: React.FC = () => {
                   placeholder="e.g. 2026"
                   className="w-full font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-blue-600"
                 />
+                {hasYearOfClosure && (
+                  <p className="text-[11px] text-blue-700 dark:text-blue-400">
+                    Case status automatically set to Closed.
+                  </p>
+                )}
               </div>
+
+              {isClosureRequired && (
+                <div className="space-y-1.5">
+                  <label htmlFor="new_yoc_closure_reason" className="block font-medium text-slate-700 dark:text-slate-300">
+                    Closure Type <span className="text-rose-600 font-bold">*</span>
+                  </label>
+                  <select
+                    id="new_yoc_closure_reason"
+                    value={normalizedClosureReason}
+                    onChange={(e) => set('closure_reason', e.target.value)}
+                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-blue-600"
+                  >
+                    <option value="">Select closure type...</option>
+                    {CASE_CLOSURE_REASONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {isVerdictRequired
+                      ? 'Enter the verdict below before saving.'
+                      : isNotesRequiredForClientClosure
+                      ? 'State the reason for closure in Matter Notes above.'
+                      : 'Choose Closed by Judgement or Closed by Client.'}
+                  </p>
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <label htmlFor="billing" className="block font-medium text-slate-700 dark:text-slate-300">
@@ -839,15 +964,32 @@ export const NewCaseModal: React.FC = () => {
               <div className="space-y-1.5 md:col-span-2">
                 <label htmlFor="new_verdict" className="block font-medium text-slate-700 dark:text-slate-300">
                   {getField('verdict', 'Verdict').label}
+                  {(isVerdictRequired || (!isNotesRequiredForClientClosure && getField('verdict', 'Verdict').isMandatory)) && (
+                    <span className="text-rose-600 font-bold ml-1">*</span>
+                  )}
                 </label>
                 <textarea
                   id="new_verdict"
                   rows={2}
                   value={form.verdict}
                   onChange={(e) => set('verdict', e.target.value)}
-                  placeholder="Court ruling, judgment, or settlement outcome..."
+                  placeholder={
+                    isVerdictRequired
+                      ? 'Required: enter court ruling, judgment, or verdict...'
+                      : 'Court ruling, judgment, or settlement outcome...'
+                  }
                   className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-blue-600"
                 />
+                {isVerdictRequired && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                    Required for Closed by Judgement: enter the verdict before saving.
+                  </p>
+                )}
+                {isNotesRequiredForClientClosure && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Not required for Closed by Client — enter the reason for closure in Matter Notes above.
+                  </p>
+                )}
               </div>
             </div>
           </div>
