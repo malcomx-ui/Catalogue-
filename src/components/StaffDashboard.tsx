@@ -97,7 +97,6 @@ import {
   Plus,
   FolderClock,
   Award,
-  Lock,
   ClipboardList,
   Megaphone,
   Pin,
@@ -1753,8 +1752,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </div>
       </section>
 
-      {/* ROW 2 — 4 SAP Fiori Analytical KPI Numeric Tiles */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* ROW 2 — 3 SAP Fiori Analytical KPI Numeric Tiles */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* SAP Tile 1: Pending Cases */}
         <button
           type="button"
@@ -1885,40 +1884,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 : isGlobalSearchActive
                 ? 'Search matched'
                 : 'Securities active'}
-            </span>
-            <ArrowRight className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] group-hover:translate-x-0.5 transition-all" />
-          </div>
-        </button>
-
-        {/* SAP Tile 4: Vault */}
-        <button
-          type="button"
-          onClick={() => (onOpenDocuments ? onOpenDocuments() : setActiveTab('documents'))}
-          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] transition-all duration-150 cursor-pointer"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <span className="font-display text-[13px] font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors">
-                Vault
-              </span>
-              <p className="text-[11px] text-[#556B82] dark:text-slate-400 mt-0.5">
-                Custody Registry
-              </p>
-            </div>
-            <div className="w-8 h-8 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0064D9] dark:text-[#4DB1FF] group-hover:bg-[#0070F2] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-150">
-              <Lock className="w-4 h-4" />
-            </div>
-          </div>
-
-          <div className="mt-3">
-            <span className="font-display text-[32px] font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none">
-              {kpiMetrics.vaultCustody}
-            </span>
-          </div>
-
-          <div className="mt-3 pt-2.5 border-t border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2 text-[11px]">
-            <span className="font-semibold text-[#0064D9] dark:text-[#4DB1FF]">
-              Files in custody
             </span>
             <ArrowRight className="w-3.5 h-3.5 text-[#556B82] group-hover:text-[#0070F2] group-hover:translate-x-0.5 transition-all" />
           </div>
