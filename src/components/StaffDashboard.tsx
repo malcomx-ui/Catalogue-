@@ -1752,13 +1752,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </div>
       </section>
 
-      {/* ROW 2 — 3 SAP Fiori Analytical KPI Numeric Tiles */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* TIER 1 — Command KPI Strip (3 Balanced Analytical KPI Numeric Tiles) */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {/* SAP Tile 1: Pending Cases */}
         <button
           type="button"
           onClick={() => (onOpenCases ? onOpenCases() : setActiveTab('catalogue'))}
-          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] transition-all duration-150 cursor-pointer"
+          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] h-full transition-all duration-150 cursor-pointer"
         >
           <div className="flex items-start justify-between gap-2">
             <div>
@@ -1799,7 +1799,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         <button
           type="button"
           onClick={() => (onOpenCases ? onOpenCases() : setActiveTab('catalogue'))}
-          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] transition-all duration-150 cursor-pointer"
+          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] h-full transition-all duration-150 cursor-pointer"
         >
           <div className="flex items-start justify-between gap-2">
             <div>
@@ -1843,7 +1843,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               setActiveTab('mortgages');
             }
           }}
-          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] transition-all duration-150 cursor-pointer"
+          className="group text-left rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] hover:shadow-[0_6px_18px_-6px_rgba(0,112,242,0.18)] p-4 flex flex-col justify-between min-h-[138px] h-full transition-all duration-150 cursor-pointer"
         >
           <div className="flex items-start justify-between gap-2">
             <div>
@@ -1890,10 +1890,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         </button>
       </section>
 
-      {/* ROW 3 — Asymmetric 2-Column Main Workspace (lg:col-span-8 Left | lg:col-span-4 Right) */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* LEFT COLUMN (lg:col-span-8 space-y-5): Upcoming Cases Table -> Branch Case Blocks */}
-        <div className="lg:col-span-8 space-y-5">
+      {/* TIER 2 — Case Operations (Upcoming Cases & Branch Case Blocks) */}
+      <section className="space-y-5">
           {/* 1. SAP Smart Table — Upcoming Cases */}
           <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-3">
@@ -2080,7 +2078,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   : 'No other firm branches are currently listed.'}
               </div>
             ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
               {branchCaseBlocks.map((branch) => {
                 const isSelected = activeBranchId.toLowerCase() === branch.id.toLowerCase();
                 return (
@@ -2168,80 +2166,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             )}
           </div>
 
-        </div>
+      </section>
 
-        {/* RIGHT COLUMN (lg:col-span-4 space-y-5): 1) Firm Announcements -> 2) Staff Birthdays & Wishes -> 3) Staff on Leave (Firm-Wide) */}
-        <div className="lg:col-span-4 space-y-5">
-          {/* 1. Firm Announcements (SAP Fiori Notification Feed Card) */}
-          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Megaphone className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
-                  Firm Announcements
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('announcements')}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
-              >
-                <span>Post / View All</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
-              {firmAnnouncements.slice(0, 2).map((notice) => (
-                <article
-                  key={notice.id}
-                  onClick={() => setActiveTab('announcements')}
-                  className={`px-4 py-3.5 space-y-1.5 transition-colors duration-150 cursor-pointer ${
-                    notice.pinned
-                      ? 'bg-[#EBF5FF]/45 hover:bg-[#EBF5FF]/75 dark:bg-[#0070F2]/10 dark:hover:bg-[#0070F2]/15'
-                      : 'hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]/60'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {notice.pinned && (
-                        <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-[#0070F2] dark:text-[#4DB1FF] shrink-0">
-                          <Pin className="w-2.5 h-2.5" />
-                          Pinned
-                        </span>
-                      )}
-                      {notice.pinned && <span aria-hidden="true" className="text-[#C5CED7]">·</span>}
-                      {notice.priority === 'Urgent' && (
-                        <>
-                          <span className="font-bold uppercase tracking-wider text-[#AA0808] dark:text-rose-400 shrink-0">
-                            Urgent
-                          </span>
-                          <span aria-hidden="true" className="text-[#C5CED7]">·</span>
-                        </>
-                      )}
-                      <span className="font-semibold text-[#556B82] dark:text-slate-400 truncate">
-                        {notice.category}
-                      </span>
-                    </div>
-                    <span className="text-[#556B82] tabular-nums shrink-0">
-                      {formatAnnouncementTimestamp(notice.createdAtIso, notice.date)}
-                    </span>
-                  </div>
-                  <h3 className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white leading-snug">
-                    {notice.title}
-                  </h3>
-                  <p className="text-[11px] text-[#556B82] dark:text-slate-300 leading-relaxed line-clamp-2">
-                    {notice.body}
-                  </p>
-                  <p className="text-[10px] text-[#556B82]/85 dark:text-slate-400 truncate pt-0.5">
-                    {notice.issuer} · {notice.branchScope}
-                  </p>
-                </article>
-              ))}
-            </div>
-          </div>
-
-          {/* 2. Staff Birthdays & Wishes */}
+      {/* TIER 3 — Firm Pulse (Staff Birthdays & Wishes · Firm Announcements · Staff on Leave) */}
+      <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 items-start">
+          {/* 1. Staff Birthdays & Wishes */}
 
           <div
             className={`rounded-lg border overflow-hidden transition-colors duration-200 ${
@@ -2463,15 +2392,85 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             </div>
           </div>
 
+          {/* 2. Firm Announcements (SAP Fiori Notification Feed Card) */}
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Megaphone className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                  Firm Announcements
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('announcements')}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+              >
+                <span>Post / View All</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+              {firmAnnouncements.slice(0, 2).map((notice) => (
+                <article
+                  key={notice.id}
+                  onClick={() => setActiveTab('announcements')}
+                  className={`px-4 py-3.5 space-y-1.5 transition-colors duration-150 cursor-pointer ${
+                    notice.pinned
+                      ? 'bg-[#EBF5FF]/45 hover:bg-[#EBF5FF]/75 dark:bg-[#0070F2]/10 dark:hover:bg-[#0070F2]/15'
+                      : 'hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {notice.pinned && (
+                        <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-[#0070F2] dark:text-[#4DB1FF] shrink-0">
+                          <Pin className="w-2.5 h-2.5" />
+                          Pinned
+                        </span>
+                      )}
+                      {notice.pinned && <span aria-hidden="true" className="text-[#C5CED7]">·</span>}
+                      {notice.priority === 'Urgent' && (
+                        <>
+                          <span className="font-bold uppercase tracking-wider text-[#AA0808] dark:text-rose-400 shrink-0">
+                            Urgent
+                          </span>
+                          <span aria-hidden="true" className="text-[#C5CED7]">·</span>
+                        </>
+                      )}
+                      <span className="font-semibold text-[#556B82] dark:text-slate-400 truncate">
+                        {notice.category}
+                      </span>
+                    </div>
+                    <span className="text-[#556B82] tabular-nums shrink-0">
+                      {formatAnnouncementTimestamp(notice.createdAtIso, notice.date)}
+                    </span>
+                  </div>
+                  <h3 className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white leading-snug">
+                    {notice.title}
+                  </h3>
+                  <p className="text-[11px] text-[#556B82] dark:text-slate-300 leading-relaxed line-clamp-2">
+                    {notice.body}
+                  </p>
+                  <p className="text-[10px] text-[#556B82]/85 dark:text-slate-400 truncate pt-0.5">
+                    {notice.issuer} · {notice.branchScope}
+                  </p>
+                </article>
+              ))}
+            </div>
+          </div>
+
           {/* 3. Staff on Leave (Firm-Wide across all branches + next working return date) */}
-          <StaffOnLeaveCard
-            searchQuery={trimmedSearchQuery}
-            refreshKey={leaveRefreshKey}
-            canOpenHrModule={canAccessRestrictedWorkflow || canAccessHr}
-            onOpenHrModule={() => (onOpenHrModule ? onOpenHrModule() : setActiveTab('hr'))}
-            onRequestLeave={() => openQuickModal('leave')}
-          />
-        </div>
+          <div className="md:col-span-2 lg:col-span-1">
+            <StaffOnLeaveCard
+              searchQuery={trimmedSearchQuery}
+              refreshKey={leaveRefreshKey}
+              canOpenHrModule={canAccessRestrictedWorkflow || canAccessHr}
+              onOpenHrModule={() => (onOpenHrModule ? onOpenHrModule() : setActiveTab('hr'))}
+              onRequestLeave={() => openQuickModal('leave')}
+            />
+          </div>
       </section>
 
       {/* IN-PLACE QUICK ACTION MODALS */}
