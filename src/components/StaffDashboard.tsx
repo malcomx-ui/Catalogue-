@@ -73,7 +73,12 @@ import {
   matchesMortgageGlobalSearch,
   resolveBranchForRecord,
 } from '../utils/globalSearch';
-import { selectUpcomingCases, UPCOMING_CASES_LIMIT } from '../utils/upcomingCases';
+import {
+  getCaseHearingDateRaw,
+  parseHearingDate,
+  selectUpcomingCases,
+  UPCOMING_CASES_LIMIT,
+} from '../utils/upcomingCases';
 import { resolveRoleDisplayTitle, type CaseItem, type PleadingDocument, type ProgressiveNote } from '../types';
 import {
   createRequisitionInPocketBase,
@@ -114,6 +119,8 @@ import {
   Landmark,
   Zap,
   Banknote,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 
 export type TaskStatus = 'Todo' | 'In Progress' | 'Completed';
@@ -388,6 +395,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 }) => {
   const {
     cases,
+    hearings,
     documents,
     branches,
     availableUsers,
@@ -1194,6 +1202,221 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
       };
     });
   }, [searchMatchedCases, branches, activeCaseFilter, activeBranchLabel]);
+
+  // Monthly Firm Diary Calendar (Firmwide upcoming cases across all branches grouped by EAT calendar day)
+  const [diaryMonth, setDiaryMonth] = useState<{ year: number; month: number }>(() => {
+    const [y, m] = eatTodayKey.split('-').map(Number);
+    return { year: y || new Date().getFullYear(), month: (m ? m - 1 : new Date().getMonth()) };
+  });
+  const [selectedDiaryDateKey, setSelectedDiaryDateKey] = useState<string>(() => eatTodayKey);
+
+  const firmwideUpcomingByDate = useMemo(() => {
+    interface FirmDiaryEntry {
+      id: string;
+      dateKey: string;
+      sortTs: number;
+      code: string;
+      title: string;
+      client: string;
+      branchCode: string;
+      branchName: string;
+      purpose: string;
+      timeLabel: string;
+      rawCase?: CaseItem;
+      isMortgage: boolean;
+    }
+
+    const byDate = new Map<string, FirmDiaryEntry[]>();
+    const seenCaseDateKeys = new Set<string>();
+    const caseById = new Map<string, CaseItem>();
+    cases.forEach((c) => {
+      if (c?.id) caseById.set(c.id, c);
+    });
+
+    const pushEntry = (entry: FirmDiaryEntry) => {
+      const bucket = byDate.get(entry.dateKey);
+      if (bucket) bucket.push(entry);
+      else byDate.set(entry.dateKey, [entry]);
+    };
+
+    // 1. Explicit firmwide court hearings from AppContext
+    (hearings || []).forEach((h) => {
+      if (!h?.hearingDate) return;
+      const st = String(h.status || '').toLowerCase();
+      if (st.includes('cancel') || st.includes('vacat')) return;
+
+      const parsed = parseHearingDate(h.hearingDate);
+      if (!parsed || parsed.dateKey < eatTodayKey) return;
+
+      const matchedCase =
+        (h.caseId ? caseById.get(h.caseId) : undefined) ||
+        cases.find((c) => h.suitNumber && (c.suitNumber === h.suitNumber || c.case_number === h.suitNumber));
+      if (matchedCase && isCaseClosed(matchedCase)) return;
+
+      const dedupeId = matchedCase?.id || h.caseId || h.suitNumber || h.id;
+      seenCaseDateKeys.add(`${dedupeId}_${parsed.dateKey}`);
+
+      const matchedBranch = resolveBranchForRecord(
+        h.branchId || matchedCase?.branchId,
+        matchedCase?.branch || matchedCase?.branchName,
+        branches
+      );
+      const branchCode = getBranchCode(
+        h.branchId || matchedCase?.branchId || matchedBranch?.id,
+        matchedCase?.branchName || matchedCase?.branch || matchedBranch?.name,
+        matchedBranch?.city
+      );
+      const primaryClient =
+        matchedCase?.clientName ||
+        matchedCase?.client ||
+        (Array.isArray(matchedCase?.parties) && matchedCase.parties.length > 0 ? matchedCase.parties[0].name : '') ||
+        'Firm Client';
+      const practice = matchedCase ? classifyCasePractice(matchedCase) : 'Litigation';
+
+      pushEntry({
+        id: `diary-h-${h.id}`,
+        dateKey: parsed.dateKey,
+        sortTs: parsed.sortTs,
+        code: h.suitNumber || matchedCase?.suitNumber || matchedCase?.firmRefNumber || matchedCase?.case_number || 'MK-MATTER',
+        title: h.caseTitle || matchedCase?.title || primaryClient,
+        client: primaryClient,
+        branchCode,
+        branchName: matchedCase?.branchName || matchedCase?.branch || matchedBranch?.name || 'Firmwide',
+        purpose: h.hearingPurpose || matchedCase?.nextHearingPurpose || 'Court Appearance',
+        timeLabel: h.hearingTime || '',
+        rawCase: matchedCase,
+        isMortgage: practice === 'Mortgages',
+      });
+    });
+
+    // 2. Direct case Hearing Date entries across all firmwide cases
+    cases.forEach((c) => {
+      if (!c || isCaseClosed(c)) return;
+      const rawHearingDate = getCaseHearingDateRaw(c);
+      if (!rawHearingDate) return;
+
+      const parsed = parseHearingDate(rawHearingDate);
+      if (!parsed || parsed.dateKey < eatTodayKey) return;
+      if (seenCaseDateKeys.has(`${c.id}_${parsed.dateKey}`)) return;
+      seenCaseDateKeys.add(`${c.id}_${parsed.dateKey}`);
+
+      const practice = classifyCasePractice(c);
+      const primaryClient =
+        c.clientName ||
+        c.client ||
+        (Array.isArray(c.parties) && c.parties.length > 0 ? c.parties[0].name : '') ||
+        'Firm Client';
+      const matchedBranch = resolveBranchForRecord(c.branchId, c.branch || c.branchName, branches);
+      const branchCode = getBranchCode(
+        c.branchId || matchedBranch?.id,
+        c.branchName || c.branch || matchedBranch?.name,
+        matchedBranch?.city
+      );
+
+      pushEntry({
+        id: `diary-c-${c.id}-${parsed.dateKey}`,
+        dateKey: parsed.dateKey,
+        sortTs: parsed.sortTs,
+        code: c.suitNumber || c.firmRefNumber || c.case_number || c.id || 'MK-MATTER',
+        title: c.title || primaryClient,
+        client: primaryClient,
+        branchCode,
+        branchName: c.branchName || c.branch || matchedBranch?.name || 'Firmwide',
+        purpose: c.nextHearingPurpose || c.stage || c.status || 'Scheduled Hearing',
+        timeLabel: '',
+        rawCase: c,
+        isMortgage: practice === 'Mortgages',
+      });
+    });
+
+    byDate.forEach((list) => {
+      list.sort((a, b) => a.sortTs - b.sortTs || a.code.localeCompare(b.code));
+    });
+
+    return byDate;
+  }, [cases, hearings, branches, eatTodayKey]);
+
+  const diaryCalendarMeta = useMemo(() => {
+    const { year, month } = diaryMonth;
+    const monthPrefix = `${String(year).padStart(4, '0')}-${String(month + 1).padStart(2, '0')}`;
+    const firstUtcDay = new Date(Date.UTC(year, month, 1)).getUTCDay();
+    const leadingBlanks = (firstUtcDay + 6) % 7; // Monday-first grid
+    const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    const monthLabel = new Date(Date.UTC(year, month, 1)).toLocaleDateString('en-GB', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+
+    const days: Array<{ day: number; dateKey: string; count: number; isToday: boolean }> = [];
+    let monthUpcomingCount = 0;
+    let firstUpcomingDateKeyInMonth: string | null = null;
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateKey = `${monthPrefix}-${String(day).padStart(2, '0')}`;
+      const count = firmwideUpcomingByDate.get(dateKey)?.length || 0;
+      if (count > 0) {
+        monthUpcomingCount += count;
+        if (!firstUpcomingDateKeyInMonth) firstUpcomingDateKeyInMonth = dateKey;
+      }
+      days.push({
+        day,
+        dateKey,
+        count,
+        isToday: dateKey === eatTodayKey,
+      });
+    }
+
+    return {
+      monthPrefix,
+      monthLabel,
+      leadingBlanks,
+      days,
+      monthUpcomingCount,
+      firstUpcomingDateKeyInMonth,
+    };
+  }, [diaryMonth, firmwideUpcomingByDate, eatTodayKey]);
+
+  const handleShiftDiaryMonth = (delta: number) => {
+    setDiaryMonth((prev) => {
+      const nextUtc = new Date(Date.UTC(prev.year, prev.month + delta, 1));
+      const nextYear = nextUtc.getUTCFullYear();
+      const nextMonth = nextUtc.getUTCMonth();
+      const nextPrefix = `${String(nextYear).padStart(4, '0')}-${String(nextMonth + 1).padStart(2, '0')}`;
+      if (eatTodayKey.startsWith(nextPrefix)) {
+        setSelectedDiaryDateKey(eatTodayKey);
+      } else {
+        const firstWithCases = Array.from(firmwideUpcomingByDate.keys())
+          .filter((k) => k.startsWith(nextPrefix))
+          .sort()[0];
+        setSelectedDiaryDateKey(firstWithCases || `${nextPrefix}-01`);
+      }
+      return { year: nextYear, month: nextMonth };
+    });
+  };
+
+  const handleResetDiaryToToday = () => {
+    const [y, m] = eatTodayKey.split('-').map(Number);
+    if (y && m) setDiaryMonth({ year: y, month: m - 1 });
+    setSelectedDiaryDateKey(eatTodayKey);
+  };
+
+  const selectedDiaryDayCases = useMemo(
+    () => firmwideUpcomingByDate.get(selectedDiaryDateKey) || [],
+    [firmwideUpcomingByDate, selectedDiaryDateKey]
+  );
+
+  const selectedDiaryDateLabel = useMemo(() => {
+    const parts = selectedDiaryDateKey.split('-').map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return selectedDiaryDateKey;
+    return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])).toLocaleDateString('en-GB', {
+      weekday: 'short',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+  }, [selectedDiaryDateKey]);
 
   // Live matter search results banner (top matched cases with match-dimension badges)
   const matchingCases = useMemo(() => {
@@ -2171,8 +2394,76 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
         {/* Column 2 (Right / Secondary) */}
         <div className="lg:col-span-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-5 items-start">
-          {/* 1. Staff Birthdays & Wishes */}
+          {/* 1. Firm Announcements (SAP Fiori Notification Feed Card) */}
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Megaphone className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                  Firm Announcements
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('announcements')}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+              >
+                <span>Post / View All</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
 
+            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+              {firmAnnouncements.slice(0, 2).map((notice) => (
+                <article
+                  key={notice.id}
+                  onClick={() => setActiveTab('announcements')}
+                  className={`px-4 py-3.5 space-y-1.5 transition-colors duration-150 cursor-pointer ${
+                    notice.pinned
+                      ? 'bg-[#EBF5FF]/45 hover:bg-[#EBF5FF]/75 dark:bg-[#0070F2]/10 dark:hover:bg-[#0070F2]/15'
+                      : 'hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {notice.pinned && (
+                        <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-[#0070F2] dark:text-[#4DB1FF] shrink-0">
+                          <Pin className="w-2.5 h-2.5" />
+                          Pinned
+                        </span>
+                      )}
+                      {notice.pinned && <span aria-hidden="true" className="text-[#C5CED7]">·</span>}
+                      {notice.priority === 'Urgent' && (
+                        <>
+                          <span className="font-bold uppercase tracking-wider text-[#AA0808] dark:text-rose-400 shrink-0">
+                            Urgent
+                          </span>
+                          <span aria-hidden="true" className="text-[#C5CED7]">·</span>
+                        </>
+                      )}
+                      <span className="font-semibold text-[#556B82] dark:text-slate-400 truncate">
+                        {notice.category}
+                      </span>
+                    </div>
+                    <span className="text-[#556B82] tabular-nums shrink-0">
+                      {formatAnnouncementTimestamp(notice.createdAtIso, notice.date)}
+                    </span>
+                  </div>
+                  <h3 className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white leading-snug">
+                    {notice.title}
+                  </h3>
+                  <p className="text-[11px] text-[#556B82] dark:text-slate-300 leading-relaxed line-clamp-2">
+                    {notice.body}
+                  </p>
+                  <p className="text-[10px] text-[#556B82]/85 dark:text-slate-400 truncate pt-0.5">
+                    {notice.issuer} · {notice.branchScope}
+                  </p>
+                </article>
+              ))}
+            </div>
+          </div>
+
+          {/* 2. Staff Birthdays & Wishes */}
           <div
             className={`rounded-lg border overflow-hidden transition-colors duration-200 ${
               hasBirthdayToday
@@ -2393,77 +2684,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             </div>
           </div>
 
-          {/* 2. Firm Announcements (SAP Fiori Notification Feed Card) */}
-          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Megaphone className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
-                  Firm Announcements
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('announcements')}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
-              >
-                <span>Post / View All</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
-              {firmAnnouncements.slice(0, 2).map((notice) => (
-                <article
-                  key={notice.id}
-                  onClick={() => setActiveTab('announcements')}
-                  className={`px-4 py-3.5 space-y-1.5 transition-colors duration-150 cursor-pointer ${
-                    notice.pinned
-                      ? 'bg-[#EBF5FF]/45 hover:bg-[#EBF5FF]/75 dark:bg-[#0070F2]/10 dark:hover:bg-[#0070F2]/15'
-                      : 'hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]/60'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {notice.pinned && (
-                        <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-[#0070F2] dark:text-[#4DB1FF] shrink-0">
-                          <Pin className="w-2.5 h-2.5" />
-                          Pinned
-                        </span>
-                      )}
-                      {notice.pinned && <span aria-hidden="true" className="text-[#C5CED7]">·</span>}
-                      {notice.priority === 'Urgent' && (
-                        <>
-                          <span className="font-bold uppercase tracking-wider text-[#AA0808] dark:text-rose-400 shrink-0">
-                            Urgent
-                          </span>
-                          <span aria-hidden="true" className="text-[#C5CED7]">·</span>
-                        </>
-                      )}
-                      <span className="font-semibold text-[#556B82] dark:text-slate-400 truncate">
-                        {notice.category}
-                      </span>
-                    </div>
-                    <span className="text-[#556B82] tabular-nums shrink-0">
-                      {formatAnnouncementTimestamp(notice.createdAtIso, notice.date)}
-                    </span>
-                  </div>
-                  <h3 className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white leading-snug">
-                    {notice.title}
-                  </h3>
-                  <p className="text-[11px] text-[#556B82] dark:text-slate-300 leading-relaxed line-clamp-2">
-                    {notice.body}
-                  </p>
-                  <p className="text-[10px] text-[#556B82]/85 dark:text-slate-400 truncate pt-0.5">
-                    {notice.issuer} · {notice.branchScope}
-                  </p>
-                </article>
-              ))}
-            </div>
-          </div>
-
           {/* 3. Staff on Leave (Firm-Wide across all branches + next working return date) */}
-          <div className="md:col-span-2 lg:col-span-1">
+          <div>
             <StaffOnLeaveCard
               searchQuery={trimmedSearchQuery}
               refreshKey={leaveRefreshKey}
@@ -2471,6 +2693,186 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               onOpenHrModule={() => (onOpenHrModule ? onOpenHrModule() : setActiveTab('hr'))}
               onRequestLeave={() => openQuickModal('leave')}
             />
+          </div>
+
+          {/* 4. Monthly Firm Diary Calendar (Current Month + Firmwide Upcoming Cases by Day) */}
+          <div className="rounded-lg bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_3px_rgba(29,45,62,0.04)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <CalendarDays className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                  Firm Diary Calendar
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('causelist')}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:text-[#0040B0] dark:text-[#4DB1FF] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
+              >
+                <span>Full Diary</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              {/* Month Controls */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white truncate">
+                    {diaryCalendarMeta.monthLabel}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] text-[10px] font-semibold tabular-nums shrink-0">
+                    {diaryCalendarMeta.monthUpcomingCount} upcoming
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {(!eatTodayKey.startsWith(diaryCalendarMeta.monthPrefix) ||
+                    selectedDiaryDateKey !== eatTodayKey) && (
+                    <button
+                      type="button"
+                      onClick={handleResetDiaryToToday}
+                      className="px-2 py-1 rounded text-[10px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] hover:bg-[#EBF5FF] dark:hover:bg-[#242C35] transition-colors cursor-pointer"
+                    >
+                      Today
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleShiftDiaryMonth(-1)}
+                    aria-label="Previous month"
+                    className="p-1 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-slate-300 hover:border-[#0070F2] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleShiftDiaryMonth(1)}
+                    aria-label="Next month"
+                    className="p-1 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-slate-300 hover:border-[#0070F2] hover:text-[#0070F2] dark:hover:text-[#4DB1FF] transition-colors cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Weekday Headers */}
+              <div className="grid grid-cols-7 gap-1 text-center">
+                {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((dow) => (
+                  <span
+                    key={dow}
+                    className="text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400 py-0.5"
+                  >
+                    {dow}
+                  </span>
+                ))}
+              </div>
+
+              {/* Monthly Grid */}
+              <div className="grid grid-cols-7 gap-1">
+                {Array.from({ length: diaryCalendarMeta.leadingBlanks }).map((_, idx) => (
+                  <div key={`diary-blank-${idx}`} className="h-8" aria-hidden="true" />
+                ))}
+                {diaryCalendarMeta.days.map((cell) => {
+                  const isSelected = selectedDiaryDateKey === cell.dateKey;
+                  const hasCases = cell.count > 0;
+                  return (
+                    <button
+                      key={cell.dateKey}
+                      type="button"
+                      onClick={() => setSelectedDiaryDateKey(cell.dateKey)}
+                      aria-label={`${cell.dateKey}${hasCases ? ` (${cell.count} upcoming)` : ''}`}
+                      className={`h-8 rounded-md flex flex-col items-center justify-center relative text-[11px] tabular-nums transition-colors duration-150 cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#0070F2] text-white font-bold shadow-2xs'
+                          : cell.isToday
+                          ? 'bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] border border-[#0070F2]/40 font-bold'
+                          : hasCases
+                          ? 'bg-[#F5F6F7] dark:bg-[#242C35] text-[#1D2D3E] dark:text-white font-semibold hover:bg-[#EBF5FF] dark:hover:bg-[#0070F2]/15'
+                          : 'text-[#1D2D3E] dark:text-slate-300 hover:bg-[#F5F6F7] dark:hover:bg-[#242C35]'
+                      }`}
+                    >
+                      <span className="leading-none">{cell.day}</span>
+                      {hasCases && (
+                        <span
+                          className={`mt-0.5 w-1.5 h-1.5 rounded-full ${
+                            isSelected ? 'bg-white' : 'bg-[#0070F2] dark:bg-[#4DB1FF]'
+                          }`}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Selected Day Firmwide Upcoming Cases */}
+            <div className="border-t border-[#E5E8EC] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#1A2026]">
+              <div className="px-4 py-2.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-[11px] font-bold text-[#1D2D3E] dark:text-white truncate">
+                    {selectedDiaryDateLabel}
+                  </span>
+                  {selectedDiaryDateKey === eatTodayKey && (
+                    <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[10px] font-semibold shrink-0">
+                      Today
+                    </span>
+                  )}
+                </div>
+                <span className="text-[10px] font-semibold text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
+                  {selectedDiaryDayCases.length}{' '}
+                  {selectedDiaryDayCases.length === 1 ? 'case' : 'cases'}
+                </span>
+              </div>
+
+              {isOnlyFinanceAssistant ? (
+                <div className="px-4 py-3 text-[11px] text-[#556B82] dark:text-slate-400">
+                  {selectedDiaryDayCases.length > 0
+                    ? `${selectedDiaryDayCases.length} firmwide scheduled appearance(s) across branches on this date.`
+                    : 'No firmwide scheduled appearances recorded for this date.'}
+                </div>
+              ) : selectedDiaryDayCases.length === 0 ? (
+                <div className="px-4 py-3 text-[11px] text-[#556B82] dark:text-slate-400">
+                  No firmwide upcoming cases scheduled for this date.
+                </div>
+              ) : (
+                <div className="max-h-56 overflow-y-auto divide-y divide-[#E5E8EC] dark:divide-[#2E3742]">
+                  {selectedDiaryDayCases.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        if (item.rawCase) setSelectedCase(item.rawCase);
+                        else if (item.isMortgage) setActiveTab('mortgages');
+                        else setActiveTab('causelist');
+                      }}
+                      className="w-full text-left px-4 py-2.5 hover:bg-[#EBF5FF]/60 dark:hover:bg-[#0070F2]/12 transition-colors duration-150 cursor-pointer space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono text-[10px] font-semibold text-[#0057D2] dark:text-[#4DB1FF] truncate">
+                            {item.code}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#242C35] text-[#0057D2] dark:text-[#4DB1FF] font-mono text-[9px] font-semibold shrink-0">
+                            {item.branchCode}
+                          </span>
+                        </div>
+                        {item.timeLabel && (
+                          <span className="text-[10px] text-[#556B82] dark:text-slate-400 tabular-nums shrink-0">
+                            {item.timeLabel}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-100 truncate">
+                        {item.title}
+                      </p>
+                      <p className="text-[10px] text-[#556B82] dark:text-slate-400 truncate">
+                        {item.purpose} · {item.branchName}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </section>
