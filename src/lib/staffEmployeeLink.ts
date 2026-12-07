@@ -299,6 +299,93 @@ async function fetchFreshPbUsers(): Promise<any[]> {
 const reconciledPairKeys = new Set<string>();
 let reconcileInFlight: Promise<boolean> | null = null;
 
+// Serializes all PocketBase `employees` upsert/create operations across syncFirmUsersToHrModule,
+// reconcileUserEmployeeLinks, ensureEmployeeForUser, HrModuleBundle, and leave submission so
+// concurrent callers cannot race and create duplicate rows for the same user_id or email.
+let employeeUpsertTail: Promise<void> = Promise.resolve();
+
+export async function withEmployeeUpsertLock<T>(fn: () => Promise<T>): Promise<T> {
+  const previous = employeeUpsertTail;
+  let release!: () => void;
+  employeeUpsertTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous.catch(() => undefined);
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+export async function fetchLiveEmployeesSafe(): Promise<{
+  ok: boolean;
+  missingCollection: boolean;
+  records: Record<string, any>[];
+  error: any;
+}> {
+  try {
+    const res = await safePbGetFullList<any>('employees', {
+      pageSize: 200,
+      skipCache: true,
+    });
+    if (res.missingCollection) {
+      return { ok: false, missingCollection: true, records: [], error: null };
+    }
+    if (!res.error && Array.isArray(res.data)) {
+      return { ok: true, missingCollection: false, records: res.data, error: null };
+    }
+    try {
+      const direct = await pb.collection('employees').getFullList({ requestKey: null });
+      if (Array.isArray(direct)) {
+        return { ok: true, missingCollection: false, records: direct, error: null };
+      }
+    } catch (directErr: any) {
+      if (isMissingCollectionError(directErr)) {
+        return { ok: false, missingCollection: true, records: [], error: null };
+      }
+      return { ok: false, missingCollection: false, records: [], error: directErr || res.error };
+    }
+    return { ok: false, missingCollection: false, records: [], error: res.error };
+  } catch (err: any) {
+    if (isMissingCollectionError(err)) {
+      return { ok: false, missingCollection: true, records: [], error: null };
+    }
+    return { ok: false, missingCollection: false, records: [], error: err };
+  }
+}
+
+export async function findCanonicalLiveEmployee(criteria: {
+  employeeId?: string | null;
+  userId?: string | null;
+  email?: string | null;
+}): Promise<{
+  ok: boolean;
+  missingCollection: boolean;
+  match: Record<string, any> | undefined;
+  records: Record<string, any>[];
+  error: any;
+}> {
+  const live = await fetchLiveEmployeesSafe();
+  if (!live.ok) {
+    return {
+      ok: false,
+      missingCollection: live.missingCollection,
+      match: undefined,
+      records: [],
+      error: live.error,
+    };
+  }
+  const match = findMatchingEmployee(live.records, criteria);
+  return {
+    ok: true,
+    missingCollection: false,
+    match,
+    records: live.records,
+    error: null,
+  };
+}
+
 /**
  * Idempotently reconciles all PocketBase `users` records against `employees` so every
  * user has a single linked `employees` record (`user_id`, `is_employee: true`, `is_system_user: true`)
@@ -306,7 +393,7 @@ let reconcileInFlight: Promise<boolean> | null = null;
  */
 function isCurrentPbAuthSuperAdmin(): boolean {
   try {
-    if (!pb.authStore.isValid || !pb.authStore.record) return true;
+    if (!pb.authStore.isValid || !pb.authStore.record) return false;
     const rec = pb.authStore.record as Record<string, any>;
     const email = String(rec.email || '').trim().toLowerCase();
     if (email === 'infosightug@gmail.com') return true;
@@ -339,10 +426,13 @@ function isCurrentPbAuthSuperAdmin(): boolean {
 export async function reconcileUserEmployeeLinks(
   usersList: Record<string, any>[],
   employeesList: Record<string, any>[],
-  options?: { authoritativeUsersList?: boolean }
+  options?: { authoritativeUsersList?: boolean; employeesReadOk?: boolean }
 ): Promise<{ updated: boolean; employees: Record<string, any>[] }> {
   const workingEmployees = Array.isArray(employeesList) ? [...employeesList] : [];
   const isAuthoritative = Boolean(options?.authoritativeUsersList) && usersList.length > 1;
+  if (options?.employeesReadOk === false) {
+    return { updated: false, employees: workingEmployees };
+  }
   if (!Array.isArray(usersList) || (usersList.length === 0 && !options?.authoritativeUsersList)) {
     return { updated: false, employees: workingEmployees };
   }
@@ -554,35 +644,39 @@ export async function ensureEmployeeForUser(
     return { employee: null, employeeId: null, created: false, updated: false };
   }
 
-  let employeesList = options?.existingEmployees;
-  const providedSnapshot = Array.isArray(employeesList);
-  if (!providedSnapshot) {
-    const empRes = await safePbGetFullList<any>('employees', { pageSize: 200, skipCache: true });
-    if (empRes.missingCollection) {
-      return { employee: null, employeeId: null, created: false, updated: false };
-    }
-    employeesList = Array.isArray(empRes.data) ? empRes.data : [];
-  }
-
-  let matched = findMatchingEmployee(employeesList || [], {
-    employeeId: userRecord?.employee_id || userRecord?.employeeId,
-    userId,
-    email: cleanEmail,
-  });
-
-  // Always verify against live PocketBase `employees` before creating when caller passed a cached snapshot
-  if (!matched?.id && providedSnapshot) {
-    const liveRes = await safePbGetFullList<any>('employees', { pageSize: 200, skipCache: true });
-    if (liveRes.missingCollection) {
-      return { employee: null, employeeId: null, created: false, updated: false };
-    }
-    const liveList = Array.isArray(liveRes.data) ? liveRes.data : [];
-    matched = findMatchingEmployee(liveList, {
+  return withEmployeeUpsertLock(async () => {
+    // Always perform a verified live PocketBase `employees` lookup before any create or update
+    // so concurrent syncs, stale caches, or failed reads can never create duplicate rows.
+    const liveLookup = await findCanonicalLiveEmployee({
       employeeId: userRecord?.employee_id || userRecord?.employeeId,
       userId,
       email: cleanEmail,
     });
-  }
+    if (liveLookup.missingCollection) {
+      return { employee: null, employeeId: null, created: false, updated: false };
+    }
+    let matched = liveLookup.match;
+    if (!liveLookup.ok) {
+      // If live PocketBase read failed, allow updating an already-known valid record from caller snapshot
+      // but NEVER fall through to creating a new row when we could not verify existing records.
+      const snapshotMatch = Array.isArray(options?.existingEmployees)
+        ? findMatchingEmployee(options.existingEmployees, {
+            employeeId: userRecord?.employee_id || userRecord?.employeeId,
+            userId,
+            email: cleanEmail,
+          })
+        : undefined;
+      if (!snapshotMatch?.id) {
+        return {
+          employee: null,
+          employeeId: null,
+          created: false,
+          updated: false,
+          error: liveLookup.error ? formatPocketBaseError(liveLookup.error) : 'Could not verify existing employees before create.',
+        };
+      }
+      matched = snapshotMatch;
+    }
 
   const safeFullName = resolveSafeFullName({
     full_name: userRecord?.full_name,
@@ -771,13 +865,14 @@ export async function ensureEmployeeForUser(
   invalidatePbCache('pb:list:users');
   invalidatePbCache('pb:page:users');
 
-  return {
-    employee: ins.data,
-    employeeId: createdEmployeeId,
-    created: true,
-    updated: false,
-    error: null,
-  };
+    return {
+      employee: ins.data,
+      employeeId: createdEmployeeId,
+      created: true,
+      updated: false,
+      error: null,
+    };
+  });
 }
 
 /**

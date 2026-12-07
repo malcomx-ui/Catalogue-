@@ -2552,13 +2552,15 @@ export const PocketBaseService = {
     }
 
     let empRows: any[] = [];
+    let empReadOk = false;
     try {
       const empRes = await safePbGetFullList<any>('employees', {
         pageSize: 200,
         skipCache: true,
       });
-      if (!empRes.missingCollection && Array.isArray(empRes.data)) {
+      if (!empRes.missingCollection && !empRes.error && Array.isArray(empRes.data)) {
         empRows = empRes.data;
+        empReadOk = true;
       }
     } catch {
       // ignore optional employees enrichment
@@ -2639,10 +2641,11 @@ export const PocketBaseService = {
       empRows = empRows.filter((e: any) => !isDeletedUserMatch(e, deletedEmailSet, deletedIdSet));
     }
 
-    if (isStrictSuperAdmin(getEffectiveUser()) && (rawPbUsers.length > 0 || isAuthoritative)) {
+    if (empReadOk && isStrictSuperAdmin(getEffectiveUser()) && (rawPbUsers.length > 0 || isAuthoritative)) {
       try {
         const reconciled = await reconcileUserEmployeeLinks(rawPbUsers, empRows, {
           authoritativeUsersList: isAuthoritative && (serverAuthoritative || rawPbUsers.length > 1),
+          employeesReadOk: empReadOk,
         });
         empRows = reconciled.employees;
       } catch {

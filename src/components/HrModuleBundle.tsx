@@ -37,11 +37,13 @@ import {
 } from '../lib/pocketbase';
 import {
   ensureUserForEmployee,
+  findCanonicalLiveEmployee,
   findMatchingUser,
   emitStaffEmployeesUpdated,
   isPlaceholderFirmStaffName,
   isPlaceholderFirmStaffRecord,
   STAFF_EMPLOYEES_UPDATED_EVENT,
+  withEmployeeUpsertLock,
 } from '../lib/staffEmployeeLink';
 import { useApp } from '../context/AppContext';
 import { SupabaseService } from '../lib/supabase';
@@ -502,141 +504,217 @@ async function upsertCanonicalPocketBaseEmployee(input: {
   error: string | null;
   rawError?: any;
 }> {
-  const cleanEmail = String(input.email || input.payload?.email || '').trim().toLowerCase();
-  const targetUserId = String(input.userId || input.payload?.user_id || '').trim();
-  const explicitEmpId = String(input.employeeId || '').trim();
+  return withEmployeeUpsertLock(async () => {
+    const cleanEmail = String(input.email || input.payload?.email || '').trim().toLowerCase();
+    const targetUserId = String(input.userId || input.payload?.user_id || '').trim();
+    const explicitEmpId = String(input.employeeId || '').trim();
 
-  const runWithPruning = async (
-    op: (body: Record<string, any>) => Promise<{ data: any; error: any }>,
-    initialBody: Record<string, any>
-  ) => {
-    let workingBody = { ...initialBody };
-    let res = await op(workingBody);
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (!res.error || Number(res.error?.status ?? res.error?.response?.code ?? 0) !== 400) {
-        break;
+    const runWithPruning = async (
+      op: (body: Record<string, any>) => Promise<{ data: any; error: any }>,
+      initialBody: Record<string, any>
+    ) => {
+      let workingBody = { ...initialBody };
+      let res = await op(workingBody);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (!res.error || Number(res.error?.status ?? res.error?.response?.code ?? 0) !== 400) {
+          break;
+        }
+        const pruned = pruneRejectedPbFields(workingBody, res.error);
+        if (!pruned) break;
+        workingBody = pruned;
+        res = await op(workingBody);
       }
-      const pruned = pruneRejectedPbFields(workingBody, res.error);
-      if (!pruned) break;
-      workingBody = pruned;
-      res = await op(workingBody);
-    }
-    if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
-      const stripped = stripOptionalApproverFields(workingBody);
-      if (Object.keys(stripped).length < Object.keys(workingBody).length) {
-        res = await op(stripped);
+      if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
+        const stripped = stripOptionalApproverFields(workingBody);
+        if (Object.keys(stripped).length < Object.keys(workingBody).length) {
+          res = await op(stripped);
+        }
       }
-    }
-    return res;
-  };
+      return res;
+    };
 
-  let targetId: string | null =
-    input.preferDirectId && isValidPocketBaseId(explicitEmpId)
-      ? explicitEmpId
-      : await resolveLivePocketBaseEmployeeId({
-          employeeId: explicitEmpId || null,
-          userId: targetUserId || null,
-          email: cleanEmail || null,
-        });
+    const initialLiveLookup =
+      input.preferDirectId && isValidPocketBaseId(explicitEmpId)
+        ? null
+        : await findCanonicalLiveEmployee({
+            employeeId: explicitEmpId || null,
+            userId: targetUserId || null,
+            email: cleanEmail || null,
+          });
 
-  if (targetId) {
-    let upd = await runWithPruning((body) => safePbUpdate<any>('employees', targetId!, body), input.payload);
-    if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 404) {
-      const resolvedId = await resolveLivePocketBaseEmployeeId({
-        employeeId: targetId,
-        userId: targetUserId || null,
-        email: cleanEmail || null,
-      });
-      if (resolvedId && resolvedId === targetId) {
-        // Record still exists in PocketBase: HTTP 404 on PATCH means PocketBase `employees` updateRule denied this role
-        const pbUrl = `${pocketbaseUrl}/api/collections/employees/records/${encodeURIComponent(targetId)}`;
-        return {
-          ok: false,
-          employee: null,
-          employeeId: targetId,
-          status: 404,
-          error: `PocketBase rejected employee record update: permission denied by employees Update Rule (${pbUrl} — HTTP 404).`,
-          rawError: upd.error,
-        };
-      }
-      if (resolvedId && resolvedId !== targetId) {
-        targetId = resolvedId;
-        upd = await runWithPruning((body) => safePbUpdate<any>('employees', targetId!, body), input.payload);
-      } else {
-        targetId = null;
-      }
-    }
-    if (targetId) {
-      if (!upd.error && upd.data?.id) {
-        return {
-          ok: true,
-          employee: upd.data,
-          employeeId: String(upd.data.id),
-          status: 200,
-          error: null,
-        };
-      }
+    let targetId: string | null =
+      input.preferDirectId && isValidPocketBaseId(explicitEmpId)
+        ? explicitEmpId
+        : initialLiveLookup?.match?.id
+        ? String(initialLiveLookup.match.id)
+        : null;
+
+    if (!targetId && initialLiveLookup && !initialLiveLookup.ok && (explicitEmpId || targetUserId)) {
       const formatted = formatDirectPbEmployeeError(
-        upd.error,
-        targetId,
-        'PocketBase rejected employee record update.'
+        initialLiveLookup.error,
+        explicitEmpId || null,
+        'Could not verify existing PocketBase employee record before saving.'
       );
       return {
         ok: false,
         employee: null,
-        employeeId: targetId,
+        employeeId: explicitEmpId || null,
         status: formatted.status,
         error: formatted.message,
-        rawError: upd.error,
+        rawError: initialLiveLookup.error,
       };
     }
-  }
 
-  let ins = await runWithPruning((body) => safePbCreate<any>('employees', body), input.payload);
-  if (ins.error && Number(ins.error?.status ?? ins.error?.response?.code ?? 0) === 400 && (targetUserId || cleanEmail)) {
-    const existingId = await resolveLivePocketBaseEmployeeId({
-      userId: targetUserId || null,
-      email: cleanEmail || null,
-    });
-    if (existingId) {
-      const upd = await runWithPruning((body) => safePbUpdate<any>('employees', existingId, body), input.payload);
-      if (!upd.error && upd.data?.id) {
+    if (targetId) {
+      let upd = await runWithPruning((body) => safePbUpdate<any>('employees', targetId!, body), input.payload);
+      if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 404) {
+        const resolvedLookup = await findCanonicalLiveEmployee({
+          employeeId: targetId,
+          userId: targetUserId || null,
+          email: cleanEmail || null,
+        });
+        const resolvedId = resolvedLookup.match?.id ? String(resolvedLookup.match.id) : null;
+        if (!resolvedLookup.ok) {
+          const formatted = formatDirectPbEmployeeError(
+            upd.error,
+            targetId,
+            'PocketBase rejected employee record update.'
+          );
+          return {
+            ok: false,
+            employee: null,
+            employeeId: targetId,
+            status: formatted.status,
+            error: formatted.message,
+            rawError: upd.error,
+          };
+        }
+        if (resolvedId && resolvedId === targetId) {
+          // Record still exists in PocketBase: HTTP 404 on PATCH means PocketBase `employees` updateRule denied this role
+          const pbUrl = `${pocketbaseUrl}/api/collections/employees/records/${encodeURIComponent(targetId)}`;
+          return {
+            ok: false,
+            employee: null,
+            employeeId: targetId,
+            status: 404,
+            error: `PocketBase rejected employee record update: permission denied by employees Update Rule (${pbUrl} — HTTP 404).`,
+            rawError: upd.error,
+          };
+        }
+        if (resolvedId && resolvedId !== targetId) {
+          targetId = resolvedId;
+          upd = await runWithPruning((body) => safePbUpdate<any>('employees', targetId!, body), input.payload);
+        } else {
+          targetId = null;
+        }
+      }
+      if (targetId) {
+        if (!upd.error && upd.data?.id) {
+          return {
+            ok: true,
+            employee: upd.data,
+            employeeId: String(upd.data.id),
+            status: 200,
+            error: null,
+          };
+        }
+        const formatted = formatDirectPbEmployeeError(
+          upd.error,
+          targetId,
+          'PocketBase rejected employee record update.'
+        );
         return {
-          ok: true,
-          employee: upd.data,
-          employeeId: String(upd.data.id),
-          status: 200,
-          error: null,
+          ok: false,
+          employee: null,
+          employeeId: targetId,
+          status: formatted.status,
+          error: formatted.message,
+          rawError: upd.error,
         };
       }
-      ins = upd;
-      targetId = existingId;
     }
-  }
 
-  if (!ins.error && ins.data?.id) {
+    // Final live duplicate check before creating a new `employees` row (by user_id OR normalized email)
+    if (targetUserId || cleanEmail) {
+      const preCreateLookup = await findCanonicalLiveEmployee({
+        userId: targetUserId || null,
+        email: cleanEmail || null,
+      });
+      if (preCreateLookup.ok && preCreateLookup.match?.id) {
+        const matchedId = String(preCreateLookup.match.id);
+        const upd = await runWithPruning((body) => safePbUpdate<any>('employees', matchedId, body), input.payload);
+        if (!upd.error && upd.data?.id) {
+          return {
+            ok: true,
+            employee: upd.data,
+            employeeId: String(upd.data.id),
+            status: 200,
+            error: null,
+          };
+        }
+        const formatted = formatDirectPbEmployeeError(
+          upd.error,
+          matchedId,
+          'PocketBase rejected employee record update.'
+        );
+        return {
+          ok: false,
+          employee: null,
+          employeeId: matchedId,
+          status: formatted.status,
+          error: formatted.message,
+          rawError: upd.error,
+        };
+      }
+    }
+
+    let ins = await runWithPruning((body) => safePbCreate<any>('employees', body), input.payload);
+    if (ins.error && Number(ins.error?.status ?? ins.error?.response?.code ?? 0) === 400 && (targetUserId || cleanEmail)) {
+      const existingLookup = await findCanonicalLiveEmployee({
+        userId: targetUserId || null,
+        email: cleanEmail || null,
+      });
+      const existingId = existingLookup.match?.id ? String(existingLookup.match.id) : null;
+      if (existingId) {
+        const upd = await runWithPruning((body) => safePbUpdate<any>('employees', existingId, body), input.payload);
+        if (!upd.error && upd.data?.id) {
+          return {
+            ok: true,
+            employee: upd.data,
+            employeeId: String(upd.data.id),
+            status: 200,
+            error: null,
+          };
+        }
+        ins = upd;
+        targetId = existingId;
+      }
+    }
+
+    if (!ins.error && ins.data?.id) {
+      return {
+        ok: true,
+        employee: ins.data,
+        employeeId: String(ins.data.id),
+        status: 200,
+        error: null,
+      };
+    }
+
+    const formatted = formatDirectPbEmployeeError(
+      ins.error,
+      targetId,
+      'PocketBase rejected employee record creation.'
+    );
     return {
-      ok: true,
-      employee: ins.data,
-      employeeId: String(ins.data.id),
-      status: 200,
-      error: null,
+      ok: false,
+      employee: null,
+      employeeId: targetId,
+      status: formatted.status,
+      error: formatted.message,
+      rawError: ins.error,
     };
-  }
-
-  const formatted = formatDirectPbEmployeeError(
-    ins.error,
-    targetId,
-    'PocketBase rejected employee record creation.'
-  );
-  return {
-    ok: false,
-    employee: null,
-    employeeId: targetId,
-    status: formatted.status,
-    error: formatted.message,
-    rawError: ins.error,
-  };
+  });
 }
 
 async function saveEmployeeViaServerApi(input: {
@@ -1770,12 +1848,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               setLeaveBalancesByEmail(res.byEmail);
             }
           });
-          // Automatically sync auth.users / firm profiles into the HR `employees` table on load
+          // Read HR directory without automatically creating duplicate rows on passive page load/refresh
           const [syncResult, mergedLeaves, leaveTypesRes, firmProfiles] = await Promise.all([
             syncFirmUsersToHrModule({
               fallbackUsers: currentAvailableUsers,
               skipCache: forceRefresh,
-              readOnly: isFinanceAssistant || leaveRequestsOnly,
+              readOnly: true,
             }),
             loadAllLeaveRequestsMerged(forceRefresh),
             loadLeaveTypes({ forceRefresh }),
@@ -2335,25 +2413,31 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       is_system_user: true,
     };
 
-    // Upsert by user_id first, then normalized email, so no duplicate PocketBase `employees` record is created
-    const existingCanonicalId = await resolveLivePocketBaseEmployeeId({
-      userId: linkedUid,
-      email: cleanEmail,
-    });
-    if (existingCanonicalId) {
-      const upd = await safePbUpdate<any>('employees', existingCanonicalId, row);
-      invalidatePbCache('pb:list:employees');
-      invalidatePbCache('pb:page:employees');
-      return String(upd.data?.id || existingCanonicalId);
-    }
+    // Upsert under lock by user_id first, then normalized email, aborting create if live lookup fails
+    return withEmployeeUpsertLock(async () => {
+      const liveLookup = await findCanonicalLiveEmployee({
+        userId: linkedUid,
+        email: cleanEmail,
+      });
+      if (!liveLookup.ok) {
+        return null;
+      }
+      if (liveLookup.match?.id) {
+        const existingCanonicalId = String(liveLookup.match.id);
+        const upd = await safePbUpdate<any>('employees', existingCanonicalId, row);
+        invalidatePbCache('pb:list:employees');
+        invalidatePbCache('pb:page:employees');
+        return String(upd.data?.id || existingCanonicalId);
+      }
 
-    const ins = await safePbCreate<any>('employees', row);
-    if (!ins.error && ins.data?.id) {
-      invalidatePbCache('pb:list:employees');
-      invalidatePbCache('pb:page:employees');
-      return ins.data.id;
-    }
-    return null;
+      const ins = await safePbCreate<any>('employees', row);
+      if (!ins.error && ins.data?.id) {
+        invalidatePbCache('pb:list:employees');
+        invalidatePbCache('pb:page:employees');
+        return ins.data.id;
+      }
+      return null;
+    });
   };
 
   const handleSaveEmployee = async (e: React.FormEvent) => {

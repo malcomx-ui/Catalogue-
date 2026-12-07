@@ -1285,19 +1285,21 @@ export async function loadUnifiedDirectory(options?: {
       }
 
       const canReconcileWrites =
-        !pb.authStore.isValid ||
-        !authRec ||
         Boolean(
-          authRec.is_super_admin === true ||
-            String(authRec.email || '').trim().toLowerCase() === 'infosightug@gmail.com' ||
-            ['super_admin', 'superadmin', 'system_admin', 'partner', 'managing_partner'].includes(
-              String(authRec.role || '').trim().toLowerCase()
-            )
+          pb.authStore.isValid &&
+            authRec &&
+            (authRec.is_super_admin === true ||
+              String(authRec.email || '').trim().toLowerCase() === 'infosightug@gmail.com' ||
+              ['super_admin', 'superadmin', 'system_admin'].includes(
+                String(authRec.role || '').trim().toLowerCase()
+              ))
         );
-      if (reconcile && canReconcileWrites && (pbUsers.length > 0 || isAuthoritativeUsers)) {
+      const empReadOk = Boolean(!empRes.error && !empRes.missingCollection);
+      if (reconcile && canReconcileWrites && empReadOk && (pbUsers.length > 0 || isAuthoritativeUsers)) {
         try {
           const rec = await reconcileUserEmployeeLinks(pbUsers, empRows, {
             authoritativeUsersList: isAuthoritativeUsers && (serverAuthoritative || pbUsers.length > 1),
+            employeesReadOk: empReadOk,
           });
           if (Array.isArray(rec.employees) && rec.employees.length > 0) {
             empRows = rec.employees;

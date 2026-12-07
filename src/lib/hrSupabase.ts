@@ -8,10 +8,12 @@ import {
   formatPocketBaseError,
 } from './pocketbase';
 import {
+  findCanonicalLiveEmployee,
   findMatchingEmployee,
   emitStaffEmployeesUpdated,
   isPlaceholderFirmStaffName,
   isPlaceholderFirmStaffRecord,
+  withEmployeeUpsertLock,
 } from './staffEmployeeLink';
 import {
   isDeletedUserMatch,
@@ -220,6 +222,8 @@ function formatHrJobTitle(role?: string | null, roleTitle?: string | null, roleI
  * and synchronizes them into the HR module's `employees` collection while preserving
  * existing HR-specific fields such as date_of_birth, phone_number, department, and status.
  */
+let syncFirmUsersWriteInFlight: Promise<SyncFirmUsersResult> | null = null;
+
 export async function syncFirmUsersToHrModule(options?: {
   fallbackUsers?: any[];
   skipCache?: boolean;
@@ -230,6 +234,12 @@ export async function syncFirmUsersToHrModule(options?: {
   const readOnly =
     Boolean(options?.readOnly) ||
     Boolean(pb.authStore.isValid && authRecord && !isSuperAdminUser(authRecord) && isAnyFinanceAssistantUser(authRecord));
+
+  if (!readOnly && syncFirmUsersWriteInFlight) {
+    return syncFirmUsersWriteInFlight;
+  }
+
+  const runSync = async (): Promise<SyncFirmUsersResult> => {
   console.log('[HR Sync Debug] syncFirmUsersToHrModule() started', {
     skipCache,
     fallbackUsersCount: Array.isArray(options?.fallbackUsers) ? options.fallbackUsers.length : 0,
@@ -373,12 +383,16 @@ export async function syncFirmUsersToHrModule(options?: {
       pageSize: 200,
       skipCache,
     });
+    let existingEmployeesReadOk = Boolean(!existingRes.error && !existingRes.missingCollection);
     if ((!Array.isArray(existingRes.data) || existingRes.data.length === 0) && !existingRes.missingCollection) {
       try {
         const directEmps = await pb.collection('employees').getFullList<HrSyncedEmployee>({ requestKey: null });
-        if (Array.isArray(directEmps) && directEmps.length > 0) {
-          existingRes.data = directEmps;
+        if (Array.isArray(directEmps)) {
+          if (directEmps.length > 0) {
+            existingRes.data = directEmps;
+          }
           existingRes.error = null;
+          existingEmployeesReadOk = true;
         }
       } catch {
         // keep safePbGetFullList result
@@ -393,6 +407,9 @@ export async function syncFirmUsersToHrModule(options?: {
         const ct = String(apiRes.headers.get('content-type') || '').toLowerCase();
         if (apiRes.ok && ct.includes('application/json')) {
           const json = await apiRes.json().catch(() => null);
+          if (Array.isArray(json?.data)) {
+            existingEmployeesReadOk = true;
+          }
           if (Array.isArray(json?.data) && json.data.length > 0) {
             const currentRows = Array.isArray(existingRes.data) ? [...existingRes.data] : [];
             const seenIds = new Set(currentRows.map((r: any) => String(r?.id || '').trim()).filter(Boolean));
@@ -756,7 +773,12 @@ export async function syncFirmUsersToHrModule(options?: {
 
       const intermediateEmptyFields = inspectEmptyOrBlankFields(row);
       const willAttemptCreate = Boolean(
-        !readOnly && !existing && !employeesCollectionMissing && email && userIsEmployeeFlag
+        !readOnly &&
+          existingEmployeesReadOk &&
+          !existing &&
+          !employeesCollectionMissing &&
+          (emailKey || validUserId) &&
+          userIsEmployeeFlag
       );
 
       console.log('[HR Sync Debug] Step 4b - Intermediate mapping object:', {
@@ -810,35 +832,81 @@ export async function syncFirmUsersToHrModule(options?: {
           payload: finalCreatePayload,
         });
         try {
-          const created = await pb.collection('employees').create(finalCreatePayload);
-          createOutcome = 'created';
-          console.log('[HR Sync Debug] Step 5b - pb.collection("employees").create SUCCEEDED:', {
-            id: created?.id,
-            email: created?.email,
-            full_name: created?.full_name,
-            user_id: created?.user_id,
-            createdRecord: created,
-          });
-          if (created?.id) {
-            row.id = String(created.id);
-            row.email = emailKey || row.email || null;
-            upsertedCount += 1;
-            existingEmployees.push(row);
-            existingById.set(row.id, row);
-            if (validUserId) existingByUserId.set(validUserId, row);
-            if (emailKey) existingByEmail.set(emailKey, row);
-            if (validUserId && String(u?.employee_id || '') !== row.id) {
-              await pb
-                .collection('users')
-                .update(validUserId, {
-                  employee_id: row.id,
-                  is_employee: true,
-                  has_user_account: true,
-                  is_system_user: true,
-                })
-                .catch(() => null);
+          await withEmployeeUpsertLock(async () => {
+            const liveCheck = await findCanonicalLiveEmployee({
+              employeeId: u?.employee_id || u?.employeeId,
+              userId: validUserId,
+              email: emailKey,
+            });
+            if (!liveCheck.ok) {
+              createOutcome = 'skipped_existing';
+              return;
             }
-          }
+            if (liveCheck.match?.id) {
+              const matchedLive = liveCheck.match;
+              const matchedLiveId = String(matchedLive.id);
+              const linkPatch: Record<string, any> = {
+                full_name: String(matchedLive.full_name || '').trim() || finalFullName,
+                first_name: String(matchedLive.first_name || '').trim() || row.first_name,
+                last_name: String(matchedLive.last_name || '').trim() || row.last_name,
+                is_employee: true,
+                has_user_account: true,
+                is_system_user: true,
+                ...(validUserId ? { user_id: validUserId } : {}),
+                ...(emailKey ? { email: emailKey } : {}),
+              };
+              await pb.collection('employees').update(matchedLiveId, linkPatch).catch(() => null);
+              row.id = matchedLiveId;
+              row.email = emailKey || matchedLive.email || row.email || null;
+              createOutcome = 'updated_link';
+              existingEmployees.push(row);
+              existingById.set(row.id, row);
+              if (validUserId) existingByUserId.set(validUserId, row);
+              if (emailKey) existingByEmail.set(emailKey, row);
+              if (validUserId && String(u?.employee_id || '') !== row.id) {
+                await pb
+                  .collection('users')
+                  .update(validUserId, {
+                    employee_id: row.id,
+                    is_employee: true,
+                    has_user_account: true,
+                    is_system_user: true,
+                  })
+                  .catch(() => null);
+              }
+              return;
+            }
+
+            const created = await pb.collection('employees').create(finalCreatePayload!);
+            createOutcome = 'created';
+            console.log('[HR Sync Debug] Step 5b - pb.collection("employees").create SUCCEEDED:', {
+              id: created?.id,
+              email: created?.email,
+              full_name: created?.full_name,
+              user_id: created?.user_id,
+              createdRecord: created,
+            });
+            if (created?.id) {
+              row.id = String(created.id);
+              row.email = emailKey || row.email || null;
+              upsertedCount += 1;
+              existingEmployees.push(row);
+              existingById.set(row.id, row);
+              if (validUserId) existingByUserId.set(validUserId, row);
+              if (emailKey) existingByEmail.set(emailKey, row);
+              if (validUserId && String(u?.employee_id || '') !== row.id) {
+                await pb
+                  .collection('users')
+                  .update(validUserId, {
+                    employee_id: row.id,
+                    is_employee: true,
+                    has_user_account: true,
+                    is_system_user: true,
+                  })
+                  .catch(() => null);
+              }
+            }
+          });
         } catch (createErr: any) {
           createOutcome = 'failed';
           const formattedErr = formatPocketBaseError(createErr, 'Failed to create HR employee record.');
@@ -1089,15 +1157,25 @@ export async function syncFirmUsersToHrModule(options?: {
       formatted,
       rawError: err,
     });
-    return {
-      success: false,
-      source: 'local',
-      totalFetched: 0,
-      upsertedCount: 0,
-      employees: [],
-      error: formatted,
-    };
+      return {
+        success: false,
+        source: 'local',
+        totalFetched: 0,
+        upsertedCount: 0,
+        employees: [],
+        error: formatted,
+      };
+    }
+  };
+
+  if (readOnly) {
+    return runSync();
   }
+
+  syncFirmUsersWriteInFlight = runSync().finally(() => {
+    syncFirmUsersWriteInFlight = null;
+  });
+  return syncFirmUsersWriteInFlight;
 }
 
 export const LEAVE_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -1412,68 +1490,21 @@ export async function submitLeaveRequest(
 
   try {
     if (input.employee_email || input.employee_name) {
-      const cleanEmail = input.employee_email ? String(input.employee_email).trim() : '';
-      let existingEmp: any = null;
-      if (isValidId(employeeId)) {
-        existingEmp = await withAbortablePbTimeout(
-          (signal) =>
-            pb
-              .collection('employees')
-              .getOne(employeeId, { requestKey: null, ...(signal ? { signal } : {}) }),
-          LEAVE_LOOKUP_TIMEOUT_MS,
-          'Employee lookup timed out.'
-        ).catch(() => null);
-      }
-      if (!existingEmp && cleanEmail) {
-        existingEmp = await withAbortablePbTimeout(
-          (signal) =>
-            pb
-              .collection('employees')
-              .getFirstListItem(`email="${escapePbFilterValue(cleanEmail)}"`, {
-                requestKey: null,
-                ...(signal ? { signal } : {}),
-              }),
-          LEAVE_LOOKUP_TIMEOUT_MS,
-          'Employee email lookup timed out.'
-        ).catch(() => null);
-      }
-      if (existingEmp?.id) {
-        resolvedEmployeeId = String(existingEmp.id);
+      const cleanEmail = input.employee_email ? String(input.employee_email).trim().toLowerCase() : '';
+      const authUserIdForLookup = pb.authStore.record?.id ? String(pb.authStore.record.id) : null;
+      const liveLookup = await findCanonicalLiveEmployee({
+        employeeId: isValidId(employeeId) ? employeeId : null,
+        userId: isValidId(employeeId) ? employeeId : authUserIdForLookup,
+        email: cleanEmail || null,
+      });
+      if (liveLookup.match?.id) {
+        resolvedEmployeeId = String(liveLookup.match.id);
         matchedEmployeeUserId =
-          existingEmp.user_id || existingEmp.userId
-            ? String(existingEmp.user_id || existingEmp.userId)
+          liveLookup.match.user_id || liveLookup.match.userId
+            ? String(liveLookup.match.user_id || liveLookup.match.userId)
             : null;
-      } else {
-        const { first_name, last_name } = splitUserFullName(input.employee_name, input.employee_email);
-        const resolvedFullName = resolveEmployeeFullName({
-          full_name: input.employee_name,
-          first_name,
-          last_name,
-          email: cleanEmail,
-        });
-        const createdEmp = await withAbortablePbTimeout(
-          (signal) =>
-            pb.collection('employees').create(
-              {
-                full_name: resolvedFullName,
-                first_name,
-                last_name,
-                email: cleanEmail || null,
-                job_title: input.job_title ? String(input.job_title).trim() : 'Firm Staff',
-                department: input.department ? String(input.department).trim() : 'Kampala Central (Head Office)',
-                status: 'Active',
-              },
-              { requestKey: null, ...(signal ? { signal } : {}) }
-            ),
-          LEAVE_LOOKUP_TIMEOUT_MS,
-          'Employee sync timed out.'
-        ).catch(() => null);
-        if (createdEmp?.id) {
-          resolvedEmployeeId = String(createdEmp.id);
-          invalidatePbCache('pb:list:employees');
-          invalidatePbCache('pb:page:employees');
-        }
       }
+      // Never blindly create a duplicate `employees` row during leave submission when a lookup misses or fails
     }
 
     // Enforce active Pending Approval or Approved / Running leave period restriction
