@@ -53,7 +53,9 @@ import {
   buildSubmissionRequisitionNotification,
   canUserApproveRequisition,
   hasRequisitionSuperAdminParityAccess,
+  isRequisitionNotificationForUser,
   isRequisitionVisibleInApproverQueue,
+  synthesizePendingRequisitionNotifications,
   requisitionBelongsToStaff,
   fetchRequisitionsFromPocketBase,
   createRequisitionInPocketBase,
@@ -296,9 +298,20 @@ export default function CashRequisitionModule({
     };
   }, [isControlled, currentUserId, currentUserEmployeeId, currentUserEmail, currentUserName]);
 
+  const scopedNotifications = useMemo(
+    () =>
+      synthesizePendingRequisitionNotifications(requisitions, notifications).filter((n) =>
+        isRequisitionNotificationForUser(n, {
+          ...cardApprovalActor,
+          includeRequesterOnSubmission: true,
+        })
+      ),
+    [requisitions, notifications, cardApprovalActor]
+  );
+
   const unreadCount = useMemo(
-    () => notifications.filter((n) => n.unread).length,
-    [notifications]
+    () => scopedNotifications.filter((n) => n.unread).length,
+    [scopedNotifications]
   );
 
   const combinedSearch = (localSearch || searchQuery || '').trim().toLowerCase();
@@ -575,7 +588,12 @@ export default function CashRequisitionModule({
           action,
           currentUserName,
           currentUserRole,
-          note
+          note,
+          {
+            id: currentUserId || pbAuthRecord?.id,
+            employeeId: currentUserEmployeeId || pbAuthRecord?.employee_id,
+            email: currentUserEmail || pbAuthRecord?.email,
+          }
         ).notification;
 
         setLocalRequisitions((prev) =>
@@ -599,7 +617,10 @@ export default function CashRequisitionModule({
     if (onMarkAllNotificationsRead) {
       onMarkAllNotificationsRead();
     } else {
-      setLocalNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
+      const scopedIds = new Set(scopedNotifications.map((n) => n.id));
+      setLocalNotifications((prev) =>
+        prev.map((n) => (scopedIds.has(n.id) ? { ...n, unread: false } : n))
+      );
     }
   }
 
@@ -748,7 +769,7 @@ export default function CashRequisitionModule({
         <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
           <div className="px-4 py-2.5 bg-[#F5F7FA] dark:bg-[#171C22] border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between">
             <span className="text-xs font-bold text-[#1D2D3E] dark:text-white">
-              Requisition Updates ({notifications.length})
+              Requisition Updates ({scopedNotifications.length})
             </span>
             {unreadCount > 0 && (
               <button
@@ -760,13 +781,13 @@ export default function CashRequisitionModule({
               </button>
             )}
           </div>
-          {notifications.length === 0 ? (
+          {scopedNotifications.length === 0 ? (
             <div className="p-4 text-xs text-[#556B82] dark:text-[#8A9DB2]">
               No updates recorded.
             </div>
           ) : (
             <div className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] max-h-56 overflow-y-auto">
-              {notifications.slice(0, 12).map((n) => (
+              {scopedNotifications.slice(0, 12).map((n) => (
                 <div
                   key={n.id}
                   onClick={() => handleMarkSingleRead(n.id)}

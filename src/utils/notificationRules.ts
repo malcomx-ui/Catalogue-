@@ -1,6 +1,7 @@
 import type { CaseItem, CourtHearing, NotificationRulesConfig } from '../types';
 import {
   isRequisitionNotificationForUser,
+  type ApproverDirectoryCandidate,
   type RequisitionNotification,
 } from '../lib/cashRequisitionStore';
 import {
@@ -68,6 +69,7 @@ export interface EvaluateNotificationRulesParams {
   announcements?: FirmAnnouncement[];
   leaveNotifications?: LeaveNotificationItem[];
   currentUserIdentity?: LeaveActorIdentity | null;
+  directoryUsers?: ApproverDirectoryCandidate[];
 }
 
 export function resolveNotificationRules(
@@ -157,6 +159,211 @@ function matchesBranchScope(
   return false;
 }
 
+const GENERIC_ASSIGNEE_PLACEHOLDERS = new Set([
+  'unassigned',
+  'tbd',
+  'n/a',
+  'na',
+  'none',
+  'staff',
+  'staff member',
+  'all',
+  'firm',
+  'general',
+  'pending',
+]);
+
+interface TargetedUserIdentity {
+  ids: Set<string>;
+  emails: Set<string>;
+  names: string[];
+}
+
+function normalizeAssigneeName(value?: string | null): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function buildTargetedUserIdentity(
+  user?: LeaveActorIdentity | null,
+  directoryUsers?: ApproverDirectoryCandidate[]
+): TargetedUserIdentity | null {
+  if (!user) return null;
+  const ids = new Set<string>();
+  const emails = new Set<string>();
+  const namesSet = new Set<string>();
+
+  const addId = (val?: string | null) => {
+    const clean = String(val || '').trim().toLowerCase();
+    if (clean) ids.add(clean);
+  };
+  const addEmail = (val?: string | null) => {
+    const clean = String(val || '').trim().toLowerCase();
+    if (clean && clean.includes('@')) emails.add(clean);
+  };
+  const addName = (val?: string | null) => {
+    const clean = normalizeAssigneeName(val);
+    if (clean && !GENERIC_ASSIGNEE_PLACEHOLDERS.has(clean)) namesSet.add(clean);
+  };
+
+  addId(user.id);
+  addId(user.userId);
+  addId(user.employeeId);
+  addEmail(user.email);
+  addName(user.name);
+
+  if (Array.isArray(directoryUsers) && directoryUsers.length > 0) {
+    directoryUsers.forEach((rec) => {
+      const recRaw = rec as Record<string, unknown>;
+      const recIds = [rec.id, recRaw.employee_id, recRaw.employeeId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      const recEmail = String(rec.email || '').trim().toLowerCase();
+      const recNames = [rec.name, rec.full_name, recRaw.fullName]
+        .map((v) => normalizeAssigneeName(typeof v === 'string' ? v : undefined))
+        .filter(Boolean);
+
+      const matchesRec =
+        recIds.some((id) => ids.has(id)) ||
+        (Boolean(recEmail) && emails.has(recEmail)) ||
+        recNames.some((n) => namesSet.has(n));
+
+      if (matchesRec) {
+        recIds.forEach((id) => ids.add(id));
+        addEmail(recEmail);
+        recNames.forEach((n) => addName(n));
+      }
+    });
+  }
+
+  if (ids.size === 0 && emails.size === 0 && namesSet.size === 0) {
+    return null;
+  }
+
+  return { ids, emails, names: Array.from(namesSet) };
+}
+
+function matchesPersonName(userNames: string[], candidateName: string): boolean {
+  const normCandidate = normalizeAssigneeName(candidateName);
+  if (!normCandidate || GENERIC_ASSIGNEE_PLACEHOLDERS.has(normCandidate)) return false;
+
+  for (const userName of userNames) {
+    if (userName === normCandidate) return true;
+    const userTokens = userName.split(' ').filter((t) => t.length >= 2);
+    const candTokens = normCandidate.split(' ').filter((t) => t.length >= 2);
+    if (userTokens.length >= 2 && candTokens.length >= 2) {
+      const [shorter, longer] =
+        userTokens.length <= candTokens.length ? [userTokens, candTokens] : [candTokens, userTokens];
+      const longerSet = new Set(longer);
+      if (shorter.every((t) => longerSet.has(t))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function matchesTargetedCaseOrHearingRecipient(
+  hearing: CourtHearing | undefined,
+  linkedCase: CaseItem | undefined,
+  userIdentity: TargetedUserIdentity | null,
+  activeBranchFilter: string,
+  userBranchId: string | null | undefined,
+  userBranchName: string | null | undefined,
+  isSuperAdmin: boolean
+): boolean {
+  if (!userIdentity) return false;
+
+  const assignedIds: string[] = [];
+  const assignedEmails: string[] = [];
+  const assignedNames: string[] = [];
+
+  const collectId = (val?: string | null) => {
+    const clean = String(val || '').trim().toLowerCase();
+    if (clean && !GENERIC_ASSIGNEE_PLACEHOLDERS.has(clean)) assignedIds.push(clean);
+  };
+  const collectTextValue = (val?: string | null) => {
+    const raw = String(val || '').trim();
+    if (!raw) return;
+    raw
+      .split(/[,;/]+/)
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .forEach((part) => {
+        if (part.includes('@')) {
+          assignedEmails.push(part.toLowerCase());
+        } else {
+          const norm = normalizeAssigneeName(part);
+          if (norm && !GENERIC_ASSIGNEE_PLACEHOLDERS.has(norm)) {
+            assignedNames.push(norm);
+          }
+        }
+      });
+  };
+
+  if (hearing) {
+    collectTextValue(hearing.leadCounsel);
+    (hearing.assignedAdvocates || []).forEach((adv) => collectTextValue(adv));
+  }
+
+  if (linkedCase) {
+    collectId(linkedCase.person_in_conduct_id);
+    (linkedCase.person_in_conduct_ids || []).forEach((id) => collectId(id));
+    collectId(linkedCase.employee_id);
+    collectId(linkedCase.lead_advocate_id);
+
+    collectTextValue(linkedCase.leadAdvocate);
+    (linkedCase.assistingAdvocates || []).forEach((adv) => collectTextValue(adv));
+    collectTextValue(linkedCase.person_in_conduct);
+    (linkedCase.persons_in_conduct || []).forEach((p) => collectTextValue(p));
+    collectTextValue((linkedCase as any).assignedLawyer);
+  }
+
+  const hasExplicitAssignees =
+    assignedIds.length > 0 || assignedEmails.length > 0 || assignedNames.length > 0;
+
+  if (hasExplicitAssignees) {
+    if (assignedIds.some((id) => userIdentity.ids.has(id))) return true;
+    if (assignedEmails.some((email) => userIdentity.emails.has(email))) return true;
+    if (assignedNames.some((name) => matchesPersonName(userIdentity.names, name))) return true;
+    return false;
+  }
+
+  // Fallback when no specific counsel/person in conduct is assigned: scope strictly to branch context
+  const itemBranchId = hearing?.branchId || linkedCase?.branchId;
+  const itemBranchName = linkedCase?.branchName;
+  if (!itemBranchId && !itemBranchName) {
+    return false;
+  }
+
+  if (!userBranchId && !userBranchName) {
+    if (activeBranchFilter && activeBranchFilter !== 'all') {
+      return matchesBranchScope(
+        itemBranchId,
+        itemBranchName,
+        activeBranchFilter,
+        userBranchId,
+        userBranchName,
+        false,
+        true
+      );
+    }
+    return isSuperAdmin;
+  }
+
+  return matchesBranchScope(
+    itemBranchId,
+    itemBranchName,
+    activeBranchFilter,
+    userBranchId,
+    userBranchName,
+    false,
+    true
+  );
+}
+
 export function getAlertReadStorageKey(userId?: string | null, userEmail?: string | null): string {
   const userKey = userId || userEmail || 'staff';
   return `mk_read_unified_alerts_v1_${String(userKey).toLowerCase()}`;
@@ -199,32 +406,10 @@ export function evaluateNotificationRules(
   const todayIso = getLocalTodayIso();
   const items: UnifiedNotificationItem[] = [];
 
-  // 0. Firm Announcements (staff-published notices immediately trigger bell + persistent unread popup)
+  // 0. Firm Announcements (remain visible/delivered to all staff)
   if (Array.isArray(params.announcements) && params.announcements.length > 0) {
     params.announcements.forEach((ann) => {
       if (ann.isSeed) return;
-      const scopeNorm = String(ann.branchScope || '').trim().toLowerCase();
-      const isFirmWide =
-        !scopeNorm ||
-        scopeNorm === 'all branches' ||
-        scopeNorm === 'all firm branches' ||
-        scopeNorm === 'all' ||
-        scopeNorm === 'regional chambers';
-
-      if (
-        !isFirmWide &&
-        !matchesBranchScope(
-          undefined,
-          ann.branchScope,
-          params.selectedBranchFilter,
-          params.userBranchId,
-          params.userBranchName,
-          params.isSuperAdmin,
-          rules.branchScopedAlerts
-        )
-      ) {
-        return;
-      }
 
       const alertId = `announcement_${ann.id}`;
       const isUrgent = ann.priority === 'Urgent';
@@ -248,10 +433,7 @@ export function evaluateNotificationRules(
     });
   }
 
-  // 1. Cash Requisition Submission & Decision Notifications (targeted to assigned approvers & requesters)
-  const canSeeCashRequisitionAlerts =
-    Boolean(params.canAccessCashRequisitions ?? params.canAccessRestrictedWorkflow) ||
-    Boolean(params.canApproveCashRequisitions);
+  // 1. Cash Requisition Submission & Decision Notifications (strictly scoped to requester & approver)
   const reqTargetTab: UnifiedNotificationItem['targetTab'] = params.canAccessCashRequisitions
     ? 'cash_requisitions'
     : params.canAccessHr
@@ -260,17 +442,13 @@ export function evaluateNotificationRules(
   const reqTargetHrSubTab =
     !params.canAccessCashRequisitions && params.canAccessHr ? 'erequisition' : undefined;
 
-  if (rules.enableCashRequisitionAlerts && (params.currentUserIdentity || canSeeCashRequisitionAlerts)) {
+  if (rules.enableCashRequisitionAlerts && params.currentUserIdentity) {
     params.decisionNotifications.forEach((n) => {
-      if (params.currentUserIdentity) {
-        const matchedUser = isRequisitionNotificationForUser(n, {
-          ...params.currentUserIdentity,
-          isBroadApprover: Boolean(params.isSuperAdmin || params.canApproveCashRequisitions),
-        });
-        if (!matchedUser) return;
-      } else if (!canSeeCashRequisitionAlerts) {
-        return;
-      }
+      const matchedUser = isRequisitionNotificationForUser(n, {
+        ...params.currentUserIdentity,
+        directoryUsers: params.directoryUsers,
+      });
+      if (!matchedUser) return;
 
       const alertId = `req_notif_${n.id}`;
       const isSubmissionAlert =
@@ -374,9 +552,13 @@ export function evaluateNotificationRules(
     });
   }
 
-  // 3. Upcoming Court Hearings & Case Filing Deadlines (lead-time window + branch scope + past exclusion)
+  // 3. Upcoming Court Hearings & Case Filing Deadlines (targeted to assigned counsel/persons in conduct or branch context)
   if (rules.enableHearingAlerts) {
     const seenCaseDates = new Set<string>();
+    const targetedUserIdentity = buildTargetedUserIdentity(
+      params.currentUserIdentity,
+      params.directoryUsers
+    );
 
     params.hearings.forEach((h) => {
       if (h.status !== 'Scheduled') return;
@@ -392,14 +574,14 @@ export function evaluateNotificationRules(
       );
 
       if (
-        !matchesBranchScope(
-          h.branchId || linkedCase?.branchId,
-          linkedCase?.branchName,
+        !matchesTargetedCaseOrHearingRecipient(
+          h,
+          linkedCase,
+          targetedUserIdentity,
           params.selectedBranchFilter,
           params.userBranchId,
           params.userBranchName,
-          params.isSuperAdmin,
-          rules.branchScopedAlerts
+          params.isSuperAdmin
         )
       ) {
         return;
@@ -459,14 +641,14 @@ export function evaluateNotificationRules(
       }
 
       if (
-        !matchesBranchScope(
-          c.branchId,
-          c.branchName,
+        !matchesTargetedCaseOrHearingRecipient(
+          undefined,
+          c,
+          targetedUserIdentity,
           params.selectedBranchFilter,
           params.userBranchId,
           params.userBranchName,
-          params.isSuperAdmin,
-          rules.branchScopedAlerts
+          params.isSuperAdmin
         )
       ) {
         return;

@@ -34,6 +34,7 @@ import {
   createRequisitionInPocketBase,
   updateRequisitionStatusInPocketBase,
   isRequisitionAssignedToApprover,
+  isRequisitionNotificationForUser,
   isUserInRequisitionApprovalProcess,
   hasRequisitionSuperAdminParityAccess,
 } from './lib/cashRequisitionStore';
@@ -500,8 +501,8 @@ const MainLayout: React.FC = () => {
   );
 
   const generalPendingApprovalsCount = useMemo(
-    () => approvals.filter((a) => a.status === 'Pending').length,
-    [approvals]
+    () => (hasNativeApprovalsAccess ? approvals.filter((a) => a.status === 'Pending').length : 0),
+    [approvals, hasNativeApprovalsAccess]
   );
 
   const pendingApprovalsCount =
@@ -737,7 +738,12 @@ const MainLayout: React.FC = () => {
         normalizedAction,
         effectiveUserName,
         effectiveUserRole,
-        cleanReason
+        cleanReason,
+        {
+          id: currentRequisitionActor.id,
+          employeeId: currentRequisitionActor.employeeId,
+          email: currentRequisitionActor.email,
+        }
       ).notification;
 
       const updated = pbRes.requisition;
@@ -753,12 +759,21 @@ const MainLayout: React.FC = () => {
       );
       return { updated, notification };
     },
-    [effectiveUserName, effectiveUserRole]
+    [effectiveUserName, effectiveUserRole, currentRequisitionActor]
   );
 
   const handleMarkAllCashNotificationsRead = useCallback(() => {
-    setCashNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
-  }, []);
+    setCashNotifications((prev) =>
+      prev.map((n) =>
+        isRequisitionNotificationForUser(n, {
+          ...currentRequisitionActor,
+          includeRequesterOnSubmission: true,
+        })
+          ? { ...n, unread: false }
+          : n
+      )
+    );
+  }, [currentRequisitionActor]);
 
   const handleMarkCashNotificationRead = useCallback((id: string) => {
     setCashNotifications((prev) =>

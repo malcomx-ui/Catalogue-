@@ -518,6 +518,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         announcements: firmAnnouncements,
         leaveNotifications,
         currentUserIdentity: currentUserLeaveIdentity,
+        directoryUsers: availableUsers,
       }),
     [
       systemSettings?.notificationRules,
@@ -538,6 +539,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       firmAnnouncements,
       leaveNotifications,
       currentUserLeaveIdentity,
+      availableUsers,
     ]
   );
 
