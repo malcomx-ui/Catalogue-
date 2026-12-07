@@ -3793,6 +3793,12 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         if (!em || em === 'staff@mkadvocates.ug' || em.startsWith('firm_staff') || em.startsWith('firmstaff')) return;
         const empId = String(emp?.id || '').trim();
         const linkedUid = String(emp?.user_id || emp?.userId || '').trim();
+        const isLinkedSystemUser = Boolean(
+          emp?.has_user_account === true ||
+            emp?.is_system_user === true ||
+            /^[a-zA-Z0-9]{15}$/.test(linkedUid)
+        );
+        if (!isLinkedSystemUser) return;
         if (
           isRecentlyDeletedUser(empId, em) ||
           isRecentlyDeletedUser(linkedUid, em) ||
@@ -4234,6 +4240,7 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
     const effectiveToken = suToken || bearerToken;
 
     let savedEmployee: any = null;
+    let isCreatedAsEmployeeOnly = false;
 
     if (!profileSyncOnly) {
       // Resolve authoritative PocketBase `employees` record ID in strict canonical priority:
@@ -4292,6 +4299,20 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         });
       }
 
+      if (!targetEmpId) {
+        // New records created from Add Employee are ALWAYS saved as employees only (never system users)
+        isCreatedAsEmployeeOnly = true;
+        sanitizedPayload.is_employee = true;
+        sanitizedPayload.has_user_account = false;
+        sanitizedPayload.is_system_user = false;
+        sanitizedPayload.user_id = null;
+      } else if (!actorRole.isSuperAdmin) {
+        // Only Super Admin has the right to convert an employee into a system user
+        delete sanitizedPayload.has_user_account;
+        delete sanitizedPayload.is_system_user;
+        delete sanitizedPayload.user_id;
+      }
+
       const writeEmployeeWithRetry = async (
         method: 'POST' | 'PATCH',
         endpoint: string,
@@ -4335,9 +4356,29 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       savedEmployee = pbWriteRes.data;
     }
 
-    // Keep linked PocketBase `users` record and central `db.users` synced so other computers never read stale values
+    // Keep linked PocketBase `users` record and central `db.users` synced ONLY for employees who are system users
     const finalEmpId = String(savedEmployee?.id || requestedEmployeeId || '').trim();
     const isPbId = (val: string) => /^[a-zA-Z0-9]{15}$/.test(val);
+    const shouldSyncLinkedSystemUser = Boolean(
+      !isCreatedAsEmployeeOnly &&
+        (savedEmployee?.has_user_account === true ||
+          savedEmployee?.is_system_user === true ||
+          isPbId(String(savedEmployee?.user_id || '')) ||
+          (profileSyncOnly &&
+            (sanitizedPayload.has_user_account === true ||
+              sanitizedPayload.is_system_user === true ||
+              isPbId(requestedUserId))))
+    );
+
+    if (!shouldSyncLinkedSystemUser) {
+      return res.json({
+        success: true,
+        employee: savedEmployee,
+        linkedUserId: null,
+        persistedInPocketBase: Boolean(savedEmployee?.id || profileSyncOnly),
+      });
+    }
+
     let linkedUserId = requestedUserId && isPbId(requestedUserId) ? requestedUserId : '';
 
     if (!linkedUserId && cleanEmail) {

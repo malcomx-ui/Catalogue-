@@ -2663,6 +2663,12 @@ export const PocketBaseService = {
 
         const em = String(emp?.email || '').trim().toLowerCase();
         const linkedUid = String(emp?.user_id || emp?.userId || '').trim();
+        const isLinkedSystemUser = Boolean(
+          emp?.has_user_account === true ||
+            emp?.is_system_user === true ||
+            isValidPocketBaseId(linkedUid)
+        );
+        if (!isLinkedSystemUser) return;
         if (!em && !linkedUid) return;
         const alreadyPresent = staffList.some(
           (u) =>

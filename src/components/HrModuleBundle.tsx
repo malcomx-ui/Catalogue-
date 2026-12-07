@@ -2075,8 +2075,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       showCleanMessage('First name and last name are required.', 'warning');
       return;
     }
+    const isCreatingNewEmployee = !editingEmployee;
+    const canConvertEmployeeToSystemUser = Boolean(editingEmployee && isSuperAdmin);
+
     const cleanEmail = empForm.email.trim().toLowerCase();
-    if (empForm.has_user_account && !cleanEmail) {
+    if (canConvertEmployeeToSystemUser && empForm.has_user_account && !cleanEmail) {
       showCleanMessage('An email address is required when creating or linking a system user account.', 'warning');
       return;
     }
@@ -2092,33 +2095,48 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       email: cleanEmail,
     });
 
-    const existingMatchedUser = empForm.has_user_account
-      ? findMatchingUser(availableUsers, {
-          userId: empForm.user_id,
-          employeeId: editingEmployee?.id,
-          email: cleanEmail,
-        })
-      : undefined;
-    const preservedUserId = empForm.has_user_account
-      ? (empForm.user_id && isValidPocketBaseId(empForm.user_id)
-          ? empForm.user_id
-          : existingMatchedUser?.id && isValidPocketBaseId(existingMatchedUser.id)
-          ? existingMatchedUser.id
-          : null)
-      : null;
+    const existingEmployeeHasSystemAccount = Boolean(
+      editingEmployee &&
+        (editingEmployee.has_user_account ||
+          editingEmployee.is_system_user ||
+          isValidPocketBaseId(editingEmployee.user_id || editingEmployee.linked_profile_id))
+    );
+    const effectiveHasUserAccount = isCreatingNewEmployee
+      ? false
+      : canConvertEmployeeToSystemUser
+      ? Boolean(empForm.has_user_account)
+      : existingEmployeeHasSystemAccount;
+
+    const existingMatchedUser =
+      !isCreatingNewEmployee && effectiveHasUserAccount
+        ? findMatchingUser(availableUsers, {
+            userId: empForm.user_id,
+            employeeId: editingEmployee?.id,
+            email: cleanEmail,
+          })
+        : undefined;
+    const preservedUserId =
+      !isCreatingNewEmployee && effectiveHasUserAccount
+        ? (empForm.user_id && isValidPocketBaseId(empForm.user_id)
+            ? empForm.user_id
+            : existingMatchedUser?.id && isValidPocketBaseId(existingMatchedUser.id)
+            ? existingMatchedUser.id
+            : null)
+        : null;
 
     const normalizedDob = normalizeDobIsoValue(empForm.date_of_birth);
     const dobPersistencePayload = buildDobPersistencePayload(normalizedDob, editingEmployee);
 
-    const effectiveIsEmployee = isFinanceAssistant && editingEmployee
+    const effectiveIsEmployee = isCreatingNewEmployee
+      ? true
+      : isFinanceAssistant && editingEmployee
       ? editingEmployee.is_employee !== undefined
         ? Boolean(editingEmployee.is_employee)
         : true
       : Boolean(empForm.is_employee);
-    const effectiveHasUserAccount = isFinanceAssistant && editingEmployee
-      ? Boolean(editingEmployee.has_user_account)
-      : Boolean(empForm.has_user_account);
-    const effectiveUserId = isFinanceAssistant && editingEmployee
+    const effectiveUserId = isCreatingNewEmployee
+      ? null
+      : !canConvertEmployeeToSystemUser && editingEmployee
       ? (editingEmployee.user_id || editingEmployee.linked_profile_id || preservedUserId || null)
       : preservedUserId;
     const effectiveL1 = isFinanceAssistant && editingEmployee
@@ -2144,11 +2162,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       is_employee: effectiveIsEmployee,
       has_user_account: effectiveHasUserAccount,
       is_system_user: effectiveHasUserAccount,
-      ...(effectiveUserId ? { user_id: effectiveUserId } : {}),
+      ...(isCreatingNewEmployee ? { user_id: null } : effectiveUserId ? { user_id: effectiveUserId } : {}),
       ...(isFinanceAssistant
         ? {}
         : {
-            user_id: effectiveUserId,
+            user_id: isCreatingNewEmployee ? null : effectiveUserId,
             is_level1_approver: effectiveL1,
             is_level2_approver: effectiveL2,
             is_final_approver: effectiveFinal,
@@ -2504,10 +2522,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         : null;
 
       let linkMessage = '';
-      let linkedUserId: string | null = serverLinkedUserId || effectiveUserId;
+      let linkedUserId: string | null = isCreatingNewEmployee ? null : (serverLinkedUserId || effectiveUserId);
       let resolvedLinkRoleMeta: ReturnType<typeof resolveCanonicalRoleMeta> | null = null;
       let resolvedLinkRoleTitle = String(payload.job_title || '').trim();
-      if (!isFinanceAssistant && empForm.has_user_account && cleanEmail) {
+      if (canConvertEmployeeToSystemUser && effectiveHasUserAccount && cleanEmail) {
         const selectedRoleObj = roles.find((r) => r.id === empForm.user_role_id);
         const selectedBranchObj = branches.find((b) => b.id === empForm.user_branch_id);
         const explicitJobTitle = String(payload.job_title || '').trim();
@@ -2558,12 +2576,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         }
       }
 
-      if (canAddEmployees && linkedUserId && isValidPocketBaseId(linkedUserId) && nextDobInput !== previousDobInput) {
+      if (!isCreatingNewEmployee && canAddEmployees && linkedUserId && isValidPocketBaseId(linkedUserId) && nextDobInput !== previousDobInput) {
         await pb.collection('users').update(linkedUserId, dobPersistencePayload).catch(() => null);
       }
 
-      // Sync linked PocketBase `users` and central `db.users` (/api/profiles) on the shared backend so other computers always read matching values
-      if (!persistedViaServer) {
+      // Sync linked PocketBase `users` and central `db.users` (/api/profiles) on the shared backend only for linked system users
+      if (!isCreatingNewEmployee && !persistedViaServer && (effectiveHasUserAccount || (linkedUserId && isValidPocketBaseId(linkedUserId)))) {
         const syncRes = await saveEmployeeViaServerApi({
           employeeId: persistedEmployeeId,
           userId: linkedUserId,
@@ -2584,9 +2602,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:unified:directory');
 
-      const rowHasSystemAccount = Boolean(
-        effectiveHasUserAccount || (linkedUserId && isValidPocketBaseId(linkedUserId))
-      );
+      const rowHasSystemAccount = isCreatingNewEmployee
+        ? false
+        : Boolean(
+            effectiveHasUserAccount || (linkedUserId && isValidPocketBaseId(linkedUserId))
+          );
 
       // Patch local state in place immediately so user sees updates without waiting
       setEmployees((prev) => {
@@ -4136,22 +4156,28 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                       </div>
                     </label>
 
-                    <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={empForm.has_user_account}
-                        onChange={(e) => setEmpForm((p) => ({ ...p, has_user_account: e.target.checked }))}
-                        className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600 shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <span className="font-semibold text-slate-900 dark:text-slate-100 block break-words">
-                          Create / Link System User Account (<code className="font-mono text-[10px]">has_user_account</code> / <code className="font-mono text-[10px]">is_system_user</code>)
-                        </span>
-                        <span className="text-slate-500 dark:text-slate-400 break-words">
-                          Leave unchecked for employee-only HR records. Check to idempotently link or create a portal login in PocketBase <code className="font-mono text-[10px]">users</code>.
-                        </span>
+                    {editingEmployee && isSuperAdmin ? (
+                      <label className="flex items-start gap-2.5 cursor-pointer select-none text-[11px] text-slate-700 dark:text-slate-300 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={empForm.has_user_account}
+                          onChange={(e) => setEmpForm((p) => ({ ...p, has_user_account: e.target.checked }))}
+                          className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100 block break-words">
+                            Turn into System User / Link Account (<code className="font-mono text-[10px]">has_user_account</code> / <code className="font-mono text-[10px]">is_system_user</code>)
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400 break-words">
+                            Super Admin only: check to turn this employee into a system user with portal login in PocketBase <code className="font-mono text-[10px]">users</code>.
+                          </span>
+                        </div>
+                      </label>
+                    ) : !editingEmployee ? (
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400 bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2">
+                        New entries are saved as <strong>Employees</strong> (not system users). A Super Admin can convert an employee into a system user anytime by editing their record.
                       </div>
-                    </label>
+                    ) : null}
 
                     <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2 min-w-0">
                       <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px]">
@@ -4188,7 +4214,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                       </div>
                     </div>
 
-                    {empForm.has_user_account && (() => {
+                    {editingEmployee && isSuperAdmin && empForm.has_user_account && (() => {
                       const matchedExisting = findMatchingUser(availableUsers, {
                         userId: empForm.user_id,
                         employeeId: editingEmployee?.id,
