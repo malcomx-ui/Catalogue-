@@ -13,7 +13,12 @@ import {
   isPlaceholderFirmStaffName,
   isPlaceholderFirmStaffRecord,
 } from './staffEmployeeLink';
-import { readCachedUnifiedDirectory, readLocalHrOverrides } from './staffDirectory';
+import {
+  isDeletedUserMatch,
+  readCachedUnifiedDirectory,
+  readDeletedUsersLocally,
+  readLocalHrOverrides,
+} from './staffDirectory';
 import { resolveCanonicalBranchMeta } from './branchRegistry';
 import {
   calculateUgandaWorkingDays,
@@ -271,6 +276,17 @@ export async function syncFirmUsersToHrModule(options?: {
       pbUsersMissingCollection = Boolean(paginatedUsersRes.missingCollection);
     }
 
+    const deletedEmailSet = new Set<string>(
+      readDeletedUsersLocally()
+        .map((d) => String(d?.email || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const deletedIdSet = new Set<string>(
+      readDeletedUsersLocally()
+        .map((d) => String(d?.id || '').trim())
+        .filter(Boolean)
+    );
+
     if (typeof window !== 'undefined') {
       try {
         const token = pb.authStore.token || '';
@@ -279,14 +295,36 @@ export async function syncFirmUsersToHrModule(options?: {
         });
         if (res.ok) {
           const json = await res.json().catch(() => null);
+          if (Array.isArray(json?.deletedEmails)) {
+            json.deletedEmails.forEach((em: any) => {
+              const clean = String(em || '').trim().toLowerCase();
+              if (clean && clean !== 'infosightug@gmail.com') deletedEmailSet.add(clean);
+            });
+          }
+          if (Array.isArray(json?.deletedIds)) {
+            json.deletedIds.forEach((id: any) => {
+              const clean = String(id || '').trim();
+              if (clean && clean !== 'user-admin') deletedIdSet.add(clean);
+            });
+          }
           if (Array.isArray(json?.data) && json.data.length > 0) {
             if (pbUsersList.length <= 1) {
-              pbUsersList = json.data.filter((p: any) => !isPlaceholderFirmStaffRecord(p));
+              pbUsersList = json.data.filter(
+                (p: any) =>
+                  !isPlaceholderFirmStaffRecord(p) &&
+                  !isDeletedUserMatch(p, deletedEmailSet, deletedIdSet)
+              );
             } else {
               const serverByEmail = new Map<string, any>();
               const serverById = new Map<string, any>();
               json.data.forEach((p: any) => {
-                if (!p || isPlaceholderFirmStaffRecord(p)) return;
+                if (
+                  !p ||
+                  isPlaceholderFirmStaffRecord(p) ||
+                  isDeletedUserMatch(p, deletedEmailSet, deletedIdSet)
+                ) {
+                  return;
+                }
                 if (p.id) serverById.set(String(p.id), p);
                 const em = String(p.email || '').trim().toLowerCase();
                 if (em) serverByEmail.set(em, p);
@@ -319,6 +357,10 @@ export async function syncFirmUsersToHrModule(options?: {
       } catch {
         // ignore if /api/profiles unavailable
       }
+    }
+
+    if (deletedEmailSet.size > 0 || deletedIdSet.size > 0) {
+      pbUsersList = pbUsersList.filter((p: any) => !isDeletedUserMatch(p, deletedEmailSet, deletedIdSet));
     }
 
     const usersRes = {
@@ -384,7 +426,7 @@ export async function syncFirmUsersToHrModule(options?: {
 
     if (Array.isArray(usersRes.data)) {
       usersRes.data.forEach((p: any) => {
-        if (!p || isPlaceholderFirmStaffRecord(p)) return;
+        if (!p || isPlaceholderFirmStaffRecord(p) || isDeletedUserMatch(p, deletedEmailSet, deletedIdSet)) return;
         const emailKey = String(p?.email || '').trim().toLowerCase();
         if (emailKey) {
           byEmail.set(emailKey, p);
@@ -396,7 +438,7 @@ export async function syncFirmUsersToHrModule(options?: {
 
     if (Array.isArray(options?.fallbackUsers)) {
       options.fallbackUsers.forEach((u: any) => {
-        if (!u || isPlaceholderFirmStaffRecord(u)) return;
+        if (!u || isPlaceholderFirmStaffRecord(u) || isDeletedUserMatch(u, deletedEmailSet, deletedIdSet)) return;
         const emailKey = String(u?.email || '').trim().toLowerCase();
         if (emailKey && !byEmail.has(emailKey)) {
           const resolvedFullName = resolveEmployeeFullName({
@@ -431,7 +473,12 @@ export async function syncFirmUsersToHrModule(options?: {
     const localOverrides = readLocalHrOverrides();
     const existingEmployees: HrSyncedEmployee[] = Array.isArray(existingRes.data)
       ? existingRes.data
-          .filter((e: any) => e && !isPlaceholderFirmStaffRecord(e))
+          .filter(
+            (e: any) =>
+              e &&
+              !isPlaceholderFirmStaffRecord(e) &&
+              !isDeletedUserMatch(e, deletedEmailSet, deletedIdSet)
+          )
           .map((e: any) => {
           const fallbackNames = splitUserFullName(e.full_name || e.name, e.email);
           const first_name = String(e.first_name || '').trim() || fallbackNames.first_name;
@@ -958,7 +1005,11 @@ export async function syncFirmUsersToHrModule(options?: {
     });
 
     const finalEmployees = mergedFinalList
-      .filter((e) => !isPlaceholderFirmStaffRecord(e))
+      .filter(
+        (e) =>
+          !isPlaceholderFirmStaffRecord(e) &&
+          !isDeletedUserMatch(e, deletedEmailSet, deletedIdSet)
+      )
       .sort((a, b) =>
         `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
       );

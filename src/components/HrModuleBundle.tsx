@@ -60,9 +60,11 @@ import {
   type MonthlyBirthdayStaffRecord,
 } from '../utils/monthlyBirthdayCache';
 import {
+  isDeletedUserMatch,
   loadUnifiedDirectory,
   patchCachedUnifiedDirectoryEntry,
   readCachedUnifiedDirectory,
+  readDeletedUsersLocally,
   type UnifiedStaffMember,
 } from '../lib/staffDirectory';
 import {
@@ -629,6 +631,14 @@ async function fetchConnectedFirmProfiles(
   const byEmail = new Map<string, RawFirmUserProfile>();
   const withoutEmail: RawFirmUserProfile[] = [];
 
+  const localDeleted = readDeletedUsersLocally();
+  const deletedEmailSet = new Set<string>(
+    localDeleted.map((d) => String(d?.email || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const deletedIdSet = new Set<string>(
+    localDeleted.map((d) => String(d?.id || '').trim()).filter(Boolean)
+  );
+
   try {
     let data: any[] = [];
     let error: any = null;
@@ -661,6 +671,18 @@ async function fetchConnectedFirmProfiles(
         });
         if (res.ok) {
           const json = await res.json().catch(() => null);
+          if (Array.isArray(json?.deletedEmails)) {
+            json.deletedEmails.forEach((em: any) => {
+              const clean = String(em || '').trim().toLowerCase();
+              if (clean && clean !== 'infosightug@gmail.com') deletedEmailSet.add(clean);
+            });
+          }
+          if (Array.isArray(json?.deletedIds)) {
+            json.deletedIds.forEach((id: any) => {
+              const clean = String(id || '').trim();
+              if (clean && clean !== 'user-admin') deletedIdSet.add(clean);
+            });
+          }
           if (Array.isArray(json?.data) && json.data.length > data.length) {
             data = json.data;
           }
@@ -678,6 +700,9 @@ async function fetchConnectedFirmProfiles(
     });
     if (Array.isArray(data)) {
       data.forEach((row: any) => {
+        if (!row || isPlaceholderFirmStaffRecord(row) || isDeletedUserMatch(row, deletedEmailSet, deletedIdSet)) {
+          return;
+        }
         const resolvedFullName = resolveHrFullName({
           full_name: row.full_name,
           name: row.name,
@@ -718,6 +743,9 @@ async function fetchConnectedFirmProfiles(
 
   if (Array.isArray(fallbackUsers)) {
     fallbackUsers.forEach((u: any) => {
+      if (!u || isPlaceholderFirmStaffRecord(u) || isDeletedUserMatch(u, deletedEmailSet, deletedIdSet)) {
+        return;
+      }
       const emailKey = String(u?.email || '').trim().toLowerCase();
       if (emailKey && !byEmail.has(emailKey)) {
         const resolvedFullName = resolveHrFullName({
@@ -1561,11 +1589,29 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             }
           }
 
-          const finalMerge = mergeEmployeesWithFirmProfiles(dbEmployees, firmProfiles);
-          let mergedToSet = finalMerge.merged;
+          const localDeleted = readDeletedUsersLocally();
+          const localDeletedEmailSet = new Set(
+            localDeleted.map((d) => String(d?.email || '').trim().toLowerCase()).filter(Boolean)
+          );
+          const localDeletedIdSet = new Set(
+            localDeleted.map((d) => String(d?.id || '').trim()).filter(Boolean)
+          );
+
+          const finalMerge = mergeEmployeesWithFirmProfiles(
+            dbEmployees.filter((e) => !isDeletedUserMatch(e, localDeletedEmailSet, localDeletedIdSet)),
+            firmProfiles.filter((p) => !isDeletedUserMatch(p, localDeletedEmailSet, localDeletedIdSet))
+          );
+          let mergedToSet = finalMerge.merged.filter(
+            (e) => !isDeletedUserMatch(e, localDeletedEmailSet, localDeletedIdSet)
+          );
           if (mergedToSet.length === 0 && currentAvailableUsers.length > 0) {
             mergedToSet = currentAvailableUsers
-              .filter((u) => u && !isPlaceholderFirmStaffRecord(u))
+              .filter(
+                (u) =>
+                  u &&
+                  !isPlaceholderFirmStaffRecord(u) &&
+                  !isDeletedUserMatch(u, localDeletedEmailSet, localDeletedIdSet)
+              )
               .map((u) => {
                 const hasSys = Boolean(
                   u.hasUserAccount ?? u.has_user_account ?? u.isSystemUser ?? u.is_system_user ?? true
@@ -1591,7 +1637,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               });
           }
 
-          if (mergedToSet.length > 0) {
+          if (mergedToSet.length > 0 || (dbEmployees.length === 0 && firmProfiles.length === 0)) {
             setEmployees(mergedToSet);
           }
 
@@ -1692,6 +1738,42 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         detail?.source === 'hrBirthdaySave'
       ) {
         return;
+      }
+      if (detail?.source === 'deleteStaff') {
+        const deletedIds = new Set<string>(
+          [
+            detail?.userId,
+            detail?.employeeId,
+            ...(Array.isArray(detail?.deletedEmployeeIds) ? detail.deletedEmployeeIds : []),
+          ]
+            .map((v: any) => String(v || '').trim())
+            .filter(Boolean)
+        );
+        const deletedEmail = String(detail?.email || '').trim().toLowerCase();
+        if (deletedIds.size > 0 || deletedEmail) {
+          setEmployees((prev) =>
+            prev.filter((emp) => {
+              const ids = [emp.id, (emp as any).employee_id, emp.user_id]
+                .map((v) => String(v || '').trim())
+                .filter(Boolean);
+              const em = String(emp.email || '').trim().toLowerCase();
+              if (deletedEmail && em === deletedEmail) return false;
+              if (ids.some((id) => deletedIds.has(id))) return false;
+              return true;
+            })
+          );
+          setUnifiedStaffDirectory((prev) =>
+            prev.filter((member) => {
+              const ids = [member.id, member.employeeId, member.userId]
+                .map((v) => String(v || '').trim())
+                .filter(Boolean);
+              const em = String(member.email || '').trim().toLowerCase();
+              if (deletedEmail && em === deletedEmail) return false;
+              if (ids.some((id) => deletedIds.has(id))) return false;
+              return true;
+            })
+          );
+        }
       }
       void loadHrData({ forceRefresh: true });
     };

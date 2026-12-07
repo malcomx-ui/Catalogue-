@@ -47,7 +47,11 @@ import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
   isPlaceholderFirmStaffRecord,
 } from '../lib/staffEmployeeLink';
-import { readLocalHrOverrides } from '../lib/staffDirectory';
+import {
+  isDeletedUserMatch,
+  readDeletedUsersLocally,
+  readLocalHrOverrides,
+} from '../lib/staffDirectory';
 import {
   caseMatchesStaffMember,
   extractCaseAdvocateIds,
@@ -460,8 +464,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          const localDeleted = readDeletedUsersLocally();
+          const deletedEmailSet = new Set(
+            localDeleted.map((d) => String(d?.email || '').trim().toLowerCase()).filter(Boolean)
+          );
+          const deletedIdSet = new Set(
+            localDeleted.map((d) => String(d?.id || '').trim()).filter(Boolean)
+          );
           const validUsers = parsed
-            .filter((u: any) => u && u.id && u.email && !isDemoLawyerName(u.name) && !isPlaceholderFirmStaffRecord(u))
+            .filter(
+              (u: any) =>
+                u &&
+                u.id &&
+                u.email &&
+                !isDemoLawyerName(u.name) &&
+                !isPlaceholderFirmStaffRecord(u) &&
+                !isDeletedUserMatch(u, deletedEmailSet, deletedIdSet)
+            )
             .map((u: any) => {
               const rMeta = resolveUserRoleMeta(
                 u.role,
@@ -3034,28 +3053,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return next;
     });
 
-    // 2. Perform real asynchronous delete in PocketBase + server DB + employee unlinking
+    // 2. Perform real asynchronous cascade delete in PocketBase (`users` + `employees`) + server DB
+    const restoreTargetUser = () => {
+      if (!target) return;
+      setAvailableUsers((prev) => {
+        const exists = prev.some((u) => u.id === target.id);
+        const restored = exists ? prev : [target, ...prev];
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(restored));
+        } catch {}
+        return restored;
+      });
+    };
+
     try {
-      const delRes = await SupabaseService.deleteStaffWithResult(target?.id || userId, target?.email);
+      const targetEmployeeId = target?.employeeId || (target as any)?.employee_id || null;
+      const delRes = await SupabaseService.deleteStaffWithResult(
+        target?.id || userId,
+        target?.email,
+        targetEmployeeId
+      );
       if (!delRes.success) {
-        if (target) {
-          setAvailableUsers((prev) => {
-            const exists = prev.some((u) => u.id === target.id);
-            const restored = exists ? prev : [target, ...prev];
-            try {
-              localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(restored));
-            } catch {}
-            return restored;
-          });
-        }
-        return false;
+        restoreTargetUser();
+        throw new Error(delRes.error || 'PocketBase rejected user account deletion.');
       }
       await refreshStaffFromSupabase(true);
       return true;
     } catch (err) {
       console.error('PocketBase delete staff error:', err);
+      restoreTargetUser();
       await refreshStaffFromSupabase(true);
-      return false;
+      throw err;
     }
   };
 

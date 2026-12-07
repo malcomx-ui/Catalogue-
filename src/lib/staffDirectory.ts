@@ -211,11 +211,21 @@ export function writeLocalHrOverride(key: string, patch: Record<string, any>): v
 }
 
 export function readCachedUnifiedDirectory(maxAgeMs: number = UNIFIED_DIRECTORY_SNAPSHOT_MAX_AGE_MS): UnifiedStaffMember[] | null {
+  const localDeleted = readDeletedUsersLocally();
+  const deletedEmailSet = new Set(
+    localDeleted.map((d) => String(d?.email || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const deletedIdSet = new Set(
+    localDeleted.map((d) => String(d?.id || '').trim()).filter(Boolean)
+  );
+  const isAllowed = (item: UnifiedStaffMember) =>
+    !isPlaceholderFirmStaffRecord(item) && !isDeletedUserMatch(item, deletedEmailSet, deletedIdSet);
+
   if (
     memoryUnifiedDirectorySnapshot &&
     Date.now() - memoryUnifiedDirectorySnapshot.savedAt <= maxAgeMs
   ) {
-    return memoryUnifiedDirectorySnapshot.items.filter((item) => !isPlaceholderFirmStaffRecord(item));
+    return memoryUnifiedDirectorySnapshot.items.filter(isAllowed);
   }
   if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
@@ -226,9 +236,7 @@ export function readCachedUnifiedDirectory(maxAgeMs: number = UNIFIED_DIRECTORY_
     if (typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt > maxAgeMs) {
       return null;
     }
-    const filteredItems = (parsed.items as UnifiedStaffMember[]).filter(
-      (item) => !isPlaceholderFirmStaffRecord(item)
-    );
+    const filteredItems = (parsed.items as UnifiedStaffMember[]).filter(isAllowed);
     memoryUnifiedDirectorySnapshot = {
       items: filteredItems,
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
@@ -1174,6 +1182,7 @@ export async function loadUnifiedDirectory(options?: {
 
       if (serverDeletedEmails.size > 0 || serverDeletedIds.size > 0) {
         pbUsers = pbUsers.filter((u) => !isDeletedUserMatch(u, serverDeletedEmails, serverDeletedIds));
+        empRows = empRows.filter((e) => !isDeletedUserMatch(e, serverDeletedEmails, serverDeletedIds));
       }
 
       const authRec = pb.authStore.record as Record<string, any> | null;
@@ -1242,6 +1251,19 @@ export async function loadUnifiedDirectory(options?: {
   // If caller supplies updated fallbackUsers (e.g. after AppContext loads full firm directory),
   // merge any users not yet represented ONLY when the PocketBase list was not authoritative.
   if (fallbackUsers.length > 0 && !lastUnifiedFetchWasAuthoritative) {
+    const localDeleted = readDeletedUsersLocally();
+    const localDeletedEmailSet = new Set(
+      localDeleted.map((d) => String(d?.email || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const localDeletedIdSet = new Set(
+      localDeleted.map((d) => String(d?.id || '').trim()).filter(Boolean)
+    );
+    const activeFallbackUsers = fallbackUsers.filter(
+      (f: any) =>
+        f &&
+        !isPlaceholderFirmStaffRecord(f) &&
+        !isDeletedUserMatch(f, localDeletedEmailSet, localDeletedIdSet)
+    );
     const knownEmails = new Set(baseRecords.map((m) => m.email.trim().toLowerCase()).filter(Boolean));
     const knownIds = new Set(
       baseRecords
@@ -1249,7 +1271,7 @@ export async function loadUnifiedDirectory(options?: {
         .map((v) => String(v || '').trim().toLowerCase())
         .filter(Boolean)
     );
-    const hasMissingFallback = fallbackUsers.some((f: any) => {
+    const hasMissingFallback = activeFallbackUsers.some((f: any) => {
       if (!f) return false;
       const em = String(f.email || '').trim().toLowerCase();
       const ids = [f.id, f.userId, f.user_id, f.employeeId, f.employee_id]
@@ -1286,7 +1308,7 @@ export async function loadUnifiedDirectory(options?: {
           is_final_approver: m.isFinalApprover,
         }));
       const reMerged = mergeUnifiedStaffRecords(baseUsers, baseEmps, {
-        fallbackUsers,
+        fallbackUsers: activeFallbackUsers,
         localOverrides: readLocalHrOverrides(),
       });
       if (reMerged.length > 0) {

@@ -27,7 +27,7 @@ import {
 import {
   ensureEmployeeForUser,
   reconcileUserEmployeeLinks,
-  unlinkEmployeeFromUser,
+  deleteEmployeesForUser,
   findMatchingEmployee,
   isPlaceholderFirmStaffRecord,
   resolveSafeFullName,
@@ -3559,15 +3559,16 @@ export const PocketBaseService = {
     }
   },
 
-  async deleteStaff(staffId: string, email?: string): Promise<boolean> {
-    const res = await this.deleteStaffWithResult(staffId, email);
+  async deleteStaff(staffId: string, email?: string, employeeId?: string | null): Promise<boolean> {
+    const res = await this.deleteStaffWithResult(staffId, email, employeeId);
     return res.success;
   },
 
   async deleteStaffWithResult(
     staffId: string,
-    email?: string
-  ): Promise<{ success: boolean; error?: string }> {
+    email?: string,
+    employeeId?: string | null
+  ): Promise<{ success: boolean; deletedEmployeeIds?: string[]; error?: string }> {
     if (!isOnlySuperAdmin(getEffectiveUser())) {
       return {
         success: false,
@@ -3575,6 +3576,7 @@ export const PocketBaseService = {
       };
     }
     const cleanEmail = String(email || '').trim().toLowerCase();
+    const explicitEmployeeId = String(employeeId || '').trim();
     if (cleanEmail === 'infosightug@gmail.com' || staffId === 'user-admin') {
       return {
         success: false,
@@ -3588,7 +3590,7 @@ export const PocketBaseService = {
       if (targetId) {
         existingRecord = await pb.collection('users').getOne(targetId).catch(() => null);
       }
-      if (!targetId && cleanEmail) {
+      if (!existingRecord && cleanEmail) {
         const found = await pb
           .collection('users')
           .getFirstListItem(`email="${escapePbFilterValue(cleanEmail)}"`)
@@ -3600,6 +3602,10 @@ export const PocketBaseService = {
       }
 
       const resolvedEmail = cleanEmail || String(existingRecord?.email || '').trim().toLowerCase();
+      const resolvedEmployeeId =
+        explicitEmployeeId ||
+        String(existingRecord?.employee_id || existingRecord?.employeeId || '').trim() ||
+        null;
       if (resolvedEmail === 'infosightug@gmail.com') {
         return {
           success: false,
@@ -3608,25 +3614,41 @@ export const PocketBaseService = {
       }
 
       let deletedViaServer = false;
+      let serverDeletedPbEmployees = false;
+      const deletedEmployeeIds = new Set<string>(resolvedEmployeeId ? [resolvedEmployeeId] : []);
+
       if (typeof window !== 'undefined') {
         try {
           const token = pb.authStore.token || '';
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
           if (token) headers.Authorization = `Bearer ${token}`;
-          const query = resolvedEmail ? `?email=${encodeURIComponent(resolvedEmail)}` : '';
+          const params = new URLSearchParams();
+          if (resolvedEmail) params.set('email', resolvedEmail);
+          if (resolvedEmployeeId) params.set('employeeId', resolvedEmployeeId);
+          const query = params.toString() ? `?${params.toString()}` : '';
           const res = await fetch(
             `/api/users/${encodeURIComponent(targetId || staffId || 'by-email')}${query}`,
             {
               method: 'DELETE',
               headers,
-              body: JSON.stringify({ email: resolvedEmail || undefined }),
+              body: JSON.stringify({
+                email: resolvedEmail || undefined,
+                employeeId: resolvedEmployeeId || undefined,
+              }),
             }
           );
           const json = await res.json().catch(() => null);
           if (res.ok && json?.success) {
             deletedViaServer = true;
+            serverDeletedPbEmployees = Boolean(json?.pbEmployeesDeleted);
             if (!targetId && json?.deletedId) {
               targetId = String(json.deletedId);
+            }
+            if (Array.isArray(json?.deletedEmployeeIds)) {
+              json.deletedEmployeeIds.forEach((eid: any) => {
+                const cleanEid = String(eid || '').trim();
+                if (cleanEid) deletedEmployeeIds.add(cleanEid);
+              });
             }
           } else if (res.status !== 404) {
             return {
@@ -3640,38 +3662,98 @@ export const PocketBaseService = {
       }
 
       if (!deletedViaServer) {
-        if (!targetId) {
+        let deletedUserInPb = false;
+        if (targetId && existingRecord?.id) {
+          try {
+            await pb.collection('users').delete(targetId);
+            deletedUserInPb = true;
+          } catch (pbErr: any) {
+            const status = Number(pbErr?.status ?? pbErr?.response?.code ?? 0);
+            if (status !== 404) {
+              return {
+                success: false,
+                error: formatPocketBaseError(pbErr, 'PocketBase rejected user account deletion.'),
+              };
+            }
+          }
+        } else if (targetId) {
+          try {
+            await pb.collection('users').delete(targetId);
+            deletedUserInPb = true;
+          } catch (pbErr: any) {
+            const status = Number(pbErr?.status ?? pbErr?.response?.code ?? 0);
+            if (status !== 404) {
+              return {
+                success: false,
+                error: formatPocketBaseError(pbErr, 'PocketBase rejected user account deletion.'),
+              };
+            }
+          }
+        }
+
+        const empDelRes = await deleteEmployeesForUser({
+          employeeId: resolvedEmployeeId,
+          userId: targetId || staffId,
+          email: resolvedEmail || cleanEmail,
+        });
+        if (!empDelRes.success) {
+          return {
+            success: false,
+            error: empDelRes.error || 'PocketBase rejected employee record deletion.',
+          };
+        }
+        empDelRes.deletedEmployeeIds.forEach((eid) => deletedEmployeeIds.add(eid));
+
+        if (!deletedUserInPb && empDelRes.deletedEmployeeIds.length === 0 && !targetId) {
           return {
             success: false,
             error: 'User account record could not be located in PocketBase.',
           };
         }
-        try {
-          await pb.collection('users').delete(targetId);
-        } catch (pbErr: any) {
-          const status = Number(pbErr?.status ?? pbErr?.response?.code ?? 0);
-          if (status !== 404) {
-            return {
-              success: false,
-              error: formatPocketBaseError(pbErr, 'PocketBase rejected user account deletion.'),
-            };
-          }
+      } else if (!serverDeletedPbEmployees) {
+        const empDelRes = await deleteEmployeesForUser({
+          employeeId: resolvedEmployeeId,
+          userId: targetId || staffId,
+          email: resolvedEmail || cleanEmail,
+        });
+        if (!empDelRes.success) {
+          return {
+            success: false,
+            error: empDelRes.error || 'PocketBase rejected employee record deletion.',
+          };
         }
+        empDelRes.deletedEmployeeIds.forEach((eid) => deletedEmployeeIds.add(eid));
       }
 
-      await unlinkEmployeeFromUser({
-        employeeId: existingRecord?.employee_id || null,
-        userId: targetId || staffId,
-        email: resolvedEmail || cleanEmail,
-      });
-
+      const deletedEmployeeIdList = Array.from(deletedEmployeeIds);
+      const primaryEmployeeId = resolvedEmployeeId || deletedEmployeeIdList[0] || null;
       const matchCriteria = {
         id: staffId || targetId,
-        employeeId: existingRecord?.employee_id || null,
+        employeeId: primaryEmployeeId,
         userId: targetId || staffId,
         email: resolvedEmail || cleanEmail,
       };
       recordDeletedUserLocally(matchCriteria);
+      deletedEmployeeIdList.forEach((eid) => {
+        recordDeletedUserLocally({
+          id: eid,
+          employeeId: eid,
+          userId: targetId || staffId,
+          email: resolvedEmail || cleanEmail,
+        });
+        removeLocalHrOverride({
+          id: eid,
+          employeeId: eid,
+          userId: targetId || staffId,
+          email: resolvedEmail || cleanEmail,
+        });
+        removeCachedUnifiedDirectoryEntry({
+          id: eid,
+          employeeId: eid,
+          userId: targetId || staffId,
+          email: resolvedEmail || cleanEmail,
+        });
+      });
       removeLocalHrOverride(matchCriteria);
       removeCachedUnifiedDirectoryEntry(matchCriteria);
       invalidateUnifiedDirectoryCache();
@@ -3684,9 +3766,11 @@ export const PocketBaseService = {
       emitStaffEmployeesUpdated({
         source: 'deleteStaff',
         userId: targetId || staffId,
-        employeeId: existingRecord?.employee_id || null,
+        employeeId: primaryEmployeeId,
+        deletedEmployeeIds: deletedEmployeeIdList,
+        email: resolvedEmail || cleanEmail,
       });
-      return { success: true };
+      return { success: true, deletedEmployeeIds: deletedEmployeeIdList };
     } catch (err: any) {
       return {
         success: false,

@@ -3444,6 +3444,9 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
     const rawParamId = String(req.params.id || '').trim();
     const targetId = rawParamId && rawParamId !== 'by-email' ? rawParamId : '';
     const rawEmail = String(req.query.email || req.body?.email || '').trim().toLowerCase();
+    const rawEmployeeId = String(
+      req.query.employeeId || req.body?.employeeId || req.body?.employee_id || ''
+    ).trim();
     const db = readDatabase();
     const actor = resolveRequestActor(req, db);
     const bearerToken = extractBearerToken(req);
@@ -3485,7 +3488,10 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
     }
 
     const matched = (db.users || []).find(
-      (u) => (targetId && u.id === targetId) || (rawEmail && u.email?.toLowerCase() === rawEmail)
+      (u) =>
+        (targetId && (u.id === targetId || String((u as any).employeeId || '') === targetId)) ||
+        (rawEmployeeId && String((u as any).employeeId || '') === rawEmployeeId) ||
+        (rawEmail && u.email?.toLowerCase() === rawEmail)
     );
     const effectiveEmail = rawEmail || String(matched?.email || '').trim().toLowerCase();
 
@@ -3498,6 +3504,9 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
 
     let pbUserRecord: any = null;
     let pbDeleteId = targetId;
+    const deletedEmployeeIds: string[] = [];
+    let pbEmployeesDeleted = false;
+
     if (effectivePbToken) {
       if (pbDeleteId) {
         const directUser = await pbRequest<any>(
@@ -3517,6 +3526,13 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
           pbDeleteId = String(usersByEmail[0].id);
         }
       }
+
+      const resolvedUserEmail = effectiveEmail || String(pbUserRecord?.email || '').trim().toLowerCase();
+      if (resolvedUserEmail === 'infosightug@gmail.com') {
+        return res.status(403).json({ success: false, error: 'Primary Firm Owner account cannot be deleted.' });
+      }
+
+      // 1. Delete matching PocketBase `users` record
       if (pbDeleteId) {
         const pbDel = await pbRequest<any>(
           `/api/collections/users/records/${encodeURIComponent(pbDeleteId)}`,
@@ -3533,47 +3549,94 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
         }
       }
 
-      // Unlink any matching employee record in PocketBase so it is never resurrected as an active user account
-      try {
-        const empIdHint = String(pbUserRecord?.employee_id || (matched as any)?.employeeId || '').trim();
-        const employees = await pbListCollection<any>('employees', effectivePbToken);
-        const matchingEmp = employees.find(
-          (e: any) =>
-            (empIdHint && String(e?.id || '') === empIdHint) ||
-            (pbDeleteId && String(e?.user_id || e?.userId || '') === pbDeleteId) ||
-            (targetId && String(e?.user_id || e?.userId || '') === targetId) ||
-            (effectiveEmail && String(e?.email || '').trim().toLowerCase() === effectiveEmail)
+      // 2. Cascade-delete all matching PocketBase `employees` records (by user_id, employee record ID, or normalized email)
+      const empIdHints = new Set(
+        [
+          rawEmployeeId,
+          String(pbUserRecord?.employee_id || pbUserRecord?.employeeId || '').trim(),
+          String((matched as any)?.employeeId || (matched as any)?.employee_id || '').trim(),
+        ].filter(Boolean)
+      );
+      const userIdHints = new Set([pbDeleteId, targetId].filter(Boolean));
+      const employees = await pbListCollection<any>('employees', effectivePbToken);
+      const matchingEmployees = employees.filter((e: any) => {
+        if (!e?.id) return false;
+        const eid = String(e.id).trim();
+        const linkedUid = String(e.user_id || e.userId || '').trim();
+        const empEmail = String(e.email || '').trim().toLowerCase();
+        return Boolean(
+          (eid && (empIdHints.has(eid) || userIdHints.has(eid))) ||
+            (linkedUid && userIdHints.has(linkedUid)) ||
+            (resolvedUserEmail && empEmail === resolvedUserEmail)
         );
-        if (matchingEmp?.id) {
-          await pbRequest(`/api/collections/employees/records/${encodeURIComponent(String(matchingEmp.id))}`, {
-            method: 'PATCH',
+      });
+
+      for (const emp of matchingEmployees) {
+        const empId = String(emp.id).trim();
+        if (!empId) continue;
+        const empDel = await pbRequest<any>(
+          `/api/collections/employees/records/${encodeURIComponent(empId)}`,
+          {
+            method: 'DELETE',
             token: effectivePbToken,
-            body: {
-              user_id: null,
-              has_user_account: false,
-              is_system_user: false,
-            },
-          }).catch(() => {});
+          }
+        );
+        if (!empDel.ok && empDel.status !== 404) {
+          return res.status(empDel.status >= 400 ? empDel.status : 400).json({
+            success: false,
+            error: formatServerPbError(empDel, 'PocketBase rejected employee record deletion.'),
+          });
         }
-      } catch {
-        // non-fatal employee unlink cleanup
+        deletedEmployeeIds.push(empId);
       }
+
+      // Also attempt direct delete for any explicit employeeId hint not already handled above
+      for (const hintId of empIdHints) {
+        if (deletedEmployeeIds.includes(hintId) || !/^[a-zA-Z0-9]{15}$/.test(hintId)) continue;
+        const empDel = await pbRequest<any>(
+          `/api/collections/employees/records/${encodeURIComponent(hintId)}`,
+          {
+            method: 'DELETE',
+            token: effectivePbToken,
+          }
+        );
+        if (!empDel.ok && empDel.status !== 404) {
+          return res.status(empDel.status >= 400 ? empDel.status : 400).json({
+            success: false,
+            error: formatServerPbError(empDel, 'PocketBase rejected employee record deletion.'),
+          });
+        }
+        if (empDel.ok) {
+          deletedEmployeeIds.push(hintId);
+        }
+      }
+
+      pbEmployeesDeleted = true;
     }
 
-    const deletedIds = new Set([targetId, pbDeleteId].filter(Boolean));
-    persistDeletedUser(db, pbDeleteId || targetId, effectiveEmail || pbUserRecord?.email);
+    const finalEmail = effectiveEmail || String(pbUserRecord?.email || '').trim().toLowerCase();
+    const deletedIds = new Set(
+      [targetId, pbDeleteId, rawEmployeeId, ...deletedEmployeeIds].filter(Boolean)
+    );
+    persistDeletedUser(db, pbDeleteId || targetId, finalEmail);
+    deletedIds.forEach((delId) => {
+      persistDeletedUser(db, delId, finalEmail);
+    });
 
     db.users = (db.users || []).filter(
       (u) => !(
         (u.id && deletedIds.has(String(u.id))) ||
-        (effectiveEmail && u.email?.toLowerCase() === effectiveEmail)
+        ((u as any).employeeId && deletedIds.has(String((u as any).employeeId))) ||
+        (finalEmail && u.email?.toLowerCase() === finalEmail)
       )
     );
     writeDatabase(db);
     return res.json({
       success: true,
       deletedId: pbDeleteId || targetId,
-      email: effectiveEmail || pbUserRecord?.email || undefined,
+      deletedEmployeeIds,
+      pbEmployeesDeleted,
+      email: finalEmail || undefined,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Failed to delete user.' });
@@ -3909,6 +3972,8 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
       const rawNameNorm = rawName.toLowerCase().replace(/\s+/g, ' ');
       if (
         (!email && !validUid) ||
+        isPersistedDeletedUser(db, uid, email) ||
+        isRecentlyDeletedUser(uid, email) ||
         uid === 'user-admin-ftp' ||
         uid === 'user-clerk-ftp' ||
         email === 'staff@mkadvocates.ug' ||
