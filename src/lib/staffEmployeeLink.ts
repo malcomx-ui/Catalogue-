@@ -49,6 +49,16 @@ const PLACEHOLDER_FIRM_STAFF_EMAILS = new Set([
   'staffmember@mkadvocates.ug',
 ]);
 
+const REMOVED_SEEDED_STAFF_EMAILS = new Set([
+  'sarah.namatovu@mkadvocates.ug',
+]);
+
+const REMOVED_SEEDED_STAFF_NAMES = new Set([
+  'adv. sarah namatovu',
+  'adv sarah namatovu',
+  'sarah namatovu',
+]);
+
 export function isPlaceholderFirmStaffName(rawName?: string | null): boolean {
   const clean = String(rawName || '')
     .trim()
@@ -71,6 +81,17 @@ export function isPlaceholderFirmStaffRecord(record: Record<string, any> | null 
   const combinedParts = `${String(record.first_name || record.firstName || '').trim()} ${String(
     record.last_name || record.lastName || ''
   ).trim()}`.trim();
+  const normalizedFullName = fullNameClean.toLowerCase().replace(/\s+/g, ' ');
+  const normalizedCombined = combinedParts.toLowerCase().replace(/\s+/g, ' ');
+
+  if (
+    idClean === 'user-adv-1' ||
+    (emailClean && REMOVED_SEEDED_STAFF_EMAILS.has(emailClean)) ||
+    (normalizedFullName && REMOVED_SEEDED_STAFF_NAMES.has(normalizedFullName)) ||
+    (normalizedCombined && REMOVED_SEEDED_STAFF_NAMES.has(normalizedCombined))
+  ) {
+    return true;
+  }
 
   if (PLACEHOLDER_FIRM_STAFF_NAMES.has(idClean)) return true;
   if (emailClean && PLACEHOLDER_FIRM_STAFF_EMAILS.has(emailClean)) return true;

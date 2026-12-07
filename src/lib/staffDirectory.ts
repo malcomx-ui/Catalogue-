@@ -215,7 +215,7 @@ export function readCachedUnifiedDirectory(maxAgeMs: number = UNIFIED_DIRECTORY_
     memoryUnifiedDirectorySnapshot &&
     Date.now() - memoryUnifiedDirectorySnapshot.savedAt <= maxAgeMs
   ) {
-    return memoryUnifiedDirectorySnapshot.items;
+    return memoryUnifiedDirectorySnapshot.items.filter((item) => !isPlaceholderFirmStaffRecord(item));
   }
   if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
@@ -226,8 +226,11 @@ export function readCachedUnifiedDirectory(maxAgeMs: number = UNIFIED_DIRECTORY_
     if (typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt > maxAgeMs) {
       return null;
     }
+    const filteredItems = (parsed.items as UnifiedStaffMember[]).filter(
+      (item) => !isPlaceholderFirmStaffRecord(item)
+    );
     memoryUnifiedDirectorySnapshot = {
-      items: parsed.items as UnifiedStaffMember[],
+      items: filteredItems,
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
     };
     return memoryUnifiedDirectorySnapshot.items;
