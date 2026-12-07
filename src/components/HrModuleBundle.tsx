@@ -1300,6 +1300,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const isAdminFinanceAssistant = !isSuperAdmin && !isManagingPartner && isAdminFinanceAssistantUser(currentUser);
   const isFinanceAssistantOnly = !isSuperAdmin && !isManagingPartner && isFinanceAssistantUser(currentUser);
   const isFinanceAssistant = !isSuperAdmin && !isManagingPartner && isAnyFinanceAssistantUser(currentUser);
+  const canAddEmployees = isAuthorized && !leaveRequestsOnly && !isFinanceAssistantOnly;
   const canApproveRequisitions = canApproveCashRequisitions(currentUser);
   const pendingRequisitionsCount = useMemo(
     () =>
@@ -1746,7 +1747,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   // Employee CRUD handlers
   const openAddEmployee = () => {
-    if (isFinanceAssistant) return;
+    if (!canAddEmployees) return;
     setEditingEmployee(null);
     setEmpForm({
       first_name: '',
@@ -1905,8 +1906,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   const handleSaveEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isFinanceAssistant && !editingEmployee) {
-      showCleanMessage('Adding new employee records requires Super Admin authorization.', 'warning');
+    if (!canAddEmployees && !editingEmployee) {
+      showCleanMessage('Adding new employee records requires Super Admin or Admin & Finance Assistant authorization.', 'warning');
       return;
     }
     if (!empForm.first_name.trim() || !empForm.last_name.trim()) {
@@ -1979,12 +1980,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       job_title: empForm.job_title.trim() || null,
       department: empForm.department.trim() || null,
       status: empForm.status || 'Active',
+      is_employee: effectiveIsEmployee,
+      has_user_account: effectiveHasUserAccount,
+      is_system_user: effectiveHasUserAccount,
+      ...(effectiveUserId ? { user_id: effectiveUserId } : {}),
       ...(isFinanceAssistant
         ? {}
         : {
-            is_employee: effectiveIsEmployee,
-            has_user_account: effectiveHasUserAccount,
-            is_system_user: effectiveHasUserAccount,
             user_id: effectiveUserId,
             is_level1_approver: effectiveL1,
             is_level2_approver: effectiveL2,
@@ -2088,7 +2090,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             email: cleanEmail || editingEmployee.email,
             branchId: empForm.user_branch_id,
             payload,
-            isFinanceAssistant,
+            isFinanceAssistant: isFinanceAssistantOnly,
           });
           if (!serverRes.ok || !serverRes.employee?.id) {
             throw new Error(
@@ -2102,7 +2104,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
         // Sync linked users record & central db.users so all computers read the same updated birthday
         if (!persistedViaServer) {
-          if (!isFinanceAssistant && targetUserId && isValidPocketBaseId(targetUserId)) {
+          if (canAddEmployees && targetUserId && isValidPocketBaseId(targetUserId)) {
             await pb.collection('users').update(targetUserId, dobPersistencePayload).catch(() => null);
           }
           await saveEmployeeViaServerApi({
@@ -2111,7 +2113,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             email: cleanEmail || editingEmployee.email,
             branchId: empForm.user_branch_id,
             payload: { ...dobPersistencePayload, email: cleanEmail || editingEmployee.email || null },
-            isFinanceAssistant,
+            isFinanceAssistant: isFinanceAssistantOnly,
             profileSyncOnly: true,
           });
         }
@@ -2305,6 +2307,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       }
 
       // If direct PocketBase write failed, persist through the authenticated backend API; never silently fall back to localStorage
+      let serverLinkedUserId: string | null = null;
       if (pbWriteError || !persistedRecord?.id) {
         const serverRes = await saveEmployeeViaServerApi({
           employeeId: resolvedTargetEmpId || editingEmployee?.id || null,
@@ -2312,7 +2315,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           email: cleanEmail || editingEmployee?.email || null,
           branchId: empForm.user_branch_id,
           payload,
-          isFinanceAssistant,
+          isFinanceAssistant: isFinanceAssistantOnly,
         });
         if (!serverRes.ok || !serverRes.employee?.id) {
           throw new Error(
@@ -2326,6 +2329,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         persistedViaServer = true;
         persistedEmployeeId = String(serverRes.employee.id);
         persistedRecord = serverRes.employee;
+        serverLinkedUserId = serverRes.linkedUserId;
       }
 
       const returnedDob = normalizedDob
@@ -2333,7 +2337,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         : null;
 
       let linkMessage = '';
-      let linkedUserId: string | null = effectiveUserId;
+      let linkedUserId: string | null = serverLinkedUserId || effectiveUserId;
       let resolvedLinkRoleMeta: ReturnType<typeof resolveCanonicalRoleMeta> | null = null;
       let resolvedLinkRoleTitle = String(payload.job_title || '').trim();
       if (!isFinanceAssistant && empForm.has_user_account && cleanEmail) {
@@ -2387,21 +2391,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         }
       }
 
-      if (!isFinanceAssistant && linkedUserId && isValidPocketBaseId(linkedUserId) && nextDobInput !== previousDobInput) {
+      if (canAddEmployees && linkedUserId && isValidPocketBaseId(linkedUserId) && nextDobInput !== previousDobInput) {
         await pb.collection('users').update(linkedUserId, dobPersistencePayload).catch(() => null);
       }
 
       // Sync linked PocketBase `users` and central `db.users` (/api/profiles) on the shared backend so other computers always read matching values
       if (!persistedViaServer) {
-        await saveEmployeeViaServerApi({
+        const syncRes = await saveEmployeeViaServerApi({
           employeeId: persistedEmployeeId,
           userId: linkedUserId,
           email: cleanEmail || editingEmployee?.email || null,
           branchId: empForm.user_branch_id,
           payload: { ...payload, date_of_birth: returnedDob },
-          isFinanceAssistant,
+          isFinanceAssistant: isFinanceAssistantOnly,
           profileSyncOnly: true,
         });
+        if (syncRes.ok && syncRes.linkedUserId && !linkedUserId) {
+          linkedUserId = syncRes.linkedUserId;
+        }
       }
 
       invalidatePbCache('pb:list:employees');
@@ -3243,26 +3250,26 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             <span>Refresh</span>
           </button>
           {!isFinanceAssistant && (
-            <>
-              <button
-                type="button"
-                onClick={handleSyncFromFirmUsers}
-                disabled={syncingStaff}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#24394E] hover:bg-[#2E4863] border border-[#2B3E50] text-xs font-medium text-white transition cursor-pointer disabled:opacity-50"
-                title="Import existing MK Firm user profiles into the HR employees directory"
-              >
-                {syncingStaff ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4DB1FF]" /> : <Download className="w-3.5 h-3.5 text-[#4DB1FF]" />}
-                <span>Sync Firm Staff</span>
-              </button>
-              <button
-                type="button"
-                onClick={openAddEmployee}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>Add Employee</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={handleSyncFromFirmUsers}
+              disabled={syncingStaff}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#24394E] hover:bg-[#2E4863] border border-[#2B3E50] text-xs font-medium text-white transition cursor-pointer disabled:opacity-50"
+              title="Import existing MK Firm user profiles into the HR employees directory"
+            >
+              {syncingStaff ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4DB1FF]" /> : <Download className="w-3.5 h-3.5 text-[#4DB1FF]" />}
+              <span>Sync Firm Staff</span>
+            </button>
+          )}
+          {canAddEmployees && (
+            <button
+              type="button"
+              onClick={openAddEmployee}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition cursor-pointer"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Add Employee</span>
+            </button>
           )}
         </div>
       </div>
@@ -3493,21 +3500,25 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                   {employees.length === 0
-                    ? isFinanceAssistant
+                    ? !canAddEmployees
                       ? 'No employee records are currently available in the HR directory.'
-                      : 'Add staff manually or click Sync Firm Staff to import existing MK Advocates user profiles.'
+                      : !isFinanceAssistant
+                        ? 'Add staff manually or click Sync Firm Staff to import existing MK Advocates user profiles.'
+                        : 'Click Add First Employee to create a new HR employee record.'
                     : 'Try clearing your search query or adjusting the department/status filters.'}
                 </p>
               </div>
-              {employees.length === 0 && !isFinanceAssistant && (
+              {employees.length === 0 && canAddEmployees && (
                 <div className="flex items-center justify-center gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={handleSyncFromFirmUsers}
-                    className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
-                  >
-                    Sync Firm Staff
-                  </button>
+                  {!isFinanceAssistant && (
+                    <button
+                      type="button"
+                      onClick={handleSyncFromFirmUsers}
+                      className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
+                    >
+                      Sync Firm Staff
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={openAddEmployee}

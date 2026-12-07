@@ -3956,15 +3956,33 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       verifiedPbActor.email
     );
     const actorRoleNorm = String(actorRole.role || '').toLowerCase();
+    const actorRoleIdNorm = String(verifiedPbActor.role_id || actorRole.roleId || '').trim().toLowerCase();
     const actorTitleNorm = String(verifiedPbActor.role_title || actorRole.roleTitle || '').toLowerCase();
+    const isAdminFinanceAssistantActor = Boolean(
+      !actorRole.isSuperAdmin &&
+        actorRoleNorm !== 'managing_partner' &&
+        (actorRoleNorm === 'admin_finance_assistant' ||
+          actorRoleIdNorm === 'role_admin_finance_assistant' ||
+          actorRoleIdNorm === 'admin_finance_assistant' ||
+          actorTitleNorm.includes('admin & finance assistant') ||
+          actorTitleNorm.includes('admin and finance assistant'))
+    );
+    const isStandaloneFinanceAssistantActor = Boolean(
+      !actorRole.isSuperAdmin &&
+        actorRoleNorm !== 'managing_partner' &&
+        !isAdminFinanceAssistantActor &&
+        (actorRoleNorm === 'finance_assistant' ||
+          actorRoleIdNorm === 'role_finance_assistant' ||
+          actorRoleIdNorm === 'finance_assistant')
+    );
     const isAuthorizedHrWriter = Boolean(
       actorRole.isSuperAdmin ||
         actorRoleNorm === 'managing_partner' ||
         actorRoleNorm === 'partner' ||
         actorRoleNorm === 'administration_finance' ||
         actorRoleNorm === 'finance_admin' ||
-        actorRoleNorm === 'admin_finance_assistant' ||
-        actorRoleNorm === 'finance_assistant' ||
+        isAdminFinanceAssistantActor ||
+        isStandaloneFinanceAssistantActor ||
         actorTitleNorm.includes('finance') ||
         actorTitleNorm.includes('managing partner') ||
         actorTitleNorm.includes('hr')
@@ -3981,7 +3999,14 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
     const requestedUserId = String(req.body?.userId || rawPayload.user_id || '').trim();
     const cleanEmail = String(req.body?.email || rawPayload.email || '').trim().toLowerCase();
     const profileSyncOnly = Boolean(req.body?.profileSyncOnly);
-    const isFinanceAssistantActor = Boolean(req.body?.isFinanceAssistant);
+    const isAssistantActor = isAdminFinanceAssistantActor || isStandaloneFinanceAssistantActor;
+
+    const sanitizedPayload: Record<string, any> = { ...rawPayload };
+    if (isAssistantActor) {
+      delete sanitizedPayload.is_level1_approver;
+      delete sanitizedPayload.is_level2_approver;
+      delete sanitizedPayload.is_final_approver;
+    }
 
     const suToken = await getPbSuperuserToken();
     const effectiveToken = suToken || bearerToken;
@@ -4020,6 +4045,13 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         }
       }
 
+      if (!targetEmpId && isStandaloneFinanceAssistantActor) {
+        return res.status(403).json({
+          success: false,
+          error: 'Adding new employee records requires Super Admin or Admin & Finance Assistant authorization.',
+        });
+      }
+
       const writeEmployeeWithRetry = async (
         method: 'POST' | 'PATCH',
         endpoint: string,
@@ -4046,9 +4078,9 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         ? await writeEmployeeWithRetry(
             'PATCH',
             `/api/collections/employees/records/${encodeURIComponent(targetEmpId)}`,
-            rawPayload
+            sanitizedPayload
           )
-        : await writeEmployeeWithRetry('POST', '/api/collections/employees/records', rawPayload);
+        : await writeEmployeeWithRetry('POST', '/api/collections/employees/records', sanitizedPayload);
 
       if (!pbWriteRes.ok || !pbWriteRes.data?.id) {
         return res.status(pbWriteRes.status >= 400 ? pbWriteRes.status : 502).json({
@@ -4081,42 +4113,47 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       }
     }
 
+    const canSyncProfileDetails = !isStandaloneFinanceAssistantActor;
+    const canSyncApproverFlags = !isAssistantActor;
+
     const userSyncPatch: Record<string, any> = {};
-    if (rawPayload.full_name) {
-      userSyncPatch.name = String(rawPayload.full_name).trim();
-      userSyncPatch.full_name = String(rawPayload.full_name).trim();
+    if (sanitizedPayload.full_name) {
+      userSyncPatch.name = String(sanitizedPayload.full_name).trim();
+      userSyncPatch.full_name = String(sanitizedPayload.full_name).trim();
     }
-    if (rawPayload.phone_number !== undefined) {
-      userSyncPatch.phone = rawPayload.phone_number || '';
+    if (sanitizedPayload.phone_number !== undefined) {
+      userSyncPatch.phone = sanitizedPayload.phone_number || '';
     }
-    if (rawPayload.date_of_birth !== undefined) {
-      userSyncPatch.date_of_birth = rawPayload.date_of_birth;
-      userSyncPatch.birth_date = rawPayload.date_of_birth;
+    if (sanitizedPayload.date_of_birth !== undefined) {
+      userSyncPatch.date_of_birth = sanitizedPayload.date_of_birth;
+      userSyncPatch.birth_date = sanitizedPayload.date_of_birth;
     }
     if (finalEmpId && isPbId(finalEmpId)) {
       userSyncPatch.employee_id = finalEmpId;
     }
-    if (!isFinanceAssistantActor) {
-      if (rawPayload.job_title) {
-        userSyncPatch.role_title = String(rawPayload.job_title).trim();
+    if (canSyncProfileDetails) {
+      if (sanitizedPayload.job_title) {
+        userSyncPatch.role_title = String(sanitizedPayload.job_title).trim();
       }
-      if (rawPayload.department) {
-        const bMeta = resolveCanonicalBranch(req.body?.branchId, rawPayload.department);
+      if (sanitizedPayload.department) {
+        const bMeta = resolveCanonicalBranch(req.body?.branchId, sanitizedPayload.department);
         userSyncPatch.branch_id = bMeta.id;
         userSyncPatch.branch_name = bMeta.name;
         userSyncPatch.branch = bMeta.name;
       }
-      if (rawPayload.status) {
-        userSyncPatch.is_suspended = String(rawPayload.status).trim().toLowerCase() === 'inactive';
+      if (sanitizedPayload.status) {
+        userSyncPatch.is_suspended = String(sanitizedPayload.status).trim().toLowerCase() === 'inactive';
       }
-      if (rawPayload.is_level1_approver !== undefined) {
-        userSyncPatch.is_level1_approver = Boolean(rawPayload.is_level1_approver);
+    }
+    if (canSyncApproverFlags) {
+      if (sanitizedPayload.is_level1_approver !== undefined) {
+        userSyncPatch.is_level1_approver = Boolean(sanitizedPayload.is_level1_approver);
       }
-      if (rawPayload.is_level2_approver !== undefined) {
-        userSyncPatch.is_level2_approver = Boolean(rawPayload.is_level2_approver);
+      if (sanitizedPayload.is_level2_approver !== undefined) {
+        userSyncPatch.is_level2_approver = Boolean(sanitizedPayload.is_level2_approver);
       }
-      if (rawPayload.is_final_approver !== undefined) {
-        userSyncPatch.is_final_approver = Boolean(rawPayload.is_final_approver);
+      if (sanitizedPayload.is_final_approver !== undefined) {
+        userSyncPatch.is_final_approver = Boolean(sanitizedPayload.is_final_approver);
       }
     }
 
@@ -4136,37 +4173,37 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         if (idx >= 0) {
           const prevUser = db.users[idx] as any;
           const bMeta =
-            !isFinanceAssistantActor && rawPayload.department
-              ? resolveCanonicalBranch(req.body?.branchId || prevUser.branchId, rawPayload.department)
+            canSyncProfileDetails && sanitizedPayload.department
+              ? resolveCanonicalBranch(req.body?.branchId || prevUser.branchId, sanitizedPayload.department)
               : null;
           db.users[idx] = {
             ...prevUser,
-            ...(rawPayload.full_name ? { name: String(rawPayload.full_name).trim(), full_name: String(rawPayload.full_name).trim() } : {}),
-            ...(rawPayload.phone_number !== undefined ? { phone: rawPayload.phone_number || '' } : {}),
-            ...(rawPayload.date_of_birth !== undefined
-              ? { date_of_birth: rawPayload.date_of_birth, dateOfBirth: rawPayload.date_of_birth }
+            ...(sanitizedPayload.full_name ? { name: String(sanitizedPayload.full_name).trim(), full_name: String(sanitizedPayload.full_name).trim() } : {}),
+            ...(sanitizedPayload.phone_number !== undefined ? { phone: sanitizedPayload.phone_number || '' } : {}),
+            ...(sanitizedPayload.date_of_birth !== undefined
+              ? { date_of_birth: sanitizedPayload.date_of_birth, dateOfBirth: sanitizedPayload.date_of_birth }
               : {}),
             ...(finalEmpId ? { employeeId: finalEmpId, employee_id: finalEmpId } : {}),
-            ...(!isFinanceAssistantActor && rawPayload.job_title
-              ? { roleTitle: String(rawPayload.job_title).trim(), role_title: String(rawPayload.job_title).trim() }
+            ...(canSyncProfileDetails && sanitizedPayload.job_title
+              ? { roleTitle: String(sanitizedPayload.job_title).trim(), role_title: String(sanitizedPayload.job_title).trim() }
               : {}),
             ...(bMeta
               ? { branchId: bMeta.id, branch_id: bMeta.id, branchName: bMeta.name, branch_name: bMeta.name, branch: bMeta.name }
               : {}),
-            ...(!isFinanceAssistantActor && rawPayload.status
+            ...(canSyncProfileDetails && sanitizedPayload.status
               ? {
-                  isSuspended: String(rawPayload.status).trim().toLowerCase() === 'inactive',
-                  is_suspended: String(rawPayload.status).trim().toLowerCase() === 'inactive',
+                  isSuspended: String(sanitizedPayload.status).trim().toLowerCase() === 'inactive',
+                  is_suspended: String(sanitizedPayload.status).trim().toLowerCase() === 'inactive',
                 }
               : {}),
-            ...(!isFinanceAssistantActor && rawPayload.is_level1_approver !== undefined
-              ? { isLevel1Approver: Boolean(rawPayload.is_level1_approver), is_level1_approver: Boolean(rawPayload.is_level1_approver) }
+            ...(canSyncApproverFlags && sanitizedPayload.is_level1_approver !== undefined
+              ? { isLevel1Approver: Boolean(sanitizedPayload.is_level1_approver), is_level1_approver: Boolean(sanitizedPayload.is_level1_approver) }
               : {}),
-            ...(!isFinanceAssistantActor && rawPayload.is_level2_approver !== undefined
-              ? { isLevel2Approver: Boolean(rawPayload.is_level2_approver), is_level2_approver: Boolean(rawPayload.is_level2_approver) }
+            ...(canSyncApproverFlags && sanitizedPayload.is_level2_approver !== undefined
+              ? { isLevel2Approver: Boolean(sanitizedPayload.is_level2_approver), is_level2_approver: Boolean(sanitizedPayload.is_level2_approver) }
               : {}),
-            ...(!isFinanceAssistantActor && rawPayload.is_final_approver !== undefined
-              ? { isFinalApprover: Boolean(rawPayload.is_final_approver), is_final_approver: Boolean(rawPayload.is_final_approver) }
+            ...(canSyncApproverFlags && sanitizedPayload.is_final_approver !== undefined
+              ? { isFinalApprover: Boolean(sanitizedPayload.is_final_approver), is_final_approver: Boolean(sanitizedPayload.is_final_approver) }
               : {}),
             updatedAt: new Date().toISOString(),
           };
