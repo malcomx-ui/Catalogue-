@@ -723,6 +723,7 @@ export function mergeUnifiedStaffRecords(
 
     const ovUpdatedMs = Date.parse(String(ov.updated_at || ov.updatedAt || '')) || 0;
     const userUpdatedMs = Date.parse(String(u.updatedAt || u.updated || u.updated_at || '')) || 0;
+    const empRowUpdatedMs = Date.parse(String(e.updated || e.updated_at || e.updatedAt || '')) || 0;
 
     const rawUserRole = String(u.role || '').trim();
     const rawUserRoleId = String(u.role_id || u.roleId || '').trim();
@@ -743,11 +744,17 @@ export function mergeUnifiedStaffRecords(
     const ovHasRole = Boolean(rawOvRole || rawOvRoleId || rawOvTitle);
     const preferOvRole =
       ovHasRole &&
-      (ovUpdatedMs >= userUpdatedMs - 5000 || (!userHasExplicitNonFallbackRole && !rawUserTitle));
+      (ovUpdatedMs >= Math.max(userUpdatedMs, empRowUpdatedMs) - 5000 ||
+        (!userHasExplicitNonFallbackRole && !rawUserTitle && !rawEmpTitle));
+    const preferEmpTitle = Boolean(
+      rawEmpTitle && empRowUpdatedMs > 0 && empRowUpdatedMs > userUpdatedMs + 2000
+    );
 
     const explicitRoleTitleHint = String(
       preferOvRole
         ? (rawOvTitle || rawUserTitle || rawEmpTitle)
+        : preferEmpTitle
+        ? (rawEmpTitle || rawUserTitle || rawOvTitle || '')
         : (rawUserTitle || rawOvTitle || rawEmpTitle || '')
     ).trim();
 

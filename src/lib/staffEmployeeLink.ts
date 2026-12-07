@@ -819,6 +819,16 @@ export async function ensureUserForEmployee(
       has_user_account: true,
       is_system_user: true,
     };
+    if (employeeRecord?.phone_number !== undefined || employeeRecord?.phone !== undefined) {
+      updatePayload.phone = String(employeeRecord.phone_number ?? employeeRecord.phone ?? '').trim();
+    }
+    const explicitEmpDob = extractExplicitDobUpdate(employeeRecord);
+    if (explicitEmpDob.present) {
+      Object.assign(updatePayload, buildDobPersistencePayload(explicitEmpDob.value, matchedUser));
+    }
+    if (employeeRecord?.status !== undefined && String(employeeRecord.status).trim() !== '') {
+      updatePayload.is_suspended = String(employeeRecord.status).trim().toLowerCase() === 'inactive';
+    }
     if (validEmployeeId) {
       updatePayload.employee_id = validEmployeeId;
     }
@@ -884,7 +894,33 @@ export async function ensureUserForEmployee(
         linkedExisting: true,
       };
     } catch (err: any) {
-      // Even if PocketBase users update fails due to permissions, link employee side if ID known
+      // Fallback to authenticated server route (uses PocketBase superuser token when configured)
+      let serverUpdatedUser: any = null;
+      if (typeof window !== 'undefined') {
+        try {
+          const token = pb.authStore.token || '';
+          const serverRes = await fetch(`/api/users/${encodeURIComponent(String(matchedUser.id))}`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({
+              ...updatePayload,
+              email: cleanEmail,
+            }),
+          });
+          if (serverRes.ok) {
+            const json = await serverRes.json().catch(() => null);
+            if (json?.success) {
+              serverUpdatedUser = json.user || { ...matchedUser, ...updatePayload };
+            }
+          }
+        } catch {
+          // ignore server fallback network error; fall through to employee link
+        }
+      }
+
       if (validEmployeeId) {
         await safePbUpdate('employees', validEmployeeId, {
           user_id: String(matchedUser.id),
@@ -893,8 +929,21 @@ export async function ensureUserForEmployee(
           is_system_user: true,
         });
       }
+      invalidatePbCache('pb:list:users');
+      invalidatePbCache('pb:page:users');
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
+      if (serverUpdatedUser) {
+        return {
+          success: true,
+          user: serverUpdatedUser,
+          userId: String(matchedUser.id),
+          created: false,
+          linkedExisting: true,
+        };
+      }
       return {
-        success: true,
+        success: false,
         user: matchedUser,
         userId: String(matchedUser.id),
         created: false,

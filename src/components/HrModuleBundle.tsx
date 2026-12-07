@@ -349,6 +349,132 @@ function writeLocalHrOverride(
   }
 }
 
+function clearLocalHrOverride(keys: Array<string | null | undefined>): void {
+  if (typeof window === 'undefined') return;
+  const normalizedKeys = keys
+    .map((k) => String(k || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (normalizedKeys.length === 0) return;
+  try {
+    const map = readLocalHrOverrides();
+    let changed = false;
+    normalizedKeys.forEach((k) => {
+      if (Object.prototype.hasOwnProperty.call(map, k)) {
+        delete map[k];
+        changed = true;
+      }
+    });
+    if (changed) {
+      window.localStorage.setItem(LOCAL_HR_OVERRIDES_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage issues
+  }
+}
+
+function pruneRejectedPbFields(
+  src: Record<string, any>,
+  err: any
+): Record<string, any> | null {
+  const fieldErrors = err?.response?.data || err?.data?.data;
+  if (!fieldErrors || typeof fieldErrors !== 'object') return null;
+  const rejectedKeys = Object.keys(fieldErrors).filter(
+    (k) => !['full_name', 'first_name', 'last_name', 'email'].includes(k)
+  );
+  if (rejectedKeys.length === 0) return null;
+  const pruned = { ...src };
+  let removed = false;
+  rejectedKeys.forEach((k) => {
+    if (Object.prototype.hasOwnProperty.call(pruned, k)) {
+      delete pruned[k];
+      removed = true;
+    }
+  });
+  return removed ? pruned : null;
+}
+
+async function resolveLivePocketBaseEmployeeId(criteria: {
+  employeeId?: string | null;
+  userId?: string | null;
+  email?: string | null;
+}): Promise<string | null> {
+  const targetEmpId = String(criteria.employeeId || '').trim();
+  const targetUserId = String(criteria.userId || '').trim();
+  const targetEmail = String(criteria.email || '').trim().toLowerCase();
+  try {
+    const res = await safePbGetFullList<any>('employees', {
+      pageSize: 200,
+      skipCache: true,
+    });
+    const list = Array.isArray(res.data) ? res.data : [];
+    const matched = list.find((row: any) => {
+      const rid = String(row?.id || '').trim();
+      const ruid = String(row?.user_id || row?.userId || '').trim();
+      const remail = String(row?.email || '').trim().toLowerCase();
+      return Boolean(
+        (targetEmpId && rid === targetEmpId) ||
+          (targetUserId && ruid === targetUserId) ||
+          (targetEmail && remail === targetEmail)
+      );
+    });
+    return matched?.id && isValidPocketBaseId(String(matched.id)) ? String(matched.id) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveEmployeeViaServerApi(input: {
+  employeeId?: string | null;
+  userId?: string | null;
+  email?: string | null;
+  branchId?: string | null;
+  payload: Record<string, any>;
+  isFinanceAssistant?: boolean;
+  profileSyncOnly?: boolean;
+}): Promise<{
+  ok: boolean;
+  employee: any;
+  linkedUserId: string | null;
+  error: string | null;
+}> {
+  if (typeof window === 'undefined') {
+    return { ok: false, employee: null, linkedUserId: null, error: 'Server sync unavailable.' };
+  }
+  try {
+    const token = pb.authStore.token || '';
+    const response = await fetch('/api/hr/employees/save', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(input),
+    });
+    const json = await response.json().catch(() => null);
+    if (!response.ok || !json?.success) {
+      return {
+        ok: false,
+        employee: null,
+        linkedUserId: null,
+        error: json?.error || `Backend save failed (HTTP ${response.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      employee: json.employee || null,
+      linkedUserId: json.linkedUserId ? String(json.linkedUserId) : null,
+      error: null,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      employee: null,
+      linkedUserId: null,
+      error: err?.message || 'Unable to reach shared backend server.',
+    };
+  }
+}
+
 function splitStaffName(rawName?: string | null, email?: string | null): { first_name: string; last_name: string } {
   const cleanedRaw = String(rawName || '').trim();
   const cleaned = isPlaceholderFirmStaffName(cleanedRaw) ? '' : cleanedRaw;
@@ -401,6 +527,7 @@ interface RawFirmUserProfile {
   branchName?: string | null;
   is_suspended?: boolean | null;
   created_at?: string | null;
+  updated_at?: string | null;
   employee_id?: string | null;
   is_employee?: boolean | null;
   date_of_birth?: string | null;
@@ -536,6 +663,7 @@ async function fetchConnectedFirmProfiles(
           branch_name: row.branch_name || row.branch || null,
           is_suspended: Boolean(row.is_suspended),
           created_at: row.created || row.created_at || null,
+          updated_at: row.updated || row.updated_at || row.updatedAt || null,
           employee_id: row.employee_id || row.employeeId || null,
           is_employee: true,
           date_of_birth: extractDobFromRecord(row),
@@ -575,6 +703,7 @@ async function fetchConnectedFirmProfiles(
           role_title: u.roleTitle || u.title || null,
           branch_name: u.branchName || u.branch || null,
           is_suspended: u.isSuspended || u.isActive === false,
+          updated_at: u.updated || u.updated_at || u.updatedAt || null,
           employee_id: u.employeeId || u.employee_id || null,
           is_employee: true,
           date_of_birth: extractDobFromRecord(u),
@@ -651,12 +780,21 @@ function mergeEmployeesWithFirmProfiles(
     );
     const overrideUpdatedMs = Date.parse(String(overrideAny.updated_at || overrideAny.updatedAt || '')) || 0;
     const empUpdatedMs = Date.parse(String((emp as any).updated || (emp as any).updated_at || '')) || 0;
+    const profileUpdatedMs = Date.parse(String(matchedProfile?.updated_at || '')) || 0;
     const preferOverrideTitle = Boolean(
       (overrideAny.role_title || overrideAny.job_title) && overrideUpdatedMs >= empUpdatedMs - 5000
     );
+    const rawEmpJobTitle = String(emp.job_title || '').trim();
+    const preferEmpTitle = Boolean(
+      rawEmpJobTitle &&
+        (!matchedProfile ||
+          (empUpdatedMs > 0 && (profileUpdatedMs === 0 || empUpdatedMs >= profileUpdatedMs - 5000)))
+    );
     const mergedRoleTitleCandidate = preferOverrideTitle
       ? overrideAny.role_title || overrideAny.job_title || emp.job_title || matchedProfile?.role_title || matchedProfile?.title || ''
-      : matchedProfile?.role_title || matchedProfile?.title || emp.job_title || overrideAny.role_title || overrideAny.job_title || '';
+      : preferEmpTitle
+        ? rawEmpJobTitle
+        : matchedProfile?.role_title || matchedProfile?.title || emp.job_title || overrideAny.role_title || overrideAny.job_title || '';
     const resolvedMergedJobTitle = matchedProfile
       ? formatFirmRoleTitle(
           overrideAny.role || matchedProfile.role,
@@ -1450,14 +1588,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   );
 
   useEffect(() => {
-    void loadHrData({ forceRefresh: false });
+    void loadHrData({ forceRefresh: true });
   }, [loadHrData]);
 
   useEffect(() => {
     let active = true;
     const refreshDirectory = async () => {
       try {
-        const res = await loadUnifiedDirectory({ fallbackUsers: availableUsers });
+        const res = await loadUnifiedDirectory({ forceRefresh: true, fallbackUsers: availableUsers });
         if (active && Array.isArray(res) && res.length > 0) {
           setUnifiedStaffDirectory(res);
         }
@@ -1890,52 +2028,102 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       try {
         let returnedDob: string | null = normalizedDob;
         let targetEmployeeId = editingEmployee.id;
+        const targetUserId = preservedUserId || editingEmployee.user_id || editingEmployee.linked_profile_id || null;
+        let persistedViaServer = false;
+        let directPbError: any = null;
 
-        if (editingEmployee.source !== 'firm_profile' && isValidPocketBaseId(targetEmployeeId)) {
-          const upd = await safePbUpdate<any>('employees', targetEmployeeId, dobPersistencePayload);
-          if (upd.error) {
-            throw new Error(formatPocketBaseError(upd.error, 'Failed to update birthday.'));
+        let liveEmpId: string | null =
+          editingEmployee.source !== 'firm_profile' && isValidPocketBaseId(targetEmployeeId)
+            ? targetEmployeeId
+            : await resolveLivePocketBaseEmployeeId({
+                employeeId: targetEmployeeId,
+                userId: targetUserId,
+                email: cleanEmail || editingEmployee.email,
+              });
+
+        if (liveEmpId) {
+          let upd = await safePbUpdate<any>('employees', liveEmpId, dobPersistencePayload);
+          if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 404) {
+            const resolvedId = await resolveLivePocketBaseEmployeeId({
+              userId: targetUserId,
+              email: cleanEmail || editingEmployee.email,
+            });
+            if (resolvedId && resolvedId !== liveEmpId) {
+              liveEmpId = resolvedId;
+              upd = await safePbUpdate<any>('employees', liveEmpId, dobPersistencePayload);
+            } else {
+              liveEmpId = null;
+            }
           }
-          returnedDob = normalizedDob ? (extractDobFromRecord(upd.data) ?? normalizedDob) : null;
-        } else if (editingEmployee.source === 'firm_profile') {
-          const res = await safePbCreate<any>('employees', payload);
-          if (res.data?.id) {
+          if (liveEmpId) {
+            if (upd.error) {
+              directPbError = upd.error;
+            } else {
+              targetEmployeeId = String(upd.data?.id || liveEmpId);
+              returnedDob = normalizedDob ? (extractDobFromRecord(upd.data) ?? normalizedDob) : null;
+            }
+          }
+        }
+
+        if (!liveEmpId) {
+          let res = await safePbCreate<any>('employees', payload);
+          if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
+            const pruned = pruneRejectedPbFields(payload, res.error);
+            if (pruned) {
+              res = await safePbCreate<any>('employees', pruned);
+            }
+          }
+          if (res.error || !res.data?.id) {
+            directPbError = res.error || new Error('Failed to create employee record for birthday update.');
+          } else {
             targetEmployeeId = String(res.data.id);
             returnedDob = normalizedDob ? (extractDobFromRecord(res.data) ?? normalizedDob) : null;
           }
         }
 
-        // Only update a linked users record if that same birthday field exists and is used there
-        const targetUserId = preservedUserId || editingEmployee.user_id;
-        if (!isFinanceAssistant && targetUserId && isValidPocketBaseId(targetUserId)) {
-          pb.collection('users')
-            .update(targetUserId, dobPersistencePayload)
-            .catch(() => {});
+        if (directPbError) {
+          const serverRes = await saveEmployeeViaServerApi({
+            employeeId: liveEmpId || targetEmployeeId,
+            userId: targetUserId,
+            email: cleanEmail || editingEmployee.email,
+            branchId: empForm.user_branch_id,
+            payload,
+            isFinanceAssistant,
+          });
+          if (!serverRes.ok || !serverRes.employee?.id) {
+            throw new Error(
+              serverRes.error || formatPocketBaseError(directPbError, 'Failed to save birthday to shared backend.')
+            );
+          }
+          persistedViaServer = true;
+          targetEmployeeId = String(serverRes.employee.id);
+          returnedDob = normalizedDob ? (extractDobFromRecord(serverRes.employee) ?? normalizedDob) : null;
+        }
+
+        // Sync linked users record & central db.users so all computers read the same updated birthday
+        if (!persistedViaServer) {
+          if (!isFinanceAssistant && targetUserId && isValidPocketBaseId(targetUserId)) {
+            await pb.collection('users').update(targetUserId, dobPersistencePayload).catch(() => null);
+          }
+          await saveEmployeeViaServerApi({
+            employeeId: targetEmployeeId,
+            userId: targetUserId,
+            email: cleanEmail || editingEmployee.email,
+            branchId: empForm.user_branch_id,
+            payload: { ...dobPersistencePayload, email: cleanEmail || editingEmployee.email || null },
+            isFinanceAssistant,
+            profileSyncOnly: true,
+          });
         }
 
         invalidatePbCache('pb:list:employees');
         invalidatePbCache('pb:page:employees');
+        invalidatePbCache('pb:list:users');
+        invalidatePbCache('pb:page:users');
+        invalidatePbCache('pb:unified:directory');
 
-        // Patch local HR override cache so all components immediately see the new birthday
-        const overrideKey = cleanEmail || targetEmployeeId;
-        if (overrideKey) {
-          writeLocalHrOverride(overrideKey, {
-            id: targetEmployeeId,
-            date_of_birth: returnedDob,
-            user_id: targetUserId || undefined,
-          });
-        }
-        if (targetEmployeeId && targetEmployeeId !== overrideKey) {
-          writeLocalHrOverride(targetEmployeeId, {
-            date_of_birth: returnedDob,
-            user_id: targetUserId || undefined,
-          });
-        }
-        if (targetUserId) {
-          writeLocalHrOverride(targetUserId, {
-            date_of_birth: returnedDob,
-          });
-        }
+        // Remove any stale browser-local overrides now that the shared backend holds the authoritative record
+        clearLocalHrOverride([cleanEmail, editingEmployee.email, targetEmployeeId, editingEmployee.id, targetUserId]);
 
         // Patch local employees state in place immediately from returned record
         setEmployees((prev) =>
@@ -1988,10 +2176,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           userId: targetUserId,
         });
 
-        // Non-blocking background sync
+        // Refresh caches from shared backend
         void Promise.all([
-          refreshStaffFromSupabase?.(false),
-          loadHrData({ forceRefresh: false }),
+          refreshStaffFromSupabase?.(true),
+          loadHrData({ forceRefresh: true }),
         ]).catch(() => {});
 
         return;
@@ -2007,7 +2195,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     try {
       let persistedEmployeeId: string | null = editingEmployee?.id || null;
       let persistedRecord: any = null;
-      let savedLocalFallback = false;
+      let persistedViaServer = false;
+      let pbWriteError: any = null;
 
       const stripApproverCols = (src: Record<string, any>) => {
         const {
@@ -2019,70 +2208,124 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         return rest;
       };
 
-      const stripOptionalEmpCols = (src: Record<string, any>) => {
-        const {
-          is_level1_approver: _l1,
-          is_level2_approver: _l2,
-          is_final_approver: _lf,
-          is_employee: _ie,
-          has_user_account: _hua,
-          is_system_user: _isu,
-          user_id: _uid,
-          date_of_birth: _dob1,
-          dob: _dob2,
-          ...rest
-        } = src;
-        return rest;
+      const attemptDirectCreate = async (body: Record<string, any>) => {
+        let res = await safePbCreate<any>('employees', body);
+        if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
+          const pruned = pruneRejectedPbFields(body, res.error);
+          if (pruned) {
+            res = await safePbCreate<any>('employees', pruned);
+          }
+        }
+        if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
+          res = await safePbCreate<any>('employees', stripApproverCols(body));
+        }
+        return res;
       };
 
+      const attemptDirectUpdate = async (recordId: string, body: Record<string, any>) => {
+        let res = await safePbUpdate<any>('employees', recordId, body);
+        if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
+          const pruned = pruneRejectedPbFields(body, res.error);
+          if (pruned) {
+            res = await safePbUpdate<any>('employees', recordId, pruned);
+          }
+        }
+        if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
+          res = await safePbUpdate<any>('employees', recordId, stripApproverCols(body));
+        }
+        return res;
+      };
+
+      let resolvedTargetEmpId: string | null = null;
       if (editingEmployee) {
-        if (editingEmployee.source === 'firm_profile') {
-          let res = await safePbCreate<any>('employees', payload);
-          if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
-            res = await safePbCreate<any>('employees', stripApproverCols(payload));
-          }
-          if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
-            res = await safePbCreate<any>('employees', stripOptionalEmpCols(payload));
-          }
-          if (res.error) {
-            savedLocalFallback = true;
-          } else if (res.data?.id) {
-            persistedEmployeeId = String(res.data.id);
-            persistedRecord = res.data;
-          }
+        if (editingEmployee.source !== 'firm_profile' && isValidPocketBaseId(editingEmployee.id)) {
+          resolvedTargetEmpId = editingEmployee.id;
         } else {
-          let upd = await safePbUpdate<any>('employees', editingEmployee.id, payload);
-          if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 400) {
-            upd = await safePbUpdate<any>('employees', editingEmployee.id, stripApproverCols(payload));
+          resolvedTargetEmpId = await resolveLivePocketBaseEmployeeId({
+            employeeId: editingEmployee.id,
+            userId: effectiveUserId || editingEmployee.user_id || editingEmployee.linked_profile_id,
+            email: cleanEmail || editingEmployee.email,
+          });
+        }
+
+        if (resolvedTargetEmpId) {
+          let upd = await attemptDirectUpdate(resolvedTargetEmpId, payload);
+          if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 404) {
+            const fallbackId = await resolveLivePocketBaseEmployeeId({
+              userId: effectiveUserId || editingEmployee.user_id || editingEmployee.linked_profile_id,
+              email: cleanEmail || editingEmployee.email,
+            });
+            if (fallbackId && fallbackId !== resolvedTargetEmpId) {
+              resolvedTargetEmpId = fallbackId;
+              upd = await attemptDirectUpdate(resolvedTargetEmpId, payload);
+            } else {
+              resolvedTargetEmpId = null;
+            }
           }
-          if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 400) {
-            upd = await safePbUpdate<any>('employees', editingEmployee.id, stripOptionalEmpCols(payload));
+          if (resolvedTargetEmpId) {
+            if (upd.error || !upd.data?.id) {
+              pbWriteError = upd.error || new Error('Failed to update employee record.');
+            } else {
+              persistedEmployeeId = String(upd.data.id);
+              persistedRecord = upd.data;
+            }
           }
-          if (upd.error) {
-            savedLocalFallback = true;
-            persistedEmployeeId = String(editingEmployee.id);
+        }
+
+        if (!resolvedTargetEmpId && !persistedRecord) {
+          const ins = await attemptDirectCreate(payload);
+          if (ins.error || !ins.data?.id) {
+            pbWriteError = ins.error || new Error('Failed to create employee record.');
           } else {
-            persistedEmployeeId = String(upd.data?.id || editingEmployee.id);
-            persistedRecord = upd.data;
+            persistedEmployeeId = String(ins.data.id);
+            persistedRecord = ins.data;
           }
         }
       } else {
-        let ins = await safePbCreate<any>('employees', payload);
-        if (ins.error && Number(ins.error?.status ?? ins.error?.response?.code ?? 0) === 400) {
-          ins = await safePbCreate<any>('employees', stripApproverCols(payload));
-        }
-        if (ins.error && Number(ins.error?.status ?? ins.error?.response?.code ?? 0) === 400) {
-          ins = await safePbCreate<any>('employees', stripOptionalEmpCols(payload));
-        }
-        if (ins.error) {
-          if (!empForm.has_user_account) {
-            throw new Error(formatPocketBaseError(ins.error, 'Failed to add employee record.'));
+        const ins = await attemptDirectCreate(payload);
+        if (ins.error || !ins.data?.id) {
+          const existingByEmail = cleanEmail
+            ? await resolveLivePocketBaseEmployeeId({ email: cleanEmail })
+            : null;
+          if (existingByEmail) {
+            const upd = await attemptDirectUpdate(existingByEmail, payload);
+            if (upd.error || !upd.data?.id) {
+              pbWriteError = upd.error || ins.error;
+            } else {
+              persistedEmployeeId = String(upd.data.id);
+              persistedRecord = upd.data;
+            }
+          } else {
+            pbWriteError = ins.error || new Error('Failed to add employee record.');
           }
-          savedLocalFallback = true;
         } else {
-          persistedEmployeeId = ins.data?.id ? String(ins.data.id) : null;
+          persistedEmployeeId = String(ins.data.id);
           persistedRecord = ins.data;
         }
+      }
+
+      // If direct PocketBase write failed, persist through the authenticated backend API; never silently fall back to localStorage
+      if (pbWriteError || !persistedRecord?.id) {
+        const serverRes = await saveEmployeeViaServerApi({
+          employeeId: resolvedTargetEmpId || editingEmployee?.id || null,
+          userId: effectiveUserId || editingEmployee?.user_id || editingEmployee?.linked_profile_id || null,
+          email: cleanEmail || editingEmployee?.email || null,
+          branchId: empForm.user_branch_id,
+          payload,
+          isFinanceAssistant,
+        });
+        if (!serverRes.ok || !serverRes.employee?.id) {
+          throw new Error(
+            serverRes.error ||
+              formatPocketBaseError(
+                pbWriteError,
+                'Failed to save employee record to the shared database. Please try again.'
+              )
+          );
+        }
+        persistedViaServer = true;
+        persistedEmployeeId = String(serverRes.employee.id);
+        persistedRecord = serverRes.employee;
       }
 
       const returnedDob = normalizedDob
@@ -2136,10 +2379,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           }
         }
         if (!linkRes.success && linkRes.error) {
-          if (savedLocalFallback && !editingEmployee) {
-            throw new Error(linkRes.error);
-          }
-          showCleanMessage(`Employee saved, user account link notice: ${linkRes.error}`, 'warning');
+          showCleanMessage(`Employee saved to database, user account sync notice: ${linkRes.error}`, 'warning');
         } else if (linkRes.created) {
           linkMessage = ' & provisioned system user login';
         } else if (linkRes.linkedExisting) {
@@ -2148,9 +2388,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       }
 
       if (!isFinanceAssistant && linkedUserId && isValidPocketBaseId(linkedUserId) && nextDobInput !== previousDobInput) {
-        pb.collection('users')
-          .update(linkedUserId, dobPersistencePayload)
-          .catch(() => {});
+        await pb.collection('users').update(linkedUserId, dobPersistencePayload).catch(() => null);
+      }
+
+      // Sync linked PocketBase `users` and central `db.users` (/api/profiles) on the shared backend so other computers always read matching values
+      if (!persistedViaServer) {
+        await saveEmployeeViaServerApi({
+          employeeId: persistedEmployeeId,
+          userId: linkedUserId,
+          email: cleanEmail || editingEmployee?.email || null,
+          branchId: empForm.user_branch_id,
+          payload: { ...payload, date_of_birth: returnedDob },
+          isFinanceAssistant,
+          profileSyncOnly: true,
+        });
       }
 
       invalidatePbCache('pb:list:employees');
@@ -2199,48 +2450,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         return [updatedRow, ...prev];
       });
 
-      const roleOverrideFields = resolvedLinkRoleMeta
-        ? {
-            role: resolvedLinkRoleMeta.role,
-            role_id: resolvedLinkRoleMeta.roleId,
-            role_title: resolvedLinkRoleTitle || resolvedLinkRoleMeta.roleTitle,
-            is_super_admin: resolvedLinkRoleMeta.isSuperAdmin,
-            is_branch_admin: resolvedLinkRoleMeta.isBranchAdmin,
-          }
-        : {};
-
-      const overrideKey = cleanEmail || persistedEmployeeId || editingEmployee?.id;
-      if (overrideKey) {
-        writeLocalHrOverride(overrideKey, {
-          id: persistedEmployeeId || editingEmployee?.id,
-          ...payload,
-          ...roleOverrideFields,
-          has_user_account: rowHasSystemAccount,
-          is_system_user: rowHasSystemAccount,
-          date_of_birth: returnedDob,
-          user_id: rowHasSystemAccount ? linkedUserId : null,
-        });
-      }
-      if (persistedEmployeeId && persistedEmployeeId !== overrideKey) {
-        writeLocalHrOverride(persistedEmployeeId, {
-          id: persistedEmployeeId,
-          job_title: payload.job_title,
-          ...roleOverrideFields,
-          has_user_account: rowHasSystemAccount,
-          is_system_user: rowHasSystemAccount,
-          date_of_birth: returnedDob,
-          user_id: rowHasSystemAccount ? linkedUserId : null,
-        });
-      }
-      if (linkedUserId && rowHasSystemAccount) {
-        writeLocalHrOverride(linkedUserId, {
-          job_title: payload.job_title,
-          ...roleOverrideFields,
-          has_user_account: true,
-          is_system_user: true,
-          date_of_birth: returnedDob,
-        });
-      }
+      // Clear any stale browser-local overrides so shared backend data remains the single source of truth across computers
+      clearLocalHrOverride([
+        cleanEmail,
+        editingEmployee?.email,
+        persistedEmployeeId,
+        editingEmployee?.id,
+        linkedUserId,
+      ]);
 
       patchCachedUnifiedDirectoryEntry(
         {

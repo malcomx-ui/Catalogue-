@@ -3937,6 +3937,260 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
   }
 });
 
+// Shared backend persistence endpoint for Employee Directory create/update & cross-computer sync
+app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (!verifiedPbActor) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required to save Employee Directory records.',
+      });
+    }
+
+    const actorRole = resolveCanonicalRole(
+      verifiedPbActor.role_id || verifiedPbActor.role,
+      verifiedPbActor.role_title,
+      verifiedPbActor.is_super_admin,
+      verifiedPbActor.email
+    );
+    const actorRoleNorm = String(actorRole.role || '').toLowerCase();
+    const actorTitleNorm = String(verifiedPbActor.role_title || actorRole.roleTitle || '').toLowerCase();
+    const isAuthorizedHrWriter = Boolean(
+      actorRole.isSuperAdmin ||
+        actorRoleNorm === 'managing_partner' ||
+        actorRoleNorm === 'partner' ||
+        actorRoleNorm === 'administration_finance' ||
+        actorRoleNorm === 'finance_admin' ||
+        actorRoleNorm === 'admin_finance_assistant' ||
+        actorRoleNorm === 'finance_assistant' ||
+        actorTitleNorm.includes('finance') ||
+        actorTitleNorm.includes('managing partner') ||
+        actorTitleNorm.includes('hr')
+    );
+    if (!isAuthorizedHrWriter) {
+      return res.status(403).json({
+        success: false,
+        error: 'You do not have permission to modify Employee Directory records.',
+      });
+    }
+
+    const rawPayload = (req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {}) as Record<string, any>;
+    const requestedEmployeeId = String(req.body?.employeeId || '').trim();
+    const requestedUserId = String(req.body?.userId || rawPayload.user_id || '').trim();
+    const cleanEmail = String(req.body?.email || rawPayload.email || '').trim().toLowerCase();
+    const profileSyncOnly = Boolean(req.body?.profileSyncOnly);
+    const isFinanceAssistantActor = Boolean(req.body?.isFinanceAssistant);
+
+    const suToken = await getPbSuperuserToken();
+    const effectiveToken = suToken || bearerToken;
+
+    let savedEmployee: any = null;
+
+    if (!profileSyncOnly) {
+      // Resolve authoritative PocketBase `employees` record ID (by ID, user_id, or email)
+      const isPbId = (val: string) => /^[a-zA-Z0-9]{15}$/.test(val);
+      let targetEmpId = '';
+
+      if (requestedEmployeeId && isPbId(requestedEmployeeId)) {
+        const directCheck = await pbRequest<any>(
+          `/api/collections/employees/records/${encodeURIComponent(requestedEmployeeId)}`,
+          { token: effectiveToken }
+        );
+        if (directCheck.ok && directCheck.data?.id) {
+          targetEmpId = String(directCheck.data.id);
+        }
+      }
+
+      if (!targetEmpId && (requestedUserId || cleanEmail)) {
+        const allEmps = await pbListCollection<any>('employees', effectiveToken);
+        const matched = allEmps.find((e: any) => {
+          const eid = String(e?.id || '').trim();
+          const uid = String(e?.user_id || e?.userId || '').trim();
+          const em = String(e?.email || '').trim().toLowerCase();
+          return Boolean(
+            (requestedEmployeeId && eid === requestedEmployeeId) ||
+              (requestedUserId && uid === requestedUserId) ||
+              (cleanEmail && em === cleanEmail)
+          );
+        });
+        if (matched?.id) {
+          targetEmpId = String(matched.id);
+        }
+      }
+
+      const writeEmployeeWithRetry = async (
+        method: 'POST' | 'PATCH',
+        endpoint: string,
+        body: Record<string, any>
+      ) => {
+        let attemptBody: Record<string, any> = { ...body };
+        let result = await pbRequest<any>(endpoint, { method, token: effectiveToken, body: attemptBody });
+        if (!result.ok && result.status === 400 && result.data?.data && typeof result.data.data === 'object') {
+          const rejectedFields = Object.keys(result.data.data);
+          if (rejectedFields.length > 0) {
+            const pruned = { ...attemptBody };
+            rejectedFields.forEach((f) => {
+              if (!['full_name', 'first_name', 'last_name', 'email'].includes(f)) {
+                delete pruned[f];
+              }
+            });
+            result = await pbRequest<any>(endpoint, { method, token: effectiveToken, body: pruned });
+          }
+        }
+        return result;
+      };
+
+      const pbWriteRes = targetEmpId
+        ? await writeEmployeeWithRetry(
+            'PATCH',
+            `/api/collections/employees/records/${encodeURIComponent(targetEmpId)}`,
+            rawPayload
+          )
+        : await writeEmployeeWithRetry('POST', '/api/collections/employees/records', rawPayload);
+
+      if (!pbWriteRes.ok || !pbWriteRes.data?.id) {
+        return res.status(pbWriteRes.status >= 400 ? pbWriteRes.status : 502).json({
+          success: false,
+          error: formatServerPbError(
+            pbWriteRes,
+            'Failed to save employee record to PocketBase.'
+          ),
+        });
+      }
+
+      savedEmployee = pbWriteRes.data;
+    }
+
+    // Keep linked PocketBase `users` record and central `db.users` synced so other computers never read stale values
+    const finalEmpId = String(savedEmployee?.id || requestedEmployeeId || '').trim();
+    const isPbId = (val: string) => /^[a-zA-Z0-9]{15}$/.test(val);
+    let linkedUserId = requestedUserId && isPbId(requestedUserId) ? requestedUserId : '';
+
+    if (!linkedUserId && cleanEmail) {
+      const pbUsers = await pbListCollection<any>('users', effectiveToken, {
+        filter: `email="${escapePbFilter(cleanEmail)}"`,
+        perPage: '5',
+      }).catch(() => []);
+      const matchedUser = pbUsers.find(
+        (u: any) => String(u?.email || '').trim().toLowerCase() === cleanEmail
+      );
+      if (matchedUser?.id) {
+        linkedUserId = String(matchedUser.id);
+      }
+    }
+
+    const userSyncPatch: Record<string, any> = {};
+    if (rawPayload.full_name) {
+      userSyncPatch.name = String(rawPayload.full_name).trim();
+      userSyncPatch.full_name = String(rawPayload.full_name).trim();
+    }
+    if (rawPayload.phone_number !== undefined) {
+      userSyncPatch.phone = rawPayload.phone_number || '';
+    }
+    if (rawPayload.date_of_birth !== undefined) {
+      userSyncPatch.date_of_birth = rawPayload.date_of_birth;
+      userSyncPatch.birth_date = rawPayload.date_of_birth;
+    }
+    if (finalEmpId && isPbId(finalEmpId)) {
+      userSyncPatch.employee_id = finalEmpId;
+    }
+    if (!isFinanceAssistantActor) {
+      if (rawPayload.job_title) {
+        userSyncPatch.role_title = String(rawPayload.job_title).trim();
+      }
+      if (rawPayload.department) {
+        const bMeta = resolveCanonicalBranch(req.body?.branchId, rawPayload.department);
+        userSyncPatch.branch_id = bMeta.id;
+        userSyncPatch.branch_name = bMeta.name;
+        userSyncPatch.branch = bMeta.name;
+      }
+      if (rawPayload.status) {
+        userSyncPatch.is_suspended = String(rawPayload.status).trim().toLowerCase() === 'inactive';
+      }
+      if (rawPayload.is_level1_approver !== undefined) {
+        userSyncPatch.is_level1_approver = Boolean(rawPayload.is_level1_approver);
+      }
+      if (rawPayload.is_level2_approver !== undefined) {
+        userSyncPatch.is_level2_approver = Boolean(rawPayload.is_level2_approver);
+      }
+      if (rawPayload.is_final_approver !== undefined) {
+        userSyncPatch.is_final_approver = Boolean(rawPayload.is_final_approver);
+      }
+    }
+
+    if (linkedUserId && Object.keys(userSyncPatch).length > 0 && effectiveToken) {
+      await pbPatchUserWithFallback(linkedUserId, effectiveToken, userSyncPatch).catch(() => null);
+    }
+
+    // Update matching entry in central db.users so /api/profiles reflects the latest Employee Directory update immediately
+    try {
+      const db = readDatabase();
+      if (Array.isArray(db.users) && (linkedUserId || cleanEmail)) {
+        const idx = db.users.findIndex(
+          (u: any) =>
+            (linkedUserId && String(u?.id || '').trim() === linkedUserId) ||
+            (cleanEmail && String(u?.email || '').trim().toLowerCase() === cleanEmail)
+        );
+        if (idx >= 0) {
+          const prevUser = db.users[idx] as any;
+          const bMeta =
+            !isFinanceAssistantActor && rawPayload.department
+              ? resolveCanonicalBranch(req.body?.branchId || prevUser.branchId, rawPayload.department)
+              : null;
+          db.users[idx] = {
+            ...prevUser,
+            ...(rawPayload.full_name ? { name: String(rawPayload.full_name).trim(), full_name: String(rawPayload.full_name).trim() } : {}),
+            ...(rawPayload.phone_number !== undefined ? { phone: rawPayload.phone_number || '' } : {}),
+            ...(rawPayload.date_of_birth !== undefined
+              ? { date_of_birth: rawPayload.date_of_birth, dateOfBirth: rawPayload.date_of_birth }
+              : {}),
+            ...(finalEmpId ? { employeeId: finalEmpId, employee_id: finalEmpId } : {}),
+            ...(!isFinanceAssistantActor && rawPayload.job_title
+              ? { roleTitle: String(rawPayload.job_title).trim(), role_title: String(rawPayload.job_title).trim() }
+              : {}),
+            ...(bMeta
+              ? { branchId: bMeta.id, branch_id: bMeta.id, branchName: bMeta.name, branch_name: bMeta.name, branch: bMeta.name }
+              : {}),
+            ...(!isFinanceAssistantActor && rawPayload.status
+              ? {
+                  isSuspended: String(rawPayload.status).trim().toLowerCase() === 'inactive',
+                  is_suspended: String(rawPayload.status).trim().toLowerCase() === 'inactive',
+                }
+              : {}),
+            ...(!isFinanceAssistantActor && rawPayload.is_level1_approver !== undefined
+              ? { isLevel1Approver: Boolean(rawPayload.is_level1_approver), is_level1_approver: Boolean(rawPayload.is_level1_approver) }
+              : {}),
+            ...(!isFinanceAssistantActor && rawPayload.is_level2_approver !== undefined
+              ? { isLevel2Approver: Boolean(rawPayload.is_level2_approver), is_level2_approver: Boolean(rawPayload.is_level2_approver) }
+              : {}),
+            ...(!isFinanceAssistantActor && rawPayload.is_final_approver !== undefined
+              ? { isFinalApprover: Boolean(rawPayload.is_final_approver), is_final_approver: Boolean(rawPayload.is_final_approver) }
+              : {}),
+            updatedAt: new Date().toISOString(),
+          };
+          writeDatabase(db);
+        }
+      }
+    } catch {
+      // non-fatal central db sync
+    }
+
+    return res.json({
+      success: true,
+      employee: savedEmployee,
+      linkedUserId: linkedUserId || null,
+      persistedInPocketBase: Boolean(savedEmployee?.id || profileSyncOnly),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to save employee record.',
+    });
+  }
+});
+
 // ============================================================================
 // SESSION MANAGEMENT & LOGIN METADATA AUDIT ENDPOINTS
 // ============================================================================

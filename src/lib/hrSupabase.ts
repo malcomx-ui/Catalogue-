@@ -594,19 +594,31 @@ export async function syncFirmUsersToHrModule(options?: {
         ? formatHrJobTitle(roleMeta.role, effectiveRoleTitle, roleMeta.roleId)
         : resolveRoleDisplayTitle(roleMeta.role, effectiveRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
       const existingJobTrimmed = String(existing?.job_title || '').trim();
+      const existingUpdatedMs =
+        Date.parse(String((existing as any)?.updated || (existing as any)?.updated_at || '')) || 0;
+      const preferExistingEmpFields = Boolean(
+        existing && existingUpdatedMs > 0 && existingUpdatedMs >= pbUpdatedMs - 5000
+      );
       const hasAuthoritativeUserTitle = Boolean(effectiveRoleTitle || userHasExplicitRole || preferOvRole);
-      const resolvedJobTitle = hasAuthoritativeUserTitle
-        ? canonicalUserJobTitle
-        : existingJobTrimmed
-        ? resolveRoleDisplayTitle(roleMeta.role, existingJobTrimmed, roleMeta.roleId, 'Unassigned Role')
-        : canonicalUserJobTitle;
+      const resolvedJobTitle =
+        preferExistingEmpFields && existingJobTrimmed && !preferOvRole
+          ? resolveRoleDisplayTitle(roleMeta.role, existingJobTrimmed, roleMeta.roleId, existingJobTrimmed)
+          : hasAuthoritativeUserTitle
+          ? canonicalUserJobTitle
+          : existingJobTrimmed
+          ? resolveRoleDisplayTitle(roleMeta.role, existingJobTrimmed, roleMeta.roleId, 'Unassigned Role')
+          : canonicalUserJobTitle;
 
       const preferOvBranch = Boolean(ov?.branch_id || ov?.branch_name) && ovUpdatedMs >= pbUpdatedMs - 5000;
       const effectiveBranchId = preferOvBranch
         ? (ov.branch_id || ov.branchId || u.branch_id || u.branchId || (existing as any)?.branch_id)
+        : preferExistingEmpFields && existing?.department
+        ? ((existing as any)?.branch_id || u.branch_id || u.branchId || ov.branch_id)
         : (u.branch_id || u.branchId || ov.branch_id || (existing as any)?.branch_id);
       const effectiveBranchName = preferOvBranch
         ? (ov.branch_name || ov.branchName || ov.department || u.branch_name || u.branch || existing?.department || 'Kampala Central (Head Office)')
+        : preferExistingEmpFields && existing?.department
+        ? existing.department
         : (u.branch_name || u.branch || existing?.department || ov.branch_name || 'Kampala Central (Head Office)');
 
       const row: HrSyncedEmployee = {

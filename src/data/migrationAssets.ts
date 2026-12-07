@@ -466,7 +466,7 @@ CREATE POLICY "Allow public write on system_settings" ON public.system_settings 
 -- 8. INITIAL SEED DATA: REGIONAL BRANCHES
 -- ------------------------------------------------------------------------------
 INSERT INTO public.branches (id, name, city, address, is_headquarters, team_lead, phone, case_count) VALUES
-('ftp-reg', 'Fort Portal Office', 'Fort Portal', 'Plot 12 Lugard Road, Rwenzori Commercial Chambers', false, 'Adv. Sarah Namatovu', '+256 483 422 150', 30),
+('ftp-reg', 'Fort Portal Office', 'Fort Portal', 'Plot 12 Lugard Road, Rwenzori Commercial Chambers', false, '', '+256 483 422 150', 30),
 ('glu-reg', 'Gulu Office', 'Gulu', 'Plot 18 Awere Road, Northern Circuit Towers', false, '', '+256 471 432 890', 0),
 ('jnj-reg', 'Jinja Office', 'Jinja', 'Plot 32 Main Street, Nile Crescent Building', false, '', '+256 434 120 750', 0),
 ('kla-hq', 'Kampala Office', 'Kampala', 'Millennium Plaza, 2nd Floor, Plot 69 Spring Road, Bugolobi', true, 'Managing Partner', '+256 414 250 890', 0),
@@ -479,7 +479,6 @@ ON CONFLICT (id) DO NOTHING;
 -- 9. INITIAL SEED DATA: FIRM USERS
 -- ------------------------------------------------------------------------------
 INSERT INTO public.firm_users (id, name, email, role, role_title, branch_id, branch_name, is_super_admin, is_branch_admin, advocate_roll_no) VALUES
-('user-admin', 'Firm Administrator', 'infosightug@gmail.com', 'partner', 'Sole Managing Partner & Super Admin', 'kla-hq', 'Kampala Office', true, true, 'MK/ADV/001'),
-('user-advocate-ftp', 'Adv. Sarah Namatovu', 'sarah.namatovu@mkadvocates.ug', 'lawyer', 'Regional Trial Advocate', 'ftp-reg', 'Fort Portal Office', false, false, 'MK/ADV/022')
+('user-admin', 'Firm Administrator', 'infosightug@gmail.com', 'partner', 'Sole Managing Partner & Super Admin', 'kla-hq', 'Kampala Office', true, true, 'MK/ADV/001')
 ON CONFLICT (id) DO NOTHING;
 `;

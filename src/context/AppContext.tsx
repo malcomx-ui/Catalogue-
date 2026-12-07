@@ -1420,7 +1420,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 setSelectedBranchFilter(mappedCached.branchId);
               }
             }
-            void refreshStaffFromSupabase(false);
+            void refreshStaffFromSupabase(true);
             return;
           }
           clearCachedUserProfile();
@@ -1471,8 +1471,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setSelectedBranchFilter(mapped.branchId);
         }
 
-        // Fetch staff directory using deduplicated in-flight request (coalesces with loadCentralDatabase)
-        void refreshStaffFromSupabase(false);
+        // Fetch fresh staff & employee directory from shared backend on sign-in / session restore
+        void refreshStaffFromSupabase(true);
       } catch (err) {
         console.warn('PocketBase profile initialization error:', err);
       }
