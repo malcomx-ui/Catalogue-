@@ -3439,7 +3439,7 @@ app.post(['/api/users/create', '/api/users', '/api/staff/create'], handleUserCre
 app.post(['/api/users/:id', '/api/users/update', '/api/staff/:id', '/api/staff/update'], handleUserUpdate);
 app.put(['/api/users/:id', '/api/users/update', '/api/staff/:id', '/api/staff/update'], handleUserUpdate);
 app.patch(['/api/users/:id', '/api/users/update', '/api/staff/:id', '/api/staff/update'], handleUserUpdate);
-app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Response) => {
+const handleUserDelete = async (req: Request, res: Response) => {
   try {
     const rawParamId = String(req.params.id || '').trim();
     const targetId = rawParamId && rawParamId !== 'by-email' ? rawParamId : '';
@@ -3608,17 +3608,18 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
 
       // 1. Delete ALL matching PocketBase `users` records
       for (const uid of pbUserIdsToDelete) {
-        const pbDel = await pbRequest<any>(
-          `/api/collections/users/records/${encodeURIComponent(uid)}`,
-          {
-            method: 'DELETE',
-            token: effectivePbToken,
-          }
-        );
+        const pbUserDeletePath = `/api/collections/users/records/${encodeURIComponent(uid)}`;
+        const pbDel = await pbRequest<any>(pbUserDeletePath, {
+          method: 'DELETE',
+          token: effectivePbToken,
+        });
         if (!pbDel.ok && pbDel.status !== 404) {
+          const failingUrl = `${POCKETBASE_URL}${pbUserDeletePath}`;
           return res.status(pbDel.status >= 400 ? pbDel.status : 400).json({
             success: false,
-            error: formatServerPbError(pbDel, 'PocketBase rejected user account deletion.'),
+            error: `${formatServerPbError(pbDel, 'PocketBase rejected user account deletion.')} (${failingUrl} — HTTP ${pbDel.status || 'ERR'})`,
+            failingUrl,
+            status: pbDel.status,
           });
         }
         deletedUserIds.add(uid);
@@ -3636,17 +3637,18 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
       });
 
       for (const empId of pbEmpIdsToDelete) {
-        const empDel = await pbRequest<any>(
-          `/api/collections/employees/records/${encodeURIComponent(empId)}`,
-          {
-            method: 'DELETE',
-            token: effectivePbToken,
-          }
-        );
+        const pbEmpDeletePath = `/api/collections/employees/records/${encodeURIComponent(empId)}`;
+        const empDel = await pbRequest<any>(pbEmpDeletePath, {
+          method: 'DELETE',
+          token: effectivePbToken,
+        });
         if (!empDel.ok && empDel.status !== 404) {
+          const failingUrl = `${POCKETBASE_URL}${pbEmpDeletePath}`;
           return res.status(empDel.status >= 400 ? empDel.status : 400).json({
             success: false,
-            error: formatServerPbError(empDel, 'PocketBase rejected employee record deletion.'),
+            error: `${formatServerPbError(empDel, 'PocketBase rejected employee record deletion.')} (${failingUrl} — HTTP ${empDel.status || 'ERR'})`,
+            failingUrl,
+            status: empDel.status,
           });
         }
         deletedEmployeeIds.add(empId);
@@ -3715,7 +3717,9 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Failed to delete user.' });
   }
-});
+};
+app.delete(['/api/users/:id', '/api/staff/:id'], handleUserDelete);
+app.post(['/api/users/:id/delete', '/api/staff/:id/delete'], handleUserDelete);
 
 // Fresh profiles endpoint: queries PocketBase users collection + local DB and returns normalized merged list
 app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Response) => {

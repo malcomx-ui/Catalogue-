@@ -3627,67 +3627,150 @@ export const PocketBaseService = {
       let deletedViaServer = false;
       let serverDeletedPbUsers = false;
       let serverDeletedPbEmployees = false;
+      let serverFallbackReason = '';
       const deletedUserIds = new Set<string>(targetId ? [targetId] : []);
       const deletedEmployeeIds = new Set<string>(resolvedEmployeeId ? [resolvedEmployeeId] : []);
 
       if (typeof window !== 'undefined') {
+        const token = pb.authStore.token || '';
+        const actorUser = getEffectiveUser();
+        const baseHeaders: Record<string, string> = {};
+        if (token) baseHeaders.Authorization = `Bearer ${token}`;
+        if (actorUser?.id) baseHeaders['x-user-id'] = String(actorUser.id);
+        if (actorUser?.email) baseHeaders['x-user-email'] = String(actorUser.email);
+        if (actorUser?.role) baseHeaders['x-user-role'] = String(actorUser.role);
+        if (actorUser?.branchId) baseHeaders['x-user-branch-id'] = String(actorUser.branchId);
+
+        const params = new URLSearchParams();
+        if (resolvedEmail) params.set('email', resolvedEmail);
+        if (resolvedEmployeeId) params.set('employeeId', resolvedEmployeeId);
+        const query = params.toString() ? `?${params.toString()}` : '';
+        const routeId = encodeURIComponent(targetId || staffId || 'by-email');
+        const deleteUrl = `/api/users/${routeId}${query}`;
+        const postDeleteUrl = `/api/users/${routeId}/delete${query}`;
+
+        const isRouteUnavailable = (status: number, contentType: string, parsedJson: any) =>
+          status === 404 ||
+          status === 405 ||
+          status === 501 ||
+          status === 502 ||
+          status === 503 ||
+          status === 504 ||
+          (!contentType.includes('application/json') && parsedJson === null);
+
+        const applyServerSuccess = (json: any) => {
+          deletedViaServer = true;
+          serverDeletedPbUsers = Boolean(json?.pbUsersDeleted);
+          serverDeletedPbEmployees = Boolean(json?.pbEmployeesDeleted);
+          if (!targetId && json?.deletedId) {
+            targetId = String(json.deletedId);
+          }
+          if (Array.isArray(json?.deletedUserIds)) {
+            json.deletedUserIds.forEach((uid: any) => {
+              const cleanUid = String(uid || '').trim();
+              if (cleanUid) deletedUserIds.add(cleanUid);
+            });
+          }
+          if (Array.isArray(json?.deletedEmployeeIds)) {
+            json.deletedEmployeeIds.forEach((eid: any) => {
+              const cleanEid = String(eid || '').trim();
+              if (cleanEid) deletedEmployeeIds.add(cleanEid);
+            });
+          }
+        };
+
         try {
-          const token = pb.authStore.token || '';
-          const actorUser = getEffectiveUser();
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (token) headers.Authorization = `Bearer ${token}`;
-          if (actorUser?.id) headers['x-user-id'] = String(actorUser.id);
-          if (actorUser?.email) headers['x-user-email'] = String(actorUser.email);
-          if (actorUser?.role) headers['x-user-role'] = String(actorUser.role);
-          if (actorUser?.branchId) headers['x-user-branch-id'] = String(actorUser.branchId);
-          const params = new URLSearchParams();
-          if (resolvedEmail) params.set('email', resolvedEmail);
-          if (resolvedEmployeeId) params.set('employeeId', resolvedEmployeeId);
-          const query = params.toString() ? `?${params.toString()}` : '';
-          const res = await fetch(
-            `/api/users/${encodeURIComponent(targetId || staffId || 'by-email')}${query}`,
-            {
-              method: 'DELETE',
-              headers,
-              body: JSON.stringify({
-                email: resolvedEmail || undefined,
-                employeeId: resolvedEmployeeId || undefined,
-              }),
+          let attemptedUrl = deleteUrl;
+          let res = await fetch(deleteUrl, {
+            method: 'DELETE',
+            headers: baseHeaders,
+          });
+          let contentType = String(res.headers.get('content-type') || '').toLowerCase();
+          let json = contentType.includes('application/json')
+            ? await res.json().catch(() => null)
+            : await res.json().catch(() => null);
+
+          // If a proxy or host rejects HTTP DELETE with 405/501, retry POST /api/users/:id/delete
+          if (!res.ok && (res.status === 405 || res.status === 501)) {
+            try {
+              attemptedUrl = postDeleteUrl;
+              const postRes = await fetch(postDeleteUrl, {
+                method: 'POST',
+                headers: { ...baseHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  email: resolvedEmail || undefined,
+                  employeeId: resolvedEmployeeId || undefined,
+                }),
+              });
+              const postContentType = String(postRes.headers.get('content-type') || '').toLowerCase();
+              const postJson = await postRes.json().catch(() => null);
+              if (postRes.ok && postJson?.success) {
+                res = postRes;
+                contentType = postContentType;
+                json = postJson;
+              } else if (!isRouteUnavailable(postRes.status, postContentType, postJson)) {
+                res = postRes;
+                contentType = postContentType;
+                json = postJson;
+              } else {
+                serverFallbackReason = `${deleteUrl} (HTTP ${res.status}), ${postDeleteUrl} (HTTP ${postRes.status})`;
+              }
+            } catch {
+              serverFallbackReason = `${deleteUrl} (HTTP ${res.status})`;
             }
-          );
-          const json = await res.json().catch(() => null);
+          }
+
           if (res.ok && json?.success) {
-            deletedViaServer = true;
-            serverDeletedPbUsers = Boolean(json?.pbUsersDeleted);
-            serverDeletedPbEmployees = Boolean(json?.pbEmployeesDeleted);
-            if (!targetId && json?.deletedId) {
-              targetId = String(json.deletedId);
-            }
-            if (Array.isArray(json?.deletedUserIds)) {
-              json.deletedUserIds.forEach((uid: any) => {
-                const cleanUid = String(uid || '').trim();
-                if (cleanUid) deletedUserIds.add(cleanUid);
-              });
-            }
-            if (Array.isArray(json?.deletedEmployeeIds)) {
-              json.deletedEmployeeIds.forEach((eid: any) => {
-                const cleanEid = String(eid || '').trim();
-                if (cleanEid) deletedEmployeeIds.add(cleanEid);
-              });
-            }
-          } else if (res.status !== 404) {
+            applyServerSuccess(json);
+          } else if (!isRouteUnavailable(res.status, contentType, json)) {
             return {
               success: false,
-              error: json?.error || `Failed to remove user account (HTTP ${res.status}).`,
+              error: `${json?.error || 'Failed to remove user account.'} (${attemptedUrl} — HTTP ${res.status})`,
             };
+          } else if (!serverFallbackReason) {
+            serverFallbackReason = `${attemptedUrl} (HTTP ${res.status})`;
           }
-        } catch {
+        } catch (netErr: any) {
           // Server endpoint unreachable (static preview); fall back to direct PocketBase delete below
+          serverFallbackReason = `${deleteUrl} (${netErr?.message || 'network error'})`;
         }
       }
 
+      const fallbackSuffix = serverFallbackReason ? ` [API fallback from ${serverFallbackReason}]` : '';
+
+      const deletePbUserRecordById = async (
+        uid: string
+      ): Promise<{ ok: boolean; deleted: boolean; error?: string }> => {
+        const userRecordUrl = `${pocketbaseUrl}/api/collections/users/records/${encodeURIComponent(uid)}`;
+        try {
+          await pb.collection('users').delete(uid);
+          deletedUserIds.add(uid);
+          return { ok: true, deleted: true };
+        } catch (pbErr: any) {
+          const status = Number(pbErr?.status ?? pbErr?.response?.code ?? 0);
+          if (status === 404) {
+            const stillExists = await pb.collection('users').getOne(uid).catch(() => null);
+            if (!stillExists?.id) {
+              deletedUserIds.add(uid);
+              return { ok: true, deleted: false };
+            }
+            return {
+              ok: false,
+              deleted: false,
+              error: `PocketBase rejected user account deletion (${userRecordUrl} — HTTP 404: record still exists; check users DeleteRule permissions)${fallbackSuffix}.`,
+            };
+          }
+          return {
+            ok: false,
+            deleted: false,
+            error: `${formatPocketBaseError(pbErr, 'PocketBase rejected user account deletion.')} (${userRecordUrl} — HTTP ${status || 'ERR'})${fallbackSuffix}`,
+          };
+        }
+      };
+
       if (!deletedViaServer || !serverDeletedPbUsers) {
         let deletedUserInPb = false;
+        let usersListError = '';
         const directUserIds = new Set<string>();
         if (targetId && isValidPocketBaseId(targetId)) {
           directUserIds.add(targetId);
@@ -3696,19 +3779,61 @@ export const PocketBaseService = {
           directUserIds.add(String(existingRecord.id));
         }
 
+        // Also scan PocketBase `users` by normalized email / employee_id when falling back directly
+        if (resolvedEmail || resolvedEmployeeId || directUserIds.size === 0) {
+          const usersListRes = await safePbGetFullList<any>('users', { pageSize: 200, skipCache: true });
+          if (usersListRes.error && !usersListRes.missingCollection) {
+            const listStatus = Number(usersListRes.error?.status ?? usersListRes.error?.response?.code ?? 0);
+            usersListError = `${formatPocketBaseError(usersListRes.error, 'Failed to query PocketBase users collection.')} (${pocketbaseUrl}/api/collections/users/records — HTTP ${listStatus || 'ERR'})`;
+          }
+          if (Array.isArray(usersListRes.data)) {
+            usersListRes.data.forEach((u: any) => {
+              const uid = String(u?.id || '').trim();
+              if (!uid || !isValidPocketBaseId(uid)) return;
+              const uEmail = String(u?.email || '').trim().toLowerCase();
+              const uEmpId = String(u?.employee_id || u?.employeeId || '').trim();
+              if (
+                (resolvedEmail && uEmail === resolvedEmail) ||
+                (resolvedEmployeeId && uEmpId === resolvedEmployeeId) ||
+                (targetId && uid === targetId)
+              ) {
+                directUserIds.add(uid);
+              }
+            });
+          }
+        }
+
+        // If no user ID was found yet (e.g. deleted from HR by employee ID), check `employees` for a linked `user_id`
+        if (directUserIds.size === 0) {
+          const empScanRes = await safePbGetFullList<any>('employees', { pageSize: 200, skipCache: true });
+          if (Array.isArray(empScanRes.data)) {
+            empScanRes.data.forEach((e: any) => {
+              const eid = String(e?.id || '').trim();
+              const linkedUid = String(e?.user_id || e?.userId || '').trim();
+              const empEmail = String(e?.email || '').trim().toLowerCase();
+              if (
+                linkedUid &&
+                isValidPocketBaseId(linkedUid) &&
+                ((resolvedEmployeeId && eid === resolvedEmployeeId) ||
+                  (staffId && (eid === staffId || linkedUid === staffId)) ||
+                  (resolvedEmail && empEmail === resolvedEmail))
+              ) {
+                directUserIds.add(linkedUid);
+              }
+            });
+          }
+        }
+
         for (const uid of directUserIds) {
-          try {
-            await pb.collection('users').delete(uid);
+          const delUserRes = await deletePbUserRecordById(uid);
+          if (!delUserRes.ok) {
+            return {
+              success: false,
+              error: delUserRes.error || `PocketBase rejected user account deletion${fallbackSuffix}.`,
+            };
+          }
+          if (delUserRes.deleted) {
             deletedUserInPb = true;
-            deletedUserIds.add(uid);
-          } catch (pbErr: any) {
-            const status = Number(pbErr?.status ?? pbErr?.response?.code ?? 0);
-            if (status !== 404) {
-              return {
-                success: false,
-                error: formatPocketBaseError(pbErr, 'PocketBase rejected user account deletion.'),
-              };
-            }
           }
         }
 
@@ -3721,15 +3846,39 @@ export const PocketBaseService = {
           if (!empDelRes.success) {
             return {
               success: false,
-              error: empDelRes.error || 'PocketBase rejected employee record deletion.',
+              error: `${empDelRes.error || 'PocketBase rejected employee record deletion.'}${fallbackSuffix}`,
             };
           }
           empDelRes.deletedEmployeeIds.forEach((eid) => deletedEmployeeIds.add(eid));
 
-          if (!deletedViaServer && !deletedUserInPb && empDelRes.deletedEmployeeIds.length === 0 && !targetId) {
+          // Delete any additional linked PocketBase `users` IDs discovered from `employees`
+          for (const extraUid of empDelRes.linkedUserIds || []) {
+            if (!directUserIds.has(extraUid)) {
+              directUserIds.add(extraUid);
+              const extraDelRes = await deletePbUserRecordById(extraUid);
+              if (!extraDelRes.ok) {
+                return {
+                  success: false,
+                  error: extraDelRes.error || `PocketBase rejected linked user account deletion${fallbackSuffix}.`,
+                };
+              }
+              if (extraDelRes.deleted) {
+                deletedUserInPb = true;
+              }
+            }
+          }
+
+          if (
+            !deletedViaServer &&
+            !deletedUserInPb &&
+            empDelRes.deletedEmployeeIds.length === 0 &&
+            directUserIds.size === 0
+          ) {
             return {
               success: false,
-              error: 'User account record could not be located in PocketBase.',
+              error: usersListError
+                ? `${usersListError}${fallbackSuffix}`
+                : `User account record could not be located in PocketBase${fallbackSuffix}.`,
             };
           }
         }
@@ -3742,7 +3891,7 @@ export const PocketBaseService = {
         if (!empDelRes.success) {
           return {
             success: false,
-            error: empDelRes.error || 'PocketBase rejected employee record deletion.',
+            error: `${empDelRes.error || 'PocketBase rejected employee record deletion.'}${fallbackSuffix}`,
           };
         }
         empDelRes.deletedEmployeeIds.forEach((eid) => deletedEmployeeIds.add(eid));

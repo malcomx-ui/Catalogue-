@@ -1,5 +1,6 @@
 import {
   pb,
+  pocketbaseUrl,
   isValidPocketBaseId,
   safePbGetFullList,
   safePbCreate,
@@ -824,8 +825,15 @@ export async function deleteEmployeesForUser(criteria: {
   employeeId?: string | null;
   userId?: string | null;
   email?: string | null;
-}): Promise<{ success: boolean; deletedEmployeeIds: string[]; error?: string }> {
+}): Promise<{
+  success: boolean;
+  deletedEmployeeIds: string[];
+  linkedUserIds: string[];
+  error?: string;
+}> {
   const deletedEmployeeIds: string[] = [];
+  const linkedUserIdSet = new Set<string>();
+  const employeesListUrl = `${pocketbaseUrl}/api/collections/employees/records`;
   try {
     const targetEmpId = String(criteria.employeeId || '').trim();
     const targetUserId = String(criteria.userId || '').trim();
@@ -833,7 +841,7 @@ export async function deleteEmployeesForUser(criteria: {
 
     const empRes = await safePbGetFullList<any>('employees', { pageSize: 200, skipCache: true });
     if (empRes.missingCollection) {
-      return { success: true, deletedEmployeeIds };
+      return { success: true, deletedEmployeeIds, linkedUserIds: [] };
     }
 
     const idsToDelete = new Set<string>();
@@ -849,6 +857,9 @@ export async function deleteEmployeesForUser(criteria: {
           (cleanEmail && empEmail === cleanEmail)
         ) {
           idsToDelete.add(eid);
+          if (linkedUid && isValidPocketBaseId(linkedUid)) {
+            linkedUserIdSet.add(linkedUid);
+          }
         }
       });
     }
@@ -856,20 +867,45 @@ export async function deleteEmployeesForUser(criteria: {
       idsToDelete.add(targetEmpId);
     }
 
+    if (empRes.error && idsToDelete.size === 0) {
+      const listStatus = Number(empRes.error?.status ?? empRes.error?.response?.code ?? 0);
+      return {
+        success: false,
+        deletedEmployeeIds,
+        linkedUserIds: Array.from(linkedUserIdSet),
+        error: `${formatPocketBaseError(empRes.error, 'Failed to query matching employee records in PocketBase.')} (${employeesListUrl} — HTTP ${listStatus || 'ERR'})`,
+      };
+    }
+
     for (const empId of idsToDelete) {
+      const empRecordUrl = `${pocketbaseUrl}/api/collections/employees/records/${encodeURIComponent(empId)}`;
       try {
         await pb.collection('employees').delete(empId);
         deletedEmployeeIds.push(empId);
       } catch (err: any) {
         const status = Number(err?.status ?? err?.response?.code ?? 0);
-        if (status === 404 || isMissingCollectionError(err)) {
+        if (isMissingCollectionError(err)) {
           deletedEmployeeIds.push(empId);
           continue;
+        }
+        if (status === 404) {
+          const stillExists = await pb.collection('employees').getOne(empId).catch(() => null);
+          if (!stillExists?.id) {
+            deletedEmployeeIds.push(empId);
+            continue;
+          }
+          return {
+            success: false,
+            deletedEmployeeIds,
+            linkedUserIds: Array.from(linkedUserIdSet),
+            error: `PocketBase rejected employee record deletion (${empRecordUrl} — HTTP 404: record still exists; check employees DeleteRule permissions).`,
+          };
         }
         return {
           success: false,
           deletedEmployeeIds,
-          error: formatPocketBaseError(err, 'PocketBase rejected employee record deletion.'),
+          linkedUserIds: Array.from(linkedUserIdSet),
+          error: `${formatPocketBaseError(err, 'PocketBase rejected employee record deletion.')} (${empRecordUrl} — HTTP ${status || 'ERR'})`,
         };
       }
     }
@@ -878,15 +914,21 @@ export async function deleteEmployeesForUser(criteria: {
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
     }
-    return { success: true, deletedEmployeeIds };
+    return {
+      success: true,
+      deletedEmployeeIds,
+      linkedUserIds: Array.from(linkedUserIdSet),
+    };
   } catch (err: any) {
     if (isMissingCollectionError(err)) {
-      return { success: true, deletedEmployeeIds };
+      return { success: true, deletedEmployeeIds, linkedUserIds: Array.from(linkedUserIdSet) };
     }
+    const status = Number(err?.status ?? err?.response?.code ?? 0);
     return {
       success: false,
       deletedEmployeeIds,
-      error: formatPocketBaseError(err, 'Failed to delete matching employee record in PocketBase.'),
+      linkedUserIds: Array.from(linkedUserIdSet),
+      error: `${formatPocketBaseError(err, 'Failed to delete matching employee record in PocketBase.')} (${employeesListUrl} — HTTP ${status || 'ERR'})`,
     };
   }
 }
