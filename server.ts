@@ -3265,23 +3265,27 @@ async function ensureFinanceAdminUserProvisioned(options: {
       }
     }
 
-    // Ensure matching HR employee record exists and is linked to the standard PocketBase user
+    // Ensure matching HR employee record exists (matching user_id first, then normalized email) without creating duplicates
     if (pbRecord?.id) {
+      const pbUserId = String(pbRecord.id).trim();
+      const normSpecEmail = String(spec.email || '').trim().toLowerCase();
       const empList = await pbListCollection<any>('employees', token, {
-        filter: `email="${escapePbFilter(spec.email)}"`,
-        perPage: '10',
+        filter: `user_id="${escapePbFilter(pbUserId)}" || email="${escapePbFilter(normSpecEmail)}"`,
+        perPage: '20',
       });
       const existingEmp =
-        empList.find((e: any) => String(e.email || '').trim().toLowerCase() === spec.email) || null;
+        empList.find((e: any) => String(e.user_id || e.userId || '').trim() === pbUserId) ||
+        empList.find((e: any) => String(e.email || '').trim().toLowerCase() === normSpecEmail) ||
+        null;
       const empPayload = {
         first_name: spec.firstName,
         last_name: spec.lastName,
         full_name: spec.name,
-        email: spec.email,
+        email: normSpecEmail,
         job_title: spec.roleTitle,
         department: spec.branchName,
         status: 'Active',
-        user_id: String(pbRecord.id),
+        user_id: pbUserId,
         is_employee: true,
         has_user_account: true,
         is_system_user: true,
@@ -3866,54 +3870,122 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
   }
 });
 
-// Sync PocketBase firm users into the HR module 'employees' collection
+// Sync PocketBase firm users into the HR module 'employees' collection (canonical user_id-first, then normalized email)
 app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
   try {
     const bearerToken = extractBearerToken(req);
+    const suToken = await getPbSuperuserToken();
+    const effectiveToken = suToken || bearerToken || undefined;
     const db = readDatabase();
-    const pbUsers = await pbListCollection<any>('users', bearerToken || undefined);
-    const pbEmployees = await pbListCollection<any>('employees', bearerToken || undefined);
+    const pbUsers = await pbListCollection<any>('users', effectiveToken);
+    const pbEmployees = await pbListCollection<any>('employees', effectiveToken);
 
     const candidateUsers = pbUsers.length > 0 ? pbUsers : db.users || [];
+    const isPbId = (val: string) => /^[a-zA-Z0-9]{15}$/.test(val);
+    const sortedPbEmployees = [...pbEmployees].sort((a: any, b: any) => {
+      const aLinked = isPbId(String(a?.user_id || a?.userId || '').trim()) ? 1 : 0;
+      const bLinked = isPbId(String(b?.user_id || b?.userId || '').trim()) ? 1 : 0;
+      if (bLinked !== aLinked) return bLinked - aLinked;
+      const aMs = Date.parse(String(a?.updated || a?.updated_at || '')) || 0;
+      const bMs = Date.parse(String(b?.updated || b?.updated_at || '')) || 0;
+      return bMs - aMs;
+    });
+
+    const empByUserId = new Map<string, any>();
     const empByEmail = new Map<string, any>();
-    pbEmployees.forEach((e: any) => {
-      if (e?.email) empByEmail.set(String(e.email).trim().toLowerCase(), e);
+    sortedPbEmployees.forEach((e: any) => {
+      const uid = String(e?.user_id || e?.userId || '').trim();
+      const em = String(e?.email || '').trim().toLowerCase();
+      if (uid && !empByUserId.has(uid)) empByUserId.set(uid, e);
+      if (em && !empByEmail.has(em)) empByEmail.set(em, e);
     });
 
     let upsertedCount = 0;
     for (const u of candidateUsers) {
+      const uid = String(u?.id || '').trim();
+      const validUid = isPbId(uid) ? uid : null;
       const email = String(u?.email || '').trim().toLowerCase();
       const rawName = String(u?.full_name || u?.name || '').trim();
       const rawNameNorm = rawName.toLowerCase().replace(/\s+/g, ' ');
       if (
-        !email ||
-        empByEmail.has(email) ||
+        (!email && !validUid) ||
         email === 'staff@mkadvocates.ug' ||
+        email === 'sarah.namatovu@mkadvocates.ug' ||
         rawNameNorm === 'firm staff' ||
-        rawNameNorm === 'firm_staff'
+        rawNameNorm === 'firm_staff' ||
+        rawNameNorm === 'adv. sarah namatovu' ||
+        rawNameNorm === 'sarah namatovu'
       ) {
         continue;
       }
+
+      const existingEmp =
+        (validUid ? empByUserId.get(validUid) : undefined) ||
+        (email ? empByEmail.get(email) : undefined);
+
       const emailUser = email.split('@')[0] || '';
       const resolvedFullName = rawName || emailUser || 'Staff Member';
       const parts = resolvedFullName.split(/\s+/).filter(Boolean);
-      const created = await pbRequest('/api/collections/employees/records', {
+      const userDob = u?.date_of_birth || u?.birth_date || u?.dateOfBirth || null;
+      const userPhone = u?.phone ? String(u.phone).trim() : null;
+
+      if (existingEmp?.id) {
+        const patch: Record<string, any> = {};
+        if (validUid && String(existingEmp.user_id || '').trim() !== validUid) {
+          patch.user_id = validUid;
+        }
+        if (email && String(existingEmp.email || '').trim() !== email) {
+          patch.email = email;
+        }
+        if (!existingEmp.has_user_account) patch.has_user_account = true;
+        if (!existingEmp.is_system_user) patch.is_system_user = true;
+        if (existingEmp.is_employee === false) patch.is_employee = true;
+        if (!String(existingEmp.phone_number || '').trim() && userPhone) {
+          patch.phone_number = userPhone;
+        }
+        if (!existingEmp.date_of_birth && userDob) {
+          patch.date_of_birth = userDob;
+        }
+        if (Object.keys(patch).length > 0) {
+          const updated = await pbRequest(`/api/collections/employees/records/${encodeURIComponent(existingEmp.id)}`, {
+            method: 'PATCH',
+            token: effectiveToken,
+            body: patch,
+          });
+          if (updated.ok) upsertedCount += 1;
+        }
+        if (validUid) empByUserId.set(validUid, existingEmp);
+        if (email) empByEmail.set(email, existingEmp);
+        continue;
+      }
+
+      const created = await pbRequest<any>('/api/collections/employees/records', {
         method: 'POST',
-        token: bearerToken || undefined,
+        token: effectiveToken,
         body: {
           full_name: resolvedFullName,
           first_name: parts[0] || emailUser || '',
           last_name: parts.slice(1).join(' ') || '',
-          email,
+          email: email || null,
+          phone_number: userPhone,
+          ...(userDob ? { date_of_birth: userDob } : {}),
           job_title: u?.role_title || u?.roleTitle || u?.role || 'Firm Staff',
           department: u?.branch_name || u?.branchName || u?.branch || 'Kampala Central (Head Office)',
           status: u?.is_suspended || u?.isSuspended ? 'Inactive' : 'Active',
+          ...(validUid ? { user_id: validUid } : {}),
+          is_employee: true,
+          has_user_account: true,
+          is_system_user: true,
         },
       });
-      if (created.ok) upsertedCount += 1;
+      if (created.ok && created.data?.id) {
+        upsertedCount += 1;
+        if (validUid) empByUserId.set(validUid, created.data);
+        if (email) empByEmail.set(email, created.data);
+      }
     }
 
-    const refreshed = (await pbListCollection<any>('employees', bearerToken || undefined)).sort(
+    const refreshed = (await pbListCollection<any>('employees', effectiveToken)).sort(
       (a: any, b: any) => String(a?.first_name || '').localeCompare(String(b?.first_name || ''))
     );
     return res.json({
@@ -4001,7 +4073,12 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
     const profileSyncOnly = Boolean(req.body?.profileSyncOnly);
     const isAssistantActor = isAdminFinanceAssistantActor || isStandaloneFinanceAssistantActor;
 
-    const sanitizedPayload: Record<string, any> = { ...rawPayload };
+    const sanitizedPayload: Record<string, any> = {
+      ...rawPayload,
+      ...(rawPayload.email !== undefined
+        ? { email: cleanEmail || null }
+        : {}),
+    };
     if (isAssistantActor) {
       delete sanitizedPayload.is_level1_approver;
       delete sanitizedPayload.is_level2_approver;
@@ -4014,7 +4091,8 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
     let savedEmployee: any = null;
 
     if (!profileSyncOnly) {
-      // Resolve authoritative PocketBase `employees` record ID (by ID, user_id, or email)
+      // Resolve authoritative PocketBase `employees` record ID in strict canonical priority:
+      // 1) valid employeeId, 2) user_id first, 3) normalized email (lowercase/trimmed)
       const isPbId = (val: string) => /^[a-zA-Z0-9]{15}$/.test(val);
       let targetEmpId = '';
 
@@ -4030,16 +4108,33 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
 
       if (!targetEmpId && (requestedUserId || cleanEmail)) {
         const allEmps = await pbListCollection<any>('employees', effectiveToken);
-        const matched = allEmps.find((e: any) => {
-          const eid = String(e?.id || '').trim();
-          const uid = String(e?.user_id || e?.userId || '').trim();
-          const em = String(e?.email || '').trim().toLowerCase();
-          return Boolean(
-            (requestedEmployeeId && eid === requestedEmployeeId) ||
-              (requestedUserId && uid === requestedUserId) ||
-              (cleanEmail && em === cleanEmail)
+        const pickBestEmp = (list: any[]): any | null => {
+          if (list.length === 0) return null;
+          if (list.length === 1) return list[0];
+          return [...list].sort((a, b) => {
+            const aLinked = isPbId(String(a?.user_id || a?.userId || '').trim()) ? 1 : 0;
+            const bLinked = isPbId(String(b?.user_id || b?.userId || '').trim()) ? 1 : 0;
+            if (bLinked !== aLinked) return bLinked - aLinked;
+            const aMs = Date.parse(String(a?.updated || a?.updated_at || '')) || 0;
+            const bMs = Date.parse(String(b?.updated || b?.updated_at || '')) || 0;
+            return bMs - aMs;
+          })[0];
+        };
+
+        let matched: any = null;
+        if (requestedUserId && isPbId(requestedUserId)) {
+          matched =
+            pickBestEmp(
+              allEmps.filter((e: any) => String(e?.user_id || e?.userId || '').trim() === requestedUserId)
+            ) ||
+            allEmps.find((e: any) => String(e?.id || '').trim() === requestedUserId) ||
+            null;
+        }
+        if (!matched && cleanEmail) {
+          matched = pickBestEmp(
+            allEmps.filter((e: any) => String(e?.email || '').trim().toLowerCase() === cleanEmail)
           );
-        });
+        }
         if (matched?.id) {
           targetEmpId = String(matched.id);
         }

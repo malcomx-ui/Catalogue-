@@ -182,6 +182,24 @@ function resolveCanonicalRoleFallback(
   return resolveCanonicalRoleMeta(rawRole, rawRoleId, undefined, email, rawRoleTitle);
 }
 
+function scoreCanonicalEmployeeCandidate(record: Record<string, any>): number {
+  let score = 0;
+  if (isValidPocketBaseId(String(record?.id || ''))) score += 1000;
+  if (isValidPocketBaseId(String(record?.user_id || record?.userId || ''))) score += 500;
+  if (record?.has_user_account || record?.is_system_user) score += 100;
+  const updatedMs = Date.parse(String(record?.updated || record?.updated_at || record?.updatedAt || '')) || 0;
+  if (updatedMs > 0) score += updatedMs / 1e13;
+  return score;
+}
+
+function pickCanonicalEmployeeMatch<T extends Record<string, any>>(matches: T[]): T | undefined {
+  if (!Array.isArray(matches) || matches.length === 0) return undefined;
+  if (matches.length === 1) return matches[0];
+  return [...matches].sort(
+    (a, b) => scoreCanonicalEmployeeCandidate(b) - scoreCanonicalEmployeeCandidate(a)
+  )[0];
+}
+
 export function findMatchingEmployee<T extends Record<string, any>>(
   employeesList: T[],
   criteria: { employeeId?: string | null; userId?: string | null; email?: string | null }
@@ -196,17 +214,20 @@ export function findMatchingEmployee<T extends Record<string, any>>(
     if (byEmpId) return byEmpId;
   }
 
+  // Canonical priority: match by user_id first, then normalized email
   if (targetUserId && isValidPocketBaseId(targetUserId)) {
-    const byLinkedUserId = employeesList.find((e) => String(e?.user_id || e?.userId || '') === targetUserId);
+    const byLinkedUserId = pickCanonicalEmployeeMatch(
+      employeesList.filter((e) => String(e?.user_id || e?.userId || '').trim() === targetUserId)
+    );
     if (byLinkedUserId) return byLinkedUserId;
 
-    const byLegacySameId = employeesList.find((e) => String(e?.id || '') === targetUserId);
+    const byLegacySameId = employeesList.find((e) => String(e?.id || '').trim() === targetUserId);
     if (byLegacySameId) return byLegacySameId;
   }
 
   if (cleanEmail) {
-    const byEmail = employeesList.find(
-      (e) => String(e?.email || '').trim().toLowerCase() === cleanEmail
+    const byEmail = pickCanonicalEmployeeMatch(
+      employeesList.filter((e) => String(e?.email || '').trim().toLowerCase() === cleanEmail)
     );
     if (byEmail) return byEmail;
   }
@@ -509,7 +530,8 @@ export async function ensureEmployeeForUser(
   }
 
   let employeesList = options?.existingEmployees;
-  if (!Array.isArray(employeesList)) {
+  const providedSnapshot = Array.isArray(employeesList);
+  if (!providedSnapshot) {
     const empRes = await safePbGetFullList<any>('employees', { pageSize: 200, skipCache: true });
     if (empRes.missingCollection) {
       return { employee: null, employeeId: null, created: false, updated: false };
@@ -517,11 +539,25 @@ export async function ensureEmployeeForUser(
     employeesList = Array.isArray(empRes.data) ? empRes.data : [];
   }
 
-  const matched = findMatchingEmployee(employeesList, {
+  let matched = findMatchingEmployee(employeesList || [], {
     employeeId: userRecord?.employee_id || userRecord?.employeeId,
     userId,
     email: cleanEmail,
   });
+
+  // Always verify against live PocketBase `employees` before creating when caller passed a cached snapshot
+  if (!matched?.id && providedSnapshot) {
+    const liveRes = await safePbGetFullList<any>('employees', { pageSize: 200, skipCache: true });
+    if (liveRes.missingCollection) {
+      return { employee: null, employeeId: null, created: false, updated: false };
+    }
+    const liveList = Array.isArray(liveRes.data) ? liveRes.data : [];
+    matched = findMatchingEmployee(liveList, {
+      employeeId: userRecord?.employee_id || userRecord?.employeeId,
+      userId,
+      email: cleanEmail,
+    });
+  }
 
   const safeFullName = resolveSafeFullName({
     full_name: userRecord?.full_name,
@@ -577,16 +613,22 @@ export async function ensureEmployeeForUser(
       options?.forceRoleSync || existingJobTitleIsPlaceholder
     );
 
+    const normalizedExistingEmail = matched.email ? String(matched.email).trim().toLowerCase() : null;
+    const incomingPhone = userRecord?.phone ? String(userRecord.phone).trim() : '';
+
     const updatePayload: Record<string, any> = {
       full_name: nextFullName || safeFullName || 'Unassigned Staff',
       first_name: nextNames.first_name,
       last_name: nextNames.last_name,
-      email: cleanEmail || matched.email || null,
+      email: cleanEmail || normalizedExistingEmail || null,
       is_employee: true,
       has_user_account: true,
       is_system_user: true,
     };
     if (validUserId) updatePayload.user_id = validUserId;
+    if (incomingPhone && !String(matched.phone_number || '').trim()) {
+      updatePayload.phone_number = incomingPhone;
+    }
     if (shouldUpdateJobTitle) {
       updatePayload.job_title = jobTitleLabel;
     }
@@ -688,15 +730,15 @@ export async function ensureEmployeeForUser(
 
   const createdEmployeeId = String(ins.data.id);
   if (validUserId) {
-    await pb
-      .collection('users')
-      .update(validUserId, {
+    await writePocketBaseUserRecord(
+      (p) => pb.collection('users').update(validUserId, p),
+      {
         employee_id: createdEmployeeId,
         is_employee: true,
         has_user_account: true,
         is_system_user: true,
-      })
-      .catch(() => null);
+      }
+    ).catch(() => null);
   }
 
   invalidatePbCache('pb:list:employees');

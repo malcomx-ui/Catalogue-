@@ -467,10 +467,24 @@ export async function syncFirmUsersToHrModule(options?: {
     const existingById = new Map<string, HrSyncedEmployee>();
     const existingByUserId = new Map<string, HrSyncedEmployee>();
     const existingByEmail = new Map<string, HrSyncedEmployee>();
-    existingEmployees.forEach((emp) => {
-      if (emp.id) existingById.set(emp.id, emp);
-      if (emp.user_id) existingByUserId.set(String(emp.user_id), emp);
-      if (emp.email) existingByEmail.set(emp.email.trim().toLowerCase(), emp);
+    // Prefer linked + most recently updated employee record when indexing canonical lookup maps
+    const sortedExistingEmployees = [...existingEmployees].sort((a, b) => {
+      const aLinked = isValidId(String(a.user_id || '')) ? 1 : 0;
+      const bLinked = isValidId(String(b.user_id || '')) ? 1 : 0;
+      if (bLinked !== aLinked) return bLinked - aLinked;
+      const aMs = Date.parse(String((a as any).updated || (a as any).updated_at || '')) || 0;
+      const bMs = Date.parse(String((b as any).updated || (b as any).updated_at || '')) || 0;
+      return bMs - aMs;
+    });
+    sortedExistingEmployees.forEach((emp) => {
+      if (emp.id && !existingById.has(emp.id)) existingById.set(emp.id, emp);
+      if (emp.user_id && !existingByUserId.has(String(emp.user_id))) {
+        existingByUserId.set(String(emp.user_id), emp);
+      }
+      const normEmpEmail = emp.email ? emp.email.trim().toLowerCase() : '';
+      if (normEmpEmail && !existingByEmail.has(normEmpEmail)) {
+        existingByEmail.set(normEmpEmail, emp);
+      }
     });
 
     const employeesCollectionMissing = Boolean(existingRes.missingCollection);
@@ -684,7 +698,7 @@ export async function syncFirmUsersToHrModule(options?: {
           full_name: finalFullName,
           first_name: row.first_name,
           last_name: row.last_name,
-          email: row.email,
+          email: emailKey || null,
           phone_number: row.phone_number,
           ...buildDobPersistencePayload(row.date_of_birth),
           job_title: row.job_title,
@@ -718,7 +732,9 @@ export async function syncFirmUsersToHrModule(options?: {
           });
           if (created?.id) {
             row.id = String(created.id);
+            row.email = emailKey || row.email || null;
             upsertedCount += 1;
+            existingEmployees.push(row);
             existingById.set(row.id, row);
             if (validUserId) existingByUserId.set(validUserId, row);
             if (emailKey) existingByEmail.set(emailKey, row);
@@ -753,17 +769,26 @@ export async function syncFirmUsersToHrModule(options?: {
           }
         }
       } else if (!readOnly && existing && !employeesCollectionMissing) {
-        // Idempotently repair/ensure bidirectional link, non-blank full_name, and aligned job_title on existing employee
+        // Idempotently repair/ensure bidirectional link, normalized email, non-blank full_name, and aligned fields on existing employee
         const existingJobTitleTrimmed = String(existing.job_title || '').trim();
         const jobTitleNeedsRepair =
           !existingJobTitleTrimmed || existingJobTitleTrimmed !== String(row.job_title || '').trim();
+        const existingEmailRaw = String(existing.email || '').trim();
+        const emailNeedsRepair = Boolean(emailKey && existingEmailRaw !== emailKey);
+        const phoneNeedsRepair = Boolean(!String(existing.phone_number || '').trim() && row.phone_number);
+        const dobNeedsRepair = Boolean(!extractDobFromRecord(existing) && row.date_of_birth);
+        const deptNeedsRepair = Boolean(!String(existing.department || '').trim() && row.department);
         const needsLinkRepair = Boolean(
           (validUserId && String(existing.user_id || '') !== validUserId) ||
             !existing.has_user_account ||
             !existing.is_system_user ||
             existing.is_employee === false ||
             !String((existing as any).full_name || '').trim() ||
-            jobTitleNeedsRepair
+            jobTitleNeedsRepair ||
+            emailNeedsRepair ||
+            phoneNeedsRepair ||
+            dobNeedsRepair ||
+            deptNeedsRepair
         );
         if (needsLinkRepair) {
           try {
@@ -776,6 +801,10 @@ export async function syncFirmUsersToHrModule(options?: {
               has_user_account: true,
               is_system_user: true,
               ...(validUserId ? { user_id: validUserId } : {}),
+              ...(emailNeedsRepair ? { email: emailKey } : {}),
+              ...(phoneNeedsRepair ? { phone_number: row.phone_number } : {}),
+              ...(dobNeedsRepair ? buildDobPersistencePayload(row.date_of_birth, existing) : {}),
+              ...(deptNeedsRepair ? { department: row.department } : {}),
             };
             await pb.collection('employees').update(existing.id, linkUpdatePayload);
             createOutcome = 'updated_link';
@@ -857,26 +886,44 @@ export async function syncFirmUsersToHrModule(options?: {
       const cId = String(candidate.id || '').trim();
       const cUid = String(candidate.user_id || '').trim();
       const cEmail = String(candidate.email || '').trim().toLowerCase();
-      return mergedFinalList.findIndex(
-        (item) =>
-          (cId && String(item.id || '').trim() === cId) ||
-          (cUid && String(item.user_id || '').trim() === cUid) ||
-          (cEmail && String(item.email || '').trim().toLowerCase() === cEmail)
-      );
+      // Canonical match order: user_id first, then record id, then normalized email
+      if (cUid) {
+        const byUid = mergedFinalList.findIndex(
+          (item) => String(item.user_id || '').trim() === cUid
+        );
+        if (byUid >= 0) return byUid;
+      }
+      if (cId) {
+        const byId = mergedFinalList.findIndex(
+          (item) => String(item.id || '').trim() === cId
+        );
+        if (byId >= 0) return byId;
+      }
+      if (cEmail) {
+        return mergedFinalList.findIndex(
+          (item) => String(item.email || '').trim().toLowerCase() === cEmail
+        );
+      }
+      return -1;
     };
 
-    existingEmployees.forEach((emp) => {
+    sortedExistingEmployees.forEach((emp) => {
       if (isPlaceholderFirmStaffRecord(emp)) return;
       const normalizedEmp: HrSyncedEmployee = {
         ...emp,
+        email: emp.email ? String(emp.email).trim().toLowerCase() : null,
         date_of_birth: extractDobFromRecord(emp),
       };
       const idx = findFinalIndex(normalizedEmp);
       if (idx >= 0) {
+        const prev = mergedFinalList[idx];
         mergedFinalList[idx] = {
-          ...mergedFinalList[idx],
           ...normalizedEmp,
-          date_of_birth: extractDobFromRecord(normalizedEmp, mergedFinalList[idx]),
+          ...prev,
+          phone_number: prev.phone_number || normalizedEmp.phone_number || null,
+          date_of_birth: extractDobFromRecord(prev, normalizedEmp),
+          user_id: prev.user_id || normalizedEmp.user_id || null,
+          email: prev.email || normalizedEmp.email || null,
         };
       } else {
         mergedFinalList.push(normalizedEmp);
@@ -884,15 +931,18 @@ export async function syncFirmUsersToHrModule(options?: {
     });
     mappedRows.forEach((row) => {
       if (isPlaceholderFirmStaffRecord(row)) return;
+      const normalizedRowEmail = row.email ? String(row.email).trim().toLowerCase() : null;
       const idx = findFinalIndex(row);
       if (idx >= 0) {
         const prev = mergedFinalList[idx];
         mergedFinalList[idx] = {
           ...prev,
-          email: prev.email || row.email || null,
+          email: normalizedRowEmail || prev.email || null,
           full_name: prev.full_name || row.full_name,
+          phone_number: prev.phone_number || row.phone_number || null,
           job_title: row.job_title || prev.job_title,
           department: row.department || prev.department,
+          status: prev.status || row.status || 'Active',
           date_of_birth: extractDobFromRecord(prev, row),
           user_id: row.user_id || prev.user_id || null,
           is_employee: row.is_employee ?? prev.is_employee ?? true,
@@ -903,7 +953,7 @@ export async function syncFirmUsersToHrModule(options?: {
           is_final_approver: prev.is_final_approver ?? row.is_final_approver,
         };
       } else {
-        mergedFinalList.push(row);
+        mergedFinalList.push({ ...row, email: normalizedRowEmail });
       }
     });
 

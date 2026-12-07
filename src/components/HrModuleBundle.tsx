@@ -407,17 +407,50 @@ async function resolveLivePocketBaseEmployeeId(criteria: {
       skipCache: true,
     });
     const list = Array.isArray(res.data) ? res.data : [];
-    const matched = list.find((row: any) => {
-      const rid = String(row?.id || '').trim();
-      const ruid = String(row?.user_id || row?.userId || '').trim();
-      const remail = String(row?.email || '').trim().toLowerCase();
-      return Boolean(
-        (targetEmpId && rid === targetEmpId) ||
-          (targetUserId && ruid === targetUserId) ||
-          (targetEmail && remail === targetEmail)
+    const pickBest = (candidates: any[]): any | null => {
+      if (candidates.length === 0) return null;
+      if (candidates.length === 1) return candidates[0];
+      return [...candidates].sort((a, b) => {
+        const aLinked = isValidPocketBaseId(String(a?.user_id || a?.userId || '')) ? 1 : 0;
+        const bLinked = isValidPocketBaseId(String(b?.user_id || b?.userId || '')) ? 1 : 0;
+        if (bLinked !== aLinked) return bLinked - aLinked;
+        const aMs = Date.parse(String(a?.updated || a?.updated_at || '')) || 0;
+        const bMs = Date.parse(String(b?.updated || b?.updated_at || '')) || 0;
+        return bMs - aMs;
+      })[0];
+    };
+
+    // 1. Exact valid PocketBase record ID
+    if (targetEmpId && isValidPocketBaseId(targetEmpId)) {
+      const byId = list.find((row: any) => String(row?.id || '').trim() === targetEmpId);
+      if (byId?.id) return String(byId.id);
+    }
+
+    // 2. Canonical match by user_id first
+    if (targetUserId && isValidPocketBaseId(targetUserId)) {
+      const byUserId = pickBest(
+        list.filter((row: any) => String(row?.user_id || row?.userId || '').trim() === targetUserId)
       );
-    });
-    return matched?.id && isValidPocketBaseId(String(matched.id)) ? String(matched.id) : null;
+      if (byUserId?.id && isValidPocketBaseId(String(byUserId.id))) {
+        return String(byUserId.id);
+      }
+      const byLegacyId = list.find((row: any) => String(row?.id || '').trim() === targetUserId);
+      if (byLegacyId?.id && isValidPocketBaseId(String(byLegacyId.id))) {
+        return String(byLegacyId.id);
+      }
+    }
+
+    // 3. Fallback match by normalized email (lowercase/trimmed)
+    if (targetEmail) {
+      const byEmail = pickBest(
+        list.filter((row: any) => String(row?.email || '').trim().toLowerCase() === targetEmail)
+      );
+      if (byEmail?.id && isValidPocketBaseId(String(byEmail.id))) {
+        return String(byEmail.id);
+      }
+    }
+
+    return null;
   } catch {
     return null;
   }
@@ -831,10 +864,39 @@ function mergeEmployeesWithFirmProfiles(
       linked_profile_id: hasSystemAccount ? (matchedProfile?.id || linkedUid) : null,
     };
 
-    const dedupeKey = emailKey || (linkedUid ? `uid:${linkedUid}` : `id:${emp.id}`);
-    const existing = dedupedMap.get(dedupeKey);
-    if (!existing || (mergedRow.source === 'hr_synced' && existing.source !== 'hr_synced')) {
-      dedupedMap.set(dedupeKey, mergedRow);
+    // Canonical deduplication: match by user_id first, then normalized email, preferring linked + most recently updated row
+    const uidKey = linkedUid ? `uid:${String(linkedUid).trim()}` : '';
+    const emailDedupeKey = emailKey ? `email:${emailKey}` : '';
+    const existingByUid = uidKey ? dedupedMap.get(uidKey) : undefined;
+    const existingByEmail = emailDedupeKey ? dedupedMap.get(emailDedupeKey) : undefined;
+    const canonicalKey =
+      (existingByUid ? uidKey : '') ||
+      (existingByEmail ? emailDedupeKey : '') ||
+      uidKey ||
+      emailDedupeKey ||
+      `id:${emp.id}`;
+    const existing = dedupedMap.get(canonicalKey) || existingByUid || existingByEmail;
+    const existingUpdatedMs = existing
+      ? Date.parse(String((existing as any).updated || (existing as any).updated_at || '')) || 0
+      : 0;
+    const shouldReplace =
+      !existing ||
+      (mergedRow.source === 'hr_synced' && existing.source !== 'hr_synced') ||
+      (mergedRow.source === existing.source && empUpdatedMs > existingUpdatedMs);
+    if (shouldReplace) {
+      const combinedRow: HrEmployee = existing
+        ? {
+            ...existing,
+            ...mergedRow,
+            phone_number: mergedRow.phone_number || existing.phone_number || null,
+            date_of_birth: extractDobFromRecord(mergedRow, existing),
+            user_id: mergedRow.user_id || existing.user_id || null,
+            linked_profile_id: mergedRow.linked_profile_id || existing.linked_profile_id || null,
+          }
+        : mergedRow;
+      dedupedMap.set(canonicalKey, combinedRow);
+      if (uidKey && uidKey !== canonicalKey) dedupedMap.delete(uidKey);
+      if (emailDedupeKey && emailDedupeKey !== canonicalKey) dedupedMap.delete(emailDedupeKey);
     }
   });
 
@@ -855,9 +917,19 @@ function mergeEmployeesWithFirmProfiles(
       const resolvedDob = explicitOverrideDob.present
         ? explicitOverrideDob.value
         : extractDobFromRecord(baseEmp, profile);
-      const dedupeKey = emailKey || `uid:${profile.id}`;
-      if (!dedupedMap.has(dedupeKey)) {
-        dedupedMap.set(dedupeKey, {
+      const uidKey = `uid:${profile.id}`;
+      const emailDedupeKey = emailKey ? `email:${emailKey}` : '';
+      const alreadyInMap = Boolean(
+        dedupedMap.has(uidKey) ||
+          (emailDedupeKey && dedupedMap.has(emailDedupeKey)) ||
+          Array.from(dedupedMap.values()).some(
+            (r) =>
+              (isValidPocketBaseId(profile.id) && String(r.user_id || '') === profile.id) ||
+              (emailKey && String(r.email || '').trim().toLowerCase() === emailKey)
+          )
+      );
+      if (!alreadyInMap) {
+        dedupedMap.set(uidKey || emailDedupeKey || `id:${profile.id}`, {
           ...baseEmp,
           ...override,
           id: baseEmp.id,
@@ -1865,36 +1937,42 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     if (emp.source !== 'firm_profile') {
       return emp.id;
     }
+    const cleanEmail = emp.email ? String(emp.email).trim().toLowerCase() : null;
+    const linkedUid = emp.user_id || emp.linked_profile_id || null;
     const resolvedFullName = resolveHrFullName({
       full_name: emp.full_name,
       first_name: emp.first_name,
       last_name: emp.last_name,
-      email: emp.email,
+      email: cleanEmail,
     });
     const row: Record<string, any> = {
       full_name: resolvedFullName,
       first_name: emp.first_name,
       last_name: emp.last_name,
-      email: emp.email || null,
+      email: cleanEmail,
       phone_number: emp.phone_number || null,
       ...buildDobPersistencePayload(extractDobFromRecord(emp), emp),
       job_title: emp.job_title || null,
       department: emp.department || null,
       status: emp.status || 'Active',
-      user_id: emp.user_id || emp.linked_profile_id || null,
+      user_id: linkedUid,
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: true,
       is_system_user: true,
     };
-    const emptyFields = Object.entries(row)
-      .filter(([, v]) => v === undefined || v === null || (typeof v === 'string' && v.trim() === ''))
-      .map(([field, value]) => ({ field, value }));
-    console.log('[HR Sync Debug] ensureEmployeePersisted() final employees payload:', {
-      full_name: row.full_name,
-      email: row.email,
-      emptyOrNullFields: emptyFields,
-      payload: row,
+
+    // Upsert by user_id first, then normalized email, so no duplicate PocketBase `employees` record is created
+    const existingCanonicalId = await resolveLivePocketBaseEmployeeId({
+      userId: linkedUid,
+      email: cleanEmail,
     });
+    if (existingCanonicalId) {
+      const upd = await safePbUpdate<any>('employees', existingCanonicalId, row);
+      invalidatePbCache('pb:list:employees');
+      invalidatePbCache('pb:page:employees');
+      return String(upd.data?.id || existingCanonicalId);
+    }
+
     const ins = await safePbCreate<any>('employees', row);
     if (!ins.error && ins.data?.id) {
       invalidatePbCache('pb:list:employees');
@@ -2284,25 +2362,31 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           }
         }
       } else {
-        const ins = await attemptDirectCreate(payload);
-        if (ins.error || !ins.data?.id) {
-          const existingByEmail = cleanEmail
-            ? await resolveLivePocketBaseEmployeeId({ email: cleanEmail })
+        // Canonical upsert: always check existing PocketBase `employees` by user_id first, then normalized email before creating
+        const existingCanonicalId =
+          effectiveUserId || cleanEmail
+            ? await resolveLivePocketBaseEmployeeId({
+                userId: effectiveUserId,
+                email: cleanEmail,
+              })
             : null;
-          if (existingByEmail) {
-            const upd = await attemptDirectUpdate(existingByEmail, payload);
-            if (upd.error || !upd.data?.id) {
-              pbWriteError = upd.error || ins.error;
-            } else {
-              persistedEmployeeId = String(upd.data.id);
-              persistedRecord = upd.data;
-            }
+        if (existingCanonicalId) {
+          resolvedTargetEmpId = existingCanonicalId;
+          const upd = await attemptDirectUpdate(existingCanonicalId, payload);
+          if (upd.error || !upd.data?.id) {
+            pbWriteError = upd.error || new Error('Failed to update existing employee record.');
           } else {
-            pbWriteError = ins.error || new Error('Failed to add employee record.');
+            persistedEmployeeId = String(upd.data.id);
+            persistedRecord = upd.data;
           }
         } else {
-          persistedEmployeeId = String(ins.data.id);
-          persistedRecord = ins.data;
+          const ins = await attemptDirectCreate(payload);
+          if (ins.error || !ins.data?.id) {
+            pbWriteError = ins.error || new Error('Failed to add employee record.');
+          } else {
+            persistedEmployeeId = String(ins.data.id);
+            persistedRecord = ins.data;
+          }
         }
       }
 
