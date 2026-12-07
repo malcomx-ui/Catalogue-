@@ -540,9 +540,22 @@ async function upsertCanonicalPocketBaseEmployee(input: {
     let upd = await runWithPruning((body) => safePbUpdate<any>('employees', targetId!, body), input.payload);
     if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 404) {
       const resolvedId = await resolveLivePocketBaseEmployeeId({
+        employeeId: targetId,
         userId: targetUserId || null,
         email: cleanEmail || null,
       });
+      if (resolvedId && resolvedId === targetId) {
+        // Record still exists in PocketBase: HTTP 404 on PATCH means PocketBase `employees` updateRule denied this role
+        const pbUrl = `${pocketbaseUrl}/api/collections/employees/records/${encodeURIComponent(targetId)}`;
+        return {
+          ok: false,
+          employee: null,
+          employeeId: targetId,
+          status: 404,
+          error: `PocketBase rejected employee record update: permission denied by employees Update Rule (${pbUrl} — HTTP 404).`,
+          rawError: upd.error,
+        };
+      }
       if (resolvedId && resolvedId !== targetId) {
         targetId = resolvedId;
         upd = await runWithPruning((body) => safePbUpdate<any>('employees', targetId!, body), input.payload);
@@ -631,6 +644,7 @@ async function saveEmployeeViaServerApi(input: {
   payload: Record<string, any>;
   isFinanceAssistant?: boolean;
   profileSyncOnly?: boolean;
+  skipDirectPbFallback?: boolean;
 }): Promise<{
   ok: boolean;
   employee: any;
@@ -651,7 +665,7 @@ async function saveEmployeeViaServerApi(input: {
     (!contentType.includes('application/json') && parsedJson === null);
 
   const runDirectPbFallback = async (apiFallbackLabel: string) => {
-    if (input.profileSyncOnly) {
+    if (input.profileSyncOnly || input.skipDirectPbFallback) {
       return {
         ok: false,
         employee: null,
@@ -1621,6 +1635,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const isFinanceAssistantOnly = !isSuperAdmin && !isManagingPartner && isFinanceAssistantUser(currentUser);
   const isFinanceAssistant = !isSuperAdmin && !isManagingPartner && isAnyFinanceAssistantUser(currentUser);
   const canAddEmployees = isAuthorized && !leaveRequestsOnly && !isFinanceAssistantOnly;
+  const canEditEmployees = isAuthorized && !leaveRequestsOnly;
   const canApproveRequisitions = canApproveCashRequisitions(currentUser);
   const pendingRequisitionsCount = useMemo(
     () =>
@@ -2287,7 +2302,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const handleSaveEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canAddEmployees && !editingEmployee) {
-      showCleanMessage('Adding new employee records requires Super Admin or Admin & Finance Assistant authorization.', 'warning');
+      showCleanMessage('Adding new employee records requires Super Admin, Managing Partner, HR Manager, or Admin & Finance Assistant authorization.', 'warning');
+      return;
+    }
+    if (!canEditEmployees && editingEmployee) {
+      showCleanMessage('You do not have permission to update employee records.', 'warning');
       return;
     }
     if (!empForm.first_name.trim() || !empForm.last_name.trim()) {
@@ -2379,13 +2398,21 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       department: empForm.department.trim() || null,
       status: empForm.status || 'Active',
       is_employee: effectiveIsEmployee,
-      has_user_account: effectiveHasUserAccount,
-      is_system_user: effectiveHasUserAccount,
-      ...(isCreatingNewEmployee ? { user_id: null } : effectiveUserId ? { user_id: effectiveUserId } : {}),
+      ...(isCreatingNewEmployee
+        ? {
+            has_user_account: false,
+            is_system_user: false,
+          }
+        : isSuperAdmin
+        ? {
+            has_user_account: effectiveHasUserAccount,
+            is_system_user: effectiveHasUserAccount,
+            user_id: effectiveUserId,
+          }
+        : {}),
       ...(isFinanceAssistant
         ? {}
         : {
-            user_id: isCreatingNewEmployee ? null : effectiveUserId,
             is_level1_approver: effectiveL1,
             is_level2_approver: effectiveL2,
             is_final_approver: effectiveFinal,
@@ -2432,53 +2459,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         let persistedViaServer = false;
         let directPbError: any = null;
 
-        let liveEmpId: string | null =
-          editingEmployee.source !== 'firm_profile' && isValidPocketBaseId(targetEmployeeId)
-            ? targetEmployeeId
-            : await resolveLivePocketBaseEmployeeId({
-                employeeId: targetEmployeeId,
-                userId: targetUserId,
-                email: cleanEmail || editingEmployee.email,
-              });
-
-        if (liveEmpId) {
-          let upd = await safePbUpdate<any>('employees', liveEmpId, dobPersistencePayload);
-          if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 404) {
-            const resolvedId = await resolveLivePocketBaseEmployeeId({
-              userId: targetUserId,
-              email: cleanEmail || editingEmployee.email,
-            });
-            if (resolvedId && resolvedId !== liveEmpId) {
-              liveEmpId = resolvedId;
-              upd = await safePbUpdate<any>('employees', liveEmpId, dobPersistencePayload);
-            } else {
-              liveEmpId = null;
-            }
-          }
-          if (liveEmpId) {
-            if (upd.error) {
-              directPbError = upd.error;
-            } else {
-              targetEmployeeId = String(upd.data?.id || liveEmpId);
-              returnedDob = normalizedDob ? (extractDobFromRecord(upd.data) ?? normalizedDob) : null;
-            }
-          }
-        }
-
-        if (!liveEmpId) {
-          let res = await safePbCreate<any>('employees', payload);
-          if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
-            const pruned = pruneRejectedPbFields(payload, res.error);
-            if (pruned) {
-              res = await safePbCreate<any>('employees', pruned);
-            }
-          }
-          if (res.error || !res.data?.id) {
-            directPbError = res.error || new Error('Failed to create employee record for birthday update.');
-          } else {
-            targetEmployeeId = String(res.data.id);
-            returnedDob = normalizedDob ? (extractDobFromRecord(res.data) ?? normalizedDob) : null;
-          }
+        const dobDirectRes = await upsertCanonicalPocketBaseEmployee({
+          employeeId: editingEmployee.id,
+          userId: targetUserId,
+          email: cleanEmail || editingEmployee.email,
+          payload:
+            editingEmployee.source !== 'firm_profile' && isValidPocketBaseId(editingEmployee.id)
+              ? dobPersistencePayload
+              : payload,
+          preferDirectId: Boolean(
+            editingEmployee.source !== 'firm_profile' && isValidPocketBaseId(editingEmployee.id)
+          ),
+        });
+        const liveEmpId: string | null = dobDirectRes.employeeId;
+        if (dobDirectRes.ok && dobDirectRes.employee?.id) {
+          targetEmployeeId = String(dobDirectRes.employee.id);
+          returnedDob = normalizedDob ? (extractDobFromRecord(dobDirectRes.employee) ?? normalizedDob) : null;
+        } else {
+          directPbError = dobDirectRes.rawError || new Error(dobDirectRes.error || 'Failed to update birthday in PocketBase.');
         }
 
         if (directPbError) {
@@ -2489,10 +2487,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             branchId: empForm.user_branch_id,
             payload,
             isFinanceAssistant: isFinanceAssistantOnly,
+            skipDirectPbFallback: true,
           });
           if (!serverRes.ok || !serverRes.employee?.id) {
             throw new Error(
               serverRes.error ||
+                dobDirectRes.error ||
                 formatDirectPbEmployeeError(
                   directPbError,
                   liveEmpId || targetEmployeeId,
@@ -2632,6 +2632,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           branchId: empForm.user_branch_id,
           payload,
           isFinanceAssistant: isFinanceAssistantOnly,
+          skipDirectPbFallback: true,
         });
         if (!serverRes.ok || !serverRes.employee?.id) {
           throw new Error(
