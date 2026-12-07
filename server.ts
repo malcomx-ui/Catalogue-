@@ -3909,12 +3909,18 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
       const rawNameNorm = rawName.toLowerCase().replace(/\s+/g, ' ');
       if (
         (!email && !validUid) ||
+        uid === 'user-admin-ftp' ||
+        uid === 'user-clerk-ftp' ||
         email === 'staff@mkadvocates.ug' ||
         email === 'sarah.namatovu@mkadvocates.ug' ||
+        email === 'admin.fortportal@mkadvocates.ug' ||
+        email === 'clerk.fortportal@mkadvocates.ug' ||
         rawNameNorm === 'firm staff' ||
         rawNameNorm === 'firm_staff' ||
         rawNameNorm === 'adv. sarah namatovu' ||
-        rawNameNorm === 'sarah namatovu'
+        rawNameNorm === 'sarah namatovu' ||
+        rawNameNorm === 'joanita akello' ||
+        rawNameNorm === 'ivan sserunjogi'
       ) {
         continue;
       }

@@ -51,12 +51,22 @@ const PLACEHOLDER_FIRM_STAFF_EMAILS = new Set([
 
 const REMOVED_SEEDED_STAFF_EMAILS = new Set([
   'sarah.namatovu@mkadvocates.ug',
+  'admin.fortportal@mkadvocates.ug',
+  'clerk.fortportal@mkadvocates.ug',
 ]);
 
 const REMOVED_SEEDED_STAFF_NAMES = new Set([
   'adv. sarah namatovu',
   'adv sarah namatovu',
   'sarah namatovu',
+  'joanita akello',
+  'ivan sserunjogi',
+]);
+
+const REMOVED_SEEDED_STAFF_IDS = new Set([
+  'user-adv-1',
+  'user-admin-ftp',
+  'user-clerk-ftp',
 ]);
 
 export function isPlaceholderFirmStaffName(rawName?: string | null): boolean {
@@ -76,6 +86,9 @@ export function isPlaceholderFirmStaffRecord(record: Record<string, any> | null 
   const idClean = String(record.id || record.employee_id || record.employeeId || '')
     .trim()
     .toLowerCase();
+  const userIdClean = String(record.user_id || record.userId || '')
+    .trim()
+    .toLowerCase();
   const emailClean = String(record.email || '').trim().toLowerCase();
   const fullNameClean = String(record.full_name || record.fullName || record.name || '').trim();
   const combinedParts = `${String(record.first_name || record.firstName || '').trim()} ${String(
@@ -85,7 +98,8 @@ export function isPlaceholderFirmStaffRecord(record: Record<string, any> | null 
   const normalizedCombined = combinedParts.toLowerCase().replace(/\s+/g, ' ');
 
   if (
-    idClean === 'user-adv-1' ||
+    REMOVED_SEEDED_STAFF_IDS.has(idClean) ||
+    (userIdClean && REMOVED_SEEDED_STAFF_IDS.has(userIdClean)) ||
     (emailClean && REMOVED_SEEDED_STAFF_EMAILS.has(emailClean)) ||
     (normalizedFullName && REMOVED_SEEDED_STAFF_NAMES.has(normalizedFullName)) ||
     (normalizedCombined && REMOVED_SEEDED_STAFF_NAMES.has(normalizedCombined))

@@ -461,7 +461,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
           const validUsers = parsed
-            .filter((u: any) => u && u.id && u.email && !isDemoLawyerName(u.name))
+            .filter((u: any) => u && u.id && u.email && !isDemoLawyerName(u.name) && !isPlaceholderFirmStaffRecord(u))
             .map((u: any) => {
               const rMeta = resolveUserRoleMeta(
                 u.role,

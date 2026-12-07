@@ -437,32 +437,6 @@ export const INITIAL_USERS: User[] = [
     password: 'Admin@2026',
     advocateRollNo: 'MK/ADV/001',
   },
-  {
-    id: 'user-admin-ftp',
-    name: 'Joanita Akello',
-    email: 'admin.fortportal@mkadvocates.ug',
-    role: 'branch_admin',
-    roleId: 'role-admin',
-    roleTitle: CANONICAL_ROLE_TITLES.branch_admin,
-    branchId: 'ftp-reg',
-    branchName: 'Fort Portal Office',
-    isSuperAdmin: false,
-    isBranchAdmin: true,
-    password: 'Branch@2026',
-  },
-  {
-    id: 'user-clerk-ftp',
-    name: 'Ivan Sserunjogi',
-    email: 'clerk.fortportal@mkadvocates.ug',
-    role: 'clerk',
-    roleId: 'role-clerk',
-    roleTitle: CANONICAL_ROLE_TITLES.clerk,
-    branchId: 'ftp-reg',
-    branchName: 'Fort Portal Office',
-    isSuperAdmin: false,
-    isBranchAdmin: false,
-    password: 'Clerk@2026',
-  },
 ];
 
 export const DEMO_USERS: User[] = INITIAL_USERS;
