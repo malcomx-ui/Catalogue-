@@ -56,6 +56,7 @@ const REMOVED_SEEDED_STAFF_EMAILS = new Set([
   'sarah.namatovu@mkadvocates.ug',
   'admin.fortportal@mkadvocates.ug',
   'clerk.fortportal@mkadvocates.ug',
+  'liliankobusingye@mkadvocates.ug',
 ]);
 
 const REMOVED_SEEDED_STAFF_NAMES = new Set([
@@ -64,6 +65,7 @@ const REMOVED_SEEDED_STAFF_NAMES = new Set([
   'sarah namatovu',
   'joanita akello',
   'ivan sserunjogi',
+  'lilian kobusingye',
 ]);
 
 const REMOVED_SEEDED_STAFF_IDS = new Set([
@@ -369,6 +371,7 @@ export async function reconcileUserEmployeeLinks(
   }
 
   const needsWork = orphanedEmployeeIndices.length > 0 || usersList.some((u) => {
+    if (isPlaceholderFirmStaffRecord(u)) return false;
     const uid = String(u?.id || '').trim();
     const cleanEmail = String(u?.email || '').trim().toLowerCase();
     if (!isValidPocketBaseId(uid) && !cleanEmail) return false;
@@ -443,6 +446,7 @@ export async function reconcileUserEmployeeLinks(
     }
 
     for (const u of usersList) {
+      if (isPlaceholderFirmStaffRecord(u)) continue;
       const uid = String(u?.id || '').trim();
       const cleanEmail = String(u?.email || '').trim().toLowerCase();
       if (!isValidPocketBaseId(uid) && !cleanEmail) continue;
@@ -541,6 +545,10 @@ export async function ensureEmployeeForUser(
   // every `users` record automatically links to `employees` unless caller explicitly passes false.
   const explicitIsEmployee =
     options?.isEmployee !== undefined ? Boolean(options.isEmployee) : true;
+
+  if (isPlaceholderFirmStaffRecord(userRecord)) {
+    return { employee: null, employeeId: null, created: false, updated: false };
+  }
 
   if (!explicitIsEmployee) {
     return { employee: null, employeeId: null, created: false, updated: false };

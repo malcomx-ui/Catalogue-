@@ -3775,10 +3775,33 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       }
     }
 
+    const isExcludedDuplicateProfile = (rec: any): boolean => {
+      if (!rec || typeof rec !== 'object') return false;
+      const em = String(rec.email || '').trim().toLowerCase();
+      if (em === 'liliankobusingye@mkadvocates.ug') return true;
+      const fullNorm = String(rec.full_name || rec.fullName || rec.name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+      const combinedNorm = `${String(rec.first_name || rec.firstName || '').trim()} ${String(
+        rec.last_name || rec.lastName || ''
+      ).trim()}`
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+      return fullNorm === 'lilian kobusingye' || combinedNorm === 'lilian kobusingye';
+    };
+
     const dbUsersByEmail = new Map<string, any>();
     const dbUsersById = new Map<string, any>();
     (db.users || []).forEach((u: any) => {
-      if (isRecentlyDeletedUser(u?.id, u?.email) || isPersistedDeletedUser(db, u?.id, u?.email)) return;
+      if (
+        isExcludedDuplicateProfile(u) ||
+        isRecentlyDeletedUser(u?.id, u?.email) ||
+        isPersistedDeletedUser(db, u?.id, u?.email)
+      ) {
+        return;
+      }
       const em = String(u.email || '').trim().toLowerCase();
       if (em) dbUsersByEmail.set(em, { ...u, full_name: u.name });
       if (u.id) dbUsersById.set(String(u.id), { ...u, full_name: u.name });
@@ -3793,6 +3816,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       });
 
       (pbEmployees || []).forEach((emp: any) => {
+        if (isExcludedDuplicateProfile(emp)) return;
         const em = String(emp?.email || '').trim().toLowerCase();
         if (!em || em === 'staff@mkadvocates.ug' || em.startsWith('firm_staff') || em.startsWith('firmstaff')) return;
         const empId = String(emp?.id || '').trim();
@@ -3872,6 +3896,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
 
     // Overlay PocketBase users records (preserving newer server db.users updates if PB omitted custom fields or had older timestamp)
     pbUsers.forEach((p: any) => {
+      if (isExcludedDuplicateProfile(p)) return;
       const em = String(p.email || '').trim().toLowerCase();
       if (!em || em === 'staff@mkadvocates.ug') return;
       if (isRecentlyDeletedUser(p.id, em) || isPersistedDeletedUser(db, p.id, em)) return;
@@ -4064,12 +4089,14 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
         email === 'sarah.namatovu@mkadvocates.ug' ||
         email === 'admin.fortportal@mkadvocates.ug' ||
         email === 'clerk.fortportal@mkadvocates.ug' ||
+        email === 'liliankobusingye@mkadvocates.ug' ||
         rawNameNorm === 'firm staff' ||
         rawNameNorm === 'firm_staff' ||
         rawNameNorm === 'adv. sarah namatovu' ||
         rawNameNorm === 'sarah namatovu' ||
         rawNameNorm === 'joanita akello' ||
-        rawNameNorm === 'ivan sserunjogi'
+        rawNameNorm === 'ivan sserunjogi' ||
+        rawNameNorm === 'lilian kobusingye'
       ) {
         continue;
       }

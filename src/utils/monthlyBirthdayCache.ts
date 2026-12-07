@@ -252,7 +252,10 @@ export function readMonthlyStaffBirthdaysCache(
   if (mem && mem.yearMonth === yearMonth) {
     return {
       ...mem,
-      items: sortMonthlyRecords(mem.items, now),
+      items: sortMonthlyRecords(
+        mem.items.filter((item) => item && !isPlaceholderFirmStaffRecord(item)),
+        now
+      ),
     };
   }
 
@@ -278,7 +281,12 @@ export function readMonthlyStaffBirthdaysCache(
       year: parsed.year || year,
       month: parsed.month || month,
       generatedAt: parsed.generatedAt || new Date().toISOString(),
-      items: sortMonthlyRecords(parsed.items as MonthlyBirthdayStaffRecord[], now),
+      items: sortMonthlyRecords(
+        (parsed.items as MonthlyBirthdayStaffRecord[]).filter(
+          (item) => item && !isPlaceholderFirmStaffRecord(item)
+        ),
+        now
+      ),
     };
     memoryMonthlyCache.set(cacheKey, validated);
     purgeStaleMonthlyBirthdayKeys(cacheKey);
@@ -299,7 +307,10 @@ export function writeMonthlyStaffBirthdaysCache(
     year,
     month,
     generatedAt: now.toISOString(),
-    items: sortMonthlyRecords(items, now),
+    items: sortMonthlyRecords(
+      items.filter((item) => item && !isPlaceholderFirmStaffRecord(item)),
+      now
+    ),
   };
 
   memoryMonthlyCache.set(cacheKey, payload);
