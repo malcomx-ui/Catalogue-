@@ -43,6 +43,7 @@ import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
 } from '../lib/staffEmployeeLink';
 import { useApp } from '../context/AppContext';
+import { SupabaseService } from '../lib/supabase';
 import {
   CANONICAL_ROLE_IDS,
   resolveCanonicalRoleFromTitle,
@@ -2753,22 +2754,51 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       showCleanMessage('Only Super Administrators can delete employee records.', 'warning');
       return;
     }
-    if (emp.source === 'firm_profile') {
+    const cleanEmpEmail = String(emp.email || '').trim().toLowerCase();
+    if (cleanEmpEmail === 'infosightug@gmail.com' || emp.user_id === 'user-admin' || emp.id === 'user-admin') {
       setConfirmDeleteId(null);
-      showCleanMessage(
-        'This staff member is linked from active firm user accounts. Suspend or manage their login account under Access Roles & Staff.',
-        'info'
-      );
+      showCleanMessage('The primary Firm Owner account cannot be removed.', 'warning');
       return;
     }
     try {
-      const { error } = await safePbDelete('employees', emp.id);
-      if (error) throw new Error(formatPocketBaseError(error, 'Failed to delete employee record.'));
-      invalidatePbCache('pb:list:employees');
-      invalidatePbCache('pb:page:employees');
+      const targetUserId = String(emp.user_id || emp.id || '').trim();
+      const delRes = await SupabaseService.deleteStaffWithResult(
+        targetUserId,
+        emp.email || undefined,
+        emp.id
+      );
+      if (!delRes.success) {
+        throw new Error(delRes.error || 'Failed to delete user and employee record from backend.');
+      }
+      const removedIds = new Set<string>(
+        [emp.id, emp.user_id, ...(delRes.deletedEmployeeIds || [])]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+      );
+      setEmployees((prev) =>
+        prev.filter((item) => {
+          const em = String(item.email || '').trim().toLowerCase();
+          if (cleanEmpEmail && em === cleanEmpEmail) return false;
+          const ids = [item.id, (item as any).employee_id, item.user_id]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean);
+          return !ids.some((id) => removedIds.has(id));
+        })
+      );
+      setUnifiedStaffDirectory((prev) =>
+        prev.filter((member) => {
+          const em = String(member.email || '').trim().toLowerCase();
+          if (cleanEmpEmail && em === cleanEmpEmail) return false;
+          const ids = [member.id, member.employeeId, member.userId]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean);
+          return !ids.some((id) => removedIds.has(id));
+        })
+      );
       setConfirmDeleteId(null);
+      await refreshStaffFromSupabase?.(true);
       await loadHrData({ forceRefresh: true });
-      showCleanMessage(`Removed HR record for ${emp.first_name} ${emp.last_name}.`, 'success');
+      showCleanMessage(`Permanently removed ${emp.first_name} ${emp.last_name} from the system.`, 'success');
     } catch (err: any) {
       const msg = err?.message || 'Failed to delete employee record.';
       setErrorMsg(msg);

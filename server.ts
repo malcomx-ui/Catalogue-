@@ -3499,65 +3499,87 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
       return res.status(403).json({ success: false, error: 'Primary Firm Owner account cannot be deleted.' });
     }
 
-    const superuserToken = isStrictPbSuperAdmin ? await getPbSuperuserToken() : null;
+    const superuserToken = await getPbSuperuserToken();
     const effectivePbToken = superuserToken || bearerToken;
+    const isPbId = (val: string) => /^[a-zA-Z0-9]{15}$/.test(val);
 
     let pbUserRecord: any = null;
-    let pbDeleteId = targetId;
-    const deletedEmployeeIds: string[] = [];
+    const deletedUserIds = new Set<string>();
+    const deletedEmployeeIds = new Set<string>();
+    let pbUsersDeleted = false;
     let pbEmployeesDeleted = false;
 
     if (effectivePbToken) {
-      if (pbDeleteId) {
+      const matchedPbUsers: any[] = [];
+      const addMatchedPbUser = (u: any) => {
+        if (!u?.id) return;
+        const uid = String(u.id).trim();
+        if (!uid) return;
+        if (!matchedPbUsers.some((existing) => String(existing.id).trim() === uid)) {
+          matchedPbUsers.push(u);
+        }
+        if (!pbUserRecord) pbUserRecord = u;
+      };
+
+      if (targetId && isPbId(targetId)) {
         const directUser = await pbRequest<any>(
-          `/api/collections/users/records/${encodeURIComponent(pbDeleteId)}`,
+          `/api/collections/users/records/${encodeURIComponent(targetId)}`,
           { token: effectivePbToken }
         );
         if (directUser.ok && directUser.data?.id) {
-          pbUserRecord = directUser.data;
+          addMatchedPbUser(directUser.data);
         }
       }
-      if (!pbUserRecord && effectiveEmail) {
+      if (effectiveEmail) {
         const usersByEmail = await pbListCollection<any>('users', effectivePbToken, {
           filter: `email="${escapePbFilter(effectiveEmail)}"`,
         });
-        if (usersByEmail[0]?.id) {
-          pbUserRecord = usersByEmail[0];
-          pbDeleteId = String(usersByEmail[0].id);
-        }
+        usersByEmail.forEach(addMatchedPbUser);
       }
 
-      const resolvedUserEmail = effectiveEmail || String(pbUserRecord?.email || '').trim().toLowerCase();
+      const resolvedUserEmail =
+        effectiveEmail ||
+        String(
+          matchedPbUsers.find((u) => u?.email)?.email || pbUserRecord?.email || ''
+        )
+          .trim()
+          .toLowerCase();
       if (resolvedUserEmail === 'infosightug@gmail.com') {
         return res.status(403).json({ success: false, error: 'Primary Firm Owner account cannot be deleted.' });
       }
 
-      // 1. Delete matching PocketBase `users` record
-      if (pbDeleteId) {
-        const pbDel = await pbRequest<any>(
-          `/api/collections/users/records/${encodeURIComponent(pbDeleteId)}`,
-          {
-            method: 'DELETE',
-            token: effectivePbToken,
-          }
-        );
-        if (!pbDel.ok && pbDel.status !== 404) {
-          return res.status(pbDel.status >= 400 ? pbDel.status : 400).json({
-            success: false,
-            error: formatServerPbError(pbDel, 'PocketBase rejected user account deletion.'),
-          });
-        }
-      }
+      // Discover all matching PocketBase `employees` records first so any linked `user_id` is also deleted
+      const localDbEmployees: any[] = Array.isArray((db as any).employees) ? (db as any).employees : [];
+      const matchedLocalEmpIds = localDbEmployees
+        .filter((e: any) => {
+          const eid = String(e?.id || '').trim();
+          const uid = String(e?.user_id || e?.userId || '').trim();
+          const em = String(e?.email || '').trim().toLowerCase();
+          return Boolean(
+            (rawEmployeeId && eid === rawEmployeeId) ||
+              (targetId && (eid === targetId || uid === targetId)) ||
+              (resolvedUserEmail && em === resolvedUserEmail)
+          );
+        })
+        .map((e: any) => String(e?.id || '').trim())
+        .filter(Boolean);
 
-      // 2. Cascade-delete all matching PocketBase `employees` records (by user_id, employee record ID, or normalized email)
       const empIdHints = new Set(
         [
           rawEmployeeId,
-          String(pbUserRecord?.employee_id || pbUserRecord?.employeeId || '').trim(),
+          ...matchedPbUsers.map((u) => String(u?.employee_id || u?.employeeId || '').trim()),
           String((matched as any)?.employeeId || (matched as any)?.employee_id || '').trim(),
+          ...matchedLocalEmpIds,
         ].filter(Boolean)
       );
-      const userIdHints = new Set([pbDeleteId, targetId].filter(Boolean));
+      const userIdHints = new Set(
+        [
+          targetId,
+          ...matchedPbUsers.map((u) => String(u.id).trim()),
+          String((matched as any)?.userId || (matched as any)?.user_id || '').trim(),
+        ].filter(Boolean)
+      );
+
       const employees = await pbListCollection<any>('employees', effectivePbToken);
       const matchingEmployees = employees.filter((e: any) => {
         if (!e?.id) return false;
@@ -3571,9 +3593,49 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
         );
       });
 
-      for (const emp of matchingEmployees) {
-        const empId = String(emp.id).trim();
-        if (!empId) continue;
+      const pbUserIdsToDelete = new Set<string>();
+      matchedPbUsers.forEach((u) => {
+        const uid = String(u.id).trim();
+        if (isPbId(uid)) pbUserIdsToDelete.add(uid);
+      });
+      if (targetId && isPbId(targetId) && !matchingEmployees.some((e) => String(e.id).trim() === targetId)) {
+        pbUserIdsToDelete.add(targetId);
+      }
+      matchingEmployees.forEach((emp) => {
+        const linkedUid = String(emp?.user_id || emp?.userId || '').trim();
+        if (isPbId(linkedUid)) pbUserIdsToDelete.add(linkedUid);
+      });
+
+      // 1. Delete ALL matching PocketBase `users` records
+      for (const uid of pbUserIdsToDelete) {
+        const pbDel = await pbRequest<any>(
+          `/api/collections/users/records/${encodeURIComponent(uid)}`,
+          {
+            method: 'DELETE',
+            token: effectivePbToken,
+          }
+        );
+        if (!pbDel.ok && pbDel.status !== 404) {
+          return res.status(pbDel.status >= 400 ? pbDel.status : 400).json({
+            success: false,
+            error: formatServerPbError(pbDel, 'PocketBase rejected user account deletion.'),
+          });
+        }
+        deletedUserIds.add(uid);
+      }
+      pbUsersDeleted = true;
+
+      // 2. Cascade-delete ALL matching PocketBase `employees` records
+      const pbEmpIdsToDelete = new Set<string>();
+      matchingEmployees.forEach((emp) => {
+        const eid = String(emp?.id || '').trim();
+        if (eid) pbEmpIdsToDelete.add(eid);
+      });
+      empIdHints.forEach((hintId) => {
+        if (isPbId(hintId)) pbEmpIdsToDelete.add(hintId);
+      });
+
+      for (const empId of pbEmpIdsToDelete) {
         const empDel = await pbRequest<any>(
           `/api/collections/employees/records/${encodeURIComponent(empId)}`,
           {
@@ -3587,54 +3649,66 @@ app.delete(['/api/users/:id', '/api/staff/:id'], async (req: Request, res: Respo
             error: formatServerPbError(empDel, 'PocketBase rejected employee record deletion.'),
           });
         }
-        deletedEmployeeIds.push(empId);
+        deletedEmployeeIds.add(empId);
       }
-
-      // Also attempt direct delete for any explicit employeeId hint not already handled above
-      for (const hintId of empIdHints) {
-        if (deletedEmployeeIds.includes(hintId) || !/^[a-zA-Z0-9]{15}$/.test(hintId)) continue;
-        const empDel = await pbRequest<any>(
-          `/api/collections/employees/records/${encodeURIComponent(hintId)}`,
-          {
-            method: 'DELETE',
-            token: effectivePbToken,
-          }
-        );
-        if (!empDel.ok && empDel.status !== 404) {
-          return res.status(empDel.status >= 400 ? empDel.status : 400).json({
-            success: false,
-            error: formatServerPbError(empDel, 'PocketBase rejected employee record deletion.'),
-          });
-        }
-        if (empDel.ok) {
-          deletedEmployeeIds.push(hintId);
-        }
-      }
-
       pbEmployeesDeleted = true;
     }
 
+    const deletedUserIdList = Array.from(deletedUserIds);
+    const deletedEmployeeIdList = Array.from(deletedEmployeeIds);
+    const primaryDeletedId = deletedUserIdList[0] || targetId || deletedEmployeeIdList[0] || '';
     const finalEmail = effectiveEmail || String(pbUserRecord?.email || '').trim().toLowerCase();
     const deletedIds = new Set(
-      [targetId, pbDeleteId, rawEmployeeId, ...deletedEmployeeIds].filter(Boolean)
+      [targetId, rawEmployeeId, ...deletedUserIdList, ...deletedEmployeeIdList].filter(Boolean)
     );
-    persistDeletedUser(db, pbDeleteId || targetId, finalEmail);
+    persistDeletedUser(db, primaryDeletedId, finalEmail);
     deletedIds.forEach((delId) => {
       persistDeletedUser(db, delId, finalEmail);
     });
 
-    db.users = (db.users || []).filter(
-      (u) => !(
-        (u.id && deletedIds.has(String(u.id))) ||
-        ((u as any).employeeId && deletedIds.has(String((u as any).employeeId))) ||
-        (finalEmail && u.email?.toLowerCase() === finalEmail)
+    const matchesDeletedIdentity = (record: any): boolean => {
+      if (!record || typeof record !== 'object') return false;
+      const recEmail = String(
+        record.email || record.userEmail || record.user_email || ''
       )
-    );
+        .trim()
+        .toLowerCase();
+      if (finalEmail && recEmail === finalEmail) return true;
+      const recIds = [
+        record.id,
+        record.userId,
+        record.user_id,
+        record.employeeId,
+        record.employee_id,
+      ]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      return recIds.some((rid) => deletedIds.has(rid));
+    };
+
+    // Clean ALL central server DB stores: users, employees, branch staff lists, and login sessions
+    db.users = (db.users || []).filter((u) => !matchesDeletedIdentity(u));
+    if (Array.isArray((db as any).employees)) {
+      (db as any).employees = (db as any).employees.filter((e: any) => !matchesDeletedIdentity(e));
+    }
+    if (Array.isArray(db.branches)) {
+      db.branches = db.branches.map((branch: any) =>
+        Array.isArray(branch?.staff)
+          ? { ...branch, staff: branch.staff.filter((s: any) => !matchesDeletedIdentity(s)) }
+          : branch
+      );
+    }
+    if (Array.isArray(db.loginSessions)) {
+      db.loginSessions = db.loginSessions.filter((sess: any) => !matchesDeletedIdentity(sess));
+    }
+
     writeDatabase(db);
     return res.json({
       success: true,
-      deletedId: pbDeleteId || targetId,
-      deletedEmployeeIds,
+      deletedId: primaryDeletedId,
+      deletedUserIds: deletedUserIdList,
+      deletedEmployeeIds: deletedEmployeeIdList,
+      pbUsersDeleted,
       pbEmployeesDeleted,
       email: finalEmail || undefined,
     });

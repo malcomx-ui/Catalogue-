@@ -1512,13 +1512,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     options?: { pruneMissing?: boolean; deletedEmails?: string[]; deletedIds?: string[] }
   ): User[] => {
     const pruneMissing = Boolean(options?.pruneMissing);
+    const localDeleted = readDeletedUsersLocally();
     const deletedEmailSet = new Set(
-      (options?.deletedEmails || [])
+      [
+        ...(options?.deletedEmails || []),
+        ...localDeleted.map((d) => d?.email || ''),
+      ]
         .map((e) => String(e || '').trim().toLowerCase())
         .filter((e) => e && e !== 'infosightug@gmail.com')
     );
     const deletedIdSet = new Set(
-      (options?.deletedIds || [])
+      [
+        ...(options?.deletedIds || []),
+        ...localDeleted.map((d) => d?.id || ''),
+      ]
         .map((id) => String(id || '').trim())
         .filter((id) => id && id !== 'user-admin')
     );
@@ -3040,15 +3047,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const targetEmailLower = String(target?.email || '').trim().toLowerCase();
     if (targetEmailLower === 'infosightug@gmail.com' || userId === 'user-admin') return false;
 
-    // 1. Optimistic removal from local state + persistent cache
+    // 1. Optimistic removal from local state + persistent caches (users + branch staff lists)
+    const targetEmployeeId = target?.employeeId || (target as any)?.employee_id || null;
+    const matchDeletedIds = new Set(
+      [userId, target?.id, target?.userId, targetEmployeeId]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+    );
     setAvailableUsers((prev) => {
       const next = prev.filter((u) => {
-        if (u.id === userId || u.userId === userId) return false;
+        const ids = [u.id, u.userId, u.employeeId].map((v) => String(v || '').trim()).filter(Boolean);
+        if (ids.some((id) => matchDeletedIds.has(id))) return false;
         if (targetEmailLower && u.email?.trim().toLowerCase() === targetEmailLower) return false;
         return true;
       });
       try {
         localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    setBranches((prev) => {
+      const next = prev.map((b) =>
+        Array.isArray(b.staff)
+          ? {
+              ...b,
+              staff: b.staff.filter((s) => {
+                const sIds = [s.id, s.employeeId].map((v) => String(v || '').trim()).filter(Boolean);
+                if (sIds.some((id) => matchDeletedIds.has(id))) return false;
+                if (targetEmailLower && s.email?.trim().toLowerCase() === targetEmailLower) return false;
+                return true;
+              }),
+            }
+          : b
+      );
+      try {
+        localStorage.setItem(LOCAL_STORAGE_KEY_BRANCHES, JSON.stringify(next));
       } catch {}
       return next;
     });
@@ -3067,9 +3100,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     try {
-      const targetEmployeeId = target?.employeeId || (target as any)?.employee_id || null;
       const delRes = await SupabaseService.deleteStaffWithResult(
-        target?.id || userId,
+        target?.userId || target?.id || userId,
         target?.email,
         targetEmployeeId
       );

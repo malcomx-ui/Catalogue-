@@ -2634,6 +2634,11 @@ export const PocketBaseService = {
       serverAuthoritative || (pbUsersFetchedOk && pbUsersCount > 1)
     );
 
+    if (deletedEmailSet.size > 0 || deletedIdSet.size > 0) {
+      rawPbUsers = rawPbUsers.filter((u: any) => !isDeletedUserMatch(u, deletedEmailSet, deletedIdSet));
+      empRows = empRows.filter((e: any) => !isDeletedUserMatch(e, deletedEmailSet, deletedIdSet));
+    }
+
     if (isStrictSuperAdmin(getEffectiveUser()) && (rawPbUsers.length > 0 || isAuthoritative)) {
       try {
         const reconciled = await reconcileUserEmployeeLinks(rawPbUsers, empRows, {
@@ -3614,14 +3619,21 @@ export const PocketBaseService = {
       }
 
       let deletedViaServer = false;
+      let serverDeletedPbUsers = false;
       let serverDeletedPbEmployees = false;
+      const deletedUserIds = new Set<string>(targetId ? [targetId] : []);
       const deletedEmployeeIds = new Set<string>(resolvedEmployeeId ? [resolvedEmployeeId] : []);
 
       if (typeof window !== 'undefined') {
         try {
           const token = pb.authStore.token || '';
+          const actorUser = getEffectiveUser();
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
           if (token) headers.Authorization = `Bearer ${token}`;
+          if (actorUser?.id) headers['x-user-id'] = String(actorUser.id);
+          if (actorUser?.email) headers['x-user-email'] = String(actorUser.email);
+          if (actorUser?.role) headers['x-user-role'] = String(actorUser.role);
+          if (actorUser?.branchId) headers['x-user-branch-id'] = String(actorUser.branchId);
           const params = new URLSearchParams();
           if (resolvedEmail) params.set('email', resolvedEmail);
           if (resolvedEmployeeId) params.set('employeeId', resolvedEmployeeId);
@@ -3640,9 +3652,16 @@ export const PocketBaseService = {
           const json = await res.json().catch(() => null);
           if (res.ok && json?.success) {
             deletedViaServer = true;
+            serverDeletedPbUsers = Boolean(json?.pbUsersDeleted);
             serverDeletedPbEmployees = Boolean(json?.pbEmployeesDeleted);
             if (!targetId && json?.deletedId) {
               targetId = String(json.deletedId);
+            }
+            if (Array.isArray(json?.deletedUserIds)) {
+              json.deletedUserIds.forEach((uid: any) => {
+                const cleanUid = String(uid || '').trim();
+                if (cleanUid) deletedUserIds.add(cleanUid);
+              });
             }
             if (Array.isArray(json?.deletedEmployeeIds)) {
               json.deletedEmployeeIds.forEach((eid: any) => {
@@ -3661,25 +3680,21 @@ export const PocketBaseService = {
         }
       }
 
-      if (!deletedViaServer) {
+      if (!deletedViaServer || !serverDeletedPbUsers) {
         let deletedUserInPb = false;
-        if (targetId && existingRecord?.id) {
+        const directUserIds = new Set<string>();
+        if (targetId && isValidPocketBaseId(targetId)) {
+          directUserIds.add(targetId);
+        }
+        if (existingRecord?.id && isValidPocketBaseId(String(existingRecord.id))) {
+          directUserIds.add(String(existingRecord.id));
+        }
+
+        for (const uid of directUserIds) {
           try {
-            await pb.collection('users').delete(targetId);
+            await pb.collection('users').delete(uid);
             deletedUserInPb = true;
-          } catch (pbErr: any) {
-            const status = Number(pbErr?.status ?? pbErr?.response?.code ?? 0);
-            if (status !== 404) {
-              return {
-                success: false,
-                error: formatPocketBaseError(pbErr, 'PocketBase rejected user account deletion.'),
-              };
-            }
-          }
-        } else if (targetId) {
-          try {
-            await pb.collection('users').delete(targetId);
-            deletedUserInPb = true;
+            deletedUserIds.add(uid);
           } catch (pbErr: any) {
             const status = Number(pbErr?.status ?? pbErr?.response?.code ?? 0);
             if (status !== 404) {
@@ -3691,24 +3706,26 @@ export const PocketBaseService = {
           }
         }
 
-        const empDelRes = await deleteEmployeesForUser({
-          employeeId: resolvedEmployeeId,
-          userId: targetId || staffId,
-          email: resolvedEmail || cleanEmail,
-        });
-        if (!empDelRes.success) {
-          return {
-            success: false,
-            error: empDelRes.error || 'PocketBase rejected employee record deletion.',
-          };
-        }
-        empDelRes.deletedEmployeeIds.forEach((eid) => deletedEmployeeIds.add(eid));
+        if (!deletedViaServer || !serverDeletedPbEmployees) {
+          const empDelRes = await deleteEmployeesForUser({
+            employeeId: resolvedEmployeeId,
+            userId: targetId || staffId,
+            email: resolvedEmail || cleanEmail,
+          });
+          if (!empDelRes.success) {
+            return {
+              success: false,
+              error: empDelRes.error || 'PocketBase rejected employee record deletion.',
+            };
+          }
+          empDelRes.deletedEmployeeIds.forEach((eid) => deletedEmployeeIds.add(eid));
 
-        if (!deletedUserInPb && empDelRes.deletedEmployeeIds.length === 0 && !targetId) {
-          return {
-            success: false,
-            error: 'User account record could not be located in PocketBase.',
-          };
+          if (!deletedViaServer && !deletedUserInPb && empDelRes.deletedEmployeeIds.length === 0 && !targetId) {
+            return {
+              success: false,
+              error: 'User account record could not be located in PocketBase.',
+            };
+          }
         }
       } else if (!serverDeletedPbEmployees) {
         const empDelRes = await deleteEmployeesForUser({
@@ -3725,32 +3742,35 @@ export const PocketBaseService = {
         empDelRes.deletedEmployeeIds.forEach((eid) => deletedEmployeeIds.add(eid));
       }
 
+      const deletedUserIdList = Array.from(deletedUserIds);
       const deletedEmployeeIdList = Array.from(deletedEmployeeIds);
+      const primaryUserId = deletedUserIdList[0] || targetId || staffId;
       const primaryEmployeeId = resolvedEmployeeId || deletedEmployeeIdList[0] || null;
       const matchCriteria = {
-        id: staffId || targetId,
+        id: staffId || primaryUserId,
         employeeId: primaryEmployeeId,
-        userId: targetId || staffId,
+        userId: primaryUserId,
         email: resolvedEmail || cleanEmail,
       };
       recordDeletedUserLocally(matchCriteria);
-      deletedEmployeeIdList.forEach((eid) => {
+      const allDeletedIds = Array.from(new Set([...deletedUserIdList, ...deletedEmployeeIdList]));
+      allDeletedIds.forEach((delId) => {
         recordDeletedUserLocally({
-          id: eid,
-          employeeId: eid,
-          userId: targetId || staffId,
+          id: delId,
+          employeeId: deletedEmployeeIds.has(delId) ? delId : primaryEmployeeId,
+          userId: deletedUserIds.has(delId) ? delId : primaryUserId,
           email: resolvedEmail || cleanEmail,
         });
         removeLocalHrOverride({
-          id: eid,
-          employeeId: eid,
-          userId: targetId || staffId,
+          id: delId,
+          employeeId: delId,
+          userId: delId,
           email: resolvedEmail || cleanEmail,
         });
         removeCachedUnifiedDirectoryEntry({
-          id: eid,
-          employeeId: eid,
-          userId: targetId || staffId,
+          id: delId,
+          employeeId: delId,
+          userId: delId,
           email: resolvedEmail || cleanEmail,
         });
       });
@@ -3765,9 +3785,9 @@ export const PocketBaseService = {
       emitStaffBirthdaysUpdated();
       emitStaffEmployeesUpdated({
         source: 'deleteStaff',
-        userId: targetId || staffId,
+        userId: primaryUserId,
         employeeId: primaryEmployeeId,
-        deletedEmployeeIds: deletedEmployeeIdList,
+        deletedEmployeeIds: allDeletedIds,
         email: resolvedEmail || cleanEmail,
       });
       return { success: true, deletedEmployeeIds: deletedEmployeeIdList };
