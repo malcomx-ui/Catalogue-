@@ -4192,6 +4192,102 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
 });
 
 // Shared backend persistence endpoint for Employee Directory create/update & cross-computer sync
+app.get('/api/hr/employees', async (req: Request, res: Response) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (!verifiedPbActor) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required to read Employee Directory records.',
+      });
+    }
+
+    const actorRole = resolveCanonicalRole(
+      verifiedPbActor.role_id || verifiedPbActor.role,
+      verifiedPbActor.role_title,
+      verifiedPbActor.is_super_admin,
+      verifiedPbActor.email
+    );
+    const actorRoleNorm = String(actorRole.role || '').toLowerCase();
+    const actorTitleNorm = String(verifiedPbActor.role_title || actorRole.roleTitle || '').toLowerCase();
+    const canReadDirectory = Boolean(
+      actorRole.isSuperAdmin ||
+        actorRoleNorm === 'managing_partner' ||
+        actorRoleNorm === 'partner' ||
+        actorRoleNorm === 'administration_finance' ||
+        actorRoleNorm === 'finance_admin' ||
+        actorRoleNorm === 'admin_finance_assistant' ||
+        actorRoleNorm === 'finance_assistant' ||
+        actorRoleNorm === 'branch_admin' ||
+        actorRoleNorm === 'office_admin' ||
+        actorTitleNorm.includes('finance') ||
+        actorTitleNorm.includes('managing partner') ||
+        actorTitleNorm.includes('hr') ||
+        verifiedPbActor.id
+    );
+    if (!canReadDirectory) {
+      return res.status(403).json({
+        success: false,
+        error: 'Not authorized to read Employee Directory records.',
+      });
+    }
+
+    const suToken = await getPbSuperuserToken();
+    const effectiveToken = suToken || bearerToken || undefined;
+    const pbEmployees = await pbListCollection<any>('employees', effectiveToken);
+    const db = readDatabase();
+
+    const filtered = (pbEmployees || []).filter((emp: any) => {
+      if (!emp || typeof emp !== 'object') return false;
+      const em = String(emp.email || '').trim().toLowerCase();
+      const fullNorm = String(emp.full_name || emp.name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+      const combinedNorm = `${String(emp.first_name || '').trim()} ${String(emp.last_name || '').trim()}`
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+      if (
+        em === 'liliankobusingye@mkadvocates.ug' ||
+        em === 'admin.fortportal@mkadvocates.ug' ||
+        em === 'clerk.fortportal@mkadvocates.ug' ||
+        em === 'sarah.namatovu@mkadvocates.ug' ||
+        fullNorm === 'lilian kobusingye' ||
+        combinedNorm === 'lilian kobusingye' ||
+        fullNorm === 'joanita akello' ||
+        combinedNorm === 'joanita akello' ||
+        fullNorm === 'ivan sserunjogi' ||
+        combinedNorm === 'ivan sserunjogi'
+      ) {
+        return false;
+      }
+      const empId = String(emp.id || '').trim();
+      const uid = String(emp.user_id || '').trim();
+      if (
+        isRecentlyDeletedUser(empId, em) ||
+        isPersistedDeletedUser(db, empId, em) ||
+        (uid && (isRecentlyDeletedUser(uid, em) || isPersistedDeletedUser(db, uid, em)))
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    return res.json({
+      success: true,
+      data: filtered,
+      authoritative: Boolean(suToken),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to read Employee Directory records.',
+    });
+  }
+});
+
 app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
   try {
     const bearerToken = extractBearerToken(req);
@@ -4385,6 +4481,21 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       }
 
       savedEmployee = pbWriteRes.data;
+      if (savedEmployee?.id || cleanEmail) {
+        const dbForClear = readDatabase();
+        const beforeDeletedCount = Array.isArray(dbForClear.deletedUsers) ? dbForClear.deletedUsers.length : 0;
+        clearPersistedDeletedUser(
+          dbForClear,
+          savedEmployee?.id ? String(savedEmployee.id) : null,
+          cleanEmail || null
+        );
+        if (
+          Array.isArray(dbForClear.deletedUsers) &&
+          dbForClear.deletedUsers.length !== beforeDeletedCount
+        ) {
+          writeDatabase(dbForClear);
+        }
+      }
     }
 
     // Keep linked PocketBase `users` record and central `db.users` synced ONLY for employees who are system users

@@ -62,11 +62,14 @@ import {
   type MonthlyBirthdayStaffRecord,
 } from '../utils/monthlyBirthdayCache';
 import {
+  clearDeletedUserLocally,
   isDeletedUserMatch,
   loadUnifiedDirectory,
   patchCachedUnifiedDirectoryEntry,
   readCachedUnifiedDirectory,
   readDeletedUsersLocally,
+  resolveCanonicalBranchMeta,
+  upsertCachedUnifiedDirectoryEntry,
   type UnifiedStaffMember,
 } from '../lib/staffDirectory';
 import {
@@ -1731,6 +1734,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   const [firmProfilesCount, setFirmProfilesCount] = useState<number>(0);
   const hrFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const hrLoadSeqRef = useRef<number>(0);
+  const recentlyConfirmedEmployeesRef = useRef<Map<string, HrEmployee>>(new Map());
   const availableUsersRef = useRef(availableUsers);
   availableUsersRef.current = availableUsers;
   const employeesCountRef = useRef(employees.length);
@@ -1744,6 +1749,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         return hrFetchInFlightRef.current;
       }
 
+      const loadSeq = ++hrLoadSeqRef.current;
       const run = (async () => {
         const currentAvailableUsers = availableUsersRef.current;
         if (employeesCountRef.current === 0) {
@@ -1872,6 +1878,46 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               });
           }
 
+          if (recentlyConfirmedEmployeesRef.current.size > 0) {
+            const presentIds = new Set(
+              mergedToSet
+                .flatMap((e) => [e.id, (e as any).employee_id, e.user_id])
+                .map((v) => String(v || '').trim())
+                .filter(Boolean)
+            );
+            const presentEmails = new Set(
+              mergedToSet.map((e) => String(e.email || '').trim().toLowerCase()).filter(Boolean)
+            );
+            const missingConfirmed: HrEmployee[] = [];
+            recentlyConfirmedEmployeesRef.current.forEach((confirmed, key) => {
+              if (isDeletedUserMatch(confirmed, localDeletedEmailSet, localDeletedIdSet)) {
+                recentlyConfirmedEmployeesRef.current.delete(key);
+                return;
+              }
+              const cId = String(confirmed.id || '').trim();
+              const cEmail = String(confirmed.email || '').trim().toLowerCase();
+              const alreadyPresent = Boolean(
+                (cId && presentIds.has(cId)) || (cEmail && presentEmails.has(cEmail))
+              );
+              if (alreadyPresent) {
+                recentlyConfirmedEmployeesRef.current.delete(key);
+              } else {
+                missingConfirmed.push(confirmed);
+                if (cId) presentIds.add(cId);
+                if (cEmail) presentEmails.add(cEmail);
+              }
+            });
+            if (missingConfirmed.length > 0) {
+              mergedToSet = [...missingConfirmed, ...mergedToSet].sort((a, b) =>
+                `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
+              );
+            }
+          }
+
+          if (loadSeq !== hrLoadSeqRef.current) {
+            return;
+          }
+
           if (mergedToSet.length > 0 || (dbEmployees.length === 0 && firmProfiles.length === 0)) {
             setEmployees(mergedToSet);
           }
@@ -1930,8 +1976,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           setFirmProfilesCount(fallbackProfiles.length);
           setErrorMsg(err?.message || 'Loaded connected firm staff profiles (cloud HR sync notice).');
         } finally {
-          setLoading(false);
-          hrFetchInFlightRef.current = null;
+          if (loadSeq === hrLoadSeqRef.current) {
+            setLoading(false);
+            hrFetchInFlightRef.current = null;
+          }
         }
       })();
 
@@ -1986,6 +2034,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         );
         const deletedEmail = String(detail?.email || '').trim().toLowerCase();
         if (deletedIds.size > 0 || deletedEmail) {
+          recentlyConfirmedEmployeesRef.current.forEach((emp, key) => {
+            const ids = [emp.id, (emp as any).employee_id, emp.user_id]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean);
+            const em = String(emp.email || '').trim().toLowerCase();
+            if ((deletedEmail && em === deletedEmail) || ids.some((id) => deletedIds.has(id))) {
+              recentlyConfirmedEmployeesRef.current.delete(key);
+            }
+          });
           setEmployees((prev) =>
             prev.filter((emp) => {
               const ids = [emp.id, (emp as any).employee_id, emp.user_id]
@@ -2742,41 +2799,73 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             effectiveHasUserAccount || (linkedUserId && isValidPocketBaseId(linkedUserId))
           );
 
+      // Clear any stale deleted-user tombstone for this email/ID so re-added employees are never filtered out
+      clearDeletedUserLocally({
+        id: persistedEmployeeId || editingEmployee?.id || null,
+        userId: linkedUserId,
+        email: cleanEmail || editingEmployee?.email || null,
+      });
+
+      const updatedRow: HrEmployee = {
+        id: persistedEmployeeId || editingEmployee?.id || `emp-${Date.now()}`,
+        full_name: payload.full_name,
+        first_name: payload.first_name,
+        last_name: payload.last_name,
+        email: payload.email,
+        phone_number: payload.phone_number,
+        date_of_birth: returnedDob,
+        job_title: payload.job_title,
+        department: payload.department,
+        status: payload.status,
+        is_employee: effectiveIsEmployee,
+        has_user_account: rowHasSystemAccount,
+        is_system_user: rowHasSystemAccount,
+        user_id: rowHasSystemAccount ? linkedUserId : null,
+        linked_profile_id: rowHasSystemAccount ? linkedUserId : null,
+        is_level1_approver: Boolean(payload.is_level1_approver),
+        is_level2_approver: Boolean(payload.is_level2_approver),
+        is_final_approver: Boolean(payload.is_final_approver),
+        source: rowHasSystemAccount ? 'hr_synced' : 'hr_only',
+        created_at: editingEmployee?.created_at || new Date().toISOString(),
+      };
+
+      // Invalidate any pre-save in-flight loadHrData so it cannot overwrite the newly persisted employee
+      hrLoadSeqRef.current += 1;
+      recentlyConfirmedEmployeesRef.current.set(updatedRow.id, updatedRow);
+
       // Patch local state in place immediately so user sees updates without waiting
       setEmployees((prev) => {
-        const updatedRow: HrEmployee = {
-          id: persistedEmployeeId || editingEmployee?.id || `emp-${Date.now()}`,
-          full_name: payload.full_name,
-          first_name: payload.first_name,
-          last_name: payload.last_name,
-          email: payload.email,
-          phone_number: payload.phone_number,
-          date_of_birth: returnedDob,
-          job_title: payload.job_title,
-          department: payload.department,
-          status: payload.status,
-          is_employee: effectiveIsEmployee,
-          has_user_account: rowHasSystemAccount,
-          is_system_user: rowHasSystemAccount,
-          user_id: rowHasSystemAccount ? linkedUserId : null,
-          linked_profile_id: rowHasSystemAccount ? linkedUserId : null,
-          is_level1_approver: Boolean(payload.is_level1_approver),
-          is_level2_approver: Boolean(payload.is_level2_approver),
-          is_final_approver: Boolean(payload.is_final_approver),
-          source: rowHasSystemAccount ? 'hr_synced' : 'hr_only',
-          created_at: editingEmployee?.created_at || new Date().toISOString(),
-        };
-        if (editingEmployee) {
-          return prev.map((item) =>
-            item.id === editingEmployee.id ||
-            (persistedEmployeeId && item.id === persistedEmployeeId) ||
-            (cleanEmail && item.email && item.email.toLowerCase() === cleanEmail)
-              ? updatedRow
-              : item
-          );
+        const matchExisting = (item: HrEmployee) =>
+          (editingEmployee && item.id === editingEmployee.id) ||
+          (persistedEmployeeId && item.id === persistedEmployeeId) ||
+          (cleanEmail && item.email && item.email.toLowerCase() === cleanEmail);
+        if (prev.some(matchExisting)) {
+          return prev.map((item) => (matchExisting(item) ? updatedRow : item));
         }
         return [updatedRow, ...prev];
       });
+
+      // If an active search/department/status filter would hide a newly added employee, clear the conflicting filter so it immediately reflects in the list
+      if (isCreatingNewEmployee) {
+        if (departmentFilter !== 'ALL' && (updatedRow.department || '') !== departmentFilter) {
+          setDepartmentFilter('ALL');
+        }
+        if (statusFilter !== 'ALL' && (updatedRow.status || 'Active') !== statusFilter) {
+          setStatusFilter('ALL');
+        }
+        const activeQuery = searchQuery.trim().toLowerCase();
+        if (activeQuery) {
+          const matchesQuery =
+            `${updatedRow.first_name || ''} ${updatedRow.last_name || ''}`.toLowerCase().includes(activeQuery) ||
+            (updatedRow.email || '').toLowerCase().includes(activeQuery) ||
+            (updatedRow.job_title || '').toLowerCase().includes(activeQuery) ||
+            (updatedRow.department || '').toLowerCase().includes(activeQuery) ||
+            (updatedRow.phone_number || '').toLowerCase().includes(activeQuery);
+          if (!matchesQuery) {
+            setSearchQuery('');
+          }
+        }
+      }
 
       // Clear any stale browser-local overrides so shared backend data remains the single source of truth across computers
       clearLocalHrOverride([
@@ -2787,36 +2876,80 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         linkedUserId,
       ]);
 
-      patchCachedUnifiedDirectoryEntry(
-        {
-          id: persistedEmployeeId || editingEmployee?.id,
-          employeeId: persistedEmployeeId || editingEmployee?.id,
-          userId: linkedUserId,
-          email: payload.email,
-        },
-        {
-          fullName: payload.full_name,
-          firstName: payload.first_name,
-          lastName: payload.last_name,
-          phone: payload.phone_number,
-          jobTitle: payload.job_title,
-          ...(resolvedLinkRoleMeta
-            ? {
-                role: resolvedLinkRoleMeta.role,
-                roleId: resolvedLinkRoleMeta.roleId,
-                roleTitle: resolvedLinkRoleTitle || resolvedLinkRoleMeta.roleTitle,
-                isSuperAdmin: resolvedLinkRoleMeta.isSuperAdmin,
-                isBranchAdmin: resolvedLinkRoleMeta.isBranchAdmin,
-              }
-            : {}),
-          department: payload.department,
-          status: payload.status,
-          dateOfBirth: returnedDob,
-          isLevel1Approver: Boolean(payload.is_level1_approver),
-          isLevel2Approver: Boolean(payload.is_level2_approver),
-          isFinalApprover: Boolean(payload.is_final_approver),
-        }
+      const branchMetaForCache = resolveCanonicalBranchMeta(
+        empForm.user_branch_id,
+        payload.department
       );
+      const cachedUnifiedMember: UnifiedStaffMember = {
+        key: `emp:${updatedRow.id}`,
+        id: updatedRow.id,
+        employeeId: updatedRow.id,
+        userId: rowHasSystemAccount ? linkedUserId : null,
+        fullName: updatedRow.full_name || `${updatedRow.first_name} ${updatedRow.last_name}`.trim(),
+        firstName: updatedRow.first_name,
+        lastName: updatedRow.last_name,
+        email: String(updatedRow.email || '').trim().toLowerCase(),
+        phone: updatedRow.phone_number || null,
+        dateOfBirth: returnedDob,
+        advocateRollNo: '',
+        role: (resolvedLinkRoleMeta?.role || 'lawyer') as any,
+        roleId: resolvedLinkRoleMeta?.roleId || '',
+        roleTitle: resolvedLinkRoleTitle || updatedRow.job_title || 'Unassigned Role',
+        jobTitle: updatedRow.job_title || 'Unassigned Role',
+        branchId: branchMetaForCache.id,
+        branchName: branchMetaForCache.name,
+        branch: branchMetaForCache.name,
+        department: updatedRow.department || branchMetaForCache.name,
+        status: updatedRow.status || 'Active',
+        isEmployee: effectiveIsEmployee,
+        hasUserAccount: rowHasSystemAccount,
+        isSystemUser: rowHasSystemAccount,
+        isSuperAdmin: Boolean(resolvedLinkRoleMeta?.isSuperAdmin),
+        isBranchAdmin: Boolean(resolvedLinkRoleMeta?.isBranchAdmin),
+        isLevel1Approver: Boolean(updatedRow.is_level1_approver),
+        isLevel2Approver: Boolean(updatedRow.is_level2_approver),
+        isFinalApprover: Boolean(updatedRow.is_final_approver),
+        canImportMortgages: Boolean(resolvedLinkRoleMeta?.isSuperAdmin),
+        mustChangePassword: false,
+        isSuspended: String(updatedRow.status || '').toLowerCase() === 'inactive',
+        createdAt: updatedRow.created_at || null,
+        source: rowHasSystemAccount ? 'linked' : 'employee_only',
+      };
+      if (isCreatingNewEmployee) {
+        const nextUnified = upsertCachedUnifiedDirectoryEntry(cachedUnifiedMember);
+        setUnifiedStaffDirectory(nextUnified);
+      } else {
+        patchCachedUnifiedDirectoryEntry(
+          {
+            id: persistedEmployeeId || editingEmployee?.id,
+            employeeId: persistedEmployeeId || editingEmployee?.id,
+            userId: linkedUserId,
+            email: payload.email,
+          },
+          {
+            fullName: payload.full_name,
+            firstName: payload.first_name,
+            lastName: payload.last_name,
+            phone: payload.phone_number,
+            jobTitle: payload.job_title,
+            ...(resolvedLinkRoleMeta
+              ? {
+                  role: resolvedLinkRoleMeta.role,
+                  roleId: resolvedLinkRoleMeta.roleId,
+                  roleTitle: resolvedLinkRoleTitle || resolvedLinkRoleMeta.roleTitle,
+                  isSuperAdmin: resolvedLinkRoleMeta.isSuperAdmin,
+                  isBranchAdmin: resolvedLinkRoleMeta.isBranchAdmin,
+                }
+              : {}),
+            department: payload.department,
+            status: payload.status,
+            dateOfBirth: returnedDob,
+            isLevel1Approver: Boolean(payload.is_level1_approver),
+            isLevel2Approver: Boolean(payload.is_level2_approver),
+            isFinalApprover: Boolean(payload.is_final_approver),
+          }
+        );
+      }
 
       patchMonthlyStaffBirthdaysCacheFromEmployee({
         id: persistedEmployeeId || editingEmployee?.id,
@@ -2929,6 +3062,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           .map((v) => String(v || '').trim())
           .filter(Boolean)
       );
+      recentlyConfirmedEmployeesRef.current.forEach((item, key) => {
+        const em = String(item.email || '').trim().toLowerCase();
+        const ids = [item.id, (item as any).employee_id, item.user_id]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean);
+        if ((cleanEmpEmail && em === cleanEmpEmail) || ids.some((id) => removedIds.has(id))) {
+          recentlyConfirmedEmployeesRef.current.delete(key);
+        }
+      });
       setEmployees((prev) =>
         prev.filter((item) => {
           const em = String(item.email || '').trim().toLowerCase();

@@ -233,9 +233,11 @@ export async function cachedPbRequest<T>(
     }
   }
 
-  const existingInFlight = inFlightRequests.get(cacheKey);
-  if (existingInFlight) {
-    return existingInFlight as Promise<T>;
+  if (!skipCache) {
+    const existingInFlight = inFlightRequests.get(cacheKey);
+    if (existingInFlight) {
+      return existingInFlight as Promise<T>;
+    }
   }
 
   const promise = (async () => {
@@ -253,7 +255,9 @@ export async function cachedPbRequest<T>(
   try {
     return await promise;
   } finally {
-    inFlightRequests.delete(cacheKey);
+    if (inFlightRequests.get(cacheKey) === promise) {
+      inFlightRequests.delete(cacheKey);
+    }
   }
 }
 

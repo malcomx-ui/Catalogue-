@@ -373,6 +373,48 @@ export async function syncFirmUsersToHrModule(options?: {
       pageSize: 200,
       skipCache,
     });
+    if ((!Array.isArray(existingRes.data) || existingRes.data.length === 0) && !existingRes.missingCollection) {
+      try {
+        const directEmps = await pb.collection('employees').getFullList<HrSyncedEmployee>({ requestKey: null });
+        if (Array.isArray(directEmps) && directEmps.length > 0) {
+          existingRes.data = directEmps;
+          existingRes.error = null;
+        }
+      } catch {
+        // keep safePbGetFullList result
+      }
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        const token = pb.authStore.token || '';
+        const apiRes = await fetch('/api/hr/employees', {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
+        const ct = String(apiRes.headers.get('content-type') || '').toLowerCase();
+        if (apiRes.ok && ct.includes('application/json')) {
+          const json = await apiRes.json().catch(() => null);
+          if (Array.isArray(json?.data) && json.data.length > 0) {
+            const currentRows = Array.isArray(existingRes.data) ? [...existingRes.data] : [];
+            const seenIds = new Set(currentRows.map((r: any) => String(r?.id || '').trim()).filter(Boolean));
+            const seenEmails = new Set(
+              currentRows.map((r: any) => String(r?.email || '').trim().toLowerCase()).filter(Boolean)
+            );
+            json.data.forEach((item: any) => {
+              if (!item) return;
+              const id = String(item.id || '').trim();
+              const em = String(item.email || '').trim().toLowerCase();
+              if ((id && seenIds.has(id)) || (em && seenEmails.has(em))) return;
+              currentRows.push(item as HrSyncedEmployee);
+              if (id) seenIds.add(id);
+              if (em) seenEmails.add(em);
+            });
+            existingRes.data = currentRows;
+          }
+        }
+      } catch {
+        // ignore if /api/hr/employees is unavailable
+      }
+    }
 
     console.log('[HR Sync Debug] Step 1 - PocketBase users retrieval result:', {
       count: Array.isArray(usersRes.data) ? usersRes.data.length : 0,

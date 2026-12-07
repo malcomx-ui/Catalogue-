@@ -297,6 +297,40 @@ export function patchCachedUnifiedDirectoryEntry(
   return next;
 }
 
+export function upsertCachedUnifiedDirectoryEntry(
+  member: UnifiedStaffMember
+): UnifiedStaffMember[] {
+  const current = readCachedUnifiedDirectory() || [];
+  const targetId = String(member.id || '').trim();
+  const targetEmpId = String(member.employeeId || '').trim();
+  const targetUserId = String(member.userId || '').trim();
+  const targetEmail = String(member.email || '').trim().toLowerCase();
+
+  let matched = false;
+  const next = current.map((item) => {
+    const isMatch = Boolean(
+      (targetEmpId && (item.employeeId === targetEmpId || item.id === targetEmpId)) ||
+        (targetUserId && (item.userId === targetUserId || item.id === targetUserId)) ||
+        (targetId && (item.id === targetId || item.employeeId === targetId || item.userId === targetId)) ||
+        (targetEmail && item.email && item.email.toLowerCase() === targetEmail)
+    );
+    if (!isMatch) return item;
+    matched = true;
+    return {
+      ...item,
+      ...member,
+    };
+  });
+
+  if (!matched && !isPlaceholderFirmStaffRecord(member)) {
+    next.push(member);
+  }
+
+  next.sort((a, b) => (a.fullName || a.email).localeCompare(b.fullName || b.email));
+  writeCachedUnifiedDirectory(next);
+  return next;
+}
+
 export function removeLocalHrOverride(match: {
   id?: string | null;
   employeeId?: string | null;
@@ -1063,10 +1097,53 @@ export async function loadUnifiedDirectory(options?: {
         }
       })();
 
-      const employeesFetchPromise = safePbGetFullList<any>('employees', {
-        pageSize: 200,
-        skipCache: forceRefresh,
-      });
+      const employeesFetchPromise = (async () => {
+        const res = await safePbGetFullList<any>('employees', {
+          pageSize: 200,
+          skipCache: forceRefresh,
+        });
+        let rows: any[] = !res.missingCollection && Array.isArray(res.data) ? [...res.data] : [];
+        if (rows.length === 0 && !res.missingCollection) {
+          try {
+            const direct = await pb.collection('employees').getFullList({ requestKey: null });
+            if (Array.isArray(direct) && direct.length > 0) {
+              rows = direct;
+            }
+          } catch {
+            // ignore direct fallback failure
+          }
+        }
+        if (typeof window !== 'undefined') {
+          try {
+            const token = pb.authStore.token || '';
+            const apiRes = await fetch('/api/hr/employees', {
+              headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+            });
+            const ct = String(apiRes.headers.get('content-type') || '').toLowerCase();
+            if (apiRes.ok && ct.includes('application/json')) {
+              const json = await apiRes.json().catch(() => null);
+              if (Array.isArray(json?.data) && json.data.length > 0) {
+                const seenIds = new Set(rows.map((r: any) => String(r?.id || '').trim()).filter(Boolean));
+                const seenEmails = new Set(
+                  rows.map((r: any) => String(r?.email || '').trim().toLowerCase()).filter(Boolean)
+                );
+                json.data.forEach((item: any) => {
+                  if (!item) return;
+                  const id = String(item.id || '').trim();
+                  const em = String(item.email || '').trim().toLowerCase();
+                  if ((id && seenIds.has(id)) || (em && seenEmails.has(em))) return;
+                  rows.push(item);
+                  if (id) seenIds.add(id);
+                  if (em) seenEmails.add(em);
+                });
+              }
+            }
+          } catch {
+            // ignore if /api/hr/employees is unavailable in static preview
+          }
+        }
+        return { ...res, data: rows };
+      })();
 
       const [, empRes] = await Promise.all([usersFetchPromise, employeesFetchPromise]);
       let empRows: any[] = !empRes.missingCollection && Array.isArray(empRes.data) ? empRes.data : [];
