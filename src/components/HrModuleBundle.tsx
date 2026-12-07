@@ -26,6 +26,7 @@ import {
 } from '../lib/cashRequisitionStore';
 import {
   pb,
+  pocketbaseUrl,
   isValidPocketBaseId,
   safePbGetFullList,
   safePbCreate,
@@ -459,6 +460,169 @@ async function resolveLivePocketBaseEmployeeId(criteria: {
   }
 }
 
+function stripOptionalApproverFields(src: Record<string, any>): Record<string, any> {
+  const {
+    is_level1_approver: _l1,
+    is_level2_approver: _l2,
+    is_final_approver: _lf,
+    ...rest
+  } = src;
+  return rest;
+}
+
+function formatDirectPbEmployeeError(err: any, targetId?: string | null, fallback?: string): {
+  status: number;
+  message: string;
+} {
+  const status = Number(err?.status ?? err?.response?.code ?? err?.data?.code ?? 0);
+  const pbUrl = targetId
+    ? `${pocketbaseUrl}/api/collections/employees/records/${encodeURIComponent(targetId)}`
+    : `${pocketbaseUrl}/api/collections/employees/records`;
+  const detail = formatPocketBaseError(err, fallback || 'PocketBase rejected employee record save.');
+  return {
+    status,
+    message: `${detail} (${pbUrl} — HTTP ${status || 'ERR'})`,
+  };
+}
+
+async function upsertCanonicalPocketBaseEmployee(input: {
+  employeeId?: string | null;
+  userId?: string | null;
+  email?: string | null;
+  payload: Record<string, any>;
+  preferDirectId?: boolean;
+}): Promise<{
+  ok: boolean;
+  employee: any;
+  employeeId: string | null;
+  status: number;
+  error: string | null;
+  rawError?: any;
+}> {
+  const cleanEmail = String(input.email || input.payload?.email || '').trim().toLowerCase();
+  const targetUserId = String(input.userId || input.payload?.user_id || '').trim();
+  const explicitEmpId = String(input.employeeId || '').trim();
+
+  const runWithPruning = async (
+    op: (body: Record<string, any>) => Promise<{ data: any; error: any }>,
+    initialBody: Record<string, any>
+  ) => {
+    let workingBody = { ...initialBody };
+    let res = await op(workingBody);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (!res.error || Number(res.error?.status ?? res.error?.response?.code ?? 0) !== 400) {
+        break;
+      }
+      const pruned = pruneRejectedPbFields(workingBody, res.error);
+      if (!pruned) break;
+      workingBody = pruned;
+      res = await op(workingBody);
+    }
+    if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
+      const stripped = stripOptionalApproverFields(workingBody);
+      if (Object.keys(stripped).length < Object.keys(workingBody).length) {
+        res = await op(stripped);
+      }
+    }
+    return res;
+  };
+
+  let targetId: string | null =
+    input.preferDirectId && isValidPocketBaseId(explicitEmpId)
+      ? explicitEmpId
+      : await resolveLivePocketBaseEmployeeId({
+          employeeId: explicitEmpId || null,
+          userId: targetUserId || null,
+          email: cleanEmail || null,
+        });
+
+  if (targetId) {
+    let upd = await runWithPruning((body) => safePbUpdate<any>('employees', targetId!, body), input.payload);
+    if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 404) {
+      const resolvedId = await resolveLivePocketBaseEmployeeId({
+        userId: targetUserId || null,
+        email: cleanEmail || null,
+      });
+      if (resolvedId && resolvedId !== targetId) {
+        targetId = resolvedId;
+        upd = await runWithPruning((body) => safePbUpdate<any>('employees', targetId!, body), input.payload);
+      } else {
+        targetId = null;
+      }
+    }
+    if (targetId) {
+      if (!upd.error && upd.data?.id) {
+        return {
+          ok: true,
+          employee: upd.data,
+          employeeId: String(upd.data.id),
+          status: 200,
+          error: null,
+        };
+      }
+      const formatted = formatDirectPbEmployeeError(
+        upd.error,
+        targetId,
+        'PocketBase rejected employee record update.'
+      );
+      return {
+        ok: false,
+        employee: null,
+        employeeId: targetId,
+        status: formatted.status,
+        error: formatted.message,
+        rawError: upd.error,
+      };
+    }
+  }
+
+  let ins = await runWithPruning((body) => safePbCreate<any>('employees', body), input.payload);
+  if (ins.error && Number(ins.error?.status ?? ins.error?.response?.code ?? 0) === 400 && (targetUserId || cleanEmail)) {
+    const existingId = await resolveLivePocketBaseEmployeeId({
+      userId: targetUserId || null,
+      email: cleanEmail || null,
+    });
+    if (existingId) {
+      const upd = await runWithPruning((body) => safePbUpdate<any>('employees', existingId, body), input.payload);
+      if (!upd.error && upd.data?.id) {
+        return {
+          ok: true,
+          employee: upd.data,
+          employeeId: String(upd.data.id),
+          status: 200,
+          error: null,
+        };
+      }
+      ins = upd;
+      targetId = existingId;
+    }
+  }
+
+  if (!ins.error && ins.data?.id) {
+    return {
+      ok: true,
+      employee: ins.data,
+      employeeId: String(ins.data.id),
+      status: 200,
+      error: null,
+    };
+  }
+
+  const formatted = formatDirectPbEmployeeError(
+    ins.error,
+    targetId,
+    'PocketBase rejected employee record creation.'
+  );
+  return {
+    ok: false,
+    employee: null,
+    employeeId: targetId,
+    status: formatted.status,
+    error: formatted.message,
+    rawError: ins.error,
+  };
+}
+
 async function saveEmployeeViaServerApi(input: {
   employeeId?: string | null;
   userId?: string | null;
@@ -472,13 +636,66 @@ async function saveEmployeeViaServerApi(input: {
   employee: any;
   linkedUserId: string | null;
   error: string | null;
+  status?: number;
+  routeUnavailable?: boolean;
+  persistedDirectPb?: boolean;
 }> {
+  const apiUrl = '/api/hr/employees/save';
+  const isRouteUnavailable = (status: number, contentType: string, parsedJson: any) =>
+    status === 404 ||
+    status === 405 ||
+    status === 501 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    (!contentType.includes('application/json') && parsedJson === null);
+
+  const runDirectPbFallback = async (apiFallbackLabel: string) => {
+    if (input.profileSyncOnly) {
+      return {
+        ok: false,
+        employee: null,
+        linkedUserId: null,
+        error: null,
+        routeUnavailable: true,
+      };
+    }
+    const directRes = await upsertCanonicalPocketBaseEmployee({
+      employeeId: input.employeeId,
+      userId: input.userId,
+      email: input.email,
+      payload: input.payload,
+    });
+    if (directRes.ok && directRes.employee?.id) {
+      return {
+        ok: true,
+        employee: directRes.employee,
+        linkedUserId:
+          directRes.employee?.user_id && isValidPocketBaseId(String(directRes.employee.user_id))
+            ? String(directRes.employee.user_id)
+            : null,
+        error: null,
+        status: 200,
+        routeUnavailable: true,
+        persistedDirectPb: true,
+      };
+    }
+    return {
+      ok: false,
+      employee: null,
+      linkedUserId: null,
+      error: `${directRes.error || 'PocketBase rejected employee record save.'} [API fallback from ${apiFallbackLabel}]`,
+      status: directRes.status,
+      routeUnavailable: true,
+    };
+  };
+
   if (typeof window === 'undefined') {
-    return { ok: false, employee: null, linkedUserId: null, error: 'Server sync unavailable.' };
+    return runDirectPbFallback(`${apiUrl} (no window context)`);
   }
   try {
     const token = pb.authStore.token || '';
-    const response = await fetch('/api/hr/employees/save', {
+    const response = await fetch(apiUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -486,28 +703,30 @@ async function saveEmployeeViaServerApi(input: {
       },
       body: JSON.stringify(input),
     });
+    const contentType = String(response.headers.get('content-type') || '').toLowerCase();
     const json = await response.json().catch(() => null);
-    if (!response.ok || !json?.success) {
+    if (response.ok && json?.success) {
       return {
-        ok: false,
-        employee: null,
-        linkedUserId: null,
-        error: json?.error || `Backend save failed (HTTP ${response.status}).`,
+        ok: true,
+        employee: json.employee || null,
+        linkedUserId: json.linkedUserId ? String(json.linkedUserId) : null,
+        error: null,
+        status: response.status,
       };
     }
-    return {
-      ok: true,
-      employee: json.employee || null,
-      linkedUserId: json.linkedUserId ? String(json.linkedUserId) : null,
-      error: null,
-    };
-  } catch (err: any) {
+    if (isRouteUnavailable(response.status, contentType, json)) {
+      return runDirectPbFallback(`${apiUrl} HTTP ${response.status}`);
+    }
     return {
       ok: false,
       employee: null,
       linkedUserId: null,
-      error: err?.message || 'Unable to reach shared backend server.',
+      error: `${json?.error || 'Backend save failed.'} (${apiUrl} — HTTP ${response.status})`,
+      status: response.status,
+      routeUnavailable: false,
     };
+  } catch (err: any) {
+    return runDirectPbFallback(`${apiUrl} (${err?.message || 'network error'})`);
   }
 }
 
@@ -2273,10 +2492,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           });
           if (!serverRes.ok || !serverRes.employee?.id) {
             throw new Error(
-              serverRes.error || formatPocketBaseError(directPbError, 'Failed to save birthday to shared backend.')
+              serverRes.error ||
+                formatDirectPbEmployeeError(
+                  directPbError,
+                  liveEmpId || targetEmployeeId,
+                  'Failed to save birthday to PocketBase.'
+                ).message
             );
           }
-          persistedViaServer = true;
+          persistedViaServer = !serverRes.persistedDirectPb;
           targetEmployeeId = String(serverRes.employee.id);
           returnedDob = normalizedDob ? (extractDobFromRecord(serverRes.employee) ?? normalizedDob) : null;
         }
@@ -2379,119 +2603,26 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       let persistedViaServer = false;
       let pbWriteError: any = null;
 
-      const stripApproverCols = (src: Record<string, any>) => {
-        const {
-          is_level1_approver: _l1,
-          is_level2_approver: _l2,
-          is_final_approver: _lf,
-          ...rest
-        } = src;
-        return rest;
-      };
-
-      const attemptDirectCreate = async (body: Record<string, any>) => {
-        let res = await safePbCreate<any>('employees', body);
-        if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
-          const pruned = pruneRejectedPbFields(body, res.error);
-          if (pruned) {
-            res = await safePbCreate<any>('employees', pruned);
-          }
-        }
-        if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
-          res = await safePbCreate<any>('employees', stripApproverCols(body));
-        }
-        return res;
-      };
-
-      const attemptDirectUpdate = async (recordId: string, body: Record<string, any>) => {
-        let res = await safePbUpdate<any>('employees', recordId, body);
-        if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
-          const pruned = pruneRejectedPbFields(body, res.error);
-          if (pruned) {
-            res = await safePbUpdate<any>('employees', recordId, pruned);
-          }
-        }
-        if (res.error && Number(res.error?.status ?? res.error?.response?.code ?? 0) === 400) {
-          res = await safePbUpdate<any>('employees', recordId, stripApproverCols(body));
-        }
-        return res;
-      };
-
-      let resolvedTargetEmpId: string | null = null;
-      if (editingEmployee) {
-        if (editingEmployee.source !== 'firm_profile' && isValidPocketBaseId(editingEmployee.id)) {
-          resolvedTargetEmpId = editingEmployee.id;
-        } else {
-          resolvedTargetEmpId = await resolveLivePocketBaseEmployeeId({
-            employeeId: editingEmployee.id,
-            userId: effectiveUserId || editingEmployee.user_id || editingEmployee.linked_profile_id,
-            email: cleanEmail || editingEmployee.email,
-          });
-        }
-
-        if (resolvedTargetEmpId) {
-          let upd = await attemptDirectUpdate(resolvedTargetEmpId, payload);
-          if (upd.error && Number(upd.error?.status ?? upd.error?.response?.code ?? 0) === 404) {
-            const fallbackId = await resolveLivePocketBaseEmployeeId({
-              userId: effectiveUserId || editingEmployee.user_id || editingEmployee.linked_profile_id,
-              email: cleanEmail || editingEmployee.email,
-            });
-            if (fallbackId && fallbackId !== resolvedTargetEmpId) {
-              resolvedTargetEmpId = fallbackId;
-              upd = await attemptDirectUpdate(resolvedTargetEmpId, payload);
-            } else {
-              resolvedTargetEmpId = null;
-            }
-          }
-          if (resolvedTargetEmpId) {
-            if (upd.error || !upd.data?.id) {
-              pbWriteError = upd.error || new Error('Failed to update employee record.');
-            } else {
-              persistedEmployeeId = String(upd.data.id);
-              persistedRecord = upd.data;
-            }
-          }
-        }
-
-        if (!resolvedTargetEmpId && !persistedRecord) {
-          const ins = await attemptDirectCreate(payload);
-          if (ins.error || !ins.data?.id) {
-            pbWriteError = ins.error || new Error('Failed to create employee record.');
-          } else {
-            persistedEmployeeId = String(ins.data.id);
-            persistedRecord = ins.data;
-          }
-        }
+      const directPbRes = await upsertCanonicalPocketBaseEmployee({
+        employeeId: editingEmployee?.id || null,
+        userId: effectiveUserId || editingEmployee?.user_id || editingEmployee?.linked_profile_id || null,
+        email: cleanEmail || editingEmployee?.email || null,
+        payload,
+        preferDirectId: Boolean(
+          editingEmployee &&
+            editingEmployee.source !== 'firm_profile' &&
+            isValidPocketBaseId(editingEmployee.id)
+        ),
+      });
+      let resolvedTargetEmpId: string | null = directPbRes.employeeId;
+      if (directPbRes.ok && directPbRes.employee?.id) {
+        persistedEmployeeId = String(directPbRes.employee.id);
+        persistedRecord = directPbRes.employee;
       } else {
-        // Canonical upsert: always check existing PocketBase `employees` by user_id first, then normalized email before creating
-        const existingCanonicalId =
-          effectiveUserId || cleanEmail
-            ? await resolveLivePocketBaseEmployeeId({
-                userId: effectiveUserId,
-                email: cleanEmail,
-              })
-            : null;
-        if (existingCanonicalId) {
-          resolvedTargetEmpId = existingCanonicalId;
-          const upd = await attemptDirectUpdate(existingCanonicalId, payload);
-          if (upd.error || !upd.data?.id) {
-            pbWriteError = upd.error || new Error('Failed to update existing employee record.');
-          } else {
-            persistedEmployeeId = String(upd.data.id);
-            persistedRecord = upd.data;
-          }
-        } else {
-          const ins = await attemptDirectCreate(payload);
-          if (ins.error || !ins.data?.id) {
-            pbWriteError = ins.error || new Error('Failed to add employee record.');
-          } else {
-            persistedEmployeeId = String(ins.data.id);
-            persistedRecord = ins.data;
-          }
-        }
+        pbWriteError = directPbRes.rawError || new Error(directPbRes.error || 'Failed to save employee record.');
       }
 
-      // If direct PocketBase write failed, persist through the authenticated backend API; never silently fall back to localStorage
+      // If direct PocketBase write failed, try authenticated backend API; if /api/hr/employees/save returns 405/404/501/HTML rewrite, it falls back cleanly to PocketBase and surfaces exact PocketBase error + status
       let serverLinkedUserId: string | null = null;
       if (pbWriteError || !persistedRecord?.id) {
         const serverRes = await saveEmployeeViaServerApi({
@@ -2505,13 +2636,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         if (!serverRes.ok || !serverRes.employee?.id) {
           throw new Error(
             serverRes.error ||
-              formatPocketBaseError(
+              directPbRes.error ||
+              formatDirectPbEmployeeError(
                 pbWriteError,
-                'Failed to save employee record to the shared database. Please try again.'
-              )
+                resolvedTargetEmpId,
+                'Failed to save employee record to PocketBase.'
+              ).message
           );
         }
-        persistedViaServer = true;
+        persistedViaServer = !serverRes.persistedDirectPb;
         persistedEmployeeId = String(serverRes.employee.id);
         persistedRecord = serverRes.employee;
         serverLinkedUserId = serverRes.linkedUserId;
