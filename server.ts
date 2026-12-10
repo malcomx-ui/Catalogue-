@@ -531,6 +531,44 @@ const DEFAULT_DATABASE = {
       latencyMs: 22,
       staff: [],
     },
+    {
+      id: 'glu-reg',
+      name: 'Gulu Regional Office',
+      city: 'Gulu',
+      address: 'Plot 18 Awere Road, Northern Circuit Towers',
+      isHeadquarters: false,
+      teamLead: '',
+      officeAdmin: '',
+      clerk: '',
+      lawyersCount: 0,
+      leadAdvocate: '',
+      activeAdvocates: 0,
+      phone: '+256 471 432 890',
+      caseCount: 0,
+      syncStatus: 'synced',
+      lastSyncTime: 'Just now',
+      latencyMs: 44,
+      staff: [],
+    },
+    {
+      id: 'msn-reg',
+      name: 'Masindi Regional Office',
+      city: 'Masindi',
+      address: 'Plot 8 Commercial Street, Bunyoro Commercial Chambers',
+      isHeadquarters: false,
+      teamLead: '',
+      officeAdmin: '',
+      clerk: '',
+      lawyersCount: 0,
+      leadAdvocate: '',
+      activeAdvocates: 0,
+      phone: '+256 465 420 180',
+      caseCount: 0,
+      syncStatus: 'synced',
+      lastSyncTime: 'Just now',
+      latencyMs: 38,
+      staff: [],
+    },
   ],
   users: [
     {
@@ -3491,6 +3529,461 @@ app.post('/api/users/provision-finance-admin', async (req: Request, res: Respons
     return res.status(500).json({
       success: false,
       error: err?.message || 'Failed to provision Finance & Administration user.',
+    });
+  }
+});
+
+// ==============================================================================
+// PocketBase "branches" Collection — Idempotent Seed & Sync Helper + Route
+// ==============================================================================
+interface ServerCanonicalBranchSeed {
+  id: string;
+  branch_id: string;
+  code: string;
+  name: string;
+  branch_name: string;
+  city: string;
+  region: string;
+  address: string;
+  phone: string;
+  email: string;
+  is_active: boolean;
+}
+
+const CANONICAL_FIRM_BRANCH_SEEDS_SERVER: ServerCanonicalBranchSeed[] = [
+  {
+    id: 'kla-hq',
+    branch_id: 'kla-hq',
+    code: 'KLA',
+    name: 'Kampala Office',
+    branch_name: 'Kampala Central (Head Office)',
+    city: 'Kampala',
+    region: 'Central',
+    address: 'Millennium Plaza, 2nd Floor, Plot 69 Spring Road, Bugolobi',
+    phone: '+256 414 250 890',
+    email: '',
+    is_active: true,
+  },
+  {
+    id: 'ftp-reg',
+    branch_id: 'ftp-reg',
+    code: 'FTP',
+    name: 'Fort Portal Office',
+    branch_name: 'Fort Portal Regional Office',
+    city: 'Fort Portal',
+    region: 'Western',
+    address: 'Plot 12 Lugard Road, Rwenzori Commercial Chambers',
+    phone: '+256 483 422 150',
+    email: '',
+    is_active: true,
+  },
+  {
+    id: 'mbr-reg',
+    branch_id: 'mbr-reg',
+    code: 'MBR',
+    name: 'Mbarara Office',
+    branch_name: 'Mbarara Regional Office',
+    city: 'Mbarara',
+    region: 'Western',
+    address: 'Plot 4 High Street, Ankole Kingdom Plaza',
+    phone: '+256 485 420 310',
+    email: '',
+    is_active: true,
+  },
+  {
+    id: 'msk-reg',
+    branch_id: 'msk-reg',
+    code: 'MSK',
+    name: 'Masaka Office',
+    branch_name: 'Masaka Regional Office',
+    city: 'Masaka',
+    region: 'Central',
+    address: 'Plot 24 Elgin Road, Greater Masaka Arcade',
+    phone: '+256 481 421 990',
+    email: '',
+    is_active: true,
+  },
+  {
+    id: 'jnj-reg',
+    branch_id: 'jnj-reg',
+    code: 'JNJ',
+    name: 'Jinja Office',
+    branch_name: 'Jinja Regional Office',
+    city: 'Jinja',
+    region: 'Eastern',
+    address: 'Plot 32 Main Street, Nile Crescent Building',
+    phone: '+256 434 120 750',
+    email: '',
+    is_active: true,
+  },
+  {
+    id: 'glu-reg',
+    branch_id: 'glu-reg',
+    code: 'GLU',
+    name: 'Gulu Office',
+    branch_name: 'Gulu Regional Office',
+    city: 'Gulu',
+    region: 'Northern',
+    address: 'Plot 18 Awere Road, Northern Circuit Towers',
+    phone: '+256 471 432 890',
+    email: '',
+    is_active: true,
+  },
+  {
+    id: 'msn-reg',
+    branch_id: 'msn-reg',
+    code: 'MSN',
+    name: 'Masindi Office',
+    branch_name: 'Masindi Regional Office',
+    city: 'Masindi',
+    region: 'Western',
+    address: 'Plot 8 Commercial Street, Bunyoro Commercial Chambers',
+    phone: '+256 465 420 180',
+    email: '',
+    is_active: true,
+  },
+];
+
+const CANONICAL_FIRM_BRANCH_SEED_MAP_SERVER = new Map<string, ServerCanonicalBranchSeed>(
+  CANONICAL_FIRM_BRANCH_SEEDS_SERVER.map((seed) => [seed.id, seed])
+);
+
+function getCanonicalBranchMatchKeyServer(input: Record<string, any>): string {
+  const rawId = String(input?.branch_id || input?.slug || input?.id || '').trim();
+  const rawCode = String(input?.code || '').trim().toLowerCase();
+  const rawName = String(input?.name || input?.branch_name || input?.city || '').trim();
+  const combined = `${rawId} ${rawCode} ${rawName} ${String(input?.branch_name || '')} ${String(input?.city || '')}`.toLowerCase();
+
+  if (rawId && CANONICAL_FIRM_BRANCH_SEED_MAP_SERVER.has(rawId)) return rawId;
+  if (rawCode === 'kla' || combined.includes('kampala') || combined.includes('head office') || /\bkla\b/.test(combined)) return 'kla-hq';
+  if (rawCode === 'ftp' || combined.includes('fort portal') || combined.includes('fort-portal') || /\bftp\b/.test(combined)) return 'ftp-reg';
+  if (rawCode === 'mbr' || combined.includes('mbarara') || /\bmbr\b/.test(combined)) return 'mbr-reg';
+  if (rawCode === 'msk' || combined.includes('masaka') || /\bmsk\b/.test(combined)) return 'msk-reg';
+  if (rawCode === 'jnj' || combined.includes('jinja') || /\bjnj\b/.test(combined)) return 'jnj-reg';
+  if (rawCode === 'glu' || combined.includes('gulu') || /\bglu\b/.test(combined)) return 'glu-reg';
+  if (rawCode === 'msn' || combined.includes('masindi') || /\bmsn\b/.test(combined)) return 'msn-reg';
+
+  if (rawId && (rawId.startsWith('br-') || rawId.includes('-'))) return rawId.toLowerCase();
+  const normalizedName = rawName
+    .toLowerCase()
+    .replace(/\b(regional|central|head|branch|office)\b/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (normalizedName) return `custom:${normalizedName}`;
+  if (rawCode) return `code:${rawCode}`;
+  return rawId.toLowerCase();
+}
+
+function buildPbBranchPayloadServer(input: Record<string, any>): Record<string, any> {
+  const key = getCanonicalBranchMatchKeyServer(input);
+  const seed = CANONICAL_FIRM_BRANCH_SEED_MAP_SERVER.get(key);
+  const canonical = resolveCanonicalBranch(
+    String(input?.branch_id || input?.id || seed?.id || ''),
+    String(input?.name || input?.branch_name || input?.city || seed?.name || '')
+  );
+  const branchId = seed?.branch_id || String(input?.branch_id || input?.id || canonical.id || '').trim().slice(0, 80);
+  const displayName = String(input?.name || seed?.name || canonical.name || branchId).trim().slice(0, 120);
+  const branchLabel = String(seed?.branch_name || input?.branch_name || canonical.name || displayName).trim().slice(0, 140);
+  const code = String(seed?.code || input?.code || branchId.slice(0, 3)).trim().toUpperCase().slice(0, 16);
+  const region = String(seed?.region || input?.region || input?.city || '').trim().slice(0, 80);
+
+  return {
+    branch_id: branchId,
+    code,
+    name: displayName,
+    branch_name: branchLabel,
+    address: String(input?.address ?? seed?.address ?? '').trim().slice(0, 240),
+    phone: String(input?.phone ?? seed?.phone ?? '').trim().slice(0, 60),
+    email: String(input?.email ?? seed?.email ?? '').trim().slice(0, 120),
+    region,
+    is_active: input?.is_active !== undefined ? Boolean(input.is_active) : true,
+  };
+}
+
+async function pbListAllBranchesServer(token?: string): Promise<{ ok: boolean; items: any[]; status: number; error?: string }> {
+  const items: any[] = [];
+  for (let page = 1; page <= 10; page++) {
+    let res = await pbRequest<any>(`/api/collections/branches/records?page=${page}&perPage=100&sort=name`, { token });
+    if (!res.ok && res.status === 400) {
+      res = await pbRequest<any>(`/api/collections/branches/records?page=${page}&perPage=100`, { token });
+    }
+    if (!res.ok) {
+      return { ok: false, items, status: res.status, error: res.error };
+    }
+    const pageItems = Array.isArray(res.data?.items) ? res.data.items : [];
+    items.push(...pageItems);
+    const totalPages = Number(res.data?.totalPages || 0);
+    if (pageItems.length === 0 || (totalPages > 0 && page >= totalPages) || pageItems.length < 100) {
+      break;
+    }
+  }
+  return { ok: true, items, status: 200 };
+}
+
+async function pbWriteBranchRecordServer(
+  mode: 'create' | 'update',
+  payload: Record<string, any>,
+  token?: string,
+  recordId?: string
+): Promise<{ ok: boolean; record: any | null; status: number; unauthorized?: boolean; error?: string }> {
+  const candidate: Record<string, any> = { ...payload };
+  const pathUrl =
+    mode === 'update' && recordId
+      ? `/api/collections/branches/records/${encodeURIComponent(recordId)}`
+      : '/api/collections/branches/records';
+  const method = mode === 'update' && recordId ? 'PATCH' : 'POST';
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const res = await pbRequest<any>(pathUrl, { method, token, body: candidate });
+    if (res.ok && res.data) {
+      return { ok: true, record: res.data, status: res.status };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, record: null, status: res.status, unauthorized: true, error: res.error };
+    }
+    if (res.status === 400 && res.data?.data && typeof res.data.data === 'object') {
+      const errorKeys = Object.keys(res.data.data);
+      const badFields = errorKeys.filter((k) => k !== 'name' && k in candidate);
+      if (badFields.length > 0) {
+        badFields.forEach((field) => {
+          delete candidate[field];
+        });
+        continue;
+      }
+      if (errorKeys.length === 0) {
+        return {
+          ok: false,
+          record: null,
+          status: res.status,
+          unauthorized: true,
+          error: formatServerPbError(res, 'PocketBase rejected branch write (collection rule).'),
+        };
+      }
+    }
+    return {
+      ok: false,
+      record: null,
+      status: res.status,
+      error: formatServerPbError(res, 'PocketBase branch write failed.'),
+    };
+  }
+  return { ok: false, record: null, status: 400, error: 'PocketBase branch write failed after pruning rejected fields.' };
+}
+
+let pbBranchSyncInFlight: Promise<{
+  success: boolean;
+  seededCount: number;
+  updatedCount: number;
+  existingCount: number;
+  totalCount: number;
+  skippedUnauthorized?: boolean;
+  branches: any[];
+  error?: string;
+}> | null = null;
+
+async function syncFirmBranchesToPocketBase(options: {
+  token?: string;
+  onlyIfMissing?: boolean;
+  branches?: Array<Record<string, any>>;
+} = {}) {
+  if (pbBranchSyncInFlight) {
+    return pbBranchSyncInFlight;
+  }
+
+  const run = async () => {
+    try {
+      const listRes = await pbListAllBranchesServer(options.token);
+      if (!listRes.ok) {
+        return {
+          success: false,
+          seededCount: 0,
+          updatedCount: 0,
+          existingCount: 0,
+          totalCount: 0,
+          branches: [],
+          error: listRes.error || `PocketBase branches lookup failed (HTTP ${listRes.status})`,
+        };
+      }
+
+      const existingByKey = new Map<string, any>();
+      for (const row of listRes.items) {
+        const key = getCanonicalBranchMatchKeyServer(row);
+        if (key && !existingByKey.has(key)) {
+          existingByKey.set(key, row);
+        }
+      }
+
+      const targetMap = new Map<string, Record<string, any>>();
+      for (const seed of CANONICAL_FIRM_BRANCH_SEEDS_SERVER) {
+        targetMap.set(seed.id, { ...seed });
+      }
+      if (Array.isArray(options.branches)) {
+        for (const extra of options.branches.slice(0, 30)) {
+          if (!extra || typeof extra !== 'object') continue;
+          const key = getCanonicalBranchMatchKeyServer(extra);
+          if (!key) continue;
+          const base = targetMap.get(key);
+          if (!base) {
+            if (String(extra.name || extra.city || '').trim()) {
+              targetMap.set(key, {
+                id: String(extra.id || extra.branch_id || '').trim(),
+                name: String(extra.name || '').trim(),
+                city: String(extra.city || '').trim(),
+                address: String(extra.address || '').trim(),
+                phone: String(extra.phone || '').trim(),
+                email: String(extra.email || '').trim(),
+                region: String(extra.region || extra.city || '').trim(),
+                is_active: true,
+              });
+            }
+          } else {
+            targetMap.set(key, {
+              ...base,
+              address: String(extra.address || base.address || '').trim(),
+              phone: String(extra.phone || base.phone || '').trim(),
+            });
+          }
+        }
+      }
+
+      const existingCount = existingByKey.size;
+      let seededCount = 0;
+      let updatedCount = 0;
+      let skippedUnauthorized = false;
+
+      for (const [key, branchEntry] of targetMap.entries()) {
+        const existing = existingByKey.get(key);
+        const payload = buildPbBranchPayloadServer(branchEntry);
+
+        if (existing?.id) {
+          if (options.onlyIfMissing !== false) {
+            continue;
+          }
+          const needsUpdate =
+            (!existing.branch_id && payload.branch_id) ||
+            (!existing.code && payload.code) ||
+            (!existing.branch_name && payload.branch_name) ||
+            (!existing.region && payload.region) ||
+            (payload.address && existing.address !== payload.address) ||
+            (payload.phone && existing.phone !== payload.phone) ||
+            (payload.name && existing.name !== payload.name);
+          if (!needsUpdate) {
+            continue;
+          }
+          const upd = await pbWriteBranchRecordServer('update', payload, options.token, existing.id);
+          if (upd.ok && upd.record) {
+            updatedCount += 1;
+            existingByKey.set(key, upd.record);
+          } else if (upd.unauthorized) {
+            skippedUnauthorized = true;
+            break;
+          }
+          continue;
+        }
+
+        const crt = await pbWriteBranchRecordServer('create', payload, options.token);
+        if (crt.ok && crt.record) {
+          seededCount += 1;
+          existingByKey.set(key, crt.record);
+        } else if (crt.unauthorized) {
+          skippedUnauthorized = true;
+          break;
+        }
+      }
+
+      return {
+        success: !skippedUnauthorized || existingByKey.size > 0,
+        seededCount,
+        updatedCount,
+        existingCount,
+        totalCount: existingByKey.size,
+        skippedUnauthorized,
+        branches: Array.from(existingByKey.values()),
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        seededCount: 0,
+        updatedCount: 0,
+        existingCount: 0,
+        totalCount: 0,
+        branches: [],
+        error: err?.message || 'Branch sync failed.',
+      };
+    } finally {
+      pbBranchSyncInFlight = null;
+    }
+  };
+
+  pbBranchSyncInFlight = run();
+  return pbBranchSyncInFlight;
+}
+
+app.post('/api/branches/sync', async (req: Request, res: Response) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (!verifiedPbActor) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required to sync branch records.',
+      });
+    }
+
+    const actorRole = resolveCanonicalRole(
+      verifiedPbActor.role_id || verifiedPbActor.role,
+      verifiedPbActor.role_title,
+      verifiedPbActor.is_super_admin,
+      verifiedPbActor.email
+    );
+    const allowedSyncRoles = new Set([
+      'super_admin',
+      'managing_partner',
+      'branch_admin',
+      'administration_finance',
+      'admin_finance_assistant',
+    ]);
+    const canSyncBranches =
+      actorRole.isSuperAdmin ||
+      actorRole.isBranchAdmin ||
+      allowedSyncRoles.has(String(actorRole.role || '').toLowerCase());
+
+    if (!canSyncBranches) {
+      return res.status(403).json({
+        success: false,
+        error: 'Restricted: Branch directory synchronization requires administrator privileges.',
+      });
+    }
+
+    const suToken = await getPbSuperuserToken();
+    const effectiveToken = suToken || bearerToken;
+    const onlyIfMissing = req.body?.onlyIfMissing !== false;
+    const extraBranches = Array.isArray(req.body?.branches) ? req.body.branches : undefined;
+
+    const result = await syncFirmBranchesToPocketBase({
+      token: effectiveToken,
+      onlyIfMissing,
+      branches: extraBranches,
+    });
+
+    if (!result.success && result.skippedUnauthorized) {
+      return res.status(200).json({
+        success: false,
+        skippedUnauthorized: true,
+        seededCount: result.seededCount,
+        updatedCount: result.updatedCount,
+        existingCount: result.existingCount,
+        totalCount: result.totalCount,
+        branches: result.branches,
+        message: 'PocketBase branches collection requires superuser write privileges to create missing rows.',
+      });
+    }
+
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to sync PocketBase branches.',
     });
   }
 });
@@ -7551,6 +8044,12 @@ async function start() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[MK Central Core] Server running on http://0.0.0.0:${PORT}`);
+    void getPbSuperuserToken()
+      .then((suToken) => {
+        if (!suToken) return null;
+        return syncFirmBranchesToPocketBase({ token: suToken, onlyIfMissing: true });
+      })
+      .catch(() => null);
     const bootstrapTempPassword = String(
       process.env.BARBARA_TEMP_PASSWORD || process.env.FINANCE_ADMIN_TEMP_PASSWORD || ''
     ).trim();

@@ -33,6 +33,7 @@ import {
   isCollectionKnownMissing,
   invalidatePbCache,
   writePocketBaseUserRecord,
+  getPbAuthToken,
 } from './pocketbase';
 import {
   ensureEmployeeForUser,
@@ -144,9 +145,110 @@ import {
   resolveCanonicalBranchId as resolveBranchId,
   resolveCanonicalBranchMeta as resolveBranchMeta,
   isFirmBranchName,
+  CANONICAL_FIRM_BRANCH_SEEDS,
+  CANONICAL_FIRM_BRANCH_SEED_MAP,
+  getCanonicalBranchMatchKey,
 } from './branchRegistry';
 
-export { resolveBranchId, resolveBranchMeta, isFirmBranchName };
+export {
+  resolveBranchId,
+  resolveBranchMeta,
+  isFirmBranchName,
+  CANONICAL_FIRM_BRANCH_SEEDS,
+  getCanonicalBranchMatchKey,
+};
+
+let branchSeedInFlight: Promise<{
+  success: boolean;
+  seededCount: number;
+  updatedCount: number;
+  existingCount: number;
+  totalCount: number;
+  skippedUnauthorized?: boolean;
+  error?: string;
+}> | null = null;
+const branchSeedCompletedScopes = new Set<string>();
+
+function buildPocketBaseBranchPayload(branch: Partial<Branch>): Record<string, any> {
+  const matchKey = getCanonicalBranchMatchKey({
+    id: branch.id,
+    name: branch.name,
+    city: branch.city,
+  });
+  const seed = CANONICAL_FIRM_BRANCH_SEED_MAP[matchKey];
+  const canonicalMeta = resolveBranchMeta(branch.id || seed?.id, branch.name || branch.city || seed?.name);
+  const resolvedId = seed?.branch_id || String(branch.id || canonicalMeta.id || '').trim();
+  const displayName = String(branch.name || seed?.name || canonicalMeta.name).trim();
+  const officeLabel = String(seed?.branch_name || canonicalMeta.name || displayName).trim();
+  const code = String(seed?.code || canonicalMeta.code || resolvedId.slice(0, 3)).trim().toUpperCase();
+  const region = String(seed?.region || branch.city || canonicalMeta.city || '').trim();
+
+  return {
+    branch_id: resolvedId,
+    code,
+    name: displayName,
+    branch_name: officeLabel,
+    address: String(branch.address ?? seed?.address ?? '').trim(),
+    phone: String(branch.phone ?? seed?.phone ?? '').trim(),
+    email: String((branch as any)?.email ?? seed?.email ?? '').trim(),
+    region,
+    is_active: (branch as any)?.is_active !== undefined ? Boolean((branch as any).is_active) : true,
+  };
+}
+
+async function writePocketBaseBranchRecord(
+  mode: 'create' | 'update',
+  payload: Record<string, any>,
+  recordId?: string
+): Promise<{ ok: boolean; record: any | null; status: number; unauthorized?: boolean; error?: string }> {
+  const candidate: Record<string, any> = { ...payload };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const record =
+        mode === 'update' && recordId
+          ? await pb.collection('branches').update(recordId, candidate)
+          : await pb.collection('branches').create(candidate);
+      return { ok: true, record, status: 200 };
+    } catch (err: any) {
+      const status = Number(err?.status ?? err?.response?.code ?? 0);
+      if (status === 401 || status === 403) {
+        return {
+          ok: false,
+          record: null,
+          status,
+          unauthorized: true,
+          error: formatPocketBaseError(err, 'PocketBase rejected branch write (unauthorized).'),
+        };
+      }
+      if (status === 400 && err?.response?.data && typeof err.response.data === 'object') {
+        const errorKeys = Object.keys(err.response.data);
+        const badFields = errorKeys.filter((k) => k !== 'name' && k in candidate);
+        if (badFields.length > 0) {
+          badFields.forEach((field) => {
+            delete candidate[field];
+          });
+          continue;
+        }
+        if (errorKeys.length === 0) {
+          return {
+            ok: false,
+            record: null,
+            status,
+            unauthorized: true,
+            error: formatPocketBaseError(err, 'PocketBase rejected branch write (collection rule).'),
+          };
+        }
+      }
+      return {
+        ok: false,
+        record: null,
+        status,
+        error: formatPocketBaseError(err, 'PocketBase branch write failed.'),
+      };
+    }
+  }
+  return { ok: false, record: null, status: 400, error: 'PocketBase branch write failed after field pruning.' };
+}
 
 export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
   const pbRecord = pb.authStore.record as Record<string, any> | null;
@@ -2423,31 +2525,75 @@ export const PocketBaseService = {
     })) as CaseAuditLog[];
   },
 
-  async fetchBranches(): Promise<Branch[] | null> {
+  async fetchBranches(options?: { skipCache?: boolean }): Promise<Branch[] | null> {
     try {
       const { data, error, missingCollection } = await safePbGetFullList<any>('branches', {
         sort: 'name',
         pageSize: 100,
+        skipCache: options?.skipCache,
       });
       if (missingCollection || error) return null;
-      return (data || []).map((b: any) => ({
-        id: b.branch_id || b.id,
-        name: b.name,
-        city: b.city,
-        address: b.address,
-        isHeadquarters: Boolean(b.is_headquarters ?? b.isHeadquarters),
-        teamLead: b.team_lead || b.teamLead || '',
-        officeAdmin: b.office_admin || b.officeAdmin || '',
-        clerk: b.clerk || '',
-        phone: b.phone || '',
-        caseCount: Number(b.case_count ?? b.caseCount) || 0,
-        syncStatus: b.sync_status || b.syncStatus || 'synced',
-        lastSyncTime: 'Just now',
-        latencyMs: 12,
-        lawyersCount: Number(b.lawyers_count ?? b.lawyersCount) || 0,
-        activeAdvocates: Number(b.active_advocates ?? b.activeAdvocates) || 0,
-        staff: [],
-      })) as Branch[];
+
+      const byKey = new Map<string, Branch>();
+      for (const b of data || []) {
+        const matchKey = getCanonicalBranchMatchKey({
+          id: b.id,
+          branch_id: b.branch_id,
+          code: b.code,
+          slug: b.slug,
+          name: b.name,
+          branch_name: b.branch_name,
+          city: b.city,
+          region: b.region,
+        });
+        const canonicalSeed = CANONICAL_FIRM_BRANCH_SEED_MAP[matchKey];
+        const canonicalMeta = resolveBranchMeta(
+          b.branch_id || b.code || (canonicalSeed ? canonicalSeed.id : b.id),
+          b.name || b.branch_name || b.city || b.region
+        );
+        const resolvedId = canonicalSeed
+          ? canonicalSeed.id
+          : String(b.branch_id || b.slug || b.id || canonicalMeta.id).trim();
+        const mapped: Branch = {
+          id: resolvedId,
+          name: String(b.name || b.branch_name || canonicalSeed?.name || canonicalMeta.name).trim(),
+          city: String(b.city || canonicalSeed?.city || canonicalMeta.city || b.region || '').trim(),
+          address: String(b.address || canonicalSeed?.address || '').trim(),
+          isHeadquarters:
+            b.is_headquarters !== undefined || b.isHeadquarters !== undefined
+              ? Boolean(b.is_headquarters ?? b.isHeadquarters)
+              : Boolean(canonicalSeed?.isHeadquarters ?? resolvedId === 'kla-hq'),
+          teamLead: b.team_lead || b.teamLead || '',
+          officeAdmin: b.office_admin || b.officeAdmin || '',
+          clerk: b.clerk || '',
+          phone: String(b.phone || canonicalSeed?.phone || '').trim(),
+          caseCount: Number(b.case_count ?? b.caseCount) || 0,
+          syncStatus: b.sync_status || b.syncStatus || 'synced',
+          lastSyncTime: 'Just now',
+          latencyMs: 12,
+          lawyersCount: Number(b.lawyers_count ?? b.lawyersCount) || 0,
+          activeAdvocates: Number(b.active_advocates ?? b.activeAdvocates) || 0,
+          staff: [],
+        };
+
+        const dedupeKey = matchKey || resolvedId.toLowerCase();
+        const existing = byKey.get(dedupeKey);
+        if (!existing) {
+          byKey.set(dedupeKey, mapped);
+        } else {
+          // Prefer record with richer metadata while keeping canonical ID
+          byKey.set(dedupeKey, {
+            ...existing,
+            name: existing.name || mapped.name,
+            city: existing.city || mapped.city,
+            address: existing.address || mapped.address,
+            phone: existing.phone || mapped.phone,
+            isHeadquarters: existing.isHeadquarters || mapped.isHeadquarters,
+          });
+        }
+      }
+
+      return Array.from(byKey.values());
     } catch {
       return null;
     }
@@ -2455,48 +2601,290 @@ export const PocketBaseService = {
 
   async upsertBranch(branch: Branch) {
     try {
-      const payload = {
-        branch_id: branch.id,
-        name: branch.name,
+      const payload = buildPocketBaseBranchPayload(branch);
+      const targetKey = getCanonicalBranchMatchKey({
+        id: branch.id,
+        branch_id: payload.branch_id,
+        code: payload.code,
+        name: payload.name,
+        branch_name: payload.branch_name,
         city: branch.city,
-        address: branch.address,
-        is_headquarters: Boolean(branch.isHeadquarters),
-        team_lead: branch.teamLead || '',
-        office_admin: branch.officeAdmin || '',
-        clerk: branch.clerk || '',
-        phone: branch.phone || '',
-        case_count: Number(branch.caseCount) || 0,
-        lawyers_count: Number(branch.lawyersCount) || 0,
-        active_advocates: Number(branch.activeAdvocates) || 0,
-        sync_status: branch.syncStatus || 'synced',
-      };
-      const existingBySlug = await pb
-        .collection('branches')
-        .getFirstListItem(`branch_id="${escapePbFilterValue(branch.id)}"`)
-        .catch(() => null);
-      if (existingBySlug?.id) {
-        const res = [await pb.collection('branches').update(existingBySlug.id, payload)];
-        invalidatePbCache('pb:list:branches');
-        return res;
-      }
-      if (isValidPocketBaseId(branch.id)) {
-        const updatedDirect = await pb
-          .collection('branches')
-          .update(branch.id, payload)
-          .catch(() => null);
-        if (updatedDirect) {
-          invalidatePbCache('pb:list:branches');
-          return [updatedDirect];
+        region: payload.region,
+      });
+
+      const { data: existingRows, missingCollection } = await safePbGetFullList<any>('branches', {
+        pageSize: 100,
+        skipCache: true,
+      });
+      if (missingCollection) return null;
+
+      const existingMatch = (existingRows || []).find((row: any) => {
+        if (!row) return false;
+        if (String(row.branch_id || '').trim() === payload.branch_id) return true;
+        if (isValidPocketBaseId(branch.id) && String(row.id || '').trim() === String(branch.id).trim()) return true;
+        const rowKey = getCanonicalBranchMatchKey({
+          id: row.id,
+          branch_id: row.branch_id,
+          code: row.code,
+          slug: row.slug,
+          name: row.name,
+          branch_name: row.branch_name,
+          city: row.city,
+          region: row.region,
+        });
+        return Boolean(targetKey && rowKey && rowKey === targetKey);
+      });
+
+      if (existingMatch?.id) {
+        const updateRes = await writePocketBaseBranchRecord('update', payload, existingMatch.id);
+        if (!updateRes.ok) {
+          if (!updateRes.unauthorized) {
+            console.warn('[PocketBase] upsertBranch update notice:', updateRes.error);
+          }
+          return null;
         }
+        invalidatePbCache('pb:list:branches');
+        return updateRes.record ? [updateRes.record] : null;
       }
-      const created = [await pb.collection('branches').create(payload)];
+
+      const createRes = await writePocketBaseBranchRecord('create', payload);
+      if (!createRes.ok) {
+        if (!createRes.unauthorized) {
+          console.warn('[PocketBase] upsertBranch create notice:', createRes.error);
+        }
+        return null;
+      }
       invalidatePbCache('pb:list:branches');
-      return created;
+      return createRes.record ? [createRes.record] : null;
     } catch (err: any) {
       if (isMissingCollectionError(err)) return null;
       console.warn('[PocketBase] upsertBranch notice:', formatPocketBaseError(err));
       return null;
     }
+  },
+
+  async seedOrSyncBranches(options?: {
+    branchesToSync?: Partial<Branch>[];
+    updateExisting?: boolean;
+    force?: boolean;
+    skipBackendApi?: boolean;
+  }): Promise<{
+    success: boolean;
+    seededCount: number;
+    updatedCount: number;
+    existingCount: number;
+    totalCount: number;
+    skippedUnauthorized?: boolean;
+    error?: string;
+  }> {
+    if (!isPocketBaseConfigured) {
+      return { success: false, seededCount: 0, updatedCount: 0, existingCount: 0, totalCount: 0 };
+    }
+
+    const authScope = pb.authStore.isValid && pb.authStore.record?.id
+      ? String(pb.authStore.record.id)
+      : 'anon';
+
+    if (!options?.force && !options?.updateExisting && branchSeedCompletedScopes.has(authScope)) {
+      return {
+        success: true,
+        seededCount: 0,
+        updatedCount: 0,
+        existingCount: CANONICAL_FIRM_BRANCH_SEEDS.length,
+        totalCount: CANONICAL_FIRM_BRANCH_SEEDS.length,
+      };
+    }
+
+    if (branchSeedInFlight) {
+      return branchSeedInFlight;
+    }
+
+    const runSeed = async () => {
+      try {
+        // 1. Prefer authenticated backend sync route when available (handles server PB superuser token)
+        const token = getPbAuthToken();
+        if (!options?.skipBackendApi && token && typeof fetch !== 'undefined') {
+          try {
+            const apiRes = await fetch('/api/branches/sync', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                onlyIfMissing: !options?.updateExisting,
+                branches: Array.isArray(options?.branchesToSync) ? options?.branchesToSync : undefined,
+              }),
+            });
+            const contentType = String(apiRes.headers.get('content-type') || '').toLowerCase();
+            if (apiRes.ok && contentType.includes('application/json')) {
+              const json = await apiRes.json().catch(() => null);
+              if (json && json.success && !json.skippedUnauthorized) {
+                if ((json.seededCount || 0) > 0 || (json.updatedCount || 0) > 0) {
+                  invalidatePbCache('pb:list:branches');
+                }
+                if ((json.totalCount || 0) >= CANONICAL_FIRM_BRANCH_SEEDS.length) {
+                  branchSeedCompletedScopes.add(authScope);
+                }
+                return {
+                  success: true,
+                  seededCount: Number(json.seededCount || 0),
+                  updatedCount: Number(json.updatedCount || 0),
+                  existingCount: Number(json.existingCount || 0),
+                  totalCount: Number(json.totalCount || 0),
+                };
+              }
+            }
+          } catch {
+            // Static host or network fallback — continue cleanly to direct PocketBase check
+          }
+        }
+
+        // 2. Direct PocketBase idempotent check & seed fallback
+        const { data: existingRows, error: fetchErr, missingCollection } = await safePbGetFullList<any>('branches', {
+          pageSize: 100,
+          skipCache: true,
+        });
+        if (missingCollection || fetchErr) {
+          return {
+            success: false,
+            seededCount: 0,
+            updatedCount: 0,
+            existingCount: 0,
+            totalCount: 0,
+            error: fetchErr ? formatPocketBaseError(fetchErr) : 'PocketBase branches collection unavailable.',
+          };
+        }
+
+        const existingByKey = new Map<string, any>();
+        for (const row of existingRows || []) {
+          if (!row) continue;
+          const key = getCanonicalBranchMatchKey({
+            id: row.id,
+            branch_id: row.branch_id,
+            code: row.code,
+            slug: row.slug,
+            name: row.name,
+            branch_name: row.branch_name,
+            city: row.city,
+            region: row.region,
+          });
+          if (key && !existingByKey.has(key)) {
+            existingByKey.set(key, row);
+          }
+        }
+
+        // Build deduplicated target list: canonical 7 branches first, then any additional custom branches
+        const targetMap = new Map<string, Partial<Branch>>();
+        for (const seed of CANONICAL_FIRM_BRANCH_SEEDS) {
+          targetMap.set(seed.id, {
+            id: seed.id,
+            name: seed.name,
+            city: seed.city,
+            address: seed.address,
+            phone: seed.phone,
+            isHeadquarters: seed.isHeadquarters,
+            syncStatus: 'synced',
+          });
+        }
+        for (const extra of options?.branchesToSync || []) {
+          if (!extra) continue;
+          const key = getCanonicalBranchMatchKey({
+            id: extra.id,
+            name: extra.name,
+            city: extra.city,
+          });
+          if (!key) continue;
+          const base = targetMap.get(key);
+          if (!base) {
+            targetMap.set(key, extra);
+          } else {
+            targetMap.set(key, {
+              ...base,
+              address: extra.address || base.address,
+              phone: extra.phone || base.phone,
+              teamLead: extra.teamLead || base.teamLead,
+              officeAdmin: extra.officeAdmin || base.officeAdmin,
+              clerk: extra.clerk || base.clerk,
+            });
+          }
+        }
+
+        let seededCount = 0;
+        let updatedCount = 0;
+        let skippedUnauthorized = false;
+        const existingCount = existingByKey.size;
+
+        for (const [key, branchTarget] of targetMap.entries()) {
+          const existing = existingByKey.get(key);
+          const payload = buildPocketBaseBranchPayload(branchTarget);
+
+          if (existing?.id) {
+            if (!options?.updateExisting) {
+              continue;
+            }
+            const needsUpdate =
+              (!existing.branch_id && payload.branch_id) ||
+              (!existing.code && payload.code) ||
+              (!existing.branch_name && payload.branch_name) ||
+              (!existing.region && payload.region) ||
+              (payload.address && existing.address !== payload.address) ||
+              (payload.phone && existing.phone !== payload.phone) ||
+              (payload.name && existing.name !== payload.name);
+            if (!needsUpdate) {
+              continue;
+            }
+            const updateRes = await writePocketBaseBranchRecord('update', payload, existing.id);
+            if (updateRes.ok) {
+              updatedCount += 1;
+            } else if (updateRes.unauthorized) {
+              skippedUnauthorized = true;
+              break;
+            }
+            continue;
+          }
+
+          const createRes = await writePocketBaseBranchRecord('create', payload);
+          if (createRes.ok && createRes.record) {
+            seededCount += 1;
+            existingByKey.set(key, createRes.record);
+          } else if (createRes.unauthorized) {
+            skippedUnauthorized = true;
+            break;
+          }
+        }
+
+        if (seededCount > 0 || updatedCount > 0) {
+          invalidatePbCache('pb:list:branches');
+        }
+        if (!skippedUnauthorized && existingByKey.size >= CANONICAL_FIRM_BRANCH_SEEDS.length) {
+          branchSeedCompletedScopes.add(authScope);
+        }
+
+        return {
+          success: !skippedUnauthorized || existingByKey.size > 0,
+          seededCount,
+          updatedCount,
+          existingCount,
+          totalCount: existingByKey.size,
+          skippedUnauthorized,
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          seededCount: 0,
+          updatedCount: 0,
+          existingCount: 0,
+          totalCount: 0,
+          error: formatPocketBaseError(err),
+        };
+      } finally {
+        branchSeedInFlight = null;
+      }
+    };
+
+    branchSeedInFlight = runSeed();
+    return branchSeedInFlight;
   },
 
   async deleteBranch(branchId: string): Promise<boolean> {

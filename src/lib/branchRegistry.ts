@@ -108,3 +108,179 @@ export function isFirmBranchName(branchLabel?: string | null): boolean {
     canonicalTokens.some((tok) => clean === tok || clean === `${tok} office` || clean === `${tok} regional office`)
   );
 }
+
+export interface CanonicalFirmBranchSeed {
+  id: string;
+  branch_id: string;
+  code: string;
+  name: string;
+  branch_name: string;
+  city: string;
+  region: string;
+  address: string;
+  phone: string;
+  email: string;
+  isHeadquarters: boolean;
+  is_active: boolean;
+}
+
+export const CANONICAL_FIRM_BRANCH_SEEDS: CanonicalFirmBranchSeed[] = [
+  {
+    id: 'kla-hq',
+    branch_id: 'kla-hq',
+    code: 'KLA',
+    name: 'Kampala Office',
+    branch_name: 'Kampala Central (Head Office)',
+    city: 'Kampala',
+    region: 'Central',
+    address: 'Millennium Plaza, 2nd Floor, Plot 69 Spring Road, Bugolobi',
+    phone: '+256 414 250 890',
+    email: '',
+    isHeadquarters: true,
+    is_active: true,
+  },
+  {
+    id: 'ftp-reg',
+    branch_id: 'ftp-reg',
+    code: 'FTP',
+    name: 'Fort Portal Office',
+    branch_name: 'Fort Portal Regional Office',
+    city: 'Fort Portal',
+    region: 'Western',
+    address: 'Plot 12 Lugard Road, Rwenzori Commercial Chambers',
+    phone: '+256 483 422 150',
+    email: '',
+    isHeadquarters: false,
+    is_active: true,
+  },
+  {
+    id: 'mbr-reg',
+    branch_id: 'mbr-reg',
+    code: 'MBR',
+    name: 'Mbarara Office',
+    branch_name: 'Mbarara Regional Office',
+    city: 'Mbarara',
+    region: 'Western',
+    address: 'Plot 4 High Street, Ankole Kingdom Plaza',
+    phone: '+256 485 420 310',
+    email: '',
+    isHeadquarters: false,
+    is_active: true,
+  },
+  {
+    id: 'msk-reg',
+    branch_id: 'msk-reg',
+    code: 'MSK',
+    name: 'Masaka Office',
+    branch_name: 'Masaka Regional Office',
+    city: 'Masaka',
+    region: 'Central',
+    address: 'Plot 24 Elgin Road, Greater Masaka Arcade',
+    phone: '+256 481 421 990',
+    email: '',
+    isHeadquarters: false,
+    is_active: true,
+  },
+  {
+    id: 'jnj-reg',
+    branch_id: 'jnj-reg',
+    code: 'JNJ',
+    name: 'Jinja Office',
+    branch_name: 'Jinja Regional Office',
+    city: 'Jinja',
+    region: 'Eastern',
+    address: 'Plot 32 Main Street, Nile Crescent Building',
+    phone: '+256 434 120 750',
+    email: '',
+    isHeadquarters: false,
+    is_active: true,
+  },
+  {
+    id: 'glu-reg',
+    branch_id: 'glu-reg',
+    code: 'GLU',
+    name: 'Gulu Office',
+    branch_name: 'Gulu Regional Office',
+    city: 'Gulu',
+    region: 'Northern',
+    address: 'Plot 18 Awere Road, Northern Circuit Towers',
+    phone: '+256 471 432 890',
+    email: '',
+    isHeadquarters: false,
+    is_active: true,
+  },
+  {
+    id: 'msn-reg',
+    branch_id: 'msn-reg',
+    code: 'MSN',
+    name: 'Masindi Office',
+    branch_name: 'Masindi Regional Office',
+    city: 'Masindi',
+    region: 'Western',
+    address: 'Plot 8 Commercial Street, Bunyoro Commercial Chambers',
+    phone: '+256 465 420 180',
+    email: '',
+    isHeadquarters: false,
+    is_active: true,
+  },
+];
+
+export const CANONICAL_FIRM_BRANCH_SEED_MAP: Record<string, CanonicalFirmBranchSeed> =
+  CANONICAL_FIRM_BRANCH_SEEDS.reduce<Record<string, CanonicalFirmBranchSeed>>((acc, item) => {
+    acc[item.id] = item;
+    return acc;
+  }, {});
+
+export function getCanonicalBranchMatchKey(input: {
+  id?: string | null;
+  branch_id?: string | null;
+  code?: string | null;
+  slug?: string | null;
+  name?: string | null;
+  branch_name?: string | null;
+  city?: string | null;
+  region?: string | null;
+}): string {
+  const rawId = String(input.branch_id || input.slug || input.id || '').trim();
+  const rawCode = String(input.code || '').trim().toLowerCase();
+  const rawName = String(input.name || input.branch_name || input.city || '').trim();
+  const combined = `${rawId} ${rawCode} ${rawName} ${String(input.branch_name || '')} ${String(input.city || '')}`.toLowerCase();
+
+  if (rawId && CANONICAL_BRANCH_REGISTRY[rawId]) {
+    return rawId;
+  }
+  if (rawCode === 'kla' || combined.includes('kampala') || combined.includes('head office') || /\bkla\b/.test(combined)) {
+    return 'kla-hq';
+  }
+  if (rawCode === 'ftp' || combined.includes('fort portal') || combined.includes('fort-portal') || /\bftp\b/.test(combined)) {
+    return 'ftp-reg';
+  }
+  if (rawCode === 'mbr' || combined.includes('mbarara') || /\bmbr\b/.test(combined)) {
+    return 'mbr-reg';
+  }
+  if (rawCode === 'msk' || combined.includes('masaka') || /\bmsk\b/.test(combined)) {
+    return 'msk-reg';
+  }
+  if (rawCode === 'jnj' || combined.includes('jinja') || /\bjnj\b/.test(combined)) {
+    return 'jnj-reg';
+  }
+  if (rawCode === 'glu' || combined.includes('gulu') || /\bglu\b/.test(combined)) {
+    return 'glu-reg';
+  }
+  if (rawCode === 'msn' || combined.includes('masindi') || /\bmsn\b/.test(combined)) {
+    return 'msn-reg';
+  }
+
+  if (rawId && (rawId.startsWith('br-') || rawId.includes('-'))) {
+    return rawId.toLowerCase();
+  }
+  const normalizedName = rawName
+    .toLowerCase()
+    .replace(/\b(regional|central|head|branch|office)\b/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (normalizedName) return `custom:${normalizedName}`;
+  if (rawCode) return `code:${rawCode}`;
+  return rawId.toLowerCase();
+}
+

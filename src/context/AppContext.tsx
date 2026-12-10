@@ -1712,7 +1712,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         .then(([pbHearings, pbBranches, pbDocuments]) => {
           if (!isMounted) return;
           if (Array.isArray(pbHearings) && pbHearings.length > 0) setHearings(pbHearings);
-          if (Array.isArray(pbBranches) && pbBranches.length > 0) setBranches(pbBranches);
+          if (Array.isArray(pbBranches) && pbBranches.length > 0) {
+            const byId = new Map<string, Branch>();
+            pbBranches.forEach((b) => {
+              if (b?.id) byId.set(b.id, b);
+            });
+            INITIAL_BRANCHES.forEach((initBranch) => {
+              if (!byId.has(initBranch.id)) {
+                byId.set(initBranch.id, {
+                  ...initBranch,
+                  lawyersCount: 0,
+                  activeAdvocates: 0,
+                  caseCount: 0,
+                });
+              }
+            });
+            setBranches(Array.from(byId.values()));
+          }
+          if (Array.isArray(pbBranches) && pbBranches.length < INITIAL_BRANCHES.length) {
+            void SupabaseService.seedOrSyncBranches({
+              branchesToSync: INITIAL_BRANCHES,
+              updateExisting: false,
+            })
+              .then(async (seedRes) => {
+                if (!isMounted || !seedRes || (seedRes.seededCount === 0 && seedRes.updatedCount === 0)) {
+                  return;
+                }
+                const refreshed = await SupabaseService.fetchBranches({ skipCache: true });
+                if (isMounted && Array.isArray(refreshed) && refreshed.length > 0) {
+                  setBranches(refreshed);
+                }
+              })
+              .catch(() => {});
+          }
           if (Array.isArray(pbDocuments)) {
             setDocuments((prev) => {
               const remoteIds = new Set(pbDocuments.map((d) => String(d.id)));
@@ -3335,15 +3367,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const branchesToSync = targetBranchId
           ? branches.filter((b) => b.id === targetBranchId)
           : branches;
-        await Promise.allSettled(
-          branchesToSync.map((b) =>
-            SupabaseService.upsertBranch({
-              ...b,
-              syncStatus: 'synced',
-              lastSyncTime: 'Just now',
-            })
-          )
-        );
+        await SupabaseService.seedOrSyncBranches({
+          branchesToSync: branchesToSync.map((b) => ({
+            ...b,
+            syncStatus: 'synced',
+            lastSyncTime: 'Just now',
+          })),
+          updateExisting: true,
+          force: true,
+        });
       }
     } catch (syncErr) {
       console.warn('Manual PocketBase sync notice:', syncErr);
