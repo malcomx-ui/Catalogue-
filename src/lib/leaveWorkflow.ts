@@ -142,11 +142,54 @@ export const LEAVE_NOTIF_READ_KEYS_STORAGE_KEY = 'mk_leave_notif_read_keys_v1';
 export const LEAVE_WORKFLOW_UPDATED_EVENT = 'mk_leave_workflow_updated';
 export const LEAVE_STATUS_CHANGED_EVENT = 'mk_leave_status_changed';
 export const LEAVE_META_MARKER = '[MK_LEAVE_META]:';
+export const LIVE_LEAVES_SNAPSHOT_STORAGE_KEY = 'mk_leave_requests_live_cache_v1';
 
 const LOCAL_LEAVES_STORAGE_KEYS = [
   'mk_staff_leave_requests_v1',
   'mk_clio_quick_leave_requests_v1',
 ];
+
+let memoryLiveLeaveRequestsSnapshot: { items: Record<string, any>[]; savedAt: number } | null = null;
+const LIVE_LEAVES_SNAPSHOT_MAX_AGE_MS = 10 * 60 * 1000;
+
+export function readCachedLeaveRequestsSnapshot(
+  maxAgeMs: number = LIVE_LEAVES_SNAPSHOT_MAX_AGE_MS
+): Record<string, any>[] {
+  if (
+    memoryLiveLeaveRequestsSnapshot &&
+    Date.now() - memoryLiveLeaveRequestsSnapshot.savedAt <= maxAgeMs
+  ) {
+    return memoryLiveLeaveRequestsSnapshot.items;
+  }
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(LIVE_LEAVES_SNAPSHOT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.items)) return [];
+    if (typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt > maxAgeMs) {
+      return [];
+    }
+    memoryLiveLeaveRequestsSnapshot = {
+      items: parsed.items,
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+    };
+    return parsed.items;
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedLeaveRequestsSnapshot(items: Record<string, any>[]): void {
+  const payload = { items, savedAt: Date.now() };
+  memoryLiveLeaveRequestsSnapshot = payload;
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(LIVE_LEAVES_SNAPSHOT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function cleanToken(v?: string | null): string {
   return String(v || '').trim().toLowerCase();
@@ -3686,18 +3729,118 @@ export function syncStartedLeaveNotifications(params?: {
   return created;
 }
 
-export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false): Promise<Record<string, any>[]> {
+function getLeaveRecordSortTimestamp(row: Record<string, any>): number {
+  const candidates = [row?.created_at, row?.created, row?.updated_at, row?.updated, row?.start_date];
+  for (const val of candidates) {
+    if (!val) continue;
+    const ms = Date.parse(String(val));
+    if (Number.isFinite(ms)) return ms;
+  }
+  return 0;
+}
+
+export async function fetchLiveLeaveRequests(options?: {
+  forceRefresh?: boolean;
+  pageSize?: number;
+}): Promise<{ data: Record<string, any>[]; error: any | null; authoritative: boolean }> {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const pageSize = options?.pageSize ?? 150;
+
+  if (forceRefresh) {
+    invalidatePbCache('pb:list:leave_requests');
+    invalidatePbCache('pb:page:leave_requests');
+  }
+
+  const byId = new Map<string, Record<string, any>>();
+  const upsertRow = (raw: any) => {
+    if (!raw || typeof raw !== 'object') return;
+    const normalized = normalizeLeaveRecord(raw);
+    const id = String(normalized?.id || '').trim();
+    if (!id) return;
+    if (!byId.has(id)) {
+      byId.set(id, normalized);
+    }
+  };
+
+  let primaryError: any = null;
+  let authoritative = false;
+
   const res = await safePbGetFullList<any>('leave_requests', {
     sort: '-created',
-    pageSize: 150,
+    pageSize,
     cacheTtlMs: 8000,
     skipCache: forceRefresh,
   });
 
+  if (!res.error && Array.isArray(res.data)) {
+    res.data.forEach(upsertRow);
+  } else {
+    primaryError = res.error;
+  }
+
+  // Fallback 1: If paginated query errored or returned empty, retry bare PocketBase getFullList (handles missing `created` sort field or transient failures)
+  if ((res.error || byId.size === 0) && !res.missingCollection) {
+    try {
+      const directList = await pb.collection('leave_requests').getFullList({
+        batch: 200,
+        requestKey: null,
+      });
+      if (Array.isArray(directList)) {
+        directList.forEach(upsertRow);
+        primaryError = null;
+      }
+    } catch (directErr: any) {
+      if (!primaryError) primaryError = directErr;
+    }
+  }
+
+  // Fallback 2: Cross-check authenticated backend /api/hr/leave-requests (handles restrictive client listRule or server-verified Super Admin reads; cleanly ignores 404/405/501/HTML on static hosts)
+  if (typeof window !== 'undefined') {
+    const token = pb.authStore.token || '';
+    if (token) {
+      try {
+        const apiRes = await fetch('/api/hr/leave-requests', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const ct = String(apiRes.headers.get('content-type') || '').toLowerCase();
+        if (apiRes.ok && ct.includes('application/json')) {
+          const json = await apiRes.json().catch(() => null);
+          if (Array.isArray(json?.data)) {
+            json.data.forEach(upsertRow);
+            primaryError = null;
+            if (json.authoritative) {
+              authoritative = true;
+            }
+          }
+        }
+      } catch {
+        // ignore when backend proxy is unavailable
+      }
+    }
+  }
+
+  const sorted = Array.from(byId.values()).sort(
+    (a, b) => getLeaveRecordSortTimestamp(b) - getLeaveRecordSortTimestamp(a)
+  );
+
+  if (sorted.length > 0 || (authoritative && !primaryError)) {
+    writeCachedLeaveRequestsSnapshot(sorted);
+  }
+
+  return {
+    data: sorted,
+    error: sorted.length > 0 ? null : primaryError,
+    authoritative,
+  };
+}
+
+export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false): Promise<Record<string, any>[]> {
+  const liveRes = await fetchLiveLeaveRequests({ forceRefresh, pageSize: 150 });
+
   const merged: Record<string, any>[] = [];
   const seen = new Set<string>();
-  if (!res.error && Array.isArray(res.data)) {
-    res.data.forEach((row) => {
+  if (Array.isArray(liveRes.data)) {
+    liveRes.data.forEach((row) => {
       const normalized = normalizeLeaveRecord(row);
       const id = String(normalized?.id || '').trim();
       if (id && !seen.has(id)) {
@@ -3730,7 +3873,7 @@ export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false):
   }
 
   const metaMap = readLeaveWorkflowMetaMap();
-  return merged.map((rawRow) => {
+  const enriched = merged.map((rawRow) => {
     const row = normalizeLeaveRecord(rawRow);
     const id = String(row?.id || '').trim();
     const meta = id ? metaMap[id] : undefined;
@@ -3781,6 +3924,14 @@ export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false):
         : row.status,
     };
   });
+
+  const sortedEnriched = enriched.sort(
+    (a, b) => getLeaveRecordSortTimestamp(b) - getLeaveRecordSortTimestamp(a)
+  );
+  if (sortedEnriched.length > 0) {
+    writeCachedLeaveRequestsSnapshot(sortedEnriched);
+  }
+  return sortedEnriched;
 }
 
 export async function findLeaveRequestById(

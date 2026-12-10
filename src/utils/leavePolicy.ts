@@ -2091,7 +2091,13 @@ export function buildLeaveBalanceReport(params: {
   employeeList.forEach((emp) => {
     const canonical = String(emp.id);
     if (emp.id) empAliasToId.set(String(emp.id).trim().toLowerCase(), canonical);
+    if ((emp as any).employee_id) {
+      empAliasToId.set(String((emp as any).employee_id).trim().toLowerCase(), canonical);
+    }
     if (emp.user_id) empAliasToId.set(String(emp.user_id).trim().toLowerCase(), canonical);
+    if ((emp as any).linked_profile_id) {
+      empAliasToId.set(String((emp as any).linked_profile_id).trim().toLowerCase(), canonical);
+    }
     if (emp.email) empAliasToId.set(String(emp.email).trim().toLowerCase(), canonical);
   });
 
@@ -2111,12 +2117,28 @@ export function buildLeaveBalanceReport(params: {
     const bucket = classifyLeaveStatusBucket(lr);
     if (bucket === 'other') return;
 
-    const empKeyRaw = String(lr.employee_id || '').trim().toLowerCase();
-    const emailRaw = String(lr.employeeEmail || '').trim().toLowerCase();
-    const canonicalEmpId =
-      empAliasToId.get(empKeyRaw) ||
-      (emailRaw ? empAliasToId.get(emailRaw) : undefined) ||
-      String(lr.employee_id || '').trim();
+    const rawLr = lr as any;
+    const candidateKeys = [
+      lr.employee_id,
+      rawLr.requester_employee_id,
+      rawLr.requester_user_id,
+      lr.employeeEmail,
+      rawLr.employee_email,
+      rawLr.requester_email,
+    ]
+      .map((k) => String(k || '').trim().toLowerCase())
+      .filter(Boolean);
+    let canonicalEmpId = '';
+    for (const key of candidateKeys) {
+      const resolved = empAliasToId.get(key);
+      if (resolved) {
+        canonicalEmpId = resolved;
+        break;
+      }
+    }
+    if (!canonicalEmpId) {
+      canonicalEmpId = String(lr.employee_id || '').trim();
+    }
     if (!canonicalEmpId) return;
 
     const matchedPolicy = matchLeaveTypePolicy(lr.leave_type, allPolicies);

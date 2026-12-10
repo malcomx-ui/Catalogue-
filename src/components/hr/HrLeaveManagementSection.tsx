@@ -54,10 +54,12 @@ import {
 } from '../../utils/leavePolicy';
 import { formatDobDisplay } from '../../utils/dob';
 import {
+  type ActiveUser,
   canAccessHrManagement,
   formatLeaveAttachmentSize,
   isSuperAdminUser,
 } from '../../lib/hrSupabase';
+import { getEffectiveUser } from '../../lib/supabase';
 import { showCleanMessage } from '../../utils/notification';
 import { useApp } from '../../context/AppContext';
 import {
@@ -120,6 +122,7 @@ export interface HrLeaveManagementSectionProps {
   leaveRequests: HrLeaveSectionRequest[];
   leaveTypes: LeaveTypePolicy[];
   configuredHolidays?: PublicHolidayConfig[];
+  currentUser?: ActiveUser | null;
   loading: boolean;
   updatingLeaveId: string | null;
   initialView?: LeaveSectionView;
@@ -149,6 +152,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   leaveRequests,
   leaveTypes,
   configuredHolidays,
+  currentUser: propCurrentUser,
   loading,
   updatingLeaveId,
   initialView,
@@ -158,56 +162,62 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
   onReviewLeave,
   onLeaveTypesChanged,
 }) => {
-  const { currentUser } = useApp();
-  const isSuperAdmin = useMemo(() => isSuperAdminUser(currentUser), [currentUser]);
+  const { currentUser: appCurrentUser } = useApp();
+  const effectiveUser = useMemo(
+    () => getEffectiveUser((propCurrentUser || appCurrentUser) as any) || propCurrentUser || appCurrentUser,
+    [propCurrentUser, appCurrentUser]
+  );
+  const isSuperAdmin = useMemo(() => isSuperAdminUser(effectiveUser as any), [effectiveUser]);
   const isFirmHrViewer = useMemo(
-    () => Boolean(isSuperAdmin || canAccessHrManagement(currentUser as any)),
-    [currentUser, isSuperAdmin]
+    () => Boolean(isSuperAdmin || canAccessHrManagement(effectiveUser as any)),
+    [effectiveUser, isSuperAdmin]
   );
   const currentActor = useMemo(() => {
-    if (!currentUser) return null;
-    const lowerEmail = String(currentUser.email || '').trim().toLowerCase();
+    if (!effectiveUser) return null;
+    const lowerEmail = String(effectiveUser.email || '').trim().toLowerCase();
     const matchedEmp = employees.find(
       (e) =>
-        (e.user_id && String(e.user_id) === String(currentUser.id)) ||
-        (e.id && String(e.id) === String(currentUser.employeeId || currentUser.employee_id || '')) ||
+        (e.user_id && String(e.user_id) === String(effectiveUser.id)) ||
+        (e.id &&
+          String(e.id) ===
+            String((effectiveUser as any).employeeId || (effectiveUser as any).employee_id || '')) ||
         (lowerEmail && String(e.email || '').trim().toLowerCase() === lowerEmail)
     );
     return enrichLeaveActorIdentity({
-      id: currentUser.id,
-      userId: currentUser.id,
+      id: effectiveUser.id,
+      userId: effectiveUser.id,
       employeeId:
-        currentUser.employeeId ||
-        currentUser.employee_id ||
+        (effectiveUser as any).employeeId ||
+        (effectiveUser as any).employee_id ||
         matchedEmp?.id ||
         null,
-      email: currentUser.email || matchedEmp?.email || null,
+      email: effectiveUser.email || matchedEmp?.email || null,
       name:
-        currentUser.name ||
+        effectiveUser.name ||
         (matchedEmp ? `${matchedEmp.first_name} ${matchedEmp.last_name}`.trim() : null),
       isLevel1Approver: Boolean(
-        currentUser.isLevel1Approver ??
-          (currentUser as any).is_level1_approver ??
+        (effectiveUser as any).isLevel1Approver ??
+          (effectiveUser as any).is_level1_approver ??
           (matchedEmp as any)?.is_level1_approver
       ),
       isLevel2Approver: Boolean(
-        currentUser.isLevel2Approver ??
-          (currentUser as any).is_level2_approver ??
+        (effectiveUser as any).isLevel2Approver ??
+          (effectiveUser as any).is_level2_approver ??
           (matchedEmp as any)?.is_level2_approver
       ),
       isFinalApprover: Boolean(
-        currentUser.isFinalApprover ??
-          (currentUser as any).is_final_approver ??
+        (effectiveUser as any).isFinalApprover ??
+          (effectiveUser as any).is_final_approver ??
           (matchedEmp as any)?.is_final_approver
       ),
       isBranchAdmin: Boolean(
-        currentUser.isBranchAdmin ?? (currentUser as any).is_branch_admin
+        (effectiveUser as any).isBranchAdmin ?? (effectiveUser as any).is_branch_admin
       ),
       isSuperAdmin,
-      branchId: currentUser.branchId || null,
-      branchName: currentUser.branchName || matchedEmp?.department || null,
+      branchId: (effectiveUser as any).branchId || null,
+      branchName: (effectiveUser as any).branchName || matchedEmp?.department || null,
     });
-  }, [currentUser, employees, isSuperAdmin]);
+  }, [effectiveUser, employees, isSuperAdmin]);
   const [workflowTick, setWorkflowTick] = useState(0);
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
   const [leaveSnapshots, setLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
@@ -348,6 +358,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
       if (e.id) map.set(e.id, e);
       if ((e as any).employee_id) map.set(String((e as any).employee_id), e);
       if (e.user_id) map.set(e.user_id, e);
+      if ((e as any).linked_profile_id) map.set(String((e as any).linked_profile_id), e);
       if (e.email) map.set(e.email.trim().toLowerCase(), e);
     });
     return map;
@@ -562,9 +573,9 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
         leaveTypeName,
         deltaDays,
         reason: cleanReason,
-        adjustedById: currentUser?.id || null,
-        adjustedByName: currentUser?.name || 'Super Admin',
-        adjustedByEmail: currentUser?.email || null,
+        adjustedById: effectiveUser?.id || null,
+        adjustedByName: effectiveUser?.name || 'Super Admin',
+        adjustedByEmail: effectiveUser?.email || null,
       });
 
       if (!res.success) {

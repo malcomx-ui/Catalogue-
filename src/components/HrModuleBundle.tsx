@@ -113,6 +113,7 @@ import {
   LEAVE_WORKFLOW_UPDATED_EVENT,
   loadAllLeaveRequestsMerged,
   normalizeLeaveRecord,
+  readCachedLeaveRequestsSnapshot,
   resolveLeaveAttachment,
   submitLeaveWorkflowSubmission,
 } from '../lib/leaveWorkflow';
@@ -1779,7 +1780,22 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const cached = readCachedUnifiedDirectory();
     return cached && cached.length > 0 ? cached.map(unifiedStaffToHrEmployee) : [];
   });
-  const [leaveRequests, setLeaveRequests] = useState<HrLeaveRequest[]>([]);
+  const [leaveRequests, setLeaveRequests] = useState<HrLeaveRequest[]>(() => {
+    const cachedLeaves = readCachedLeaveRequestsSnapshot();
+    if (!cachedLeaves || cachedLeaves.length === 0) return [];
+    return cachedLeaves.map((rawLr: any) => {
+      const lr = normalizeLeaveRecord(rawLr);
+      return {
+        ...lr,
+        collectionId: lr.collectionId ? String(lr.collectionId) : undefined,
+        collectionName: lr.collectionName ? String(lr.collectionName) : 'leave_requests',
+        created_at: lr.created_at || lr.created,
+      };
+    }) as HrLeaveRequest[];
+  });
+  const [leavesLoading, setLeavesLoading] = useState<boolean>(
+    () => readCachedLeaveRequestsSnapshot().length === 0
+  );
   const [leaveTypes, setLeaveTypes] = useState<LeaveTypePolicy[]>(() => readCachedLeaveTypes());
   const [leaveBalancesById, setLeaveBalancesById] = useState<Record<string, StaffLeaveBalance>>({});
   const [leaveBalancesByEmail, setLeaveBalancesByEmail] = useState<Record<string, StaffLeaveBalance>>({});
@@ -1837,11 +1853,52 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   const [firmProfilesCount, setFirmProfilesCount] = useState<number>(0);
   const hrFetchInFlightRef = useRef<Promise<void> | null>(null);
   const hrLoadSeqRef = useRef<number>(0);
+  const leaveLoadSeqRef = useRef<number>(0);
+  const leaveRequestsCountRef = useRef<number>(leaveRequests.length);
+  leaveRequestsCountRef.current = leaveRequests.length;
   const recentlyConfirmedEmployeesRef = useRef<Map<string, HrEmployee>>(new Map());
   const availableUsersRef = useRef(availableUsers);
   availableUsersRef.current = availableUsers;
   const employeesCountRef = useRef(employees.length);
   employeesCountRef.current = employees.length;
+
+  const loadLeaveRequestsData = useCallback(
+    async (options?: { forceRefresh?: boolean }) => {
+      if (!isAuthorized) return;
+      const forceRefresh = Boolean(options?.forceRefresh);
+      const seq = ++leaveLoadSeqRef.current;
+      if (leaveRequestsCountRef.current === 0) {
+        setLeavesLoading(true);
+      }
+      try {
+        if (forceRefresh) {
+          invalidatePbCache('pb:list:leave_requests');
+          invalidatePbCache('pb:page:leave_requests');
+        }
+        const mergedLeaves = await loadAllLeaveRequestsMerged(forceRefresh);
+        if (seq !== leaveLoadSeqRef.current) return;
+        if (Array.isArray(mergedLeaves)) {
+          const normalized = mergedLeaves.map((rawLr: any) => {
+            const lr = normalizeLeaveRecord(rawLr);
+            return {
+              ...lr,
+              collectionId: lr.collectionId ? String(lr.collectionId) : undefined,
+              collectionName: lr.collectionName ? String(lr.collectionName) : 'leave_requests',
+              created_at: lr.created_at || lr.created,
+            };
+          }) as HrLeaveRequest[];
+          setLeaveRequests((prev) => (normalized.length > 0 || prev.length === 0 ? normalized : prev));
+        }
+      } catch (err) {
+        console.warn('[HR Sync Debug] loadLeaveRequestsData() error:', err);
+      } finally {
+        if (seq === leaveLoadSeqRef.current) {
+          setLeavesLoading(false);
+        }
+      }
+    },
+    [isAuthorized]
+  );
 
   const loadHrData = useCallback(
     async (options?: { forceRefresh?: boolean }) => {
@@ -1858,12 +1915,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           setLoading(true);
         }
         setErrorMsg(null);
+        // Load leaves independently so employee sync errors, retries, or loadSeq aborts never drop leave content
+        const leavesPromise = loadLeaveRequestsData({ forceRefresh }).catch(() => undefined);
         try {
           if (forceRefresh) {
             invalidatePbCache('pb:list:users');
             invalidatePbCache('pb:page:users');
             invalidatePbCache('pb:list:employees');
             invalidatePbCache('pb:page:employees');
+            invalidatePbCache('pb:list:leave_requests');
+            invalidatePbCache('pb:page:leave_requests');
           }
 
           void getStaffLeaveBalances({ configuredHolidays }).then((res) => {
@@ -1873,13 +1934,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             }
           });
           // Read HR directory without automatically creating duplicate rows on passive page load/refresh
-          const [syncResult, mergedLeaves, leaveTypesRes, firmProfiles] = await Promise.all([
+          const [syncResult, leaveTypesRes, firmProfiles] = await Promise.all([
             syncFirmUsersToHrModule({
               fallbackUsers: currentAvailableUsers,
               skipCache: forceRefresh,
               readOnly: true,
             }),
-            loadAllLeaveRequestsMerged(forceRefresh),
             loadLeaveTypes({ forceRefresh }),
             fetchConnectedFirmProfiles(currentAvailableUsers, forceRefresh),
           ]);
@@ -2064,23 +2124,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             setEmployees(mergedToSet);
           }
 
-          if (Array.isArray(mergedLeaves)) {
-            setLeaveRequests(
-              mergedLeaves.map((rawLr: any) => {
-                const lr = normalizeLeaveRecord(rawLr);
-                return {
-                  ...lr,
-                  collectionId: lr.collectionId ? String(lr.collectionId) : undefined,
-                  collectionName: lr.collectionName ? String(lr.collectionName) : 'leave_requests',
-                  created_at: lr.created_at || lr.created,
-                };
-              }) as HrLeaveRequest[]
-            );
-          } else if (syncResult.error && syncResult.upsertedCount === 0) {
+          await leavesPromise;
+
+          if (syncResult.error && syncResult.upsertedCount === 0 && mergedToSet.length === 0) {
             setErrorMsg(syncResult.error);
           }
         } catch (err: any) {
           console.error('[HR Sync Debug] loadHrData() caught error:', err);
+          await leavesPromise;
           const currentAvailableUsers = availableUsersRef.current;
           const fallbackProfiles = await fetchConnectedFirmProfiles(currentAvailableUsers, forceRefresh);
           const fallbackMerge = mergeEmployeesWithFirmProfiles([], fallbackProfiles);
@@ -2128,7 +2179,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       hrFetchInFlightRef.current = run;
       return run;
     },
-    [isAuthorized, isFinanceAssistant, leaveRequestsOnly]
+    [isAuthorized, isFinanceAssistant, leaveRequestsOnly, loadLeaveRequestsData]
   );
 
   const currentUserIdKey = String(currentUser?.id || currentUser?.email || '');
@@ -2162,6 +2213,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       unsub?.();
     };
   }, [isAuthorized, loadHrData]);
+
+  // Refresh leave requests cleanly whenever opening the Leave Management or Leave Policies sub-tab
+  useEffect(() => {
+    if (!isAuthorized) return;
+    if (leaveRequestsOnly || activeSubTab === 'leaves' || activeSubTab === 'policies') {
+      void loadLeaveRequestsData({ forceRefresh: true });
+    }
+  }, [isAuthorized, leaveRequestsOnly, activeSubTab, loadLeaveRequestsData]);
 
   useEffect(() => {
     let active = true;
@@ -3670,13 +3729,37 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   );
 
   const hrWorkspaceLeaves: WorkspaceLeaveItem[] = useMemo(() => {
-    const byId = new Map(employees.map((e) => [e.id, e]));
+    const byId = new Map<string, HrEmployee>();
+    employees.forEach((e) => {
+      if (e.id) byId.set(String(e.id).trim(), e);
+      if ((e as any).employee_id) byId.set(String((e as any).employee_id).trim(), e);
+      if (e.user_id) byId.set(String(e.user_id).trim(), e);
+      if (e.linked_profile_id) byId.set(String(e.linked_profile_id).trim(), e);
+      if (e.email) byId.set(String(e.email).trim().toLowerCase(), e);
+    });
     return leaveRequests.map((lr) => {
-      const emp = byId.get(lr.employee_id);
+      const display = getLeaveDisplayStatus(lr);
+      const rawLr = lr as any;
+      const lookupKeys = [
+        lr.employee_id,
+        rawLr.requester_employee_id,
+        rawLr.requester_user_id,
+        display.meta.requesterEmployeeId,
+        display.meta.requesterUserId,
+        rawLr.employee_email,
+        rawLr.requester_email,
+        display.meta.requesterEmail,
+      ]
+        .map((k) => String(k || '').trim())
+        .filter(Boolean);
+      let emp: HrEmployee | undefined;
+      for (const key of lookupKeys) {
+        emp = byId.get(key) || byId.get(key.toLowerCase());
+        if (emp) break;
+      }
       const fullName = emp
         ? `${emp.first_name} ${emp.last_name}`.trim() || emp.full_name || 'Staff Member'
-        : 'Staff Member';
-      const display = getLeaveDisplayStatus(lr);
+        : String(rawLr.employee_name || display.meta.requesterName || '').trim() || 'Staff Member';
       const resolvedAtt = resolveLeaveAttachment(lr, display.meta);
       return {
         id: lr.id,
@@ -3684,8 +3767,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         collectionName: lr.collectionName || 'leave_requests',
         employee_id: lr.employee_id,
         employeeName: fullName,
-        employeeEmail: emp?.email || '',
-        branchName: emp?.department || 'Kampala Central (Head Office)',
+        employeeEmail:
+          emp?.email ||
+          String(rawLr.employee_email || rawLr.requester_email || display.meta.requesterEmail || ''),
+        branchName:
+          emp?.department ||
+          String(rawLr.branch_name || rawLr.branch || '').trim() ||
+          'Kampala Central (Head Office)',
         leave_type: lr.leave_type || 'Annual Leave',
         start_date: lr.start_date,
         end_date: lr.end_date,
@@ -3856,7 +3944,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           leaveRequests={leaveRequests}
           leaveTypes={leaveTypes}
           configuredHolidays={configuredHolidays}
-          loading={loading}
+          currentUser={currentUser}
+          loading={leavesLoading && leaveRequests.length === 0}
           updatingLeaveId={updatingLeaveId}
           initialView="requests"
           requestsOnly={true}
@@ -4419,7 +4508,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           leaveRequests={leaveRequests}
           leaveTypes={leaveTypes}
           configuredHolidays={configuredHolidays}
-          loading={loading}
+          currentUser={currentUser}
+          loading={leavesLoading && leaveRequests.length === 0}
           updatingLeaveId={updatingLeaveId}
           initialView={activeSubTab === 'policies' ? 'policies' : 'requests'}
           onOpenNewLeaveModal={openNewLeaveModal}

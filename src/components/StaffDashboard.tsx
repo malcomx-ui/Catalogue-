@@ -52,6 +52,7 @@ import {
 import {
   checkActiveLeaveRequestRestriction,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  loadAllLeaveRequestsMerged,
   normalizeLeaveRecord,
   submitLeaveWorkflowSubmission,
 } from '../lib/leaveWorkflow';
@@ -1456,37 +1457,30 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   }, []);
 
   const loadMyLeaveHistory = useCallback((forceRefresh: boolean = false) => {
-    void safePbGetFullList<any>('leave_requests', {
-      sort: '-created',
-      pageSize: 150,
-      cacheTtlMs: 8000,
-      skipCache: forceRefresh,
-    }).then((res) => {
-      const remote = !res.error && Array.isArray(res.data)
-        ? res.data.map(normalizeLeaveRecord)
-        : [];
-      let localList: any[] = [];
-      if (typeof window !== 'undefined') {
-        for (const storageKey of [LOCAL_LEAVE_REQUESTS_KEY, 'mk_staff_leave_requests_v1']) {
-          try {
-            const parsed = JSON.parse(window.localStorage.getItem(storageKey) || '[]');
-            if (Array.isArray(parsed)) {
-              localList.push(...parsed.map(normalizeLeaveRecord));
+    void loadAllLeaveRequestsMerged(forceRefresh)
+      .then((mergedRows) => {
+        const merged = new Map<string, any>();
+        (Array.isArray(mergedRows) ? mergedRows : []).forEach((rawItem: any) => {
+          const item = normalizeLeaveRecord(rawItem);
+          if (item?.id) merged.set(String(item.id), item);
+        });
+        if (typeof window !== 'undefined') {
+          for (const storageKey of [LOCAL_LEAVE_REQUESTS_KEY, 'mk_staff_leave_requests_v1']) {
+            try {
+              const parsed = JSON.parse(window.localStorage.getItem(storageKey) || '[]');
+              if (Array.isArray(parsed)) {
+                parsed.map(normalizeLeaveRecord).forEach((item: any) => {
+                  if (item?.id && !merged.has(String(item.id))) merged.set(String(item.id), item);
+                });
+              }
+            } catch {
+              // ignore malformed cache
             }
-          } catch {
-            // ignore malformed cache
           }
         }
-      }
-      const merged = new Map<string, any>();
-      remote.forEach((item: any) => {
-        if (item?.id) merged.set(String(item.id), item);
-      });
-      localList.forEach((item: any) => {
-        if (item?.id && !merged.has(String(item.id))) merged.set(String(item.id), item);
-      });
-      setMyLeaveHistory(Array.from(merged.values()));
-    });
+        setMyLeaveHistory(Array.from(merged.values()));
+      })
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {

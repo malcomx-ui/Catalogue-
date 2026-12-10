@@ -53,6 +53,7 @@ import {
 } from '../utils/leavePolicy';
 import {
   checkActiveLeaveRequestRestriction,
+  fetchLiveLeaveRequests,
   getLeaveDisplayStatus,
   isLeaveFullyApproved,
   normalizeLeaveRecord,
@@ -2091,12 +2092,28 @@ export async function getStaffLeaveBalances(
       loadedInitialAllocations,
       loadedAdjustments,
     ] = await Promise.all([
-      safePbGetFullList<any>('leave_requests', {
-        ...(idFilterExpr ? { filter: idFilterExpr } : {}),
-        sort: '-created',
-        pageSize: 100,
-        skipCache: true,
-      }),
+      idFilterExpr
+        ? safePbGetFullList<any>('leave_requests', {
+            filter: idFilterExpr,
+            sort: '-created',
+            pageSize: 100,
+            skipCache: true,
+          }).then(async (filteredRes) => {
+            if (!filteredRes.error && Array.isArray(filteredRes.data) && filteredRes.data.length > 0) {
+              return filteredRes;
+            }
+            const fallback = await fetchLiveLeaveRequests({ forceRefresh: true, pageSize: 150 });
+            return {
+              data: fallback.data,
+              error: fallback.data.length > 0 ? null : fallback.error || filteredRes.error,
+              missingCollection: filteredRes.missingCollection,
+            };
+          })
+        : fetchLiveLeaveRequests({ forceRefresh: true, pageSize: 150 }).then((liveRes) => ({
+            data: liveRes.data,
+            error: liveRes.error,
+            missingCollection: false,
+          })),
       safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
       safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
       loadLeaveYearSnapshots({ year: targetYear }).catch(() => ({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const })),

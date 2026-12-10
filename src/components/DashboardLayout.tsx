@@ -39,6 +39,7 @@ import {
 import {
   buildApproverAndRequesterLeaveNotifications,
   emitLeaveWorkflowUpdated,
+  fetchLiveLeaveRequests,
   LEAVE_STATUS_CHANGED_EVENT,
   LEAVE_WORKFLOW_UPDATED_EVENT,
   loadLeaveNotifications,
@@ -418,12 +419,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       try {
         const [dir, leaveRes] = await Promise.all([
           loadUnifiedStaffDirectorySafe().catch(() => []),
-          safePbGetFullList<any>('leave_requests', {
-            sort: '-created',
+          fetchLiveLeaveRequests({
+            forceRefresh: force,
             pageSize: 200,
-            cacheTtlMs: 8000,
-            skipCache: force,
-          }).catch(() => ({ data: null, error: true })),
+          }).catch(() => ({ data: [] as any[], error: true })),
         ]);
 
         const liveLeaves = Array.isArray(leaveRes?.data)

@@ -79,6 +79,7 @@ import {
   isLeaveRequester,
   LEAVE_STATUS_CHANGED_EVENT,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  loadAllLeaveRequestsMerged,
   normalizeLeaveCalendarDate,
   normalizeLeaveRecord,
   resolveLeaveAttachment,
@@ -473,10 +474,10 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   // Fetch live PocketBase users, employee DOBs, leave_requests, and leave balances on mount
   const loadLiveStaffMetadata = useCallback(async () => {
     try {
-      const [profilesRes, employeesRes, leavesRes, unifiedRes] = await Promise.all([
+      const [profilesRes, employeesRes, mergedLeaves, unifiedRes] = await Promise.all([
         safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
         safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
-        safePbGetFullList<any>('leave_requests', { sort: '-created', pageSize: 100, skipCache: true }),
+        loadAllLeaveRequestsMerged(true).catch(() => []),
         loadUnifiedDirectory({ fallbackUsers: availableUsers }),
         refreshLeaveBalances(),
       ]);
@@ -575,20 +576,70 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       setEmployeePhoneMap(phoneLookup);
       setEmployeeJoinedMap(joinedLookup);
 
-      if (!leavesRes.error && Array.isArray(leavesRes.data) && leavesRes.data.length > 0) {
+      if (Array.isArray(mergedLeaves) && mergedLeaves.length > 0) {
         const empById = new Map<string, any>();
+        const registerEmp = (record: any, keys: Array<string | null | undefined>) => {
+          if (!record) return;
+          keys.forEach((rawKey) => {
+            const k = String(rawKey || '').trim().toLowerCase();
+            if (k && !empById.has(k)) {
+              empById.set(k, record);
+            }
+          });
+        };
         (employeesRes.data || []).forEach((e: any) => {
-          if (e?.id) empById.set(e.id, e);
-          if (e?.user_id) empById.set(e.user_id, e);
+          registerEmp(e, [e?.id, e?.employee_id, e?.user_id, e?.linked_profile_id, e?.email]);
         });
         (profilesRes.data || []).forEach((p: any) => {
-          if (p?.id && !empById.has(p.id)) empById.set(p.id, p);
+          registerEmp(p, [p?.id, p?.employee_id, p?.email]);
+        });
+        (unifiedRes || []).forEach((m: any) => {
+          registerEmp(
+            {
+              ...m,
+              full_name: m.fullName,
+              first_name: m.firstName,
+              last_name: m.lastName,
+              department: m.department || m.branchName,
+              branch_name: m.branchName || m.department,
+            },
+            [m?.id, m?.employeeId, m?.userId, m?.email]
+          );
+        });
+        (availableUsers || []).forEach((u: any) => {
+          registerEmp(
+            {
+              ...u,
+              full_name: u.name,
+              branch_name: u.branchName,
+            },
+            [u?.id, u?.employeeId, u?.employee_id, u?.userId, u?.user_id, u?.email]
+          );
         });
 
-        const cloudLeaves: LeaveRequestRecord[] = leavesRes.data.map((rawLr: any) => {
+        const cloudLeaves: LeaveRequestRecord[] = mergedLeaves.map((rawLr: any) => {
           const lr = normalizeLeaveRecord(rawLr);
-          const matched = empById.get(lr.employee_id);
-          const fallbackLrName = String(lr.employee_name || lr.requester_name || '').trim();
+          const displayStatus = getLeaveDisplayStatus(lr);
+          const lookupKeys = [
+            lr.employee_id,
+            lr.requester_employee_id,
+            lr.requester_user_id,
+            displayStatus.meta.requesterEmployeeId,
+            displayStatus.meta.requesterUserId,
+            lr.employee_email,
+            lr.requester_email,
+            displayStatus.meta.requesterEmail,
+          ]
+            .map((k) => String(k || '').trim().toLowerCase())
+            .filter(Boolean);
+          let matched: any;
+          for (const key of lookupKeys) {
+            matched = empById.get(key);
+            if (matched) break;
+          }
+          const fallbackLrName = String(
+            lr.employee_name || lr.requester_name || displayStatus.meta.requesterName || ''
+          ).trim();
           const name = matched
             ? resolveSafeFullName({
                 full_name: matched.full_name,
@@ -600,8 +651,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             : fallbackLrName && !isPlaceholderFirmStaffName(fallbackLrName)
             ? fallbackLrName
             : 'Staff Member';
-          const resolvedAtt = resolveLeaveAttachment(lr);
-          const displayStatus = getLeaveDisplayStatus(lr);
+          const resolvedAtt = resolveLeaveAttachment(lr, displayStatus.meta);
           const normalizedStart = normalizeLeaveCalendarDate(lr.start_date) || lr.start_date;
           const normalizedEnd = normalizeLeaveCalendarDate(lr.end_date) || normalizedStart;
           return {
@@ -611,8 +661,20 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             collectionName: lr.collectionName ? String(lr.collectionName) : 'leave_requests',
             employee_id: lr.employee_id,
             employeeName: name || 'Staff Member',
-            employeeEmail: matched?.email || lr.employee_email || displayStatus.meta.requesterEmail || '',
-            branchName: matched?.branch_name || matched?.branch || 'Kampala Central (Head Office)',
+            employeeEmail:
+              matched?.email ||
+              lr.employee_email ||
+              lr.requester_email ||
+              displayStatus.meta.requesterEmail ||
+              '',
+            branchName:
+              matched?.branch_name ||
+              matched?.branchName ||
+              matched?.branch ||
+              matched?.department ||
+              lr.branch_name ||
+              lr.branch ||
+              'Kampala Central (Head Office)',
             leave_type: lr.leave_type || 'Annual Leave',
             start_date: normalizedStart,
             end_date: normalizedEnd,
@@ -642,7 +704,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     } catch {
       // gracefully rely on availableUsers + local storage
     }
-  }, [refreshLeaveBalances, configuredHolidays]);
+  }, [refreshLeaveBalances, configuredHolidays, availableUsers]);
 
   useEffect(() => {
     void loadLiveStaffMetadata();
@@ -659,6 +721,13 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         handleWorkflowChanged();
       }
     };
+    let lastAuthToken = pb.authStore.token || '';
+    const unsubAuth = pb.authStore.onChange((token) => {
+      if (token && token !== lastAuthToken) {
+        lastAuthToken = token;
+        void loadLiveStaffMetadata();
+      }
+    });
     window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffChange);
     window.addEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
     window.addEventListener(LEAVE_STATUS_CHANGED_EVENT, handleWorkflowChanged);
@@ -667,6 +736,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
     return () => {
+      unsubAuth?.();
       window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffChange);
       window.removeEventListener(LEAVE_WORKFLOW_UPDATED_EVENT, handleWorkflowChanged);
       window.removeEventListener(LEAVE_STATUS_CHANGED_EVENT, handleWorkflowChanged);

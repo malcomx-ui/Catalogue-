@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { CalendarOff, ArrowRight, Loader2, RefreshCw, Plus } from 'lucide-react';
-import { safePbGetFullList } from '../lib/pocketbase';
 import { STAFF_EMPLOYEES_UPDATED_EVENT } from '../lib/staffEmployeeLink';
 import { loadUnifiedDirectory } from '../lib/staffDirectory';
 import { resolveRoleDisplayTitle } from '../types';
@@ -10,6 +9,7 @@ import { getCurrentEatIsoDate } from '../utils/leavePolicy';
 import {
   LEAVE_WORKFLOW_META_STORAGE_KEY,
   LEAVE_WORKFLOW_UPDATED_EVENT,
+  fetchLiveLeaveRequests,
   getLeaveDisplayStatus,
   isLeaveFullyApproved,
   normalizeLeaveRecord,
@@ -128,12 +128,10 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
     try {
       const todayIso = getTodayIso();
 
-      const [initialLeavesRes, unifiedStaff] = await Promise.all([
-        safePbGetFullList<any>('leave_requests', {
-          sort: '-created',
+      const [leavesRes, unifiedStaff] = await Promise.all([
+        fetchLiveLeaveRequests({
+          forceRefresh,
           pageSize: 200,
-          cacheTtlMs: 5000,
-          skipCache: forceRefresh,
         }),
         loadUnifiedDirectory({
           forceRefresh,
@@ -141,15 +139,6 @@ export const StaffOnLeaveCard: React.FC<StaffOnLeaveCardProps> = ({
           fallbackUsers: availableUsersRef.current,
         }).catch(() => []),
       ]);
-
-      // If sorted query errored (e.g. collection lacks created field or transient issue), retry bare list
-      const leavesRes = initialLeavesRes.error
-        ? await safePbGetFullList<any>('leave_requests', {
-            pageSize: 200,
-            cacheTtlMs: 5000,
-            skipCache: true,
-          })
-        : initialLeavesRes;
 
       // Build unified lookup maps for staff metadata (firm-wide across all branches)
       const branchMap = new Map<string, string>();

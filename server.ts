@@ -4373,6 +4373,77 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
   }
 });
 
+// Authenticated backend proxy for reading PocketBase `leave_requests` across sessions
+app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (!verifiedPbActor) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required to read leave requests.',
+      });
+    }
+
+    const actorRole = resolveCanonicalRole(
+      verifiedPbActor.role_id || verifiedPbActor.role,
+      verifiedPbActor.role_title,
+      verifiedPbActor.is_super_admin,
+      verifiedPbActor.email
+    );
+    const actorRoleNorm = String(actorRole.role || '').toLowerCase();
+    const actorTitleNorm = String(verifiedPbActor.role_title || actorRole.roleTitle || '').toLowerCase();
+    const isBroadLeaveViewer = Boolean(
+      actorRole.isSuperAdmin ||
+        actorRoleNorm === 'managing_partner' ||
+        actorRoleNorm === 'partner' ||
+        actorRoleNorm === 'hr_manager' ||
+        actorRoleNorm === 'administration_finance' ||
+        actorRoleNorm === 'finance_admin' ||
+        actorRoleNorm === 'admin_finance_assistant' ||
+        actorRoleNorm === 'finance_assistant' ||
+        actorRoleNorm === 'branch_admin' ||
+        actorRoleNorm === 'office_admin' ||
+        actorRoleNorm === 'team_lead' ||
+        actorTitleNorm.includes('managing partner') ||
+        actorTitleNorm.includes('hr') ||
+        actorTitleNorm.includes('finance') ||
+        Boolean(
+          verifiedPbActor.is_level1_approver ||
+            verifiedPbActor.is_level2_approver ||
+            verifiedPbActor.is_final_approver
+        )
+    );
+
+    const suToken = isBroadLeaveViewer ? await getPbSuperuserToken() : null;
+    const effectiveToken = suToken || bearerToken || undefined;
+    const pbRes = await pbListCollectionWithMeta<any>('leave_requests', effectiveToken, {
+      sort: '-created',
+      perPage: '150',
+    });
+
+    if (!pbRes.ok && pbRes.items.length === 0) {
+      return res.status(pbRes.status >= 400 && pbRes.status < 600 ? pbRes.status : 502).json({
+        success: false,
+        data: [],
+        authoritative: false,
+        error: 'Unable to fetch leave requests from PocketBase.',
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: pbRes.items,
+      authoritative: Boolean(suToken && isBroadLeaveViewer),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to read leave requests.',
+    });
+  }
+});
+
 app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
   try {
     const bearerToken = extractBearerToken(req);
