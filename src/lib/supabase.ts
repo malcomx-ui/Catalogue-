@@ -1984,6 +1984,7 @@ export const PocketBaseService = {
       options?.staffNames
     );
     const hasValidPbAuth = Boolean(pb.authStore.isValid && pb.authStore.token);
+    let pbSucceeded = false;
     try {
       const { data: records, error, missingCollection } = await safePbGetFullList<any>('cases', {
         sort: '-created',
@@ -1993,8 +1994,22 @@ export const PocketBaseService = {
         skipCache: options?.forceRefresh,
       });
       if (!missingCollection && !error) {
-        if ((records && records.length > 0) || hasValidPbAuth) {
-          return (records || []).map(mapRowToCase);
+        pbSucceeded = true;
+        if (records && records.length > 0) {
+          return records.map(mapRowToCase);
+        }
+        // If a branch-scoped filter matched 0 records (e.g. legacy/blank branch labels in PocketBase),
+        // retry unfiltered once so client-side canonical branch resolution can match permitted cases.
+        if (branchFilter && hasValidPbAuth) {
+          const unfiltered = await safePbGetFullList<any>('cases', {
+            sort: '-created',
+            pageSize: 150,
+            cacheTtlMs: 8000,
+            skipCache: true,
+          });
+          if (!unfiltered.missingCollection && !unfiltered.error && unfiltered.data.length > 0) {
+            return unfiltered.data.map(mapRowToCase);
+          }
         }
       }
       if (error && !missingCollection) {
@@ -2005,7 +2020,14 @@ export const PocketBaseService = {
         console.warn('[PocketBase] cases fetch notice:', formatPocketBaseError(pbErr));
       }
     }
+    // Fallback to backend /api/cases (which can also proxy PocketBase server-side when direct mobile calls fail or return empty)
     const apiRes = await fetchJsonFallback('/api/cases', { cache: 'no-store' });
+    if (apiRes?.ok && Array.isArray(apiRes.json?.data) && apiRes.json.data.length > 0) {
+      return apiRes.json.data.map(mapRowToCase);
+    }
+    if (pbSucceeded && hasValidPbAuth) {
+      return [];
+    }
     if (apiRes?.ok && Array.isArray(apiRes.json?.data)) {
       return apiRes.json.data.map(mapRowToCase);
     }

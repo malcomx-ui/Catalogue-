@@ -26,6 +26,7 @@ export interface CasesRouterDeps {
   resolveCanonicalBranch: (branchId?: string, branchName?: string) => CanonicalBranch;
   resolveActor?: (req: Request) => CaseRequestActor;
   resolveVerifiedActor?: (req: Request) => Promise<CaseRequestActor | null>;
+  listPocketBaseCases?: (req: Request) => Promise<any[] | null>;
 }
 
 function isManagingPartnerRequestActor(actor?: CaseRequestActor | null): boolean {
@@ -845,7 +846,7 @@ function buildPartialUpdateEntries(
 
 export function createCasesRouter(deps: CasesRouterDeps): Router {
   const router = express.Router();
-  const { readDatabase, writeDatabase, resolveCanonicalBranch, resolveActor, resolveVerifiedActor } = deps;
+  const { readDatabase, writeDatabase, resolveCanonicalBranch, resolveActor, resolveVerifiedActor, listPocketBaseCases } = deps;
 
   const getActor = (req: Request): CaseRequestActor | null => {
     try {
@@ -928,15 +929,31 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       // Fallback when DATABASE_URL is not configured
       const db = readDatabase();
       let list: any[] = Array.isArray(db.cases) ? db.cases : [];
+      let source: string = 'local_database';
+
+      if (list.length === 0 && listPocketBaseCases) {
+        try {
+          const pbCases = await listPocketBaseCases(req);
+          if (Array.isArray(pbCases) && pbCases.length > 0) {
+            list = pbCases;
+            source = 'pocketbase_proxy';
+          }
+        } catch {
+          // keep local_database fallback
+        }
+      }
+
       if (q) {
         const lower = q.toLowerCase();
         list = list.filter((c: any) =>
           [
             c?.mk_case_no,
+            c?.case_no,
             c?.case_number,
             c?.suit_number,
             c?.suitNumber,
             c?.suit_no,
+            c?.file_code,
             c?.case_title,
             c?.title,
             c?.client_name,
@@ -949,22 +966,25 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
             c?.assigned_branch,
             c?.branch_name,
             c?.branchName,
+            c?.branch,
             c?.status,
           ].some((v) => String(v || '').toLowerCase().includes(lower))
         );
       }
       if (branchId && branchId !== 'all') {
-        const branchName = resolveCanonicalBranch(branchId).name;
-        list = list.filter(
-          (c: any) =>
-            String(c?.branch_id || c?.branchId || '') === branchId ||
-            String(c?.assigned_branch || c?.branch_name || c?.branchName || '') === branchName
-        );
+        const canonicalTarget = resolveCanonicalBranch(branchId);
+        list = list.filter((c: any) => {
+          const caseBranch = resolveCanonicalBranch(
+            c?.branch_id || c?.branchId,
+            c?.assigned_branch || c?.branch_name || c?.branchName || c?.branch
+          );
+          return caseBranch.id === canonicalTarget.id || caseBranch.name === canonicalTarget.name;
+        });
       }
       if (hasReminder) {
         list = list.filter((c: any) => Boolean(c?.reminder_at || c?.reminderAt));
       }
-      return res.json({ success: true, data: list, source: 'local_database' });
+      return res.json({ success: true, data: list, source });
     } catch (err) {
       console.error(err);
       return res.status(500).json({

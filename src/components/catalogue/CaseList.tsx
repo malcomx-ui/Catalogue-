@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CaseItem } from '../../types';
 import { canUserModifyCase, getEffectiveUser, isUserAdmin, isManagingPartnerUser, isKampalaCaseEditAdminUser } from '../../lib/supabase';
@@ -25,6 +25,7 @@ import {
   Layers,
   Edit3,
   Copy,
+  RefreshCw,
 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
 import { RowActionMenu } from '../common/RowActionMenu';
@@ -50,11 +51,38 @@ export const CaseList: React.FC = () => {
     userPermissions,
     currentUser,
     exportCatalogueToCsv,
+    fetchFreshDataFromSupabase,
   } = useApp();
 
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [divisionFilter, setDivisionFilter] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'table' | 'cards' | 'directory'>('table');
+  const [isSyncingCases, setIsSyncingCases] = useState<boolean>(false);
+  const hasTriggeredInitialCaseSyncRef = useRef<boolean>(false);
+
+  const handleManualRefreshCases = React.useCallback(async () => {
+    setIsSyncingCases(true);
+    try {
+      await fetchFreshDataFromSupabase({ forceRefresh: true });
+    } finally {
+      setIsSyncingCases(false);
+    }
+  }, [fetchFreshDataFromSupabase]);
+
+  useEffect(() => {
+    if (cases.length > 0 || hasTriggeredInitialCaseSyncRef.current) return;
+    hasTriggeredInitialCaseSyncRef.current = true;
+    let active = true;
+    setIsSyncingCases(true);
+    fetchFreshDataFromSupabase({ forceRefresh: true })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsSyncingCases(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [cases.length, fetchFreshDataFromSupabase]);
 
   const effectiveUser = React.useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isManagingPartnerRole = isManagingPartnerUser(effectiveUser);
@@ -793,7 +821,19 @@ export const CaseList: React.FC = () => {
         <div className="md:hidden space-y-3">
           {displayCases.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-6 text-center shadow-xs space-y-3">
-              {selectedLawyerFilter !== 'all' || selectedCaseStaffFilter ? (
+              {isSyncingCases ? (
+                <>
+                  <div className="w-11 h-11 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 rounded-full flex items-center justify-center mx-auto border border-blue-200 dark:border-blue-800/60">
+                    <RefreshCw className="w-5 h-5 animate-spin" />
+                  </div>
+                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Syncing Litigation Cases...
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Loading permitted matters from the firm register.
+                  </p>
+                </>
+              ) : selectedLawyerFilter !== 'all' || selectedCaseStaffFilter ? (
                 <>
                   <div className="w-11 h-11 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 rounded-full flex items-center justify-center mx-auto border border-indigo-200 dark:border-indigo-800/60">
                     <UserCheck className="w-5 h-5" />
@@ -844,6 +884,25 @@ export const CaseList: React.FC = () => {
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     No cases registered for this branch yet.
                   </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {userPermissions.canViewAllBranches && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBranchFilter('all')}
+                        className="px-3 py-1.5 bg-[#0070F2] text-white rounded-md text-xs font-semibold"
+                      >
+                        Show All Branches
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleManualRefreshCases}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-medium"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Refresh Cases</span>
+                    </button>
+                  </div>
                 </>
               ) : cases.length === 0 ? (
                 <>
@@ -854,13 +913,40 @@ export const CaseList: React.FC = () => {
                     No Litigation Cases Loaded Yet
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Register a new matter or adjust active filters to view cases.
+                    Tap refresh to sync the firm register, or adjust active filters to view cases.
                   </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleManualRefreshCases}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0070F2] text-white rounded-lg text-xs font-semibold"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Sync / Refresh Cases</span>
+                    </button>
+                  </div>
                 </>
               ) : (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  No cases found matching your filters.
-                </p>
+                <>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    No cases found matching your filters.
+                  </p>
+                  {(statusFilter !== 'all' || divisionFilter !== 'all' || searchQuery.trim() !== '') && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter('all');
+                          setDivisionFilter('all');
+                          setSearchQuery('');
+                        }}
+                        className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-medium"
+                      >
+                        Reset Filters
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           ) : (

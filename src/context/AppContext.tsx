@@ -333,7 +333,7 @@ interface AppContextType {
   // Actions
   triggerManualSync: (branchId?: string) => Promise<void>;
   refreshCasesFromSupabase: (options?: { forceRefresh?: boolean }) => Promise<void>;
-  fetchFreshDataFromSupabase: (options?: { forceRefresh?: boolean }) => Promise<void>;
+  fetchFreshDataFromSupabase: (options?: { forceRefresh?: boolean; userOverride?: User; branchIdOverride?: string }) => Promise<void>;
   syncPendingCasesToCloud: () => Promise<{ synced: number; failed: number; error?: string }>;
   addCase: (caseData: any) => Promise<CaseItem | null>;
   updateCase: (caseId: string, updatedData: Partial<CaseItem>) => Promise<CaseItem | null>;
@@ -692,8 +692,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSelectedLawyerFilterState(staff?.name?.trim() || 'all');
   };
   const casesFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const pendingForceCasesRefreshRef = useRef<boolean>(false);
+  const pendingCasesRefreshOptsRef = useRef<{ userOverride?: User; branchIdOverride?: string } | null>(null);
+  const catalogueEmptyRetryDoneRef = useRef<boolean>(false);
   const lastCasesFetchAtRef = useRef<number>(0);
   const lastCasesScopeRef = useRef<string>('');
+  const latestCasesContextRef = useRef({
+    currentUser,
+    selectedBranchFilter,
+    branches,
+    availableUsers,
+  });
+  latestCasesContextRef.current = {
+    currentUser,
+    selectedBranchFilter,
+    branches,
+    availableUsers,
+  };
   const staffFetchInFlightRef = useRef<Promise<void> | null>(null);
   const hasReconciledStaffRef = useRef<boolean>(false);
   const initialRoute = React.useMemo(() => {
@@ -1436,6 +1451,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     async function syncActiveUserProfileFromDb() {
       try {
+        // Attempt token refresh if a PB token is stored even when isValid is false (e.g. mobile tab resume)
+        if ((!pb.authStore.isValid || !pb.authStore.record) && pb.authStore.token) {
+          try {
+            await pb.collection('users').authRefresh();
+          } catch (preRefreshErr: any) {
+            const preStatus = Number(preRefreshErr?.status ?? preRefreshErr?.response?.code ?? 0);
+            if (preStatus === 401 || preStatus === 403 || preStatus === 404) {
+              pb.authStore.clear();
+            }
+          }
+        }
+
         if (!pb.authStore.isValid || !pb.authStore.record) {
           const cachedProfile = getCachedUserProfile();
           if (
@@ -1444,6 +1471,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             !Boolean((cachedProfile as any).is_suspended ?? (cachedProfile as any).isSuspended)
           ) {
             const mappedCached = mapRowToUser(cachedProfile);
+            const cachedScopeBranch = canUserViewAllBranches(mappedCached)
+              ? latestCasesContextRef.current.selectedBranchFilter || 'all'
+              : mappedCached.branchId;
             if (isMounted) {
               setCurrentUser(mappedCached);
               setIsAuthenticated(true);
@@ -1452,6 +1482,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             }
             void refreshStaffFromSupabase(true);
+            void fetchFreshDataFromSupabase({
+              forceRefresh: true,
+              userOverride: mappedCached,
+              branchIdOverride: cachedScopeBranch,
+            });
             return;
           }
           clearCachedUserProfile();
@@ -1494,6 +1529,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const mapped = mapRowToUser(authRecord);
+        const refreshedScopeBranch = canUserViewAllBranches(mapped)
+          ? latestCasesContextRef.current.selectedBranchFilter || 'all'
+          : mapped.branchId;
         setCurrentUser(mapped);
         setIsAuthenticated(true);
         cacheUserProfile(mapped);
@@ -1504,7 +1542,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         // Fetch fresh staff & cases from shared backend on sign-in / mobile session restore
         void refreshStaffFromSupabase(true);
-        void fetchFreshDataFromSupabase({ forceRefresh: true });
+        void fetchFreshDataFromSupabase({
+          forceRefresh: true,
+          userOverride: mapped,
+          branchIdOverride: refreshedScopeBranch,
+        });
       } catch (err) {
         console.warn('PocketBase profile initialization error:', err);
       }
@@ -1656,12 +1698,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let isMounted = true;
 
     async function loadCentralDatabase() {
-      const scopeBranchId = canUserViewAllBranches(currentUser)
-        ? selectedBranchFilter
-        : currentUser.branchId || 'kla-hq';
+      const latestCtx = latestCasesContextRef.current;
+      const activeUser = latestCtx.currentUser;
+      const activeBranchFilter = latestCtx.selectedBranchFilter;
+      const activeBranches = latestCtx.branches;
+      const scopeBranchId = canUserViewAllBranches(activeUser)
+        ? activeBranchFilter
+        : activeUser.branchId || 'kla-hq';
       const scopeBranchObj =
         scopeBranchId && scopeBranchId !== 'all'
-          ? branches.find((b) => b.id === scopeBranchId)
+          ? activeBranches.find((b) => b.id === scopeBranchId)
           : undefined;
       lastCasesScopeRef.current = scopeBranchId || 'all';
 
@@ -1670,13 +1716,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const casesPromise = (async () => {
         try {
-          const staffNameCandidates = !canUserViewAllBranches(currentUser)
+          const staffNameCandidates = !canUserViewAllBranches(activeUser)
             ? Array.from(
                 new Set(
                   [
-                    currentUser?.name,
-                    (currentUser as any)?.fullName,
-                    (currentUser as any)?.full_name,
+                    activeUser?.name,
+                    (activeUser as any)?.fullName,
+                    (activeUser as any)?.full_name,
                   ]
                     .map((v) => String(v || '').trim())
                     .filter(Boolean)
@@ -1685,12 +1731,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : undefined;
           const liveCases = await SupabaseService.fetchCases({
             branchId: scopeBranchId,
-            branchName: scopeBranchObj?.name || currentUser.branchName,
+            branchName: scopeBranchObj?.name || activeUser.branchName,
             staffNames: staffNameCandidates,
           });
           if (liveCases && isMounted) {
             const hasValidPbAuth = Boolean(pb.authStore.isValid && pb.authStore.token);
-            lastCasesFetchAtRef.current = Date.now();
+            if (liveCases.length > 0) {
+              lastCasesFetchAtRef.current = Date.now();
+            }
             setCases((prev) => {
               if (liveCases.length === 0 && !hasValidPbAuth && prev.length > 0) {
                 return prev;
@@ -1719,6 +1767,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           console.warn('Initial PocketBase cases fetch notice:', err);
         } finally {
           casesFetchInFlightRef.current = null;
+          if (pendingForceCasesRefreshRef.current) {
+            const queuedOpts = pendingCasesRefreshOptsRef.current || undefined;
+            pendingForceCasesRefreshRef.current = false;
+            pendingCasesRefreshOptsRef.current = null;
+            void fetchFreshDataFromSupabase({ forceRefresh: true, ...(queuedOpts || {}) });
+          }
         }
       })();
       casesFetchInFlightRef.current = casesPromise;
@@ -1798,12 +1852,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Refresh cases when active branch scope changes or when opening Cases tab with no loaded records
   useEffect(() => {
     if (!isAuthenticated) return;
+    if (activeTab !== 'catalogue' || cases.length > 0) {
+      catalogueEmptyRetryDoneRef.current = false;
+    }
     const scopeBranchId = canUserViewAllBranches(currentUser)
       ? selectedBranchFilter
       : currentUser.branchId || 'kla-hq';
     if (lastCasesScopeRef.current && lastCasesScopeRef.current !== (scopeBranchId || 'all')) {
       fetchFreshDataFromSupabase({ forceRefresh: false });
-    } else if (activeTab === 'catalogue' && cases.length === 0 && pb.authStore.isValid) {
+    } else if (activeTab === 'catalogue' && cases.length === 0 && !catalogueEmptyRetryDoneRef.current) {
+      catalogueEmptyRetryDoneRef.current = true;
       fetchFreshDataFromSupabase({ forceRefresh: true });
     }
   }, [isAuthenticated, selectedBranchFilter, currentUser?.branchId, activeTab, cases.length]);
@@ -3269,11 +3327,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Filtered cases calculation - memoized to avoid re-scanning all cases on unrelated navigation/modal updates
   const filteredCases = useMemo(() => {
+    const isAllBranchValue = (val?: string | null): boolean => {
+      const normalized = String(val || '').trim().toLowerCase();
+      return (
+        !normalized ||
+        normalized === 'all' ||
+        normalized === 'all branches' ||
+        normalized === 'all firm branches' ||
+        normalized === '(all firm branches)'
+      );
+    };
     const rawFilterBranchId = userPermissions.canViewAllBranches
       ? selectedBranchFilter
       : currentUser.branchId || resolveBranchId(undefined, currentUser.branchName);
     const filterBranchId =
-      rawFilterBranchId && rawFilterBranchId !== 'all'
+      rawFilterBranchId && !isAllBranchValue(rawFilterBranchId)
         ? resolveBranchId(rawFilterBranchId)
         : 'all';
     const lawyerLower = selectedLawyerFilter !== 'all' ? selectedLawyerFilter.toLowerCase().trim() : '';
@@ -3285,7 +3353,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return false;
         }
         // When explicitly scoped to a staff member, honor explicit branch dropdown selection if chosen
-        if (selectedBranchFilter && selectedBranchFilter !== 'all') {
+        if (selectedBranchFilter && !isAllBranchValue(selectedBranchFilter)) {
           const normalizedSelectedBranch = resolveBranchId(selectedBranchFilter);
           const caseResolvedBranchId = resolveBranchId(c.branchId, c.branchName || c.branch);
           if (caseResolvedBranchId !== normalizedSelectedBranch) {
@@ -3354,6 +3422,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     userPermissions.canViewAllBranches,
     selectedBranchFilter,
     currentUser.branchId,
+    currentUser.branchName,
     selectedLawyerFilter,
     selectedCaseStaffFilter,
     searchQuery,
@@ -4262,10 +4331,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const fetchFreshDataFromSupabase = async (options?: { forceRefresh?: boolean }) => {
-    const scopeBranchId = canUserViewAllBranches(currentUser)
-      ? selectedBranchFilter
-      : currentUser.branchId || 'kla-hq';
+  const fetchFreshDataFromSupabase = async (options?: {
+    forceRefresh?: boolean;
+    userOverride?: User;
+    branchIdOverride?: string;
+  }) => {
+    const latestCtx = latestCasesContextRef.current;
+    const activeUser = options?.userOverride || latestCtx.currentUser;
+    const activeBranches = latestCtx.branches;
+    const activeUsers = latestCtx.availableUsers;
+    const rawBranchFilter =
+      options?.branchIdOverride !== undefined ? options.branchIdOverride : latestCtx.selectedBranchFilter;
+    const normalizedFilterStr = String(rawBranchFilter || '').trim().toLowerCase();
+    const cleanBranchFilter =
+      !normalizedFilterStr ||
+      normalizedFilterStr === 'all' ||
+      normalizedFilterStr === 'all branches' ||
+      normalizedFilterStr === 'all firm branches' ||
+      normalizedFilterStr === '(all firm branches)'
+        ? 'all'
+        : String(rawBranchFilter || '').trim();
+
+    const scopeBranchId = canUserViewAllBranches(activeUser)
+      ? cleanBranchFilter
+      : activeUser.branchId || 'kla-hq';
     const normalizedScope = scopeBranchId || 'all';
     const scopeChanged = lastCasesScopeRef.current !== normalizedScope;
 
@@ -4278,29 +4367,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (casesFetchInFlightRef.current) {
+      if (options?.forceRefresh || scopeChanged) {
+        pendingForceCasesRefreshRef.current = true;
+        pendingCasesRefreshOptsRef.current = {
+          userOverride: options?.userOverride,
+          branchIdOverride: options?.branchIdOverride,
+        };
+        try {
+          await casesFetchInFlightRef.current;
+        } catch {}
+        if (!casesFetchInFlightRef.current && pendingForceCasesRefreshRef.current) {
+          const queuedOpts = pendingCasesRefreshOptsRef.current || undefined;
+          pendingForceCasesRefreshRef.current = false;
+          pendingCasesRefreshOptsRef.current = null;
+          return fetchFreshDataFromSupabase({ forceRefresh: true, ...(queuedOpts || {}) });
+        }
+        return;
+      }
       return casesFetchInFlightRef.current;
     }
 
     const scopeBranchObj =
       normalizedScope !== 'all'
-        ? branches.find((b) => b.id === normalizedScope)
+        ? activeBranches.find((b) => b.id === normalizedScope)
         : undefined;
 
     const run = (async () => {
       try {
         lastCasesScopeRef.current = normalizedScope;
-        const staffNameCandidates = !canUserViewAllBranches(currentUser)
+        const staffNameCandidates = !canUserViewAllBranches(activeUser)
           ? Array.from(
               new Set(
                 [
-                  currentUser?.name,
-                  (currentUser as any)?.fullName,
-                  (currentUser as any)?.full_name,
-                  ...availableUsers
+                  activeUser?.name,
+                  (activeUser as any)?.fullName,
+                  (activeUser as any)?.full_name,
+                  ...activeUsers
                     .filter(
                       (u) =>
-                        (currentUser?.id && u.id === currentUser.id) ||
-                        (currentUser?.email && u.email?.toLowerCase() === currentUser.email.toLowerCase())
+                        (activeUser?.id && u.id === activeUser.id) ||
+                        (activeUser?.email && u.email?.toLowerCase() === activeUser.email.toLowerCase())
                     )
                     .map((u) => u.name),
                 ]
@@ -4312,15 +4418,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const liveCases = await SupabaseService.fetchCases({
           branchId: normalizedScope,
-          branchName: scopeBranchObj?.name || currentUser.branchName,
+          branchName: scopeBranchObj?.name || activeUser.branchName,
           staffNames: staffNameCandidates,
           forceRefresh: options?.forceRefresh || scopeChanged,
         });
 
         if (liveCases) {
-          lastCasesFetchAtRef.current = Date.now();
+          const hasValidPbAuth = Boolean(pb.authStore.isValid && pb.authStore.token);
+          if (liveCases.length > 0) {
+            lastCasesFetchAtRef.current = Date.now();
+          }
           let syncedRemoteById = new Map<string, CaseItem>();
           setCases((prev) => {
+            if (liveCases.length === 0 && !hasValidPbAuth && prev.length > 0) {
+              return prev;
+            }
             const prevById = new Map(prev.map((p) => [p.id, p]));
             const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
             const unsyncedLocal = prev.filter(
@@ -4391,6 +4503,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn('fetchFreshDataFromSupabase (PocketBase) error:', err);
       } finally {
         casesFetchInFlightRef.current = null;
+        if (pendingForceCasesRefreshRef.current) {
+          const queuedOpts = pendingCasesRefreshOptsRef.current || undefined;
+          pendingForceCasesRefreshRef.current = false;
+          pendingCasesRefreshOptsRef.current = null;
+          void fetchFreshDataFromSupabase({ forceRefresh: true, ...(queuedOpts || {}) });
+        }
       }
     })();
 

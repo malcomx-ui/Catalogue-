@@ -276,7 +276,10 @@ export async function cachedPbRequest<T>(
 
   const promise = (async () => {
     const result = await fetcher();
-    if (ttlMs > 0 && !isUnauthenticatedEmptyPbResult(result)) {
+    const hasResultError = Boolean(
+      result && typeof result === 'object' && 'error' in (result as Record<string, any>) && (result as any).error
+    );
+    if (ttlMs > 0 && !hasResultError && !isUnauthenticatedEmptyPbResult(result)) {
       responseCache.set(scopedKey, {
         value: result,
         expiresAt: Date.now() + ttlMs,

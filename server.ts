@@ -1232,6 +1232,70 @@ app.use(
         branchName: branchMeta.name,
       };
     },
+    listPocketBaseCases: async (req) => {
+      const bearerToken = extractBearerToken(req);
+      const verified = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+      if (!verified) return null;
+
+      const roleMeta = resolveCanonicalRole(
+        verified.role_id || verified.role,
+        verified.role_title,
+        verified.is_super_admin,
+        verified.email
+      );
+      const actorBranch = resolveCanonicalBranch(
+        verified.branch_id || verified.branchId,
+        verified.branch_name || verified.branchName || verified.branch
+      );
+      const roleNorm = String(roleMeta.role || '').toLowerCase();
+      const titleNorm = String(verified.role_title || roleMeta.roleTitle || '').toLowerCase();
+      const emailNorm = String(verified.email || '').trim().toLowerCase();
+      const canViewAllBranches = Boolean(
+        roleMeta.isSuperAdmin ||
+          roleNorm === 'managing_partner' ||
+          roleNorm === 'partner' ||
+          roleNorm === 'lawyer' ||
+          roleNorm === 'advocate' ||
+          roleNorm === 'team_lead' ||
+          roleNorm === 'administration_finance' ||
+          roleNorm === 'finance_admin' ||
+          roleNorm === 'admin_finance_assistant' ||
+          roleNorm === 'finance_assistant' ||
+          titleNorm.includes('managing partner') ||
+          titleNorm.includes('advocate') ||
+          titleNorm.includes('counsel') ||
+          titleNorm.includes('lawyer') ||
+          titleNorm.includes('team lead') ||
+          titleNorm.includes('finance') ||
+          emailNorm === 'janetkemigisa@mkadvocates.ug' ||
+          emailNorm === 'barbaranyangoma@mkadvocates.ug'
+      );
+
+      let pbRes = await pbListCollectionWithMeta<any>('cases', bearerToken, {
+        sort: '-created',
+        perPage: '150',
+      });
+      if ((!pbRes.ok || pbRes.items.length === 0)) {
+        const suToken = await getPbSuperuserToken();
+        if (suToken) {
+          pbRes = await pbListCollectionWithMeta<any>('cases', suToken, {
+            sort: '-created',
+            perPage: '150',
+          });
+        }
+      }
+      if (!pbRes.ok && pbRes.items.length === 0) return null;
+      if (canViewAllBranches) {
+        return pbRes.items;
+      }
+      return pbRes.items.filter((row: any) => {
+        const caseBranch = resolveCanonicalBranch(
+          row?.branch_id || row?.branchId,
+          row?.assigned_branch || row?.branch_name || row?.branchName || row?.branch
+        );
+        return caseBranch.id === actorBranch.id;
+      });
+    },
   })
 );
 
