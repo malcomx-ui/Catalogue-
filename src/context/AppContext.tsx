@@ -1502,8 +1502,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setSelectedBranchFilter(mapped.branchId);
         }
 
-        // Fetch fresh staff & employee directory from shared backend on sign-in / session restore
+        // Fetch fresh staff & cases from shared backend on sign-in / mobile session restore
         void refreshStaffFromSupabase(true);
+        void fetchFreshDataFromSupabase({ forceRefresh: true });
       } catch (err) {
         console.warn('PocketBase profile initialization error:', err);
       }
@@ -1669,13 +1670,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const casesPromise = (async () => {
         try {
+          const staffNameCandidates = !canUserViewAllBranches(currentUser)
+            ? Array.from(
+                new Set(
+                  [
+                    currentUser?.name,
+                    (currentUser as any)?.fullName,
+                    (currentUser as any)?.full_name,
+                  ]
+                    .map((v) => String(v || '').trim())
+                    .filter(Boolean)
+                )
+              )
+            : undefined;
           const liveCases = await SupabaseService.fetchCases({
             branchId: scopeBranchId,
             branchName: scopeBranchObj?.name || currentUser.branchName,
+            staffNames: staffNameCandidates,
           });
           if (liveCases && isMounted) {
+            const hasValidPbAuth = Boolean(pb.authStore.isValid && pb.authStore.token);
             lastCasesFetchAtRef.current = Date.now();
             setCases((prev) => {
+              if (liveCases.length === 0 && !hasValidPbAuth && prev.length > 0) {
+                return prev;
+              }
               const remoteIds = new Set(liveCases.map((lc) => String(lc.id)));
               const unsyncedLocal = prev.filter(
                 (c) => c?.id && String(c.id).startsWith('case-') && !remoteIds.has(String(c.id))
@@ -1776,7 +1795,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [isAuthenticated]);
 
-  // Refresh cases when active branch scope changes
+  // Refresh cases when active branch scope changes or when opening Cases tab with no loaded records
   useEffect(() => {
     if (!isAuthenticated) return;
     const scopeBranchId = canUserViewAllBranches(currentUser)
@@ -1784,8 +1803,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : currentUser.branchId || 'kla-hq';
     if (lastCasesScopeRef.current && lastCasesScopeRef.current !== (scopeBranchId || 'all')) {
       fetchFreshDataFromSupabase({ forceRefresh: false });
+    } else if (activeTab === 'catalogue' && cases.length === 0 && pb.authStore.isValid) {
+      fetchFreshDataFromSupabase({ forceRefresh: true });
     }
-  }, [isAuthenticated, selectedBranchFilter, currentUser?.branchId]);
+  }, [isAuthenticated, selectedBranchFilter, currentUser?.branchId, activeTab, cases.length]);
 
   // Real-time synchronization via PocketBase subscriptions & browser storage sync
   useEffect(() => {
@@ -1826,6 +1847,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lastAuthToken = token;
           invalidatePbCache();
           refreshStaffFromSupabase(true);
+          fetchFreshDataFromSupabase({ forceRefresh: true });
         }
       }
     });
@@ -3247,9 +3269,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Filtered cases calculation - memoized to avoid re-scanning all cases on unrelated navigation/modal updates
   const filteredCases = useMemo(() => {
-    const filterBranchId = userPermissions.canViewAllBranches
+    const rawFilterBranchId = userPermissions.canViewAllBranches
       ? selectedBranchFilter
-      : currentUser.branchId;
+      : currentUser.branchId || resolveBranchId(undefined, currentUser.branchName);
+    const filterBranchId =
+      rawFilterBranchId && rawFilterBranchId !== 'all'
+        ? resolveBranchId(rawFilterBranchId)
+        : 'all';
     const lawyerLower = selectedLawyerFilter !== 'all' ? selectedLawyerFilter.toLowerCase().trim() : '';
     const q = searchQuery.trim().toLowerCase();
 
@@ -3259,9 +3285,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return false;
         }
         // When explicitly scoped to a staff member, honor explicit branch dropdown selection if chosen
-        if (selectedBranchFilter !== 'all') {
+        if (selectedBranchFilter && selectedBranchFilter !== 'all') {
+          const normalizedSelectedBranch = resolveBranchId(selectedBranchFilter);
           const caseResolvedBranchId = resolveBranchId(c.branchId, c.branchName || c.branch);
-          if (caseResolvedBranchId !== selectedBranchFilter) {
+          if (caseResolvedBranchId !== normalizedSelectedBranch) {
             return false;
           }
         }

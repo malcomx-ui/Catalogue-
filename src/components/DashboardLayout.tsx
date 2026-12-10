@@ -172,6 +172,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     hearings,
     systemSettings,
     userPermissions,
+    isMobileMenuOpen,
+    setIsMobileMenuOpen,
     logout,
   } = useApp();
 
@@ -295,7 +297,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const canAccessCashRequisitions =
     canAccessCashRequisitionsNav(effectiveUser) || hasRequisitionParityAccess;
 
-  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const mobileDrawerOpen = isMobileMenuOpen;
+  const setMobileDrawerOpen = setIsMobileMenuOpen;
   const [logoErrorStep, setLogoErrorStep] = useState(0);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
   const [activeReviewLeaveId, setActiveReviewLeaveId] = useState<string | null>(null);
@@ -666,12 +669,12 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     return [
       { id: 'all', name: 'All Firm Branches' },
       { id: 'kla-hq', name: 'Kampala Central (Head Office)' },
-      { id: 'fpt', name: 'Fort Portal Branch' },
-      { id: 'mbr', name: 'Mbarara Branch' },
-      { id: 'msk', name: 'Masaka Branch' },
-      { id: 'jnj', name: 'Jinja Branch' },
-      { id: 'msd', name: 'Masindi Branch' },
-      { id: 'glu', name: 'Gulu Branch' },
+      { id: 'ftp-reg', name: 'Fort Portal Branch' },
+      { id: 'mbr-reg', name: 'Mbarara Branch' },
+      { id: 'msk-reg', name: 'Masaka Branch' },
+      { id: 'jnj-reg', name: 'Jinja Branch' },
+      { id: 'msn-reg', name: 'Masindi Branch' },
+      { id: 'glu-reg', name: 'Gulu Branch' },
     ];
   }, [branches]);
 

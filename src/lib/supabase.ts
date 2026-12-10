@@ -1956,7 +1956,6 @@ function buildCasesBranchFilter(
   if (cityToken && cityToken.length >= 3) {
     const safeCity = escapePbFilterValue(cityToken);
     clauses.push(
-      `assigned_branch~"${safeCity}"`,
       `branch_name~"${safeCity}"`,
       `branch~"${safeCity}"`
     );
@@ -1984,17 +1983,19 @@ export const PocketBaseService = {
       options?.branchName,
       options?.staffNames
     );
+    const hasValidPbAuth = Boolean(pb.authStore.isValid && pb.authStore.token);
     try {
       const { data: records, error, missingCollection } = await safePbGetFullList<any>('cases', {
         sort: '-created',
         pageSize: 150,
-        expand: CASE_EXPAND_RELATIONS,
         ...(branchFilter ? { filter: branchFilter } : {}),
         cacheTtlMs: 8000,
         skipCache: options?.forceRefresh,
       });
       if (!missingCollection && !error) {
-        return (records || []).map(mapRowToCase);
+        if ((records && records.length > 0) || hasValidPbAuth) {
+          return (records || []).map(mapRowToCase);
+        }
       }
       if (error && !missingCollection) {
         console.warn('[PocketBase] cases fetch notice:', formatPocketBaseError(error));

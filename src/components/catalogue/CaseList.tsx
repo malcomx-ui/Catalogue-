@@ -193,7 +193,7 @@ export const CaseList: React.FC = () => {
         if (!statusLower.includes(filterLower)) return false;
       }
     }
-    if (divisionFilter !== 'all' && !c.division.includes(divisionFilter)) return false;
+    if (divisionFilter !== 'all' && !(c.division || '').includes(divisionFilter)) return false;
     return true;
   });
 
@@ -460,7 +460,8 @@ export const CaseList: React.FC = () => {
           }}
         />
       ) : viewMode === 'table' ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+        <>
+        <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead className="bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold uppercase text-[10px] tracking-wider">
@@ -658,7 +659,7 @@ export const CaseList: React.FC = () => {
                       </td>
 
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="font-medium text-slate-800 dark:text-slate-200">{caseItem.division.replace('High Court ', '')}</div>
+                        <div className="font-medium text-slate-800 dark:text-slate-200">{(caseItem.division || 'Civil Division').replace('High Court ', '')}</div>
                         <div className="text-[10px] text-slate-400 dark:text-slate-500">{caseItem.presidingJudge}</div>
                       </td>
 
@@ -787,6 +788,189 @@ export const CaseList: React.FC = () => {
             </table>
           </div>
         </div>
+
+        {/* Mobile Litigation Cases Card List (< md screens) */}
+        <div className="md:hidden space-y-3">
+          {displayCases.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-6 text-center shadow-xs space-y-3">
+              {selectedLawyerFilter !== 'all' || selectedCaseStaffFilter ? (
+                <>
+                  <div className="w-11 h-11 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 rounded-full flex items-center justify-center mx-auto border border-indigo-200 dark:border-indigo-800/60">
+                    <UserCheck className="w-5 h-5" />
+                  </div>
+                  <div className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                    {selectedCaseStaffFilter
+                      ? `Assigned to: ${selectedCaseStaffFilter.name || selectedLawyerFilter}`
+                      : `Counsel: ${selectedLawyerFilter}`}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    No cases currently match the active branch and status filters.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCaseStaffFilter(null);
+                        setSelectedLawyerFilter('all');
+                      }}
+                      className="px-3 py-1.5 bg-[#0070F2] text-white rounded-md text-xs font-semibold"
+                    >
+                      Show All Counsel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBranchFilter('all');
+                        setSelectedCaseStaffFilter(null);
+                        setSelectedLawyerFilter('all');
+                        setStatusFilter('all');
+                        setDivisionFilter('all');
+                        setSearchQuery('');
+                      }}
+                      className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-medium"
+                    >
+                      Reset Filters
+                    </button>
+                  </div>
+                </>
+              ) : selectedBranchFilter !== 'all' ? (
+                <>
+                  <div className="w-11 h-11 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 rounded-full flex items-center justify-center mx-auto border border-blue-200 dark:border-blue-800/60">
+                    <Building2 className="w-5 h-5" />
+                  </div>
+                  <div className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                    {branches.find((b) => b.id === selectedBranchFilter)?.name || 'Branch Circuit'}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    No cases registered for this branch yet.
+                  </p>
+                </>
+              ) : cases.length === 0 ? (
+                <>
+                  <div className="w-11 h-11 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center mx-auto border border-emerald-200 dark:border-emerald-800/60">
+                    <ShieldCheck className="w-6 h-6" />
+                  </div>
+                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    No Litigation Cases Loaded Yet
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Register a new matter or adjust active filters to view cases.
+                  </p>
+                </>
+              ) : (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  No cases found matching your filters.
+                </p>
+              )}
+            </div>
+          ) : (
+            displayCases.map((caseItem, idx) => {
+              const canModifyRow = canUserModifyCase(effectiveUser, caseItem);
+              const fileRef = caseItem.case_number || caseItem.suitNumber || '';
+              const partySummary =
+                caseItem.parties && caseItem.parties.length > 0
+                  ? `${caseItem.parties[0]?.name || caseItem.client || ''}${
+                      caseItem.parties[1]?.name
+                        ? ` v. ${caseItem.parties[1].name}`
+                        : caseItem.opposingFirm
+                        ? ` v. ${caseItem.opposingFirm}`
+                        : ''
+                    }`
+                  : caseItem.client || caseItem.clientName || 'Direct Instruction';
+              const caseAdvocates = extractCaseAdvocateNames(caseItem);
+              const branchShort = (caseItem.branchName || caseItem.branch || 'Unassigned')
+                .replace(' Regional Office', '')
+                .replace(' (Head Office)', ' HQ');
+
+              return (
+                <div
+                  key={caseItem.id}
+                  onClick={() => setSelectedCase(caseItem)}
+                  className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs active:scale-[0.99] cursor-pointer transition-all space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                        #{idx + 1}
+                      </span>
+                      {fileRef ? (
+                        <span className="font-mono tabular-nums text-xs font-semibold text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md break-all">
+                          {fileRef}
+                        </span>
+                      ) : canModifyRow ? (
+                        <span className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200/80 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                          <Plus className="w-2.5 h-2.5" />
+                          <span>Enter MK File No.</span>
+                        </span>
+                      ) : (
+                        <span className="text-[11px] italic text-slate-400 dark:text-slate-500">
+                          No MK File No.
+                        </span>
+                      )}
+                      {caseItem.suit_no && (
+                        <span className="font-mono tabular-nums text-[10px] text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800/60 px-2 py-0.5 rounded-md">
+                          Suit: {caseItem.suit_no}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <StatusBadge size="xs" status={caseItem.status || 'Active'} />
+                    </div>
+                  </div>
+
+                  <div className="space-y-0.5">
+                    <h3 className="font-semibold text-sm text-slate-900 dark:text-slate-100 leading-snug break-words">
+                      {caseItem.title || 'Untitled Matter'}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 break-words">
+                      {partySummary}
+                    </p>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="min-w-0">
+                      <span className="text-slate-400 dark:text-slate-500 block text-[10px]">Branch</span>
+                      <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                        <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
+                          {branchShort}
+                        </span>
+                        {!canModifyRow && (
+                          <StatusBadge
+                            tone="amber"
+                            size="xs"
+                            showDot={false}
+                            label="View Only"
+                          />
+                        )}
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-slate-400 dark:text-slate-500 block text-[10px]">Court &amp; Division</span>
+                      <span className="font-medium text-slate-700 dark:text-slate-200 block truncate mt-0.5">
+                        {(caseItem.division || 'Civil Division').replace('High Court ', '')}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0 flex items-center gap-1.5 text-slate-600 dark:text-slate-300 truncate">
+                      <UserCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="truncate">
+                        {caseAdvocates.length > 0 ? caseAdvocates.join(', ') : 'Unassigned'}
+                      </span>
+                    </div>
+                    {caseItem.nextHearingDate && (
+                      <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-900 dark:text-slate-100 bg-slate-50 dark:bg-slate-800 px-2 py-0.5 rounded-md shrink-0">
+                        {caseItem.nextHearingDate}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+        </>
       ) : displayCases.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-8 text-center shadow-xs">
           {cases.length === 0 ? (
