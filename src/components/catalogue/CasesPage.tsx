@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { mapRowToCase, canUserModifyCase, resolveBranchId, isManagingPartnerUser } from '../../lib/supabase';
+import { mapRowToCase, canUserModifyCase, resolveBranchId, isManagingPartnerUser, isJanetKemigisaUser } from '../../lib/supabase';
 import { useApp } from '../../context/AppContext';
 import { Lock, CheckCircle2, Search, Eye, Edit3 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
@@ -236,6 +236,8 @@ export default function CasesPage({ userSession }: CasesPageProps) {
                               disabled: !canModify,
                               disabledReason: isManagingPartnerUser(effectiveUser)
                                 ? 'Read-Only Case Access: Managing Partner can inspect cases, add notes, and export lists, but cannot edit cases.'
+                                : isJanetKemigisaUser(effectiveUser)
+                                ? 'View-Only: Editing is restricted to Kampala Office cases.'
                                 : 'Branch custody isolation: View-only outside assigned branch.',
                               onClick: () => setSelectedCase?.(mapRowToCase(c)),
                             },

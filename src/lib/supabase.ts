@@ -8,7 +8,10 @@ import {
   CaseAuditLog,
   resolveCanonicalRoleMeta,
   resolveRoleDisplayTitle,
+  isJanetKemigisaUser,
+  isKampalaBranch,
 } from '../types';
+export { isJanetKemigisaUser, isKampalaBranch };
 import {
   pb,
   pocketbaseUrl,
@@ -1627,6 +1630,7 @@ function buildActorRequestHeaders(extra?: HeadersInit): Record<string, string> {
     if (actor) {
       if (actor.id && !merged['x-user-id']) merged['x-user-id'] = String(actor.id);
       if (actor.email && !merged['x-user-email']) merged['x-user-email'] = String(actor.email);
+      if (actor.name && !merged['x-user-name']) merged['x-user-name'] = String(actor.name);
       if (actor.role && !merged['x-user-role']) merged['x-user-role'] = String(actor.role);
       if (actor.branchId && !merged['x-user-branch-id']) merged['x-user-branch-id'] = String(actor.branchId);
     }
@@ -2093,7 +2097,39 @@ export const PocketBaseService = {
         'Permission Denied: Managing Partner can add case notes but cannot edit case records.'
       );
     }
+
+    const isJanetActor = isJanetKemigisaUser(activeActor);
+    if (isJanetActor) {
+      const updatesSpecifyBranch = Boolean(
+        updates.branchId ||
+          (updates as any).branch_id ||
+          updates.branchName ||
+          (updates as any).branch_name ||
+          (updates as any).branch ||
+          (updates as any).assigned_branch
+      );
+      if (updatesSpecifyBranch && !isKampalaBranch(updates as any)) {
+        throw new Error(
+          'Permission Denied: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.'
+        );
+      }
+    }
+
     if (!isValidPocketBaseId(id) || isCollectionKnownMissing('cases')) {
+      if (isJanetActor) {
+        let verifiedExisting: any = existingCase || null;
+        if (!verifiedExisting) {
+          const checkRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {
+            cache: 'no-store',
+          });
+          verifiedExisting = checkRes?.ok ? checkRes.json?.data || null : null;
+        }
+        if (!verifiedExisting || !isKampalaBranch(verifiedExisting)) {
+          throw new Error(
+            'Permission Denied: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.'
+          );
+        }
+      }
       const apiRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -2108,12 +2144,21 @@ export const PocketBaseService = {
     }
 
     let baseSource: Partial<CaseItem> | Record<string, any> | null = existingCase || null;
-    if (!baseSource) {
+    if (!baseSource || (isJanetActor && !isKampalaBranch(baseSource as any))) {
       try {
-        baseSource = await pb.collection('cases').getOne(id, { requestKey: null });
+        const liveCase = await pb.collection('cases').getOne(id, { requestKey: null });
+        if (liveCase) {
+          baseSource = liveCase;
+        }
       } catch {
-        baseSource = null;
+        if (!baseSource) baseSource = null;
       }
+    }
+
+    if (isJanetActor && (!baseSource || !isKampalaBranch(baseSource as any))) {
+      throw new Error(
+        'Permission Denied: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.'
+      );
     }
 
     const payload = mapPartialCaseToRow(updates, baseSource);
@@ -4746,6 +4791,7 @@ export function isAnyFinanceAssistant(u: any): boolean {
 export function canViewIndividualCaseDetails(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective) return false;
+  if (isJanetKemigisaUser(effective)) return true;
   if (isFinanceAssistant(effective)) return false;
   return true;
 }
@@ -4795,6 +4841,7 @@ export function isBranchStaff(u: any): boolean {
 export function canUserViewAllBranches(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective) return false;
+  if (isJanetKemigisaUser(effective)) return true;
   return isUserAdmin(effective) || isAnyFinanceAssistant(effective) || isUserLawyer(effective);
 }
 
@@ -4812,6 +4859,9 @@ function normalizeComparableBranchName(val?: string | null): string {
 export function canUserModifyCase(u: any, caseItem: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !caseItem) return false;
+  if (isJanetKemigisaUser(effective)) {
+    return isKampalaBranch(caseItem);
+  }
   if (isFinanceAssistant(effective) || isManagingPartnerUser(effective)) return false;
 
   if (isUserAdmin(effective)) {

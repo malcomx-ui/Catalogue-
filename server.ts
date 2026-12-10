@@ -1236,6 +1236,9 @@ function resolveRequestActor(req: Request, db: typeof DEFAULT_DATABASE) {
 
   const hdrId = String(req.headers['x-user-id'] || tokenPayload?.sub || '').trim();
   const hdrEmail = String(req.headers['x-user-email'] || tokenPayload?.email || '').trim().toLowerCase();
+  const hdrName = String(
+    req.headers['x-user-name'] || tokenPayload?.name || tokenPayload?.user_metadata?.name || ''
+  ).trim();
   const hdrRole = String(req.headers['x-user-role'] || tokenPayload?.user_metadata?.role_id || tokenPayload?.user_metadata?.role || '').trim();
   const hdrBranch = String(req.headers['x-user-branch-id'] || tokenPayload?.user_metadata?.branch_id || '').trim();
 
@@ -1243,8 +1246,9 @@ function resolveRequestActor(req: Request, db: typeof DEFAULT_DATABASE) {
     (u: any) => (hdrId && u.id === hdrId) || (hdrEmail && String(u.email || '').trim().toLowerCase() === hdrEmail)
   );
 
-  const hasActor = Boolean(hdrId || hdrEmail || hdrRole || hdrBranch || matchedDbUser);
+  const hasActor = Boolean(hdrId || hdrEmail || hdrName || hdrRole || hdrBranch || matchedDbUser);
   const actorEmail = hdrEmail || String(matchedDbUser?.email || '').toLowerCase();
+  const actorName = hdrName || String(matchedDbUser?.name || '').trim();
   const roleMeta = resolveCanonicalRole(
     matchedDbUser?.roleId || matchedDbUser?.role || hdrRole,
     matchedDbUser?.roleTitle,
@@ -1270,6 +1274,7 @@ function resolveRequestActor(req: Request, db: typeof DEFAULT_DATABASE) {
   return {
     hasActor,
     id: hdrId || matchedDbUser?.id || '',
+    name: actorName,
     email: actorEmail,
     roleId: roleMeta.roleId,
     role: roleMeta.role,

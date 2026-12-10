@@ -3,6 +3,7 @@ import {
   getEffectiveUser,
   isUserAdmin,
   isManagingPartnerUser,
+  isJanetKemigisaUser,
   canUserModifyCase,
   isProgressiveNotesOnlyCaseUpdate,
   resolveBranchId,
@@ -27,8 +28,10 @@ export function resolveCaseBranchForSave(caseData: any, userProfile?: any): {
 } {
   const effectiveUser = getEffectiveUser(userProfile);
   const role = String(effectiveUser?.role || '').toLowerCase().trim();
+  const isJanetScoped = isJanetKemigisaUser(effectiveUser);
   const isGlobalBypass =
     !isManagingPartnerUser(effectiveUser) &&
+    !isJanetScoped &&
     (isUserAdmin(effectiveUser) ||
       ['super_admin', 'superadmin', 'partner'].includes(role) ||
       Boolean(effectiveUser?.isSuperAdmin || (effectiveUser as any)?.is_super_admin));
@@ -151,17 +154,22 @@ export async function handleSecureUpdate(caseId: string, updates: any, userProfi
     }
 
     const { branchId, branchName, isGlobalBypass } = resolveCaseBranchForSave(updates, effectiveUser);
+    const isJanetScoped = isJanetKemigisaUser(effectiveUser);
     if (!isGlobalBypass && !isMp) {
       if (existingCase && !canUserModifyCase(effectiveUser, existingCase)) {
         showCleanMessage(
-          `View-Only Access: You can only edit cases belonging to your assigned branch (${effectiveUser.branchName || 'your station'}).`,
+          isJanetScoped
+            ? 'View-Only Access: You can only edit or update cases belonging to the Kampala branch.'
+            : `View-Only Access: You can only edit cases belonging to your assigned branch (${effectiveUser.branchName || 'your station'}).`,
           'warning'
         );
         return false;
       }
-      if ((updates?.branch_id || updates?.branchId || updates?.branch_name || updates?.branchName || updates?.branch) && !canUserModifyCase(effectiveUser, updates)) {
+      if ((updates?.branch_id || updates?.branchId || updates?.branch_name || updates?.branchName || updates?.branch || updates?.assigned_branch) && !canUserModifyCase(effectiveUser, updates)) {
         showCleanMessage(
-          `Permission Denied: You cannot move or modify cases outside your assigned branch (${effectiveUser.branchName || 'your station'}).`,
+          isJanetScoped
+            ? 'Permission Denied: You can only edit or update cases belonging to the Kampala branch.'
+            : `Permission Denied: You cannot move or modify cases outside your assigned branch (${effectiveUser.branchName || 'your station'}).`,
           'warning'
         );
         return false;
@@ -177,7 +185,7 @@ export async function handleSecureUpdate(caseId: string, updates: any, userProfi
     }
     delete payload.id;
 
-    const updated = await PocketBaseService.updateCase(caseId, payload);
+    const updated = await PocketBaseService.updateCase(caseId, payload, existingCase);
     if (!updated) {
       showCleanMessage('Failed to update case record.', 'error');
       return false;

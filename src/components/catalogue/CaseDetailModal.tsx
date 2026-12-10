@@ -57,6 +57,8 @@ import {
   isUserAdmin,
   isManagingPartnerUser,
   isFinanceAssistant,
+  isJanetKemigisaUser,
+  isKampalaBranch,
 } from '../../lib/supabase';
 import { resolveCaseBranchForSave, DEFAULT_HQ_BRANCH_NAME } from '../../services/caseService';
 import { showCleanMessage } from '../../utils/notification';
@@ -806,9 +808,19 @@ export const CaseDetailModal: React.FC = () => {
   const handleEditSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const effectiveUser = getEffectiveUser(currentUser);
+    const isJanetActor = isJanetKemigisaUser(effectiveUser);
     if (!activeCase || !canUserModifyCase(effectiveUser, activeCase)) {
       showCleanMessage(
-        `View-Only Access: You can only edit cases belonging to your assigned branch (${effectiveUser?.branchName || currentUser?.branchName || 'your station'}).`,
+        isJanetActor
+          ? 'View-Only Access: You can only edit or update cases belonging to the Kampala branch.'
+          : `View-Only Access: You can only edit cases belonging to your assigned branch (${effectiveUser?.branchName || currentUser?.branchName || 'your station'}).`,
+        'warning'
+      );
+      return;
+    }
+    if (isJanetActor && editForm.branch && !isKampalaBranch({ branchName: editForm.branch })) {
+      showCleanMessage(
+        'Permission Denied: You can only save updates for cases belonging to the Kampala branch.',
         'warning'
       );
       return;
@@ -977,7 +989,12 @@ export const CaseDetailModal: React.FC = () => {
   const handleTransferSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const effective = getEffectiveUser(currentUser);
-    if (!isUserAdmin(effective) || isManagingPartnerUser(effective) || !userPermissions?.canEditCases) {
+    if (
+      !isUserAdmin(effective) ||
+      isManagingPartnerUser(effective) ||
+      isJanetKemigisaUser(effective) ||
+      !userPermissions?.canEditCases
+    ) {
       showCleanMessage('Permission Denied: Only Super Administrators can transfer cases between branches.', 'warning');
       return;
     }
@@ -1202,9 +1219,10 @@ export const CaseDetailModal: React.FC = () => {
     return null;
   }
   const isManagingPartnerRole = isManagingPartnerUser(effectiveUserForEdit);
+  const isJanetScopedUser = isJanetKemigisaUser(effectiveUserForEdit);
   const canModifyThisCase = canUserModifyCase(effectiveUserForEdit, selectedCase);
   const canAddNotesToCase = canUserAddCaseNote(effectiveUserForEdit, selectedCase);
-  const isBranchStaffUser = !isUserAdmin(effectiveUserForEdit);
+  const isBranchStaffUser = !isUserAdmin(effectiveUserForEdit) || isJanetScopedUser;
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-2 sm:p-6">
@@ -1257,6 +1275,8 @@ export const CaseDetailModal: React.FC = () => {
                 <span>
                   {isManagingPartnerRole
                     ? 'View Only · Executive Oversight (Notes & Export Enabled)'
+                    : isJanetScopedUser
+                    ? 'View Only · Edit Access Restricted to Kampala Office'
                     : `View Only · Assigned Branch: ${effectiveUserForEdit?.branchName || currentUser?.branchName || 'Restricted'}`}
                 </span>
               </span>
@@ -1316,6 +1336,8 @@ export const CaseDetailModal: React.FC = () => {
                 title={
                   canModifyThisCase
                     ? 'Edit case details'
+                    : isJanetScopedUser
+                    ? 'View-Only: Editing is restricted to Kampala Office cases'
                     : `View-Only: Editing disabled for cases outside ${effectiveUserForEdit?.branchName || currentUser?.branchName || 'your assigned branch'}`
                 }
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors border disabled:opacity-45 disabled:cursor-not-allowed disabled:bg-slate-100 dark:disabled:bg-slate-800 disabled:text-slate-400 disabled:border-slate-200 dark:disabled:border-slate-700 ${
@@ -1887,7 +1909,7 @@ export const CaseDetailModal: React.FC = () => {
                   { id: 'movement', label: `File Movement (${(selectedCase.fileMovementHistory || []).length})` },
                   { id: 'hearings', label: `Hearings (${caseHearings.length})` },
                   { id: 'documents', label: `Documents (${caseDocs.length})` },
-                  ...(isUserAdmin(effectiveUserForEdit) && !isManagingPartnerRole && userPermissions?.canEditCases
+                  ...(isUserAdmin(effectiveUserForEdit) && !isManagingPartnerRole && !isJanetScopedUser && userPermissions?.canEditCases
                     ? [{ id: 'transfer', label: 'Branch Transfer' }]
                     : []),
                 ].map((tab) => (

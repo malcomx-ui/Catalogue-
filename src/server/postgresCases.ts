@@ -10,6 +10,7 @@ export interface CanonicalBranch {
 export interface CaseRequestActor {
   hasActor?: boolean;
   id?: string;
+  name?: string;
   email?: string;
   roleId?: string;
   role?: string;
@@ -39,6 +40,126 @@ function isManagingPartnerRequestActor(actor?: CaseRequestActor | null): boolean
     roleId === 'role-managing-partner' ||
     roleId === 'managing_partner'
   );
+}
+
+const SERVER_JANET_EMAILS = new Set([
+  'janetkemigisa@mkadvocates.ug',
+  'janet.kemigisa@mkadvocates.ug',
+  'janet_kemigisa@mkadvocates.ug',
+  'jkemigisa@mkadvocates.ug',
+]);
+
+function isJanetKemigisaRequestActor(actor?: CaseRequestActor | null): boolean {
+  if (!actor) return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (email === 'infosightug@gmail.com' || email === 'charlesmuhumuza@mkadvocates.ug') {
+    return false;
+  }
+  const actorId = String(actor.id || '').trim().toLowerCase();
+  if (actorId && actorId.includes('janet') && actorId.includes('kemigisa')) {
+    return true;
+  }
+  if (email) {
+    if (SERVER_JANET_EMAILS.has(email)) return true;
+    const compactLocal = (email.split('@')[0] || '').replace(/[._-]+/g, '');
+    if (
+      compactLocal === 'janetkemigisa' ||
+      compactLocal === 'kemigisajanet' ||
+      compactLocal === 'jkemigisa' ||
+      (compactLocal.includes('janet') && compactLocal.includes('kemigisa'))
+    ) {
+      return true;
+    }
+  }
+  const normalizedName = String(actor.name || '')
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (normalizedName) {
+    const tokens = normalizedName.split(' ').filter(Boolean);
+    if (tokens.includes('janet') && tokens.includes('kemigisa')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const SERVER_NON_KAMPALA_BRANCH_IDS = new Set([
+  'ftp-reg',
+  'mbr-reg',
+  'msk-reg',
+  'jnj-reg',
+  'glu-reg',
+  'msn-reg',
+]);
+
+const SERVER_NON_KAMPALA_KEYWORDS = [
+  'fort portal',
+  'mbarara',
+  'masaka',
+  'jinja',
+  'gulu',
+  'masindi',
+];
+
+const SERVER_KAMPALA_BRANCH_IDS = new Set([
+  'kla-hq',
+  'kla_hq',
+  'kla',
+  'kampala',
+  'kampala-office',
+  'kampala_office',
+  'kampala-hq',
+  'kampala_hq',
+  'kampala-branch',
+  'kampala_branch',
+]);
+
+function isKampalaBranchServer(record?: Record<string, any> | string | null): boolean {
+  if (!record) return false;
+  const rawId =
+    typeof record === 'string'
+      ? ''
+      : String(record.branchId || record.branch_id || '').trim();
+  const rawName =
+    typeof record === 'string'
+      ? record.trim()
+      : String(
+          record.branchName ||
+            record.branch_name ||
+            record.branch ||
+            record.assigned_branch ||
+            ''
+        ).trim();
+
+  if (!rawId && !rawName) return false;
+
+  const lowerId = rawId.toLowerCase();
+  const lowerName = rawName.toLowerCase().replace(/\s+/g, ' ').trim();
+
+  if (lowerId && SERVER_NON_KAMPALA_BRANCH_IDS.has(lowerId)) return false;
+  if (lowerName && SERVER_NON_KAMPALA_KEYWORDS.some((kw) => lowerName.includes(kw))) return false;
+  if (lowerId && SERVER_KAMPALA_BRANCH_IDS.has(lowerId)) return true;
+
+  if (lowerName) {
+    const stripped = lowerName
+      .replace(/\bregional office\b/g, '')
+      .replace(/\bhead office\b/g, '')
+      .replace(/\boffice\b/g, '')
+      .replace(/\bbranch\b/g, '')
+      .replace(/\bcentral\b/g, '')
+      .replace(/\bhq\b/g, '')
+      .replace(/\bstation\b/g, '')
+      .replace(/[()\-_.,/]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (stripped === 'kampala' || stripped === 'kla' || /\bkampala\b/i.test(lowerName)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 function isNoteOnlyCasePayload(payload: Record<string, any> | null | undefined): boolean {
@@ -972,9 +1093,39 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       });
     }
 
+    const isJanetActor = isJanetKemigisaRequestActor(actor);
+    if (isJanetActor) {
+      const hasExplicitUpdateBranch = Boolean(
+        rawUpdates.assigned_branch ||
+          rawUpdates.branch ||
+          rawUpdates.branchName ||
+          rawUpdates.branch_name ||
+          rawUpdates.branchId ||
+          rawUpdates.branch_id
+      );
+      if (hasExplicitUpdateBranch && !isKampalaBranchServer(rawUpdates)) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.',
+        });
+      }
+    }
+
     try {
       const outcome = await withPostgresPool(async (pool) => {
         await ensureCasesTable(pool);
+
+        if (isJanetActor) {
+          const existingCheck = await pool.query(`SELECT * FROM cases WHERE id::text = $1 LIMIT 1;`, [id]);
+          if (existingCheck.rows.length > 0) {
+            if (!isKampalaBranchServer(existingCheck.rows[0])) {
+              return { __forbiddenKampalaOnly: true };
+            }
+          } else if (!isKampalaBranchServer(rawUpdates)) {
+            return { __forbiddenKampalaOnly: true };
+          }
+        }
+
         const entries = buildPartialUpdateEntries(rawUpdates, resolveCanonicalBranch);
 
         if (entries.length > 0) {
@@ -1004,6 +1155,12 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       });
 
       if (outcome.configured) {
+        if ((outcome.result as any)?.__forbiddenKampalaOnly) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.',
+          });
+        }
         if (!outcome.result) {
           return res.status(404).json({ success: false, error: 'Case not found.' });
         }
@@ -1015,6 +1172,21 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       const db = readDatabase();
       const list: any[] = Array.isArray(db.cases) ? db.cases : [];
       const idx = list.findIndex((c: any) => String(c.id) === id);
+      if (isJanetActor) {
+        if (idx >= 0) {
+          if (!isKampalaBranchServer(list[idx])) {
+            return res.status(403).json({
+              success: false,
+              error: 'Forbidden: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.',
+            });
+          }
+        } else if (!isKampalaBranchServer(rawUpdates)) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.',
+          });
+        }
+      }
       if (isMpActor && idx < 0) {
         return res.status(404).json({ success: false, error: 'Case not found.' });
       }

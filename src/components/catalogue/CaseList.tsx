@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CaseItem } from '../../types';
-import { canUserModifyCase, getEffectiveUser, isUserAdmin, isManagingPartnerUser } from '../../lib/supabase';
+import { canUserModifyCase, getEffectiveUser, isUserAdmin, isManagingPartnerUser, isJanetKemigisaUser } from '../../lib/supabase';
 import CasesPage from './CasesPage';
 import {
   Search,
@@ -58,7 +58,8 @@ export const CaseList: React.FC = () => {
 
   const effectiveUser = React.useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isManagingPartnerRole = isManagingPartnerUser(effectiveUser);
-  const isGlobalAdmin = isUserAdmin(effectiveUser) && !isManagingPartnerRole;
+  const isJanetScopedUser = isJanetKemigisaUser(effectiveUser);
+  const isGlobalAdmin = isUserAdmin(effectiveUser) && !isManagingPartnerRole && !isJanetScopedUser;
   const activeFilterBranchObj = React.useMemo(
     () => (selectedBranchFilter !== 'all' ? branches.find((b) => b.id === selectedBranchFilter) : undefined),
     [selectedBranchFilter, branches]
@@ -673,6 +674,8 @@ export const CaseList: React.FC = () => {
                               title={
                                 isManagingPartnerRole
                                   ? 'Executive read-only case access (case notes and CSV export enabled)'
+                                  : isJanetScopedUser
+                                  ? 'View-Only: Editing is restricted to Kampala Office cases'
                                   : 'Branch custody isolation: View only outside your assigned branch'
                               }
                             />
@@ -754,6 +757,8 @@ export const CaseList: React.FC = () => {
                               disabled: !canModifyRow,
                               disabledReason: isManagingPartnerRole
                                 ? 'Read-Only Case Access: Managing Partner can inspect cases, add notes, and export lists, but cannot edit cases.'
+                                : isJanetScopedUser
+                                ? 'View-Only: Editing is restricted to Kampala Office cases'
                                 : `View-Only: Mutations restricted to ${effectiveUser?.branchName || currentUser?.branchName || 'your assigned branch'}`,
                               onClick: () => setSelectedCase(caseItem),
                             },
@@ -869,6 +874,8 @@ export const CaseList: React.FC = () => {
                         title={
                           isManagingPartnerRole
                             ? 'Executive read-only case access (case notes and CSV export enabled)'
+                            : isJanetScopedUser
+                            ? 'View-Only: Editing is restricted to Kampala Office cases'
                             : 'Branch custody isolation: View only outside your assigned branch'
                         }
                       />

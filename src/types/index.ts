@@ -1358,6 +1358,8 @@ export {
   canAccessGlobalSettings,
   canManageFirm,
   canImportMortgages,
+  isJanetKemigisaUser,
+  isKampalaBranch,
 } from '../utils/permissions';
 
 

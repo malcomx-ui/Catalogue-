@@ -9,6 +9,7 @@ import {
   safePbUpdate,
 } from '../../lib/pocketbase';
 import { showCleanMessage } from '../../utils/notification';
+import { canUserModifyCase, getEffectiveUser, isJanetKemigisaUser } from '../../lib/supabase';
 import { X, Calendar, Clock, AlertCircle, Users, FileCheck2 } from 'lucide-react';
 
 export type DiaryCategoryPreset = 'deadline' | 'meeting' | 'hearing';
@@ -117,7 +118,11 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
 
       // 2. Persist case reminder metadata to PocketBase (and optional /api/cases/:id fallback)
       const reminderIso = new Date(`${date}T${time || '09:00'}:00`).toISOString();
-      if (matchedCase?.id) {
+      const effectiveDiaryActor = getEffectiveUser(currentUser);
+      const canUpdateLinkedCase =
+        !isJanetKemigisaUser(effectiveDiaryActor) ||
+        canUserModifyCase(effectiveDiaryActor, matchedCase);
+      if (matchedCase?.id && canUpdateLinkedCase) {
         if (isPocketBaseConfigured && isValidPocketBaseId(matchedCase.id)) {
           const { error: pbCaseErr } = await safePbUpdate('cases', matchedCase.id, {
             reminder_at: reminderIso,

@@ -80,6 +80,8 @@ import {
   canUserViewAllBranches,
   canUserModifyCase,
   canUserAddCaseNote,
+  isJanetKemigisaUser,
+  isKampalaBranch,
   isProgressiveNotesOnlyCaseUpdate,
   cacheUserProfile,
   clearCachedUserProfile,
@@ -864,12 +866,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       currentUser?.canImportMortgages ||
       cleanEmail === 'phionaadoch@mkadvocates.ug'
     );
+    const applyJanetScopedCaseAccess = (perms: RolePermissions): RolePermissions => {
+      if (!isJanetKemigisaUser(currentUser)) return perms;
+      return {
+        ...perms,
+        canViewAllBranches: true,
+        canEditCases: true,
+      };
+    };
 
     // 1. Technical Super Admin (IT Coordinator) vs Executive Partner (Managing Partner / Partner)
     if (isUserAdmin(currentUser)) {
       const isMp = isManagingPartnerUser(currentUser);
       const canImportMortgagesFlag = strictSuper || explicitUserMortgageImport;
-      return {
+      return applyJanetScopedCaseAccess({
         canViewAllBranches: true,
         canCreateCases: !isMp,
         canEditCases: !isMp,
@@ -888,7 +898,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         canManageSettings: strictSuper, // Strictly Super Admin
         can_import_mortgages: canImportMortgagesFlag,
         canImportMortgages: canImportMortgagesFlag,
-      };
+      });
     }
 
     // 2. Custom Roles created by Super Admin (strictly non-Super-Admin)
@@ -901,7 +911,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         matchedCustomRole.permissions?.canImportMortgages ||
         explicitUserMortgageImport
       );
-      return {
+      return applyJanetScopedCaseAccess({
         ...matchedCustomRole.permissions,
         canBulkImport: false,
         canBulkExport: false,
@@ -911,12 +921,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         canManageSettings: false,
         can_import_mortgages: canImportMortgagesFlag,
         canImportMortgages: canImportMortgagesFlag,
-      };
+      });
     }
 
     // 3. Admin & Finance Assistant -> View-all across branches; Add/Edit/Delete strictly limited to their assigned branch
     if (isAdminFinanceAssistant(currentUser)) {
-      return {
+      return applyJanetScopedCaseAccess({
         canViewAllBranches: true,
         canCreateCases: true,
         canEditCases: true,
@@ -935,12 +945,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         canManageSettings: false,
         can_import_mortgages: explicitUserMortgageImport,
         canImportMortgages: explicitUserMortgageImport,
-      };
+      });
     }
 
     // 3b. Finance Assistant -> Firm-wide financial reporting & requisition approvals across all offices; no case detail/modification access
     if (isFinanceAssistant(currentUser)) {
-      return {
+      return applyJanetScopedCaseAccess({
         canViewAllBranches: true,
         canCreateCases: false,
         canEditCases: false,
@@ -959,12 +969,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         canManageSettings: false,
         can_import_mortgages: explicitUserMortgageImport,
         canImportMortgages: explicitUserMortgageImport,
-      };
+      });
     }
 
     // 4. Litigation Lawyers (Advocates, Regional Team Leads) -> Global read/litigation access across branches, no Admin panels
     if (isUserLawyer(currentUser)) {
-      return {
+      return applyJanetScopedCaseAccess({
         canViewAllBranches: true,
         canCreateCases: true,
         canEditCases: true,
@@ -983,12 +993,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         canManageSettings: false,
         can_import_mortgages: explicitUserMortgageImport,
         canImportMortgages: explicitUserMortgageImport,
-      };
+      });
     }
 
     // 5. Branch Staff (Branch Administrators and Court Registry Clerks)
     // -> Strictly isolated to their assigned branch; NO Super Admin or crucial system module access
-    return {
+    return applyJanetScopedCaseAccess({
       canViewAllBranches: false,
       canCreateCases: true,
       canEditCases: true,
@@ -1007,7 +1017,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       canManageSettings: false,
       can_import_mortgages: explicitUserMortgageImport,
       canImportMortgages: explicitUserMortgageImport,
-    };
+    });
   }, [currentUser, roles]);
 
   // Pass authenticated user and profile info back up to the main app state
@@ -3647,17 +3657,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    // Enforce strict branch-level isolation: Super Admins and Admins exempt; Finance Assistants & branch staff restricted to own branch
+    // Enforce strict branch-level isolation: Super Admins and Admins exempt; Janet Kemigisa strictly Kampala-only; Finance Assistants & branch staff restricted to own branch
     const existing = cases.find((c) => c.id === caseId);
-    if (!isMp && existing && !canUserModifyCase(effectiveUser, existing)) {
+    const resolvedBaseForAuth = existing || (selectedCase && selectedCase.id === caseId ? selectedCase : undefined);
+    const isJanetScoped = isJanetKemigisaUser(effectiveUser);
+    if (!isMp && resolvedBaseForAuth && !canUserModifyCase(effectiveUser, resolvedBaseForAuth)) {
       showCleanMessage(
-        `View-Only Access: You can only edit cases belonging to your assigned branch (${effectiveUser.branchName || 'your station'}).`,
+        isJanetScoped
+          ? 'View-Only Access: You can only edit or update cases belonging to the Kampala branch.'
+          : `View-Only Access: You can only edit cases belonging to your assigned branch (${effectiveUser.branchName || 'your station'}).`,
+        'warning'
+      );
+      return null;
+    }
+    const updatesHaveBranch = Boolean(
+      safeUpdates.branchId ||
+        (safeUpdates as any).branch_id ||
+        safeUpdates.branchName ||
+        (safeUpdates as any).branch_name ||
+        (safeUpdates as any).branch ||
+        (safeUpdates as any).assigned_branch
+    );
+    if (isJanetScoped && updatesHaveBranch && !isKampalaBranch(safeUpdates as any)) {
+      showCleanMessage(
+        'Permission Denied: You can only edit or update cases belonging to the Kampala branch.',
         'warning'
       );
       return null;
     }
     if (
       !isMp &&
+      !isJanetScoped &&
       !isUserAdmin(effectiveUser) &&
       (safeUpdates.branchId || safeUpdates.branchName || (safeUpdates as any).branch) &&
       !canUserModifyCase(effectiveUser, {
@@ -4318,7 +4348,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Transfer Case to Branch - Permanently writes branch transfer & history to Supabase + localStorage
   const transferCaseToBranch = async (caseId: string, targetBranchId: string, reason: string): Promise<boolean> => {
     const effectiveUser = getEffectiveUser(currentUser);
-    if (!isUserAdmin(effectiveUser) || isManagingPartnerUser(effectiveUser) || !userPermissions.canEditCases) {
+    if (
+      !isUserAdmin(effectiveUser) ||
+      isManagingPartnerUser(effectiveUser) ||
+      isJanetKemigisaUser(effectiveUser) ||
+      !userPermissions.canEditCases
+    ) {
       showCleanMessage(
         'Permission Denied: Only Super Administrators can transfer case files between branches.',
         'warning'

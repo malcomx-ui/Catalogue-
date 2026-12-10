@@ -70,6 +70,186 @@ function normalizeBranchLabelLocal(val?: string | null): string {
     .trim();
 }
 
+export const JANET_KEMIGISA_USER_IDS: string[] = [];
+
+export const JANET_KEMIGISA_EMAILS: string[] = [
+  'janetkemigisa@mkadvocates.ug',
+  'janet.kemigisa@mkadvocates.ug',
+  'janet_kemigisa@mkadvocates.ug',
+  'jkemigisa@mkadvocates.ug',
+];
+
+/**
+ * Strictly identifies Janet Kemigisa (by user ID, email, or normalized name)
+ * without broadening access to any unmentioned users.
+ */
+export function isJanetKemigisaUser(user: UserProfile | Record<string, any> | null | undefined): boolean {
+  if (!user) return false;
+  const rawEmail = String((user as any).email || '').trim().toLowerCase();
+  if (rawEmail === 'infosightug@gmail.com' || rawEmail === 'charlesmuhumuza@mkadvocates.ug') {
+    return false;
+  }
+
+  const candidateIds = [
+    (user as any).id,
+    (user as any).userId,
+    (user as any).user_id,
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  if (
+    candidateIds.some(
+      (cid) =>
+        JANET_KEMIGISA_USER_IDS.includes(cid) ||
+        (cid.includes('janet') && cid.includes('kemigisa'))
+    )
+  ) {
+    return true;
+  }
+
+  if (rawEmail) {
+    if (JANET_KEMIGISA_EMAILS.includes(rawEmail)) {
+      return true;
+    }
+    const localPart = rawEmail.split('@')[0] || '';
+    const compactLocal = localPart.replace(/[._-]+/g, '');
+    if (
+      compactLocal === 'janetkemigisa' ||
+      compactLocal === 'kemigisajanet' ||
+      compactLocal === 'jkemigisa' ||
+      (compactLocal.includes('janet') && compactLocal.includes('kemigisa'))
+    ) {
+      return true;
+    }
+  }
+
+  const combinedName = String(
+    (user as any).full_name ||
+      (user as any).fullName ||
+      (user as any).name ||
+      `${(user as any).first_name || (user as any).firstName || ''} ${(user as any).last_name || (user as any).lastName || ''}`
+  )
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (combinedName) {
+    const tokens = combinedName.split(' ').filter(Boolean);
+    if (tokens.includes('janet') && tokens.includes('kemigisa')) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+const NON_KAMPALA_BRANCH_IDS = new Set([
+  'ftp-reg',
+  'mbr-reg',
+  'msk-reg',
+  'jnj-reg',
+  'glu-reg',
+  'msn-reg',
+]);
+
+const NON_KAMPALA_BRANCH_KEYWORDS = [
+  'fort portal',
+  'mbarara',
+  'masaka',
+  'jinja',
+  'gulu',
+  'masindi',
+];
+
+const KAMPALA_BRANCH_IDS = new Set([
+  'kla-hq',
+  'kla_hq',
+  'kla',
+  'kampala',
+  'kampala-office',
+  'kampala_office',
+  'kampala-hq',
+  'kampala_hq',
+  'kampala-branch',
+  'kampala_branch',
+]);
+
+/**
+ * Checks whether a branch reference or case object belongs to Kampala
+ * ("Kampala Office", "Kampala", "Kampala Central (Head Office)", or `kla-hq`)
+ * using case-insensitive normalized branch matching. Fails closed when missing or non-Kampala.
+ */
+export function isKampalaBranch(
+  recordBranch?:
+    | {
+        branchId?: string | null;
+        branch_id?: string | null;
+        branchName?: string | null;
+        branch_name?: string | null;
+        branch?: string | null;
+        assigned_branch?: string | null;
+      }
+    | string
+    | null
+): boolean {
+  if (!recordBranch) return false;
+
+  const rawId =
+    typeof recordBranch === 'string'
+      ? ''
+      : String(recordBranch.branchId || recordBranch.branch_id || '').trim();
+  const rawName =
+    typeof recordBranch === 'string'
+      ? recordBranch.trim()
+      : String(
+          recordBranch.branchName ||
+            recordBranch.branch_name ||
+            recordBranch.branch ||
+            recordBranch.assigned_branch ||
+            ''
+        ).trim();
+
+  if (!rawId && !rawName) return false;
+
+  const lowerId = rawId.toLowerCase();
+  const lowerName = rawName.toLowerCase().replace(/\s+/g, ' ').trim();
+
+  // Reject explicit non-Kampala regional branch IDs or names first (fail-closed)
+  if (lowerId && NON_KAMPALA_BRANCH_IDS.has(lowerId)) {
+    return false;
+  }
+  if (lowerName && NON_KAMPALA_BRANCH_KEYWORDS.some((kw) => lowerName.includes(kw))) {
+    return false;
+  }
+
+  if (lowerId && KAMPALA_BRANCH_IDS.has(lowerId)) {
+    return true;
+  }
+
+  if (lowerName) {
+    const normalizedLabel = normalizeBranchLabelLocal(lowerName)
+      .replace(/\bcentral\b/g, '')
+      .replace(/\bhq\b/g, '')
+      .replace(/\bstation\b/g, '')
+      .replace(/[-_.,/]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (
+      normalizedLabel === 'kampala' ||
+      normalizedLabel === 'kla' ||
+      /\bkampala\b/i.test(lowerName)
+    ) {
+      return true;
+    }
+  }
+
+  const canonical = normalizeBranchIdLocal(rawId, rawName);
+  return canonical === 'kla-hq';
+}
+
 /**
  * Checks if user is the Managing Partner (`managing_partner`)
  */
@@ -330,6 +510,7 @@ export function isAnyFinanceAssistant(user: UserProfile | null | undefined): boo
  */
 export function canViewIndividualCaseDetails(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
+  if (isJanetKemigisaUser(user)) return true;
   if (isFinanceAssistant(user)) return false;
   return true;
 }
@@ -356,6 +537,7 @@ export function isBranchAdmin(user: UserProfile | null | undefined): boolean {
  */
 export function canViewAllBranches(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
+  if (isJanetKemigisaUser(user)) return true;
   if (isSystemAdmin(user) || isAnyFinanceAssistant(user)) return true;
   const role = String(user.role || '').toLowerCase().trim();
   const roleId = String(user.roleId || (user as any).role_id || '').toLowerCase().trim();
@@ -376,9 +558,10 @@ export function canViewAllBranches(user: UserProfile | null | undefined): boolea
  */
 export function canModifyRecordInBranch(
   user: UserProfile | null | undefined,
-  recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string } | string | null
+  recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string; assigned_branch?: string } | string | null
 ): boolean {
   if (!user) return false;
+  if (isJanetKemigisaUser(user)) return isKampalaBranch(recordBranch);
   if (isFinanceAssistant(user)) return false;
   if (isSystemAdmin(user)) return true;
 
@@ -421,9 +604,10 @@ export function canModifyRecordInBranch(
  */
 export function canModifyCaseRecord(
   user: UserProfile | null | undefined,
-  recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string } | string | null
+  recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string; assigned_branch?: string } | string | null
 ): boolean {
   if (!user) return false;
+  if (isJanetKemigisaUser(user)) return isKampalaBranch(recordBranch);
   if (isFinanceAssistant(user) || isManagingPartner(user)) return false;
   return canModifyRecordInBranch(user, recordBranch);
 }
