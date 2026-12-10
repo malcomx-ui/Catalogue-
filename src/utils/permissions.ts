@@ -145,6 +145,81 @@ export function isJanetKemigisaUser(user: UserProfile | Record<string, any> | nu
   return false;
 }
 
+export const BARBARA_NYANGOMA_USER_IDS: string[] = ['user-finance-admin-barbara'];
+
+export const BARBARA_NYANGOMA_EMAILS: string[] = [
+  'barbaranyangoma@mkadvocates.ug',
+  'barbara.nyangoma@mkadvocates.ug',
+  'barbara_nyangoma@mkadvocates.ug',
+  'bnyangoma@mkadvocates.ug',
+];
+
+/**
+ * Strictly identifies Barbara Nyangoma (by user ID, email, or normalized name)
+ * without broadening access to any unmentioned users.
+ */
+export function isBarbaraNyangomaUser(user: UserProfile | Record<string, any> | null | undefined): boolean {
+  if (!user) return false;
+  const rawEmail = String((user as any).email || '').trim().toLowerCase();
+  if (rawEmail === 'infosightug@gmail.com' || rawEmail === 'charlesmuhumuza@mkadvocates.ug') {
+    return false;
+  }
+
+  const candidateIds = [
+    (user as any).id,
+    (user as any).userId,
+    (user as any).user_id,
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  if (
+    candidateIds.some(
+      (cid) =>
+        BARBARA_NYANGOMA_USER_IDS.includes(cid) ||
+        (cid.includes('barbara') && cid.includes('nyangoma'))
+    )
+  ) {
+    return true;
+  }
+
+  if (rawEmail) {
+    if (BARBARA_NYANGOMA_EMAILS.includes(rawEmail)) {
+      return true;
+    }
+    const localPart = rawEmail.split('@')[0] || '';
+    const compactLocal = localPart.replace(/[._-]+/g, '');
+    if (
+      compactLocal === 'barbaranyangoma' ||
+      compactLocal === 'nyangomabarbara' ||
+      compactLocal === 'bnyangoma' ||
+      (compactLocal.includes('barbara') && compactLocal.includes('nyangoma'))
+    ) {
+      return true;
+    }
+  }
+
+  const combinedName = String(
+    (user as any).full_name ||
+      (user as any).fullName ||
+      (user as any).name ||
+      `${(user as any).first_name || (user as any).firstName || ''} ${(user as any).last_name || (user as any).lastName || ''}`
+  )
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (combinedName) {
+    const tokens = combinedName.split(' ').filter(Boolean);
+    if (tokens.includes('barbara') && tokens.includes('nyangoma')) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 const NON_KAMPALA_BRANCH_IDS = new Set([
   'ftp-reg',
   'mbr-reg',
@@ -265,8 +340,28 @@ export function isManagingPartner(user: UserProfile | null | undefined): boolean
       role === 'managing_partner' ||
       role === 'managing-partner' ||
       roleId === 'role-managing-partner' ||
+      roleId === 'role_managing_partner' ||
       roleId === 'managing_partner' ||
       title === 'managing partner'
+  );
+}
+
+/**
+ * Identifies the designated firm administrators (Janet Kemigisa, Barbara Nyangoma,
+ * and the Managing Partner) who can view litigation cases across all branches
+ * while editing/updating is restricted strictly to Kampala branch cases.
+ * Excludes Super Admin (`infosightug@gmail.com`).
+ */
+export function isKampalaCaseEditAdminUser(
+  user: UserProfile | Record<string, any> | null | undefined
+): boolean {
+  if (!user) return false;
+  const rawEmail = String((user as any).email || '').trim().toLowerCase();
+  if (rawEmail === 'infosightug@gmail.com') return false;
+  return Boolean(
+    isJanetKemigisaUser(user) ||
+      isBarbaraNyangomaUser(user) ||
+      isManagingPartner(user as UserProfile)
   );
 }
 
@@ -510,7 +605,7 @@ export function isAnyFinanceAssistant(user: UserProfile | null | undefined): boo
  */
 export function canViewIndividualCaseDetails(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
-  if (isJanetKemigisaUser(user)) return true;
+  if (isKampalaCaseEditAdminUser(user)) return true;
   if (isFinanceAssistant(user)) return false;
   return true;
 }
@@ -537,7 +632,7 @@ export function isBranchAdmin(user: UserProfile | null | undefined): boolean {
  */
 export function canViewAllBranches(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
-  if (isJanetKemigisaUser(user)) return true;
+  if (isKampalaCaseEditAdminUser(user)) return true;
   if (isSystemAdmin(user) || isAnyFinanceAssistant(user)) return true;
   const role = String(user.role || '').toLowerCase().trim();
   const roleId = String(user.roleId || (user as any).role_id || '').toLowerCase().trim();
@@ -553,6 +648,7 @@ export function canViewAllBranches(user: UserProfile | null | undefined): boolea
 /**
  * Checks whether user can add, edit, or delete a record (case or mortgage) in the given branch
  * - `super_admin` and `admin`: unrestricted across all branches
+ * - designated firm administrators (Janet, Barbara, Managing Partner): strictly Kampala branch only
  * - `finance_assistant`: cannot add/edit/delete individual case records
  * - `admin_finance_assistant` and branch staff: strictly limited to their assigned branch
  */
@@ -561,7 +657,7 @@ export function canModifyRecordInBranch(
   recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string; assigned_branch?: string } | string | null
 ): boolean {
   if (!user) return false;
-  if (isJanetKemigisaUser(user)) return isKampalaBranch(recordBranch);
+  if (isKampalaCaseEditAdminUser(user)) return isKampalaBranch(recordBranch);
   if (isFinanceAssistant(user)) return false;
   if (isSystemAdmin(user)) return true;
 
@@ -596,9 +692,9 @@ export function canModifyRecordInBranch(
 }
 
 /**
- * Checks whether user can create, edit, or delete a case record.
+ * Checks whether user can edit/update a case record.
  * - `super_admin` and non-MP `admin`/`partner`: permitted across all branches
- * - `managing_partner`: firm-wide read + case notes + export only (cannot add, edit, or delete cases)
+ * - designated firm administrators (Janet, Barbara, Managing Partner): view all branches, edit/update Kampala branch only
  * - `finance_assistant`: cannot access/modify individual case records
  * - branch staff: limited to their assigned branch
  */
@@ -607,7 +703,7 @@ export function canModifyCaseRecord(
   recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string; assigned_branch?: string } | string | null
 ): boolean {
   if (!user) return false;
-  if (isJanetKemigisaUser(user)) return isKampalaBranch(recordBranch);
+  if (isKampalaCaseEditAdminUser(user)) return isKampalaBranch(recordBranch);
   if (isFinanceAssistant(user) || isManagingPartner(user)) return false;
   return canModifyRecordInBranch(user, recordBranch);
 }

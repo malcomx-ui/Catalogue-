@@ -14,6 +14,7 @@ export interface CaseRequestActor {
   email?: string;
   roleId?: string;
   role?: string;
+  roleTitle?: string;
   isSuperAdmin?: boolean;
   branchId?: string;
   branchName?: string;
@@ -24,6 +25,7 @@ export interface CasesRouterDeps {
   writeDatabase: (data: any) => boolean;
   resolveCanonicalBranch: (branchId?: string, branchName?: string) => CanonicalBranch;
   resolveActor?: (req: Request) => CaseRequestActor;
+  resolveVerifiedActor?: (req: Request) => Promise<CaseRequestActor | null>;
 }
 
 function isManagingPartnerRequestActor(actor?: CaseRequestActor | null): boolean {
@@ -33,12 +35,15 @@ function isManagingPartnerRequestActor(actor?: CaseRequestActor | null): boolean
   if (actor.isSuperAdmin) return false;
   const role = String(actor.role || '').trim().toLowerCase();
   const roleId = String(actor.roleId || '').trim().toLowerCase();
+  const roleTitle = String(actor.roleTitle || '').trim().toLowerCase();
   return (
     email === 'charlesmuhumuza@mkadvocates.ug' ||
     role === 'managing_partner' ||
     role === 'managing-partner' ||
     roleId === 'role-managing-partner' ||
-    roleId === 'managing_partner'
+    roleId === 'role_managing_partner' ||
+    roleId === 'managing_partner' ||
+    roleTitle === 'managing partner'
   );
 }
 
@@ -83,6 +88,66 @@ function isJanetKemigisaRequestActor(actor?: CaseRequestActor | null): boolean {
     }
   }
   return false;
+}
+
+const SERVER_BARBARA_USER_IDS = new Set(['user-finance-admin-barbara']);
+
+const SERVER_BARBARA_EMAILS = new Set([
+  'barbaranyangoma@mkadvocates.ug',
+  'barbara.nyangoma@mkadvocates.ug',
+  'barbara_nyangoma@mkadvocates.ug',
+  'bnyangoma@mkadvocates.ug',
+]);
+
+function isBarbaraNyangomaRequestActor(actor?: CaseRequestActor | null): boolean {
+  if (!actor) return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (email === 'infosightug@gmail.com' || email === 'charlesmuhumuza@mkadvocates.ug') {
+    return false;
+  }
+  const actorId = String(actor.id || '').trim().toLowerCase();
+  if (
+    actorId &&
+    (SERVER_BARBARA_USER_IDS.has(actorId) ||
+      (actorId.includes('barbara') && actorId.includes('nyangoma')))
+  ) {
+    return true;
+  }
+  if (email) {
+    if (SERVER_BARBARA_EMAILS.has(email)) return true;
+    const compactLocal = (email.split('@')[0] || '').replace(/[._-]+/g, '');
+    if (
+      compactLocal === 'barbaranyangoma' ||
+      compactLocal === 'nyangomabarbara' ||
+      compactLocal === 'bnyangoma' ||
+      (compactLocal.includes('barbara') && compactLocal.includes('nyangoma'))
+    ) {
+      return true;
+    }
+  }
+  const normalizedName = String(actor.name || '')
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (normalizedName) {
+    const tokens = normalizedName.split(' ').filter(Boolean);
+    if (tokens.includes('barbara') && tokens.includes('nyangoma')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isKampalaCaseEditAdminRequestActor(actor?: CaseRequestActor | null): boolean {
+  if (!actor) return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (email === 'infosightug@gmail.com') return false;
+  return Boolean(
+    isJanetKemigisaRequestActor(actor) ||
+      isBarbaraNyangomaRequestActor(actor) ||
+      isManagingPartnerRequestActor(actor)
+  );
 }
 
 const SERVER_NON_KAMPALA_BRANCH_IDS = new Set([
@@ -780,7 +845,7 @@ function buildPartialUpdateEntries(
 
 export function createCasesRouter(deps: CasesRouterDeps): Router {
   const router = express.Router();
-  const { readDatabase, writeDatabase, resolveCanonicalBranch, resolveActor } = deps;
+  const { readDatabase, writeDatabase, resolveCanonicalBranch, resolveActor, resolveVerifiedActor } = deps;
 
   const getActor = (req: Request): CaseRequestActor | null => {
     try {
@@ -788,6 +853,20 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     } catch {
       return null;
     }
+  };
+
+  const getVerifiedOrFallbackActor = async (req: Request): Promise<CaseRequestActor | null> => {
+    if (resolveVerifiedActor) {
+      try {
+        const verified = await resolveVerifiedActor(req);
+        if (verified && verified.hasActor) {
+          return verified;
+        }
+      } catch {
+        // fall back to synchronous actor resolution
+      }
+    }
+    return getActor(req);
   };
 
   const mirrorUpsertToJson = (savedRow: any) => {
@@ -1084,17 +1163,13 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     const rawUpdates = { ...(req.body || {}) };
     delete rawUpdates.id;
 
-    const actor = getActor(req);
+    const actor = await getVerifiedOrFallbackActor(req);
     const isMpActor = isManagingPartnerRequestActor(actor);
-    if (isMpActor && !isNoteOnlyCasePayload(rawUpdates)) {
-      return res.status(403).json({
-        success: false,
-        error: 'Forbidden: Managing Partner can add case notes but cannot edit case records.',
-      });
-    }
+    const isNoteOnlyUpdate = isNoteOnlyCasePayload(rawUpdates);
+    const isKampalaAdminActor = isKampalaCaseEditAdminRequestActor(actor);
+    const enforceKampalaOnly = isKampalaAdminActor && !(isMpActor && isNoteOnlyUpdate);
 
-    const isJanetActor = isJanetKemigisaRequestActor(actor);
-    if (isJanetActor) {
+    if (enforceKampalaOnly) {
       const hasExplicitUpdateBranch = Boolean(
         rawUpdates.assigned_branch ||
           rawUpdates.branch ||
@@ -1106,7 +1181,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       if (hasExplicitUpdateBranch && !isKampalaBranchServer(rawUpdates)) {
         return res.status(403).json({
           success: false,
-          error: 'Forbidden: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.',
+          error: 'Forbidden: Editing and updating cases is restricted to the Kampala branch.',
         });
       }
     }
@@ -1115,12 +1190,14 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       const outcome = await withPostgresPool(async (pool) => {
         await ensureCasesTable(pool);
 
-        if (isJanetActor) {
+        if (enforceKampalaOnly) {
           const existingCheck = await pool.query(`SELECT * FROM cases WHERE id::text = $1 LIMIT 1;`, [id]);
           if (existingCheck.rows.length > 0) {
             if (!isKampalaBranchServer(existingCheck.rows[0])) {
               return { __forbiddenKampalaOnly: true };
             }
+          } else if (isMpActor) {
+            return null;
           } else if (!isKampalaBranchServer(rawUpdates)) {
             return { __forbiddenKampalaOnly: true };
           }
@@ -1158,7 +1235,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
         if ((outcome.result as any)?.__forbiddenKampalaOnly) {
           return res.status(403).json({
             success: false,
-            error: 'Forbidden: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.',
+            error: 'Forbidden: Editing and updating cases is restricted to the Kampala branch.',
           });
         }
         if (!outcome.result) {
@@ -1172,18 +1249,20 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       const db = readDatabase();
       const list: any[] = Array.isArray(db.cases) ? db.cases : [];
       const idx = list.findIndex((c: any) => String(c.id) === id);
-      if (isJanetActor) {
+      if (enforceKampalaOnly) {
         if (idx >= 0) {
           if (!isKampalaBranchServer(list[idx])) {
             return res.status(403).json({
               success: false,
-              error: 'Forbidden: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.',
+              error: 'Forbidden: Editing and updating cases is restricted to the Kampala branch.',
             });
           }
+        } else if (isMpActor) {
+          return res.status(404).json({ success: false, error: 'Case not found.' });
         } else if (!isKampalaBranchServer(rawUpdates)) {
           return res.status(403).json({
             success: false,
-            error: 'Forbidden: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.',
+            error: 'Forbidden: Editing and updating cases is restricted to the Kampala branch.',
           });
         }
       }

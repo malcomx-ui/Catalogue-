@@ -1166,6 +1166,34 @@ app.use(
     writeDatabase,
     resolveCanonicalBranch,
     resolveActor: (req) => resolveRequestActor(req, readDatabase()),
+    resolveVerifiedActor: async (req) => {
+      const bearerToken = extractBearerToken(req);
+      if (!bearerToken) return null;
+      const verified = await pbVerifyUserToken(bearerToken);
+      if (!verified) return null;
+      const roleMeta = resolveCanonicalRole(
+        verified.role_id || verified.role,
+        verified.role_title,
+        verified.is_super_admin,
+        verified.email
+      );
+      const branchMeta = resolveCanonicalBranch(
+        verified.branch_id || verified.branchId,
+        verified.branch_name || verified.branchName || verified.branch
+      );
+      return {
+        hasActor: true,
+        id: String(verified.id || ''),
+        name: String(verified.full_name || verified.name || '').trim(),
+        email: String(verified.email || '').trim().toLowerCase(),
+        roleId: roleMeta.roleId,
+        role: roleMeta.role,
+        roleTitle: String(verified.role_title || roleMeta.roleTitle || '').trim(),
+        isSuperAdmin: roleMeta.isSuperAdmin,
+        branchId: branchMeta.id,
+        branchName: branchMeta.name,
+      };
+    },
   })
 );
 
@@ -1287,6 +1315,7 @@ function resolveRequestActor(req: Request, db: typeof DEFAULT_DATABASE) {
     email: actorEmail,
     roleId: roleMeta.roleId,
     role: roleMeta.role,
+    roleTitle: roleMeta.roleTitle || matchedDbUser?.roleTitle || '',
     isSuperAdmin: roleMeta.isSuperAdmin,
     canImportMortgages,
     hasMatchedDbUser: Boolean(matchedDbUser),

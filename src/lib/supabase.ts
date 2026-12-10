@@ -9,9 +9,16 @@ import {
   resolveCanonicalRoleMeta,
   resolveRoleDisplayTitle,
   isJanetKemigisaUser,
+  isBarbaraNyangomaUser,
+  isKampalaCaseEditAdminUser,
   isKampalaBranch,
 } from '../types';
-export { isJanetKemigisaUser, isKampalaBranch };
+export {
+  isJanetKemigisaUser,
+  isBarbaraNyangomaUser,
+  isKampalaCaseEditAdminUser,
+  isKampalaBranch,
+};
 import {
   pb,
   pocketbaseUrl,
@@ -2092,14 +2099,12 @@ export const PocketBaseService = {
   ): Promise<CaseItem | null> {
     if (!id) return null;
     const activeActor = getEffectiveUser(null);
-    if (isManagingPartnerUser(activeActor) && !isProgressiveNotesOnlyCaseUpdate(updates as any)) {
-      throw new Error(
-        'Permission Denied: Managing Partner can add case notes but cannot edit case records.'
-      );
-    }
+    const isMpActor = isManagingPartnerUser(activeActor);
+    const isNoteOnlyUpdate = isProgressiveNotesOnlyCaseUpdate(updates as any);
+    const isKampalaAdminActor = isKampalaCaseEditAdminUser(activeActor);
+    const enforceKampalaOnly = isKampalaAdminActor && !(isMpActor && isNoteOnlyUpdate);
 
-    const isJanetActor = isJanetKemigisaUser(activeActor);
-    if (isJanetActor) {
+    if (enforceKampalaOnly) {
       const updatesSpecifyBranch = Boolean(
         updates.branchId ||
           (updates as any).branch_id ||
@@ -2110,23 +2115,21 @@ export const PocketBaseService = {
       );
       if (updatesSpecifyBranch && !isKampalaBranch(updates as any)) {
         throw new Error(
-          'Permission Denied: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.'
+          'Permission Denied: Editing and updating cases is restricted to the Kampala branch.'
         );
       }
     }
 
     if (!isValidPocketBaseId(id) || isCollectionKnownMissing('cases')) {
-      if (isJanetActor) {
-        let verifiedExisting: any = existingCase || null;
-        if (!verifiedExisting) {
-          const checkRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {
-            cache: 'no-store',
-          });
-          verifiedExisting = checkRes?.ok ? checkRes.json?.data || null : null;
-        }
+      if (enforceKampalaOnly) {
+        let verifiedExisting: any = null;
+        const checkRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {
+          cache: 'no-store',
+        });
+        verifiedExisting = checkRes?.ok ? checkRes.json?.data || null : existingCase || null;
         if (!verifiedExisting || !isKampalaBranch(verifiedExisting)) {
           throw new Error(
-            'Permission Denied: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.'
+            'Permission Denied: Editing and updating cases is restricted to the Kampala branch.'
           );
         }
       }
@@ -2144,7 +2147,7 @@ export const PocketBaseService = {
     }
 
     let baseSource: Partial<CaseItem> | Record<string, any> | null = existingCase || null;
-    if (!baseSource || (isJanetActor && !isKampalaBranch(baseSource as any))) {
+    if (!baseSource || enforceKampalaOnly) {
       try {
         const liveCase = await pb.collection('cases').getOne(id, { requestKey: null });
         if (liveCase) {
@@ -2155,9 +2158,9 @@ export const PocketBaseService = {
       }
     }
 
-    if (isJanetActor && (!baseSource || !isKampalaBranch(baseSource as any))) {
+    if (enforceKampalaOnly && (!baseSource || !isKampalaBranch(baseSource as any))) {
       throw new Error(
-        'Permission Denied: Janet Kemigisa can only edit or update cases belonging to the Kampala branch.'
+        'Permission Denied: Editing and updating cases is restricted to the Kampala branch.'
       );
     }
 
@@ -4583,6 +4586,7 @@ export function isManagingPartnerUser(u: any): boolean {
       role === 'managing_partner' ||
       role === 'managing-partner' ||
       roleId === 'role-managing-partner' ||
+      roleId === 'role_managing_partner' ||
       roleId === 'managing_partner' ||
       title === 'managing partner'
   );
@@ -4805,7 +4809,7 @@ export function isAnyFinanceAssistant(u: any): boolean {
 export function canViewIndividualCaseDetails(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective) return false;
-  if (isJanetKemigisaUser(effective)) return true;
+  if (isKampalaCaseEditAdminUser(effective)) return true;
   if (isFinanceAssistant(effective)) return false;
   return true;
 }
@@ -4855,7 +4859,7 @@ export function isBranchStaff(u: any): boolean {
 export function canUserViewAllBranches(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective) return false;
-  if (isJanetKemigisaUser(effective)) return true;
+  if (isKampalaCaseEditAdminUser(effective)) return true;
   return isUserAdmin(effective) || isAnyFinanceAssistant(effective) || isUserLawyer(effective);
 }
 
@@ -4873,7 +4877,7 @@ function normalizeComparableBranchName(val?: string | null): string {
 export function canUserModifyCase(u: any, caseItem: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !caseItem) return false;
-  if (isJanetKemigisaUser(effective)) {
+  if (isKampalaCaseEditAdminUser(effective)) {
     return isKampalaBranch(caseItem);
   }
   if (isFinanceAssistant(effective) || isManagingPartnerUser(effective)) return false;

@@ -1359,6 +1359,8 @@ export {
   canManageFirm,
   canImportMortgages,
   isJanetKemigisaUser,
+  isBarbaraNyangomaUser,
+  isKampalaCaseEditAdminUser,
   isKampalaBranch,
 } from '../utils/permissions';
 

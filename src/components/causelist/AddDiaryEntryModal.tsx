@@ -9,7 +9,7 @@ import {
   safePbUpdate,
 } from '../../lib/pocketbase';
 import { showCleanMessage } from '../../utils/notification';
-import { canUserModifyCase, getEffectiveUser, isJanetKemigisaUser } from '../../lib/supabase';
+import { canUserModifyCase, getEffectiveUser, isKampalaCaseEditAdminUser } from '../../lib/supabase';
 import { X, Calendar, Clock, AlertCircle, Users, FileCheck2 } from 'lucide-react';
 
 export type DiaryCategoryPreset = 'deadline' | 'meeting' | 'hearing';
@@ -120,7 +120,7 @@ export const AddDiaryEntryModal: React.FC<AddDiaryEntryModalProps> = ({
       const reminderIso = new Date(`${date}T${time || '09:00'}:00`).toISOString();
       const effectiveDiaryActor = getEffectiveUser(currentUser);
       const canUpdateLinkedCase =
-        !isJanetKemigisaUser(effectiveDiaryActor) ||
+        !isKampalaCaseEditAdminUser(effectiveDiaryActor) ||
         canUserModifyCase(effectiveDiaryActor, matchedCase);
       if (matchedCase?.id && canUpdateLinkedCase) {
         if (isPocketBaseConfigured && isValidPocketBaseId(matchedCase.id)) {

@@ -81,7 +81,7 @@ import {
   canUserViewAllBranches,
   canUserModifyCase,
   canUserAddCaseNote,
-  isJanetKemigisaUser,
+  isKampalaCaseEditAdminUser,
   isKampalaBranch,
   isProgressiveNotesOnlyCaseUpdate,
   cacheUserProfile,
@@ -867,8 +867,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       currentUser?.canImportMortgages ||
       cleanEmail === 'phionaadoch@mkadvocates.ug'
     );
-    const applyJanetScopedCaseAccess = (perms: RolePermissions): RolePermissions => {
-      if (!isJanetKemigisaUser(currentUser)) return perms;
+    const applyFirmAdminKampalaCaseAccess = (perms: RolePermissions): RolePermissions => {
+      if (!isKampalaCaseEditAdminUser(currentUser)) return perms;
       return {
         ...perms,
         canViewAllBranches: true,
@@ -880,7 +880,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isUserAdmin(currentUser)) {
       const isMp = isManagingPartnerUser(currentUser);
       const canImportMortgagesFlag = strictSuper || explicitUserMortgageImport;
-      return applyJanetScopedCaseAccess({
+      return applyFirmAdminKampalaCaseAccess({
         canViewAllBranches: true,
         canCreateCases: !isMp,
         canEditCases: !isMp,
@@ -912,7 +912,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         matchedCustomRole.permissions?.canImportMortgages ||
         explicitUserMortgageImport
       );
-      return applyJanetScopedCaseAccess({
+      return applyFirmAdminKampalaCaseAccess({
         ...matchedCustomRole.permissions,
         canBulkImport: false,
         canBulkExport: false,
@@ -927,7 +927,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 3. Admin & Finance Assistant -> View-all across branches; Add/Edit/Delete strictly limited to their assigned branch
     if (isAdminFinanceAssistant(currentUser)) {
-      return applyJanetScopedCaseAccess({
+      return applyFirmAdminKampalaCaseAccess({
         canViewAllBranches: true,
         canCreateCases: true,
         canEditCases: true,
@@ -951,7 +951,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 3b. Finance Assistant -> Firm-wide financial reporting & requisition approvals across all offices; no case detail/modification access
     if (isFinanceAssistant(currentUser)) {
-      return applyJanetScopedCaseAccess({
+      return applyFirmAdminKampalaCaseAccess({
         canViewAllBranches: true,
         canCreateCases: false,
         canEditCases: false,
@@ -975,7 +975,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 4. Litigation Lawyers (Advocates, Regional Team Leads) -> Global read/litigation access across branches, no Admin panels
     if (isUserLawyer(currentUser)) {
-      return applyJanetScopedCaseAccess({
+      return applyFirmAdminKampalaCaseAccess({
         canViewAllBranches: true,
         canCreateCases: true,
         canEditCases: true,
@@ -999,7 +999,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 5. Branch Staff (Branch Administrators and Court Registry Clerks)
     // -> Strictly isolated to their assigned branch; NO Super Admin or crucial system module access
-    return applyJanetScopedCaseAccess({
+    return applyFirmAdminKampalaCaseAccess({
       canViewAllBranches: false,
       canCreateCases: true,
       canEditCases: true,
@@ -3649,24 +3649,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const safeUpdates: Partial<CaseItem> = { ...updatedData };
     const isMp = isManagingPartnerUser(effectiveUser);
     const isNoteOnlyUpdate = isProgressiveNotesOnlyCaseUpdate(safeUpdates as any);
+    const isKampalaAdmin = isKampalaCaseEditAdminUser(effectiveUser);
+    const allowMpNoteBypass = isMp && isNoteOnlyUpdate;
 
-    if (isMp) {
-      if (!isNoteOnlyUpdate) {
-        showCleanMessage(
-          'Read-Only Case Access: Managing Partner can add case notes and export case lists, but cannot edit case records.',
-          'warning'
-        );
-        return null;
-      }
-    }
-
-    // Enforce strict branch-level isolation: Super Admins and Admins exempt; Janet Kemigisa strictly Kampala-only; Finance Assistants & branch staff restricted to own branch
+    // Enforce strict branch-level isolation: Super Admins and global Admins exempt;
+    // Firm administrators (Janet, Barbara, Managing Partner) strictly Kampala-only for edits/updates;
+    // Finance Assistants & branch staff restricted to own branch
     const existing = cases.find((c) => c.id === caseId);
     const resolvedBaseForAuth = existing || (selectedCase && selectedCase.id === caseId ? selectedCase : undefined);
-    const isJanetScoped = isJanetKemigisaUser(effectiveUser);
-    if (!isMp && resolvedBaseForAuth && !canUserModifyCase(effectiveUser, resolvedBaseForAuth)) {
+    if (!allowMpNoteBypass && resolvedBaseForAuth && !canUserModifyCase(effectiveUser, resolvedBaseForAuth)) {
       showCleanMessage(
-        isJanetScoped
+        isKampalaAdmin
           ? 'View-Only Access: You can only edit or update cases belonging to the Kampala branch.'
           : `View-Only Access: You can only edit cases belonging to your assigned branch (${effectiveUser.branchName || 'your station'}).`,
         'warning'
@@ -3681,7 +3674,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (safeUpdates as any).branch ||
         (safeUpdates as any).assigned_branch
     );
-    if (isJanetScoped && updatesHaveBranch && !isKampalaBranch(safeUpdates as any)) {
+    if (!allowMpNoteBypass && isKampalaAdmin && updatesHaveBranch && !isKampalaBranch(safeUpdates as any)) {
       showCleanMessage(
         'Permission Denied: You can only edit or update cases belonging to the Kampala branch.',
         'warning'
@@ -3689,8 +3682,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return null;
     }
     if (
-      !isMp &&
-      !isJanetScoped &&
+      !allowMpNoteBypass &&
+      !isKampalaAdmin &&
       !isUserAdmin(effectiveUser) &&
       (safeUpdates.branchId || safeUpdates.branchName || (safeUpdates as any).branch) &&
       !canUserModifyCase(effectiveUser, {
@@ -4353,8 +4346,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const effectiveUser = getEffectiveUser(currentUser);
     if (
       !isUserAdmin(effectiveUser) ||
-      isManagingPartnerUser(effectiveUser) ||
-      isJanetKemigisaUser(effectiveUser) ||
+      isKampalaCaseEditAdminUser(effectiveUser) ||
       !userPermissions.canEditCases
     ) {
       showCleanMessage(

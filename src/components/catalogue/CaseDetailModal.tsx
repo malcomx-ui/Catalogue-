@@ -57,7 +57,7 @@ import {
   isUserAdmin,
   isManagingPartnerUser,
   isFinanceAssistant,
-  isJanetKemigisaUser,
+  isKampalaCaseEditAdminUser,
   isKampalaBranch,
 } from '../../lib/supabase';
 import { resolveCaseBranchForSave, DEFAULT_HQ_BRANCH_NAME } from '../../services/caseService';
@@ -808,17 +808,17 @@ export const CaseDetailModal: React.FC = () => {
   const handleEditSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const effectiveUser = getEffectiveUser(currentUser);
-    const isJanetActor = isJanetKemigisaUser(effectiveUser);
+    const isKampalaAdminActor = isKampalaCaseEditAdminUser(effectiveUser);
     if (!activeCase || !canUserModifyCase(effectiveUser, activeCase)) {
       showCleanMessage(
-        isJanetActor
+        isKampalaAdminActor
           ? 'View-Only Access: You can only edit or update cases belonging to the Kampala branch.'
           : `View-Only Access: You can only edit cases belonging to your assigned branch (${effectiveUser?.branchName || currentUser?.branchName || 'your station'}).`,
         'warning'
       );
       return;
     }
-    if (isJanetActor && editForm.branch && !isKampalaBranch({ branchName: editForm.branch })) {
+    if (isKampalaAdminActor && editForm.branch && !isKampalaBranch({ branchName: editForm.branch })) {
       showCleanMessage(
         'Permission Denied: You can only save updates for cases belonging to the Kampala branch.',
         'warning'
@@ -991,8 +991,7 @@ export const CaseDetailModal: React.FC = () => {
     const effective = getEffectiveUser(currentUser);
     if (
       !isUserAdmin(effective) ||
-      isManagingPartnerUser(effective) ||
-      isJanetKemigisaUser(effective) ||
+      isKampalaCaseEditAdminUser(effective) ||
       !userPermissions?.canEditCases
     ) {
       showCleanMessage('Permission Denied: Only Super Administrators can transfer cases between branches.', 'warning');
@@ -1219,10 +1218,10 @@ export const CaseDetailModal: React.FC = () => {
     return null;
   }
   const isManagingPartnerRole = isManagingPartnerUser(effectiveUserForEdit);
-  const isJanetScopedUser = isJanetKemigisaUser(effectiveUserForEdit);
+  const isKampalaAdminScoped = isKampalaCaseEditAdminUser(effectiveUserForEdit);
   const canModifyThisCase = canUserModifyCase(effectiveUserForEdit, selectedCase);
   const canAddNotesToCase = canUserAddCaseNote(effectiveUserForEdit, selectedCase);
-  const isBranchStaffUser = !isUserAdmin(effectiveUserForEdit) || isJanetScopedUser;
+  const isBranchStaffUser = !isUserAdmin(effectiveUserForEdit) || isKampalaAdminScoped;
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-2 sm:p-6">
@@ -1274,8 +1273,8 @@ export const CaseDetailModal: React.FC = () => {
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
                 <span>
                   {isManagingPartnerRole
-                    ? 'View Only · Executive Oversight (Notes & Export Enabled)'
-                    : isJanetScopedUser
+                    ? 'View Only · Kampala Office Only for Editing (Notes & Export Enabled)'
+                    : isKampalaAdminScoped
                     ? 'View Only · Edit Access Restricted to Kampala Office'
                     : `View Only · Assigned Branch: ${effectiveUserForEdit?.branchName || currentUser?.branchName || 'Restricted'}`}
                 </span>
@@ -1336,7 +1335,7 @@ export const CaseDetailModal: React.FC = () => {
                 title={
                   canModifyThisCase
                     ? 'Edit case details'
-                    : isJanetScopedUser
+                    : isKampalaAdminScoped
                     ? 'View-Only: Editing is restricted to Kampala Office cases'
                     : `View-Only: Editing disabled for cases outside ${effectiveUserForEdit?.branchName || currentUser?.branchName || 'your assigned branch'}`
                 }
@@ -1401,7 +1400,9 @@ export const CaseDetailModal: React.FC = () => {
                   </select>
                   {isBranchStaffUser && (
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Branch staff cannot reassign case branch custody.
+                      {isKampalaAdminScoped
+                        ? 'Editing and branch custody are restricted to Kampala Office cases.'
+                        : 'Branch staff cannot reassign case branch custody.'}
                     </p>
                   )}
                 </div>
@@ -1909,7 +1910,7 @@ export const CaseDetailModal: React.FC = () => {
                   { id: 'movement', label: `File Movement (${(selectedCase.fileMovementHistory || []).length})` },
                   { id: 'hearings', label: `Hearings (${caseHearings.length})` },
                   { id: 'documents', label: `Documents (${caseDocs.length})` },
-                  ...(isUserAdmin(effectiveUserForEdit) && !isManagingPartnerRole && !isJanetScopedUser && userPermissions?.canEditCases
+                  ...(isUserAdmin(effectiveUserForEdit) && !isKampalaAdminScoped && userPermissions?.canEditCases
                     ? [{ id: 'transfer', label: 'Branch Transfer' }]
                     : []),
                 ].map((tab) => (
