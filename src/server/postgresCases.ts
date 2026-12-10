@@ -151,6 +151,20 @@ function isKampalaCaseEditAdminRequestActor(actor?: CaseRequestActor | null): bo
   );
 }
 
+function isFinanceAssistantRequestActor(actor?: CaseRequestActor | null): boolean {
+  if (!actor) return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (email === 'infosightug@gmail.com') return false;
+  if (isKampalaCaseEditAdminRequestActor(actor)) return false;
+  const role = String(actor.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const title = String(actor.roleTitle || '').trim().toLowerCase();
+  return (
+    role === 'finance_assistant' ||
+    role === 'role_finance_assistant' ||
+    (title.includes('finance assistant') && !title.includes('admin'))
+  );
+}
+
 const SERVER_NON_KAMPALA_BRANCH_IDS = new Set([
   'ftp-reg',
   'mbr-reg',
@@ -1041,11 +1055,17 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
 
   // POST /api/cases - Ensure cases table exists, map camelCase/snake_case fields, and insert into PostgreSQL
   router.post('/cases', async (req: Request, res: Response) => {
-    const actor = getActor(req);
+    const actor = await getVerifiedOrFallbackActor(req);
     if (isManagingPartnerRequestActor(actor)) {
       return res.status(403).json({
         success: false,
         error: 'Forbidden: Managing Partner cannot create new case records.',
+      });
+    }
+    if (isFinanceAssistantRequestActor(actor)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Finance Assistant accounts have read-only access to litigation cases.',
       });
     }
 
@@ -1056,6 +1076,12 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       delete rawBody._userEmail;
 
       const cols = mapBodyToCaseColumns(rawBody, resolveCanonicalBranch);
+      if (isKampalaCaseEditAdminRequestActor(actor) && !isKampalaBranchServer(cols)) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Creating and updating cases is restricted to the Kampala branch.',
+        });
+      }
 
       const outcome = await withPostgresPool(async (pool) => {
         await pool.query(CREATE_CASES_TABLE_SQL);
@@ -1086,11 +1112,17 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
 
   // POST /api/cases/batch - Transactional bulk insert into PostgreSQL
   router.post('/cases/batch', async (req: Request, res: Response) => {
-    const actor = getActor(req);
+    const actor = await getVerifiedOrFallbackActor(req);
     if (isManagingPartnerRequestActor(actor)) {
       return res.status(403).json({
         success: false,
         error: 'Forbidden: Managing Partner cannot create or import case records.',
+      });
+    }
+    if (isFinanceAssistantRequestActor(actor)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Finance Assistant accounts cannot create or import case records.',
       });
     }
 
@@ -1107,6 +1139,15 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     const mappedRows = incoming.map((item: any) =>
       mapBodyToCaseColumns(item || {}, resolveCanonicalBranch)
     );
+    if (
+      isKampalaCaseEditAdminRequestActor(actor) &&
+      mappedRows.some((row: any) => !isKampalaBranchServer(row))
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Creating and importing cases is restricted to the Kampala branch.',
+      });
+    }
 
     try {
       const outcome = await withPostgresPool(async (pool) => {
@@ -1184,6 +1225,12 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     delete rawUpdates.id;
 
     const actor = await getVerifiedOrFallbackActor(req);
+    if (isFinanceAssistantRequestActor(actor)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Finance Assistant accounts have read-only access to litigation cases.',
+      });
+    }
     const isMpActor = isManagingPartnerRequestActor(actor);
     const isNoteOnlyUpdate = isNoteOnlyCasePayload(rawUpdates);
     const isKampalaAdminActor = isKampalaCaseEditAdminRequestActor(actor);
@@ -1313,11 +1360,17 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
 
   // DELETE /api/cases/:id - Delete a case by id
   router.delete('/cases/:id', async (req: Request, res: Response) => {
-    const actor = getActor(req);
+    const actor = await getVerifiedOrFallbackActor(req);
     if (isManagingPartnerRequestActor(actor)) {
       return res.status(403).json({
         success: false,
         error: 'Forbidden: Managing Partner cannot delete case records.',
+      });
+    }
+    if (isFinanceAssistantRequestActor(actor)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Finance Assistant accounts cannot delete case records.',
       });
     }
 
@@ -1326,14 +1379,36 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       return res.status(400).json({ success: false, error: 'Case id is required.' });
     }
 
+    const enforceKampalaDelete = isKampalaCaseEditAdminRequestActor(actor);
+
     try {
       const outcome = await withPostgresPool(async (pool) => {
         await ensureCasesTable(pool);
+        if (enforceKampalaDelete) {
+          const checkRes = await pool.query(`SELECT * FROM cases WHERE id::text = $1 LIMIT 1;`, [id]);
+          if (checkRes.rows.length > 0 && !isKampalaBranchServer(checkRes.rows[0])) {
+            return { __forbiddenKampalaOnly: true };
+          }
+        }
         await pool.query(`DELETE FROM cases WHERE id::text = $1;`, [id]);
-        return true;
+        return { deleted: true };
       });
 
+      if (outcome.configured && (outcome.result as any)?.__forbiddenKampalaOnly) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Deleting cases is restricted to the Kampala branch.',
+        });
+      }
+
       const db = readDatabase();
+      const targetLocal = (db.cases || []).find((c: any) => String(c.id) === id);
+      if (enforceKampalaDelete && targetLocal && !isKampalaBranchServer(targetLocal)) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Deleting cases is restricted to the Kampala branch.',
+        });
+      }
       db.cases = (db.cases || []).filter((c: any) => String(c.id) !== id);
       writeDatabase(db);
       return res.json({

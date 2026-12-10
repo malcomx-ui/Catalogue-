@@ -1,4 +1,5 @@
 import {
+  pb,
   isCollectionKnownMissing,
   isValidPocketBaseId,
   safePbGetPage,
@@ -6,6 +7,13 @@ import {
   safePbUpdate,
   safePbDelete,
 } from './pocketbase';
+
+function buildAnnouncementAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const token = String(pb.authStore.token || '').trim();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
 
 export type FirmAnnouncementCategory =
   | 'Practice Directive'
@@ -198,35 +206,52 @@ function mapPocketBaseRow(row: Record<string, any>): FirmAnnouncement {
 
 export async function fetchAnnouncementsFromSupabase(): Promise<FirmAnnouncement[]> {
   const local = loadLocalAnnouncements();
-  if (isCollectionKnownMissing('firm_announcements')) return local;
+  const byId = new Map<string, FirmAnnouncement>();
 
-  try {
-    const { items, error, missingCollection } = await safePbGetPage<any>('firm_announcements', 1, 100, {
-      sort: '-created',
-    });
-    if (missingCollection || error || !Array.isArray(items) || items.length === 0) {
-      return local;
+  local.forEach((item) => {
+    if (!item.isSeed) byId.set(item.id, item);
+  });
+
+  if (typeof window !== 'undefined') {
+    try {
+      const res = await fetch('/api/announcements', {
+        headers: buildAnnouncementAuthHeaders(),
+      });
+      const ct = String(res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && ct.includes('application/json')) {
+        const json = await res.json().catch(() => null);
+        if (Array.isArray(json?.data)) {
+          json.data.map(mapPocketBaseRow).forEach((item: FirmAnnouncement) => {
+            byId.set(item.id, item);
+          });
+        }
+      }
+    } catch {
+      // Optional backend unavailable in static deployments
     }
+  }
 
-    const remoteMapped = items.map(mapPocketBaseRow);
-    const byId = new Map<string, FirmAnnouncement>();
-
-    local.forEach((item) => {
-      if (!item.isSeed) byId.set(item.id, item);
-    });
-    remoteMapped.forEach((item) => {
-      byId.set(item.id, item);
-    });
-
-    const merged = Array.from(byId.values());
-    if (merged.length === 0) {
-      return local;
+  if (!isCollectionKnownMissing('firm_announcements')) {
+    try {
+      const { items, error, missingCollection } = await safePbGetPage<any>('firm_announcements', 1, 100, {
+        sort: '-created',
+      });
+      if (!missingCollection && !error && Array.isArray(items) && items.length > 0) {
+        items.map(mapPocketBaseRow).forEach((item) => {
+          byId.set(item.id, item);
+        });
+      }
+    } catch {
+      // Optional collection unavailable
     }
+  }
 
-    return saveLocalAnnouncements(merged);
-  } catch {
+  const merged = Array.from(byId.values());
+  if (merged.length === 0) {
     return local;
   }
+
+  return saveLocalAnnouncements(merged);
 }
 
 export async function publishAnnouncement(
@@ -254,6 +279,18 @@ export async function publishAnnouncement(
   const current = loadLocalAnnouncements();
   saveLocalAnnouncements([announcement, ...current]);
 
+  if (typeof window !== 'undefined') {
+    try {
+      await fetch('/api/announcements', {
+        method: 'POST',
+        headers: buildAnnouncementAuthHeaders(),
+        body: JSON.stringify(announcement),
+      });
+    } catch {
+      // Keep local announcement if server route unavailable
+    }
+  }
+
   if (!isCollectionKnownMissing('firm_announcements')) {
     try {
       const { data: created } = await safePbCreate<any>('firm_announcements', {
@@ -277,7 +314,7 @@ export async function publishAnnouncement(
         return synced;
       }
     } catch {
-      // Optional collection unavailable; keep local announcement
+      // Optional collection unavailable; keep local/server announcement
     }
   }
 
@@ -297,6 +334,18 @@ export async function togglePinAnnouncement(id: string): Promise<FirmAnnouncemen
 
   const saved = saveLocalAnnouncements(updated);
 
+  if (typeof window !== 'undefined') {
+    try {
+      await fetch(`/api/announcements/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: buildAnnouncementAuthHeaders(),
+        body: JSON.stringify({ pinned: nextPinned }),
+      });
+    } catch {
+      // ignore if backend unavailable
+    }
+  }
+
   if (!isCollectionKnownMissing('firm_announcements') && isValidPocketBaseId(id)) {
     await safePbUpdate('firm_announcements', id, { pinned: nextPinned });
   }
@@ -308,6 +357,17 @@ export async function deleteAnnouncement(id: string): Promise<FirmAnnouncement[]
   const current = loadLocalAnnouncements();
   const updated = current.filter((item) => item.id !== id);
   const saved = saveLocalAnnouncements(updated);
+
+  if (typeof window !== 'undefined') {
+    try {
+      await fetch(`/api/announcements/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: buildAnnouncementAuthHeaders(),
+      });
+    } catch {
+      // ignore if backend unavailable
+    }
+  }
 
   if (!isCollectionKnownMissing('firm_announcements') && isValidPocketBaseId(id)) {
     await safePbDelete('firm_announcements', id);

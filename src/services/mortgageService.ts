@@ -1359,13 +1359,18 @@ export const MortgageService = {
    * instead of firing parallel per-bank requests across all 7 lending institutions.
    */
   getCachedMortgagesSnapshot(userProfile?: any): any[] {
-    const canSeeRestrictedBanks = isStrictSuperAdmin(getEffectiveUser(userProfile));
+    const effectiveUser = getEffectiveUser(userProfile);
+    const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
+    const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         const raw = window.localStorage.getItem(MORTGAGES_SNAPSHOT_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed?.items)) {
+          if (
+            Array.isArray(parsed?.items) &&
+            (!parsed.userKey || parsed.userKey === activeUserKey)
+          ) {
             return parsed.items.filter((row: any) => {
               const bank = row?.client_bank_name || row?.bank_name || '';
               return canSeeRestrictedBanks || !isSuperAdminOnlyBank(bank);
@@ -1386,9 +1391,11 @@ export const MortgageService = {
     userProfile?: any,
     options?: { branchId?: string; branchName?: string; forceRefresh?: boolean }
   ): Promise<any[]> {
-    const canSeeRestrictedBanks = isStrictSuperAdmin(getEffectiveUser(userProfile));
+    const effectiveUser = getEffectiveUser(userProfile);
+    const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
+    const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
     const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
-    const cacheKey = `mortgage:all:${canSeeRestrictedBanks}:${branchFilter || 'all'}`;
+    const cacheKey = `mortgage:all:${activeUserKey}:${canSeeRestrictedBanks}:${branchFilter || 'all'}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -1421,13 +1428,27 @@ export const MortgageService = {
         };
 
         if (!missingPbMortgageCollections.has('mortgage_cases')) {
-          const mcRes = await safePbGetFullList<any>('mortgage_cases', {
+          let mcRes = await safePbGetFullList<any>('mortgage_cases', {
             sort: '-created',
             pageSize: 150,
             ...(branchFilter ? { filter: branchFilter } : {}),
             skipCache: options?.forceRefresh,
           });
           if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
+          if (
+            branchFilter &&
+            !mcRes.missingCollection &&
+            (!Array.isArray(mcRes.data) || mcRes.data.length === 0)
+          ) {
+            const unfilteredRes = await safePbGetFullList<any>('mortgage_cases', {
+              sort: '-created',
+              pageSize: 150,
+              skipCache: options?.forceRefresh,
+            });
+            if (Array.isArray(unfilteredRes.data) && unfilteredRes.data.length > 0) {
+              mcRes = unfilteredRes;
+            }
+          }
           if (Array.isArray(mcRes.data) && mcRes.data.length > 0) {
             mcRes.data.forEach((row) => {
               const bank = row.bank_name || row.client_bank_name || 'Centenary Bank';
@@ -1463,7 +1484,7 @@ export const MortgageService = {
           try {
             window.localStorage.setItem(
               MORTGAGES_SNAPSHOT_KEY,
-              JSON.stringify({ savedAt: Date.now(), items: combined })
+              JSON.stringify({ savedAt: Date.now(), userKey: activeUserKey, items: combined })
             );
           } catch {
             // ignore storage quota errors

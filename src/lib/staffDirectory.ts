@@ -31,8 +31,15 @@ export const DELETED_USERS_STORAGE_KEY = 'mk_deleted_users_v1';
 const UNIFIED_DIRECTORY_MEMORY_TTL_MS = 60000;
 const UNIFIED_DIRECTORY_SNAPSHOT_MAX_AGE_MS = 10 * 60 * 1000;
 
-let memoryUnifiedDirectorySnapshot: { items: UnifiedStaffMember[]; savedAt: number } | null = null;
+let memoryUnifiedDirectorySnapshot: { items: UnifiedStaffMember[]; savedAt: number; userScope: string } | null = null;
 let lastUnifiedFetchWasAuthoritative = false;
+
+function getCurrentDirectoryUserScope(): string {
+  const rec = pb.authStore.record as any;
+  const uid = String(rec?.id || '').trim();
+  const email = String(rec?.email || '').trim().toLowerCase();
+  return uid || email || 'anon';
+}
 
 export interface DeletedUserMarker {
   id?: string;
@@ -211,6 +218,7 @@ export function writeLocalHrOverride(key: string, patch: Record<string, any>): v
 }
 
 export function readCachedUnifiedDirectory(maxAgeMs: number = UNIFIED_DIRECTORY_SNAPSHOT_MAX_AGE_MS): UnifiedStaffMember[] | null {
+  const activeScope = getCurrentDirectoryUserScope();
   const localDeleted = readDeletedUsersLocally();
   const deletedEmailSet = new Set(
     localDeleted.map((d) => String(d?.email || '').trim().toLowerCase()).filter(Boolean)
@@ -223,6 +231,7 @@ export function readCachedUnifiedDirectory(maxAgeMs: number = UNIFIED_DIRECTORY_
 
   if (
     memoryUnifiedDirectorySnapshot &&
+    memoryUnifiedDirectorySnapshot.userScope === activeScope &&
     Date.now() - memoryUnifiedDirectorySnapshot.savedAt <= maxAgeMs
   ) {
     return memoryUnifiedDirectorySnapshot.items.filter(isAllowed);
@@ -233,6 +242,7 @@ export function readCachedUnifiedDirectory(maxAgeMs: number = UNIFIED_DIRECTORY_
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.items)) return null;
+    if (parsed.userScope && parsed.userScope !== activeScope) return null;
     if (typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt > maxAgeMs) {
       return null;
     }
@@ -240,6 +250,7 @@ export function readCachedUnifiedDirectory(maxAgeMs: number = UNIFIED_DIRECTORY_
     memoryUnifiedDirectorySnapshot = {
       items: filteredItems,
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      userScope: activeScope,
     };
     return memoryUnifiedDirectorySnapshot.items;
   } catch {
@@ -248,7 +259,7 @@ export function readCachedUnifiedDirectory(maxAgeMs: number = UNIFIED_DIRECTORY_
 }
 
 export function writeCachedUnifiedDirectory(items: UnifiedStaffMember[]): void {
-  const payload = { items, savedAt: Date.now() };
+  const payload = { items, savedAt: Date.now(), userScope: getCurrentDirectoryUserScope() };
   memoryUnifiedDirectorySnapshot = payload;
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {

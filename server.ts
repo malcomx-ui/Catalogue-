@@ -847,6 +847,9 @@ const DEFAULT_DATABASE = {
       },
     },
   ],
+  employees: [] as any[],
+  leaveRequests: [] as any[],
+  announcements: [] as any[],
   systemSettings: null as any,
 };
 
@@ -899,6 +902,24 @@ function readDatabase(): typeof DEFAULT_DATABASE {
         }
       });
 
+      const parsedBranches = Array.isArray(parsed.branches) && parsed.branches.length > 0 ? parsed.branches : DEFAULT_DATABASE.branches;
+      const mergedBranches = [...parsedBranches];
+      const existingBranchIds = new Set(
+        mergedBranches.map((b: any) => String(b?.id || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const existingBranchNames = new Set(
+        mergedBranches.map((b: any) => String(b?.name || '').trim().toLowerCase()).filter(Boolean)
+      );
+      DEFAULT_DATABASE.branches.forEach((canonBranch: any) => {
+        const cid = String(canonBranch?.id || '').trim().toLowerCase();
+        const cname = String(canonBranch?.name || '').trim().toLowerCase();
+        if (!existingBranchIds.has(cid) && !existingBranchNames.has(cname)) {
+          mergedBranches.push(canonBranch);
+          existingBranchIds.add(cid);
+          existingBranchNames.add(cname);
+        }
+      });
+
       return {
         ...DEFAULT_DATABASE,
         ...parsed,
@@ -909,7 +930,10 @@ function readDatabase(): typeof DEFAULT_DATABASE {
         requisitions: Array.isArray(parsed.requisitions) ? parsed.requisitions : [],
         loginSessions: Array.isArray(parsed.loginSessions) ? parsed.loginSessions : [],
         deletedUsers: Array.isArray(parsed.deletedUsers) ? parsed.deletedUsers : [],
-        branches: Array.isArray(parsed.branches) && parsed.branches.length > 0 ? parsed.branches : DEFAULT_DATABASE.branches,
+        employees: Array.isArray(parsed.employees) ? parsed.employees : [],
+        leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
+        announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
+        branches: mergedBranches,
         users: Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : DEFAULT_DATABASE.users,
         roles: mergedRoles,
         systemSettings: parsed.systemSettings || null,
@@ -934,6 +958,262 @@ function writeDatabase(data: any): boolean {
   } catch (err) {
     console.error('Failed writing database file:', err);
     return false;
+  }
+}
+
+function sanitizeUserRecordForClient(user: any): any {
+  if (!user || typeof user !== 'object') return user;
+  const { password: _pw, temporaryPassword: _tpw, tempPassword: _tp, ...safe } = user;
+  return safe;
+}
+
+function isPlaceholderOrExcludedStaffRecord(rec: any): boolean {
+  if (!rec || typeof rec !== 'object') return true;
+  const em = String(rec.email || '').trim().toLowerCase();
+  const fullNorm = String(rec.full_name || rec.fullName || rec.name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  const combinedNorm = `${String(rec.first_name || rec.firstName || '').trim()} ${String(
+    rec.last_name || rec.lastName || ''
+  ).trim()}`
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (
+    em === 'liliankobusingye@mkadvocates.ug' ||
+    em === 'admin.fortportal@mkadvocates.ug' ||
+    em === 'clerk.fortportal@mkadvocates.ug' ||
+    em === 'sarah.namatovu@mkadvocates.ug' ||
+    em === 'staff@mkadvocates.ug' ||
+    em.startsWith('firm_staff') ||
+    em.startsWith('firmstaff') ||
+    fullNorm === 'lilian kobusingye' ||
+    combinedNorm === 'lilian kobusingye' ||
+    fullNorm === 'joanita akello' ||
+    combinedNorm === 'joanita akello' ||
+    fullNorm === 'ivan sserunjogi' ||
+    combinedNorm === 'ivan sserunjogi'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function upsertMirroredEmployeesToDb(
+  records: any[],
+  options?: { pruneMissing?: boolean }
+): void {
+  if (!Array.isArray(records) || records.length === 0) return;
+  try {
+    const db = readDatabase();
+    const existing: any[] = Array.isArray((db as any).employees) ? (db as any).employees : [];
+    const byId = new Map<string, any>();
+    const byUserId = new Map<string, string>();
+    const byEmail = new Map<string, string>();
+
+    const isAllowed = (emp: any): boolean => {
+      if (isPlaceholderOrExcludedStaffRecord(emp)) return false;
+      const empId = String(emp?.id || '').trim();
+      const uid = String(emp?.user_id || '').trim();
+      const em = String(emp?.email || '').trim().toLowerCase();
+      if (!empId && !uid && !em) return false;
+      if (
+        isRecentlyDeletedUser(empId, em) ||
+        isPersistedDeletedUser(db, empId, em) ||
+        (uid && (isRecentlyDeletedUser(uid, em) || isPersistedDeletedUser(db, uid, em)))
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    const upsertIntoMaps = (emp: any) => {
+      if (!isAllowed(emp)) return;
+      const empId = String(emp?.id || '').trim();
+      const uid = String(emp?.user_id || '').trim();
+      const em = String(emp?.email || '').trim().toLowerCase();
+      const matchedKey =
+        (empId && byId.has(empId) ? empId : '') ||
+        (uid && byUserId.get(uid)) ||
+        (em && byEmail.get(em)) ||
+        empId ||
+        uid ||
+        em;
+      const prev = byId.get(matchedKey);
+      const merged = prev ? { ...prev, ...emp, id: empId || prev.id || matchedKey } : { ...emp, id: empId || matchedKey };
+      const finalKey = String(merged.id || matchedKey);
+      if (finalKey !== matchedKey) {
+        byId.delete(matchedKey);
+      }
+      byId.set(finalKey, merged);
+      if (uid) byUserId.set(uid, finalKey);
+      if (em) byEmail.set(em, finalKey);
+    };
+
+    if (!options?.pruneMissing) {
+      existing.forEach(upsertIntoMaps);
+    }
+    records.forEach(upsertIntoMaps);
+
+    const next = Array.from(byId.values());
+    if (JSON.stringify(next) !== JSON.stringify(existing)) {
+      (db as any).employees = next;
+      writeDatabase(db);
+    }
+  } catch (err) {
+    console.error('[HR Mirror] Failed mirroring employees:', err);
+  }
+}
+
+function upsertMirroredUsersToDb(pbUsers: any[]): void {
+  if (!Array.isArray(pbUsers) || pbUsers.length === 0) return;
+  try {
+    const db = readDatabase();
+    const existing: any[] = Array.isArray(db.users) ? [...db.users] : [];
+    let changed = false;
+
+    pbUsers.forEach((p: any) => {
+      if (isPlaceholderOrExcludedStaffRecord(p)) return;
+      const em = String(p?.email || '').trim().toLowerCase();
+      const pid = String(p?.id || '').trim();
+      if (!em && !pid) return;
+      if (isRecentlyDeletedUser(pid, em) || isPersistedDeletedUser(db, pid, em)) return;
+
+      const rMeta = resolveCanonicalRole(
+        p.role_id || p.role,
+        p.role_title || p.job_title,
+        p.is_super_admin,
+        em
+      );
+      const bMeta = resolveCanonicalBranch(
+        p.branch_id || p.branchId,
+        p.branch_name || p.branchName || p.branch
+      );
+      const fullName = String(p.full_name || p.name || em.split('@')[0] || 'Firm Staff').trim();
+      const idx = existing.findIndex(
+        (u: any) =>
+          (em && String(u?.email || '').trim().toLowerCase() === em) ||
+          (pid && String(u?.id || '').trim() === pid)
+      );
+      const dob = p.date_of_birth || p.birth_date || p.dob || p.birthday || undefined;
+
+      if (idx >= 0) {
+        const prev = existing[idx];
+        const nextUser = {
+          ...prev,
+          id: prev.id === 'user-admin' ? prev.id : pid || prev.id,
+          pbUserId: pid || prev.pbUserId,
+          name: fullName || prev.name,
+          full_name: fullName || prev.full_name || prev.name,
+          email: em || prev.email,
+          role: rMeta.role,
+          roleId: rMeta.roleId,
+          roleTitle: String(p.role_title || rMeta.roleTitle || prev.roleTitle || '').trim(),
+          branchId: bMeta.id,
+          branchName: bMeta.name,
+          isSuperAdmin: rMeta.isSuperAdmin,
+          isBranchAdmin: p.is_branch_admin !== undefined ? Boolean(p.is_branch_admin) : prev.isBranchAdmin,
+          isLevel1Approver: p.is_level1_approver !== undefined ? Boolean(p.is_level1_approver) : prev.isLevel1Approver,
+          isLevel2Approver: p.is_level2_approver !== undefined ? Boolean(p.is_level2_approver) : prev.isLevel2Approver,
+          isFinalApprover: p.is_final_approver !== undefined ? Boolean(p.is_final_approver) : prev.isFinalApprover,
+          isSuspended: p.is_suspended !== undefined ? Boolean(p.is_suspended) : prev.isSuspended,
+          ...(p.employee_id ? { employee_id: p.employee_id, employeeId: p.employee_id } : {}),
+          ...(dob ? { date_of_birth: dob, dateOfBirth: dob } : {}),
+          updatedAt: p.updated || p.updated_at || prev.updatedAt || new Date().toISOString(),
+        };
+        if (JSON.stringify(nextUser) !== JSON.stringify(prev)) {
+          existing[idx] = nextUser;
+          changed = true;
+        }
+      } else {
+        existing.push({
+          id: pid || `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: fullName,
+          full_name: fullName,
+          email: em,
+          role: rMeta.role,
+          roleId: rMeta.roleId,
+          roleTitle: String(p.role_title || rMeta.roleTitle || '').trim(),
+          branchId: bMeta.id,
+          branchName: bMeta.name,
+          isSuperAdmin: rMeta.isSuperAdmin,
+          isBranchAdmin: Boolean(p.is_branch_admin ?? rMeta.isBranchAdmin),
+          isLevel1Approver: Boolean(p.is_level1_approver),
+          isLevel2Approver: Boolean(p.is_level2_approver),
+          isFinalApprover: Boolean(p.is_final_approver),
+          isSuspended: Boolean(p.is_suspended),
+          ...(p.employee_id ? { employee_id: p.employee_id, employeeId: p.employee_id } : {}),
+          ...(dob ? { date_of_birth: dob, dateOfBirth: dob } : {}),
+          updatedAt: p.updated || p.updated_at || new Date().toISOString(),
+        });
+        changed = true;
+      }
+    });
+
+    if (changed) {
+      db.users = existing;
+      writeDatabase(db);
+    }
+  } catch (err) {
+    console.error('[Users Mirror] Failed mirroring users:', err);
+  }
+}
+
+function upsertMirroredLeaveRequestsToDb(
+  records: any[],
+  options?: { pruneMissing?: boolean }
+): void {
+  if (!Array.isArray(records) || records.length === 0) return;
+  try {
+    const db = readDatabase();
+    const existing: any[] = Array.isArray((db as any).leaveRequests) ? (db as any).leaveRequests : [];
+    const byId = new Map<string, any>();
+    if (!options?.pruneMissing) {
+      existing.forEach((r: any) => {
+        const id = String(r?.id || '').trim();
+        if (id) byId.set(id, r);
+      });
+    }
+    records.forEach((r: any) => {
+      const id = String(r?.id || '').trim();
+      if (!id) return;
+      const prev = byId.get(id);
+      byId.set(id, prev ? { ...prev, ...r } : r);
+    });
+    const next = Array.from(byId.values());
+    if (JSON.stringify(next) !== JSON.stringify(existing)) {
+      (db as any).leaveRequests = next;
+      writeDatabase(db);
+    }
+  } catch (err) {
+    console.error('[Leave Mirror] Failed mirroring leave requests:', err);
+  }
+}
+
+function upsertMirroredCasesToDb(records: any[]): void {
+  if (!Array.isArray(records) || records.length === 0) return;
+  try {
+    const db = readDatabase();
+    const existing: any[] = Array.isArray(db.cases) ? db.cases : [];
+    const byId = new Map<string, any>();
+    existing.forEach((c: any) => {
+      const id = String(c?.id || '').trim();
+      if (id) byId.set(id, c);
+    });
+    records.forEach((c: any) => {
+      const id = String(c?.id || '').trim();
+      if (!id) return;
+      const prev = byId.get(id);
+      byId.set(id, prev ? { ...prev, ...c } : c);
+    });
+    const next = Array.from(byId.values());
+    if (next.length !== existing.length || JSON.stringify(next.slice(0, 20)) !== JSON.stringify(existing.slice(0, 20))) {
+      db.cases = next;
+      writeDatabase(db);
+    }
+  } catch (err) {
+    console.error('[Cases Mirror] Failed mirroring cases:', err);
   }
 }
 
@@ -1029,11 +1309,128 @@ app.get('/api/health', (req: Request, res: Response) => {
 
 app.get('/api/database', (req: Request, res: Response) => {
   const db = readDatabase();
+  const safeDb = {
+    ...db,
+    users: (db.users || []).map(sanitizeUserRecordForClient),
+  };
   res.json({
     success: true,
-    data: db,
+    data: safeDb,
     syncedAt: db.lastUpdated,
   });
+});
+
+// Shared Firm Announcements API (cross-device sync when PocketBase firm_announcements is absent)
+app.get('/api/announcements', (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const list: any[] = Array.isArray((db as any).announcements) ? (db as any).announcements : [];
+    const sorted = [...list].sort((a, b) => {
+      if (Boolean(a?.pinned) !== Boolean(b?.pinned)) return a?.pinned ? -1 : 1;
+      const aMs = Date.parse(String(a?.createdAtIso || a?.created_at || 0)) || 0;
+      const bMs = Date.parse(String(b?.createdAtIso || b?.created_at || 0)) || 0;
+      return bMs - aMs;
+    });
+    return res.json({ success: true, data: sorted });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, data: [], error: err?.message || 'Failed to read announcements.' });
+  }
+});
+
+app.post('/api/announcements', async (req: Request, res: Response) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const verified = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (!verified) {
+      return res.status(401).json({ success: false, error: 'Authentication required to publish an announcement.' });
+    }
+    const body = req.body || {};
+    const title = String(body.title || '').trim();
+    const content = String(body.body || body.message || '').trim();
+    if (!title || !content) {
+      return res.status(400).json({ success: false, error: 'Announcement title and body are required.' });
+    }
+    const nowIso = String(body.createdAtIso || body.created_at || new Date().toISOString());
+    const id = String(body.id || `ann_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`).trim();
+    const record = {
+      id,
+      title,
+      body: content,
+      category: String(body.category || 'General').trim(),
+      priority: String(body.priority || 'Normal').toLowerCase() === 'urgent' ? 'Urgent' : 'Normal',
+      pinned: Boolean(body.pinned),
+      issuer: String(body.issuer || verified.full_name || verified.name || verified.email || 'Firm Staff').trim(),
+      issuerEmail: String(body.issuerEmail || body.issuer_email || verified.email || '').trim() || undefined,
+      issuerRole: String(body.issuerRole || body.issuer_role || verified.role_title || verified.role || '').trim() || undefined,
+      branchScope: String(body.branchScope || body.branch_scope || 'All Branches').trim(),
+      createdAtIso: nowIso,
+      isSeed: false,
+    };
+    const db = readDatabase();
+    const current: any[] = Array.isArray((db as any).announcements) ? (db as any).announcements : [];
+    const filtered = current.filter((item: any) => String(item?.id || '') !== id);
+    (db as any).announcements = [record, ...filtered];
+    writeDatabase(db);
+    return res.status(201).json({ success: true, data: record });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to publish announcement.' });
+  }
+});
+
+app.patch('/api/announcements/:id', async (req: Request, res: Response) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const verified = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (!verified) {
+      return res.status(401).json({ success: false, error: 'Authentication required to update an announcement.' });
+    }
+    const targetId = String(req.params.id || '').trim();
+    if (!targetId) {
+      return res.status(400).json({ success: false, error: 'Announcement id is required.' });
+    }
+    const db = readDatabase();
+    const current: any[] = Array.isArray((db as any).announcements) ? (db as any).announcements : [];
+    let updatedItem: any = null;
+    const next = current.map((item: any) => {
+      if (String(item?.id || '') !== targetId) return item;
+      updatedItem = {
+        ...item,
+        ...(req.body?.pinned !== undefined ? { pinned: Boolean(req.body.pinned) } : {}),
+        ...(req.body?.title !== undefined ? { title: String(req.body.title).trim() } : {}),
+        ...(req.body?.body !== undefined ? { body: String(req.body.body).trim() } : {}),
+      };
+      return updatedItem;
+    });
+    if (!updatedItem) {
+      return res.status(404).json({ success: false, error: 'Announcement not found.' });
+    }
+    (db as any).announcements = next;
+    writeDatabase(db);
+    return res.json({ success: true, data: updatedItem });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to update announcement.' });
+  }
+});
+
+app.delete('/api/announcements/:id', async (req: Request, res: Response) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const verified = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (!verified) {
+      return res.status(401).json({ success: false, error: 'Authentication required to delete an announcement.' });
+    }
+    const targetId = String(req.params.id || '').trim();
+    if (!targetId) {
+      return res.status(400).json({ success: false, error: 'Announcement id is required.' });
+    }
+    const db = readDatabase();
+    const current: any[] = Array.isArray((db as any).announcements) ? (db as any).announcements : [];
+    (db as any).announcements = current.filter((item: any) => String(item?.id || '') !== targetId);
+    writeDatabase(db);
+    return res.json({ success: true, deletedId: targetId });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to delete announcement.' });
+  }
 });
 
 const recentlyDeletedUserTombstones = new Map<string, number>();
@@ -1284,7 +1681,22 @@ app.use(
           });
         }
       }
-      if (!pbRes.ok && pbRes.items.length === 0) return null;
+      if (!pbRes.ok && pbRes.items.length === 0) {
+        const db = readDatabase();
+        const mirroredCases = Array.isArray(db.cases) ? db.cases : [];
+        if (mirroredCases.length === 0) return null;
+        if (canViewAllBranches) return mirroredCases;
+        return mirroredCases.filter((row: any) => {
+          const caseBranch = resolveCanonicalBranch(
+            row?.branch_id || row?.branchId,
+            row?.assigned_branch || row?.branch_name || row?.branchName || row?.branch
+          );
+          return caseBranch.id === actorBranch.id;
+        });
+      }
+      if (canViewAllBranches && pbRes.items.length > 0) {
+        upsertMirroredCasesToDb(pbRes.items);
+      }
       if (canViewAllBranches) {
         return pbRes.items;
       }
@@ -1321,13 +1733,49 @@ function isSuperAdminOnlyBank(bank?: string | null): boolean {
   );
 }
 
-app.get('/api/mortgages', (req: Request, res: Response) => {
+app.get('/api/mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
+    const bearerToken = extractBearerToken(req);
+    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
     const actor = resolveRequestActor(req, db);
-    let records: any[] = (db as any).mortgages || [];
+    const verifiedRoleMeta = verifiedPbActor
+      ? resolveCanonicalRole(
+          verifiedPbActor.role_id || verifiedPbActor.role,
+          verifiedPbActor.role_title,
+          verifiedPbActor.is_super_admin,
+          verifiedPbActor.email
+        )
+      : null;
+    const isVerifiedSuperAdmin = Boolean(verifiedRoleMeta?.isSuperAdmin);
 
-    if (actor.hasActor && !actor.isSuperAdmin) {
+    let records: any[] = Array.isArray((db as any).mortgages) ? [...(db as any).mortgages] : [];
+    const forcePbSync = String(req.query.sync || '') === '1';
+
+    if ((records.length === 0 || forcePbSync) && verifiedPbActor) {
+      const suToken = isVerifiedSuperAdmin ? await getPbSuperuserToken() : null;
+      const effectiveToken = suToken || bearerToken || undefined;
+      const pbMortgages = await pbListCollection<any>('mortgage_cases', effectiveToken, {
+        sort: '-created',
+        perPage: '150',
+      }).catch(() => []);
+      if (pbMortgages.length > 0) {
+        const byId = new Map<string, any>();
+        records.forEach((m: any) => {
+          const mid = String(m?.id || '').trim();
+          if (mid) byId.set(mid, m);
+        });
+        pbMortgages.forEach((m: any) => {
+          const mid = String(m?.id || '').trim();
+          if (mid) byId.set(mid, { ...(byId.get(mid) || {}), ...m });
+        });
+        records = Array.from(byId.values());
+        (db as any).mortgages = records;
+        writeDatabase(db);
+      }
+    }
+
+    if (!isVerifiedSuperAdmin) {
       records = records.filter(
         (m) => !isSuperAdminOnlyBank(m?.client_bank_name || m?.bank_name)
       );
@@ -4351,22 +4799,43 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       pbListCollection<any>('employees', effectiveReadToken).catch(() => []),
     ]);
     const pbUsers = pbUsersResult.items;
+    const verifiedRoleMeta = verifiedPbActor
+      ? resolveCanonicalRole(
+          verifiedPbActor.role_id || verifiedPbActor.role,
+          verifiedPbActor.role_title,
+          verifiedPbActor.is_super_admin,
+          verifiedPbActor.email
+        )
+      : null;
     // PocketBase `users` listRule can restrict regular user tokens (returning 1 or a partial subset of rows)
     // when no `_superusers` admin token is configured. Only treat a users response as authoritative for
     // pruning db.users into deletedUsers when a verified `_superusers` token was used.
     const isAuthoritativePbList = Boolean(pbUsersResult.ok && superuserToken);
 
+    // Mirror verified PocketBase users & employees into central firm_database.json so non-super-admin
+    // devices (e.g. Janet on another computer) always have the full firm directory even without PB admin env vars.
+    if (pbUsers.length > 0 && (superuserToken || verifiedRoleMeta?.isSuperAdmin || pbUsers.length > 1)) {
+      upsertMirroredUsersToDb(pbUsers);
+    }
+    if (Array.isArray(pbEmployees) && pbEmployees.length > 0) {
+      upsertMirroredEmployeesToDb(pbEmployees, {
+        pruneMissing: Boolean(superuserToken),
+      });
+    }
+
+    const db = readDatabase();
+    const mirroredDbEmployees: any[] = Array.isArray((db as any).employees) ? (db as any).employees : [];
+    const combinedEmployees = [...(pbEmployees || []), ...mirroredDbEmployees];
+
     const empByEmail = new Map<string, any>();
     const empByUserId = new Map<string, any>();
     const empById = new Map<string, any>();
-    (pbEmployees || []).forEach((e: any) => {
+    combinedEmployees.forEach((e: any) => {
       const em = String(e.email || '').trim().toLowerCase();
       if (em && !empByEmail.has(em)) empByEmail.set(em, e);
-      if (e.user_id) empByUserId.set(String(e.user_id), e);
-      if (e.id) empById.set(String(e.id), e);
+      if (e.user_id && !empByUserId.has(String(e.user_id))) empByUserId.set(String(e.user_id), e);
+      if (e.id && !empById.has(String(e.id))) empById.set(String(e.id), e);
     });
-
-    const db = readDatabase();
     const pbLiveIds = new Set(pbUsers.map((p: any) => String(p?.id || '').trim()).filter(Boolean));
     const pbLiveEmails = new Set(
       pbUsers.map((p: any) => String(p?.email || '').trim().toLowerCase()).filter(Boolean)
@@ -4430,8 +4899,8 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         mergedByEmail.set(em, u);
       });
 
-      (pbEmployees || []).forEach((emp: any) => {
-        if (isExcludedDuplicateProfile(emp)) return;
+      combinedEmployees.forEach((emp: any) => {
+        if (isExcludedDuplicateProfile(emp) || isPlaceholderOrExcludedStaffRecord(emp)) return;
         const em = String(emp?.email || '').trim().toLowerCase();
         if (!em || em === 'staff@mkadvocates.ug' || em.startsWith('firm_staff') || em.startsWith('firmstaff')) return;
         const empId = String(emp?.id || '').trim();
@@ -4649,11 +5118,17 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       authoritative: isAuthoritativePbList,
       deletedEmails,
       deletedIds,
-      data: Array.from(mergedByEmail.values()),
+      data: Array.from(mergedByEmail.values()).map(sanitizeUserRecordForClient),
     });
   } catch {
     const db = readDatabase();
-    return res.json({ success: true, authoritative: false, deletedEmails: [], deletedIds: [], data: db.users || [] });
+    return res.json({
+      success: true,
+      authoritative: false,
+      deletedEmails: [],
+      deletedIds: [],
+      data: (db.users || []).map(sanitizeUserRecordForClient),
+    });
   }
 });
 
@@ -4832,6 +5307,12 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
       const refreshed = (await pbListCollection<any>('employees', effectiveToken)).sort(
         (a: any, b: any) => String(a?.first_name || '').localeCompare(String(b?.first_name || ''))
       );
+      if (pbUsers.length > 0) {
+        upsertMirroredUsersToDb(pbUsers);
+      }
+      if (refreshed.length > 0) {
+        upsertMirroredEmployeesToDb(refreshed, { pruneMissing: Boolean(suToken) });
+      }
       return {
         status: 200,
         body: {
@@ -4907,33 +5388,25 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
     const suToken = await getPbSuperuserToken();
     const effectiveToken = suToken || bearerToken || undefined;
     const pbEmployees = await pbListCollection<any>('employees', effectiveToken);
+    if (Array.isArray(pbEmployees) && pbEmployees.length > 0) {
+      upsertMirroredEmployeesToDb(pbEmployees, {
+        pruneMissing: Boolean(suToken),
+      });
+    }
     const db = readDatabase();
+    const mirroredEmployees: any[] = Array.isArray((db as any).employees) ? (db as any).employees : [];
 
-    const filtered = (pbEmployees || []).filter((emp: any) => {
+    // Merge live PocketBase records with server-mirrored employees (preferring live PB records on conflict)
+    // so authorized staff (e.g., Janet on another device) always see the full synced HR directory
+    // even when PocketBase `employees` listRule restricts non-super-admin tokens and no PB admin env is set.
+    const mergedByKey = new Map<string, any>();
+    const keyByUserId = new Map<string, string>();
+    const keyByEmail = new Map<string, string>();
+
+    const isAllowedEmployee = (emp: any): boolean => {
       if (!emp || typeof emp !== 'object') return false;
+      if (isPlaceholderOrExcludedStaffRecord(emp)) return false;
       const em = String(emp.email || '').trim().toLowerCase();
-      const fullNorm = String(emp.full_name || emp.name || '')
-        .trim()
-        .toLowerCase()
-        .replace(/\s+/g, ' ');
-      const combinedNorm = `${String(emp.first_name || '').trim()} ${String(emp.last_name || '').trim()}`
-        .trim()
-        .toLowerCase()
-        .replace(/\s+/g, ' ');
-      if (
-        em === 'liliankobusingye@mkadvocates.ug' ||
-        em === 'admin.fortportal@mkadvocates.ug' ||
-        em === 'clerk.fortportal@mkadvocates.ug' ||
-        em === 'sarah.namatovu@mkadvocates.ug' ||
-        fullNorm === 'lilian kobusingye' ||
-        combinedNorm === 'lilian kobusingye' ||
-        fullNorm === 'joanita akello' ||
-        combinedNorm === 'joanita akello' ||
-        fullNorm === 'ivan sserunjogi' ||
-        combinedNorm === 'ivan sserunjogi'
-      ) {
-        return false;
-      }
       const empId = String(emp.id || '').trim();
       const uid = String(emp.user_id || '').trim();
       if (
@@ -4944,12 +5417,36 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
         return false;
       }
       return true;
-    });
+    };
+
+    const mergeEmpRecord = (emp: any, preferIncoming: boolean) => {
+      if (!isAllowedEmployee(emp)) return;
+      const empId = String(emp.id || '').trim();
+      const uid = String(emp.user_id || '').trim();
+      const em = String(emp.email || '').trim().toLowerCase();
+      const existingKey =
+        (empId && mergedByKey.has(empId) ? empId : '') ||
+        (uid && keyByUserId.get(uid)) ||
+        (em && keyByEmail.get(em)) ||
+        '';
+      const targetKey = existingKey || empId || uid || em;
+      if (!targetKey) return;
+      const prev = mergedByKey.get(targetKey);
+      const next = prev ? (preferIncoming ? { ...prev, ...emp } : { ...emp, ...prev }) : emp;
+      mergedByKey.set(targetKey, next);
+      if (uid) keyByUserId.set(uid, targetKey);
+      if (em) keyByEmail.set(em, targetKey);
+    };
+
+    mirroredEmployees.forEach((emp) => mergeEmpRecord(emp, false));
+    (pbEmployees || []).forEach((emp) => mergeEmpRecord(emp, true));
+
+    const filtered = Array.from(mergedByKey.values());
 
     return res.json({
       success: true,
       data: filtered,
-      authoritative: Boolean(suToken),
+      authoritative: Boolean(suToken || (actorRole.isSuperAdmin && pbEmployees.length > 0)),
     });
   } catch (err: any) {
     return res.status(500).json({
@@ -5008,7 +5505,21 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
       perPage: '150',
     });
 
+    if (pbRes.items.length > 0 && isBroadLeaveViewer && (suToken || actorRole.isSuperAdmin)) {
+      upsertMirroredLeaveRequestsToDb(pbRes.items, { pruneMissing: Boolean(suToken) });
+    }
+
+    const db = readDatabase();
+    const mirroredLeaves: any[] = Array.isArray((db as any).leaveRequests) ? (db as any).leaveRequests : [];
+
     if (!pbRes.ok && pbRes.items.length === 0) {
+      if (isBroadLeaveViewer && mirroredLeaves.length > 0) {
+        return res.json({
+          success: true,
+          data: mirroredLeaves,
+          authoritative: false,
+        });
+      }
       return res.status(pbRes.status >= 400 && pbRes.status < 600 ? pbRes.status : 502).json({
         success: false,
         data: [],
@@ -5017,9 +5528,23 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
       });
     }
 
+    let finalLeaves = pbRes.items;
+    if (isBroadLeaveViewer && mirroredLeaves.length > 0) {
+      const byId = new Map<string, any>();
+      mirroredLeaves.forEach((item: any) => {
+        const lid = String(item?.id || '').trim();
+        if (lid) byId.set(lid, item);
+      });
+      pbRes.items.forEach((item: any) => {
+        const lid = String(item?.id || '').trim();
+        if (lid) byId.set(lid, { ...(byId.get(lid) || {}), ...item });
+      });
+      finalLeaves = Array.from(byId.values());
+    }
+
     return res.json({
       success: true,
-      data: pbRes.items,
+      data: finalLeaves,
       authoritative: Boolean(suToken && isBroadLeaveViewer),
     });
   } catch (err: any) {
@@ -5255,6 +5780,9 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         ) {
           writeDatabase(dbForClear);
         }
+      }
+      if (savedEmployee?.id) {
+        upsertMirroredEmployeesToDb([savedEmployee], { pruneMissing: false });
       }
     }
 
@@ -7115,6 +7643,13 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
 
     // Merge server-mirrored requisitions (preferring terminal decision status or newer updates)
     const dbReqs = Array.isArray((db as any).requisitions) ? (db as any).requisitions : [];
+    const verifiedReqRole = resolveCanonicalRole(
+      verifiedUser?.role_id || verifiedUser?.role,
+      verifiedUser?.role_title,
+      verifiedUser?.is_super_admin,
+      verifiedUser?.email
+    );
+    const livePbReqsCount = byId.size;
     dbReqs.forEach((item: any) => {
       const id = String(item?.id || '').trim();
       if (!id) return;
@@ -7123,6 +7658,14 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
         byId.set(id, item);
       }
     });
+
+    if (broadVisibility && livePbReqsCount > 0 && (pbSuperuserToken || verifiedReqRole.isSuperAdmin)) {
+      const nextMirroredReqs = Array.from(byId.values());
+      if (nextMirroredReqs.length !== dbReqs.length) {
+        (db as any).requisitions = nextMirroredReqs;
+        writeDatabase(db);
+      }
+    }
 
     res.setHeader('Cache-Control', 'no-store');
     const allItems = Array.from(byId.values());
