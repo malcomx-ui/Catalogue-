@@ -216,8 +216,40 @@ export function invalidatePbCache(prefix?: string): void {
     }
   }
   if (clean.includes('users') || clean.includes('employees')) {
-    responseCache.delete('pb:unified:directory');
+    for (const key of Array.from(responseCache.keys())) {
+      if (key.includes('pb:unified:directory')) {
+        responseCache.delete(key);
+      }
+    }
   }
+}
+
+function getPbCacheAuthScope(): string {
+  try {
+    if (pb.authStore.isValid && pb.authStore.record?.id) {
+      return `auth:${String(pb.authStore.record.id)}`;
+    }
+    if (pb.authStore.token) {
+      return `tok:${String(pb.authStore.token).slice(-12)}`;
+    }
+  } catch {
+    // ignore authStore access errors
+  }
+  return 'anon';
+}
+
+function isUnauthenticatedEmptyPbResult(result: any): boolean {
+  try {
+    if (pb.authStore.isValid && pb.authStore.token) return false;
+  } catch {
+    // treat as unauthenticated
+  }
+  if (Array.isArray(result) && result.length === 0) return true;
+  if (result && typeof result === 'object') {
+    if (Array.isArray(result.data) && result.data.length === 0 && !result.missingCollection) return true;
+    if (Array.isArray(result.items) && result.items.length === 0 && !result.missingCollection) return true;
+  }
+  return false;
 }
 
 export async function cachedPbRequest<T>(
@@ -226,15 +258,17 @@ export async function cachedPbRequest<T>(
   ttlMs: number = 12000,
   skipCache: boolean = false
 ): Promise<T> {
+  const scopedKey = `${getPbCacheAuthScope()}::${cacheKey}`;
+
   if (!skipCache && ttlMs > 0) {
-    const cached = responseCache.get(cacheKey);
+    const cached = responseCache.get(scopedKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.value as T;
     }
   }
 
   if (!skipCache) {
-    const existingInFlight = inFlightRequests.get(cacheKey);
+    const existingInFlight = inFlightRequests.get(scopedKey);
     if (existingInFlight) {
       return existingInFlight as Promise<T>;
     }
@@ -242,8 +276,8 @@ export async function cachedPbRequest<T>(
 
   const promise = (async () => {
     const result = await fetcher();
-    if (ttlMs > 0) {
-      responseCache.set(cacheKey, {
+    if (ttlMs > 0 && !isUnauthenticatedEmptyPbResult(result)) {
+      responseCache.set(scopedKey, {
         value: result,
         expiresAt: Date.now() + ttlMs,
       });
@@ -251,12 +285,12 @@ export async function cachedPbRequest<T>(
     return result;
   })();
 
-  inFlightRequests.set(cacheKey, promise);
+  inFlightRequests.set(scopedKey, promise);
   try {
     return await promise;
   } finally {
-    if (inFlightRequests.get(cacheKey) === promise) {
-      inFlightRequests.delete(cacheKey);
+    if (inFlightRequests.get(scopedKey) === promise) {
+      inFlightRequests.delete(scopedKey);
     }
   }
 }
@@ -292,8 +326,17 @@ async function fetchAllPagesWithList<T = any>(
     const items = (res?.items as unknown as T[]) || [];
     collected.push(...items);
 
-    const totalPages = Number(res?.totalPages || 1);
-    if (page >= totalPages || items.length < pageSize) {
+    const totalPages = Number(res?.totalPages || 0);
+    const totalItems = Number(res?.totalItems || 0);
+    const effectivePerPage = Math.max(1, Number(res?.perPage || pageSize));
+    if (items.length === 0) {
+      break;
+    }
+    if (totalPages > 0) {
+      if (page >= totalPages) break;
+    } else if (totalItems > 0) {
+      if (collected.length >= totalItems) break;
+    } else if (items.length < effectivePerPage) {
       break;
     }
   }

@@ -373,8 +373,17 @@ async function pbListCollectionWithMeta<T = any>(
     fetchedOk = true;
     if (!Array.isArray(res.data?.items)) break;
     items.push(...res.data.items);
-    totalPages = Number(res.data?.totalPages) || 1;
-    if (res.data.items.length < perPage) break;
+    totalPages = Number(res.data?.totalPages) || 0;
+    const totalItems = Number((res.data as any)?.totalItems) || 0;
+    const effectivePerPage = Math.max(1, Number((res.data as any)?.perPage) || perPage);
+    if (res.data.items.length === 0) break;
+    if (totalPages > 0) {
+      if (page >= totalPages) break;
+    } else if (totalItems > 0) {
+      if (items.length >= totalItems) break;
+    } else if (res.data.items.length < effectivePerPage) {
+      break;
+    }
     page += 1;
   }
   return { items, ok: fetchedOk, status: lastStatus };
@@ -3756,12 +3765,10 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       pbListCollection<any>('employees', effectiveReadToken).catch(() => []),
     ]);
     const pbUsers = pbUsersResult.items;
-    // PocketBase `users` listRule (`id = @request.auth.id`) returns only 1 record even for Super Admins
-    // when no `_superusers` admin token is configured. Only treat a users response as authoritative
-    // when a real superuser token was used OR PocketBase actually returned > 1 user records.
-    const isAuthoritativePbList = Boolean(
-      pbUsersResult.ok && (Boolean(superuserToken) || pbUsers.length > 1)
-    );
+    // PocketBase `users` listRule can restrict regular user tokens (returning 1 or a partial subset of rows)
+    // when no `_superusers` admin token is configured. Only treat a users response as authoritative for
+    // pruning db.users into deletedUsers when a verified `_superusers` token was used.
+    const isAuthoritativePbList = Boolean(pbUsersResult.ok && superuserToken);
 
     const empByEmail = new Map<string, any>();
     const empByUserId = new Map<string, any>();

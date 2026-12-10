@@ -978,13 +978,14 @@ async function fetchConnectedFirmProfiles(
       }
     }
 
-    if (data.length <= 1 && typeof window !== 'undefined') {
+    if (typeof window !== 'undefined') {
       try {
         const token = pb.authStore.token || '';
         const res = await fetch('/api/profiles', {
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         });
-        if (res.ok) {
+        const profilesCt = String(res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && profilesCt.includes('application/json')) {
           const json = await res.json().catch(() => null);
           if (Array.isArray(json?.deletedEmails)) {
             json.deletedEmails.forEach((em: any) => {
@@ -998,8 +999,22 @@ async function fetchConnectedFirmProfiles(
               if (clean && clean !== 'user-admin') deletedIdSet.add(clean);
             });
           }
-          if (Array.isArray(json?.data) && json.data.length > data.length) {
-            data = json.data;
+          if (Array.isArray(json?.data) && json.data.length > 0) {
+            const seenIds = new Set(data.map((r: any) => String(r?.id || '').trim()).filter(Boolean));
+            const seenEmails = new Set(
+              data.map((r: any) => String(r?.email || '').trim().toLowerCase()).filter(Boolean)
+            );
+            json.data.forEach((item: any) => {
+              if (!item || isPlaceholderFirmStaffRecord(item) || isDeletedUserMatch(item, deletedEmailSet, deletedIdSet)) {
+                return;
+              }
+              const id = String(item.id || '').trim();
+              const em = String(item.email || '').trim().toLowerCase();
+              if ((id && seenIds.has(id)) || (em && seenEmails.has(em))) return;
+              data.push(item);
+              if (id) seenIds.add(id);
+              if (em) seenEmails.add(em);
+            });
           }
         }
       } catch {
@@ -1207,10 +1222,19 @@ function mergeEmployeesWithFirmProfiles(
       linked_profile_id: hasSystemAccount ? (matchedProfile?.id || linkedUid) : null,
     };
 
-    // Canonical deduplication: match by user_id first, then normalized email, preferring linked + most recently updated row
-    const uidKey = linkedUid ? `uid:${String(linkedUid).trim()}` : '';
+    // Canonical deduplication: match by valid PocketBase user_id first (only when emails do not conflict), then normalized email, preferring linked + most recently updated row
+    const validUidForDedupe = linkedUid && isValidPocketBaseId(String(linkedUid)) ? String(linkedUid).trim() : '';
+    const rawUidKey = validUidForDedupe ? `uid:${validUidForDedupe}` : '';
     const emailDedupeKey = emailKey ? `email:${emailKey}` : '';
-    const existingByUid = uidKey ? dedupedMap.get(uidKey) : undefined;
+    const candidateByUid = rawUidKey ? dedupedMap.get(rawUidKey) : undefined;
+    const candidateByUidEmail = candidateByUid
+      ? String(candidateByUid.email || '').trim().toLowerCase()
+      : '';
+    const uidEmailsConflict = Boolean(
+      candidateByUid && emailKey && candidateByUidEmail && emailKey !== candidateByUidEmail
+    );
+    const uidKey = uidEmailsConflict ? '' : rawUidKey;
+    const existingByUid = uidKey ? candidateByUid : undefined;
     const existingByEmail = emailDedupeKey ? dedupedMap.get(emailDedupeKey) : undefined;
     const canonicalKey =
       (existingByUid ? uidKey : '') ||
@@ -1867,44 +1891,64 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           setFirmProfilesCount(Math.max(firmProfiles.length, syncResult.totalFetched || 0));
 
           let dbEmployees: HrEmployee[] = Array.isArray(syncResult.employees)
-            ? (syncResult.employees as HrEmployee[])
+            ? ([...(syncResult.employees as HrEmployee[])])
             : [];
 
-          // If sync returned empty, also try a direct read from `employees`
-          if (dbEmployees.length === 0) {
-            console.log('[HR Sync Debug] loadHrData() syncResult.employees empty; reading employees directly');
-            const empRes = await safePbGetFullList<any>('employees', {
-              pageSize: 150,
-              skipCache: forceRefresh,
+          // If sync returned empty, partial (<= 2 rows), or errored, also cross-check PocketBase `employees` directly
+          if (dbEmployees.length <= 2 || syncResult.error) {
+            console.log('[HR Sync Debug] loadHrData() cross-checking PocketBase employees directly');
+            let directRows: any[] = [];
+            try {
+              const directList = await pb.collection('employees').getFullList({
+                batch: 200,
+                requestKey: null,
+              });
+              if (Array.isArray(directList)) {
+                directRows = directList;
+              }
+            } catch {
+              const empRes = await safePbGetFullList<any>('employees', {
+                pageSize: 200,
+                skipCache: true,
+              });
+              if (!empRes.error && Array.isArray(empRes.data)) {
+                directRows = empRes.data;
+              }
+            }
+            console.log('[HR Sync Debug] loadHrData() direct employees cross-check result:', {
+              count: directRows.length,
             });
-            console.log('[HR Sync Debug] loadHrData() direct employees fallback result:', {
-              count: Array.isArray(empRes.data) ? empRes.data.length : 0,
-              error: empRes.error ? formatPocketBaseError(empRes.error) : null,
-            });
-            if (!empRes.error && Array.isArray(empRes.data)) {
-              dbEmployees = empRes.data
+            if (directRows.length > 0) {
+              const existingIds = new Set(dbEmployees.map((e) => String(e?.id || '').trim()).filter(Boolean));
+              const mappedDirect = directRows
+                .filter((e: any) => {
+                  const id = String(e?.id || '').trim();
+                  return !id || !existingIds.has(id);
+                })
                 .map((e: any) => {
-                const fallbackNames = splitStaffName(e.full_name || e.name, e.email);
-                const first_name = String(e.first_name || '').trim() || fallbackNames.first_name;
-                const last_name = String(e.last_name || '').trim() || fallbackNames.last_name;
-                return {
-                  ...e,
-                  full_name: resolveHrFullName({
-                    full_name: e.full_name,
-                    name: e.name,
+                  const fallbackNames = splitStaffName(e.full_name || e.name, e.email);
+                  const first_name = String(e.first_name || '').trim() || fallbackNames.first_name;
+                  const last_name = String(e.last_name || '').trim() || fallbackNames.last_name;
+                  return {
+                    ...e,
+                    full_name: resolveHrFullName({
+                      full_name: e.full_name,
+                      name: e.name,
+                      first_name,
+                      last_name,
+                      email: e.email,
+                    }),
                     first_name,
                     last_name,
-                    email: e.email,
-                  }),
-                  first_name,
-                  last_name,
-                  date_of_birth: extractDobFromRecord(e),
-                  created_at: e.created_at || e.created,
-                };
-              })
-                .sort((a: any, b: any) =>
+                    date_of_birth: extractDobFromRecord(e),
+                    created_at: e.created_at || e.created,
+                  };
+                }) as HrEmployee[];
+              if (mappedDirect.length > 0) {
+                dbEmployees = [...dbEmployees, ...mappedDirect].sort((a: any, b: any) =>
                   String(a.first_name || '').localeCompare(String(b.first_name || ''))
-                ) as HrEmployee[];
+                );
+              }
             }
           }
 
@@ -1923,14 +1967,29 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           let mergedToSet = finalMerge.merged.filter(
             (e) => !isDeletedUserMatch(e, localDeletedEmailSet, localDeletedIdSet)
           );
-          if (mergedToSet.length === 0 && currentAvailableUsers.length > 0) {
-            mergedToSet = currentAvailableUsers
-              .filter(
-                (u) =>
-                  u &&
-                  !isPlaceholderFirmStaffRecord(u) &&
-                  !isDeletedUserMatch(u, localDeletedEmailSet, localDeletedIdSet)
-              )
+          if (currentAvailableUsers.length > 0) {
+            const presentIds = new Set(
+              mergedToSet
+                .flatMap((e) => [e.id, (e as any).employee_id, e.user_id, e.linked_profile_id])
+                .map((v) => String(v || '').trim())
+                .filter(Boolean)
+            );
+            const presentEmails = new Set(
+              mergedToSet.map((e) => String(e.email || '').trim().toLowerCase()).filter(Boolean)
+            );
+            const missingAvailable = currentAvailableUsers
+              .filter((u) => {
+                if (!u || isPlaceholderFirmStaffRecord(u) || isDeletedUserMatch(u, localDeletedEmailSet, localDeletedIdSet)) {
+                  return false;
+                }
+                const em = String(u.email || '').trim().toLowerCase();
+                const ids = [u.employeeId, u.employee_id, u.userId, u.user_id, u.id]
+                  .map((v) => String(v || '').trim())
+                  .filter(Boolean);
+                if (em && presentEmails.has(em)) return false;
+                if (ids.some((id) => presentIds.has(id))) return false;
+                return Boolean(em || ids.length > 0);
+              })
               .map((u) => {
                 const hasSys = Boolean(
                   u.hasUserAccount ?? u.has_user_account ?? u.isSystemUser ?? u.is_system_user ?? true
@@ -1954,6 +2013,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   source: hasSys ? ('hr_synced' as const) : ('hr_only' as const),
                 };
               });
+            if (missingAvailable.length > 0) {
+              mergedToSet = [...mergedToSet, ...missingAvailable].sort((a, b) =>
+                `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
+              );
+            }
           }
 
           if (recentlyConfirmedEmployeesRef.current.size > 0) {
@@ -2067,9 +2131,37 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     [isAuthorized, isFinanceAssistant, leaveRequestsOnly]
   );
 
+  const currentUserIdKey = String(currentUser?.id || currentUser?.email || '');
+  const availableUsersCountRef = useRef<number>(availableUsers.length);
+
   useEffect(() => {
     void loadHrData({ forceRefresh: true });
-  }, [loadHrData]);
+  }, [loadHrData, currentUserIdKey]);
+
+  // Re-sync HR directory on fresh sessions once AppContext finishes hydrating availableUsers or PocketBase auth updates
+  useEffect(() => {
+    if (!isAuthorized) return;
+    if (availableUsers.length > availableUsersCountRef.current) {
+      availableUsersCountRef.current = availableUsers.length;
+      void loadHrData({ forceRefresh: true });
+    } else {
+      availableUsersCountRef.current = availableUsers.length;
+    }
+  }, [isAuthorized, availableUsers.length, loadHrData]);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    let lastToken = pb.authStore.token || '';
+    const unsub = pb.authStore.onChange((token) => {
+      if (token && token !== lastToken) {
+        lastToken = token;
+        void loadHrData({ forceRefresh: true });
+      }
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [isAuthorized, loadHrData]);
 
   useEffect(() => {
     let active = true;
@@ -2078,6 +2170,45 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         const res = await loadUnifiedDirectory({ forceRefresh: true, fallbackUsers: availableUsers });
         if (active && Array.isArray(res) && res.length > 0) {
           setUnifiedStaffDirectory(res);
+          // Reconcile any valid non-deleted employees returned by the unified directory that are missing from local `employees` state
+          const localDeleted = readDeletedUsersLocally();
+          const deletedEmails = new Set(
+            localDeleted.map((d) => String(d?.email || '').trim().toLowerCase()).filter(Boolean)
+          );
+          const deletedIds = new Set(
+            localDeleted.map((d) => String(d?.id || '').trim()).filter(Boolean)
+          );
+          setEmployees((prev) => {
+            const presentIds = new Set(
+              prev
+                .flatMap((e) => [e.id, (e as any).employee_id, e.user_id, e.linked_profile_id])
+                .map((v) => String(v || '').trim())
+                .filter(Boolean)
+            );
+            const presentEmails = new Set(
+              prev.map((e) => String(e.email || '').trim().toLowerCase()).filter(Boolean)
+            );
+            const additions: HrEmployee[] = [];
+            res.forEach((member) => {
+              if (!member || isPlaceholderFirmStaffRecord(member) || isDeletedUserMatch(member, deletedEmails, deletedIds)) {
+                return;
+              }
+              const em = String(member.email || '').trim().toLowerCase();
+              const ids = [member.employeeId, member.userId, member.id]
+                .map((v) => String(v || '').trim())
+                .filter(Boolean);
+              if ((em && presentEmails.has(em)) || ids.some((id) => presentIds.has(id))) {
+                return;
+              }
+              additions.push(unifiedStaffToHrEmployee(member));
+              if (em) presentEmails.add(em);
+              ids.forEach((id) => presentIds.add(id));
+            });
+            if (additions.length === 0) return prev;
+            return [...prev, ...additions].sort((a, b) =>
+              `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
+            );
+          });
         }
       } catch {
         // ignore

@@ -552,9 +552,16 @@ export function mergeUnifiedStaffRecords(
     empId: string
   ) => {
     if (email) byEmail.set(email, c);
-    if (uid) byUserId.set(uid, c);
+    if (uid && isValidPocketBaseId(uid)) byUserId.set(uid, c);
     if (empId) byEmpId.set(empId, c);
   };
+
+  const getClusterEmail = (c: StaffCluster): string =>
+    String(
+      c.empRow?.email || c.userRow?.email || c.overrideRow?.email || c.fallbackRow?.email || ''
+    )
+      .trim()
+      .toLowerCase();
 
   const mergeIntoCluster = (target: StaffCluster, dup: StaffCluster) => {
     if (target === dup) return;
@@ -578,7 +585,13 @@ export function mergeUnifiedStaffRecords(
 
   const resolveOrCreateCluster = (email: string, uid: string, empId: string): StaffCluster => {
     const matches: StaffCluster[] = [];
-    if (uid && byUserId.has(uid)) matches.push(byUserId.get(uid)!);
+    if (uid && isValidPocketBaseId(uid) && byUserId.has(uid)) {
+      const uidMatch = byUserId.get(uid)!;
+      const uidMatchEmail = getClusterEmail(uidMatch);
+      if (!email || !uidMatchEmail || email === uidMatchEmail) {
+        matches.push(uidMatch);
+      }
+    }
     if (empId && byEmpId.has(empId)) matches.push(byEmpId.get(empId)!);
     if (email && byEmail.has(email)) matches.push(byEmail.get(email)!);
 
@@ -1103,11 +1116,17 @@ export async function loadUnifiedDirectory(options?: {
           skipCache: forceRefresh,
         });
         let rows: any[] = !res.missingCollection && Array.isArray(res.data) ? [...res.data] : [];
-        if (rows.length === 0 && !res.missingCollection) {
+        if ((rows.length <= 2 || res.error) && !res.missingCollection) {
           try {
-            const direct = await pb.collection('employees').getFullList({ requestKey: null });
+            const direct = await pb.collection('employees').getFullList({ batch: 200, requestKey: null });
             if (Array.isArray(direct) && direct.length > 0) {
-              rows = direct;
+              const seenIds = new Set(rows.map((r: any) => String(r?.id || '').trim()).filter(Boolean));
+              direct.forEach((item: any) => {
+                const id = String(item?.id || '').trim();
+                if (id && seenIds.has(id)) return;
+                rows.push(item);
+                if (id) seenIds.add(id);
+              });
             }
           } catch {
             // ignore direct fallback failure
@@ -1165,7 +1184,8 @@ export async function loadUnifiedDirectory(options?: {
           const res = await fetch('/api/profiles', {
             headers: token ? { Authorization: `Bearer ${token}` } : undefined,
           });
-          if (res.ok) {
+          const profilesCt = String(res.headers.get('content-type') || '').toLowerCase();
+          if (res.ok && profilesCt.includes('application/json')) {
             const json = await res.json().catch(() => null);
             serverAuthoritative = Boolean(json?.authoritative);
             if (Array.isArray(json?.deletedEmails)) {
@@ -1245,7 +1265,7 @@ export async function loadUnifiedDirectory(options?: {
                         updatedAt: p.updatedAt || existingPb.updatedAt,
                       };
                     }
-                  } else if ((pbUsersCount <= 1 || serverAuthoritative) && (pEmail || pId)) {
+                  } else if (pEmail || pId) {
                     pbUsers.push(p);
                   }
                 });
@@ -1263,10 +1283,9 @@ export async function loadUnifiedDirectory(options?: {
       }
 
       const authRec = pb.authStore.record as Record<string, any> | null;
-      // Only treat PocketBase users as authoritative when server confirmed via superuser token OR >1 records returned
-      const isAuthoritativeUsers = Boolean(
-        serverAuthoritative || (pbUsersFetchedOk && pbUsersCount > 1)
-      );
+      // Only treat PocketBase users as authoritative when server confirmed via a verified `_superusers` token.
+      // Regular user tokens can return 1 or a partial subset (e.g. 2 rows) under PocketBase `listRule`, which must NOT prune other staff.
+      const isAuthoritativeUsers = Boolean(serverAuthoritative);
       lastUnifiedFetchWasAuthoritative = isAuthoritativeUsers;
 
       if (!isAuthoritativeUsers && pb.authStore.isValid && pb.authStore.record) {

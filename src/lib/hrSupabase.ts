@@ -303,7 +303,8 @@ export async function syncFirmUsersToHrModule(options?: {
         const res = await fetch('/api/profiles', {
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         });
-        if (res.ok) {
+        const ct = String(res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && ct.includes('application/json')) {
           const json = await res.json().catch(() => null);
           if (Array.isArray(json?.deletedEmails)) {
             json.deletedEmails.forEach((em: any) => {
@@ -318,50 +319,60 @@ export async function syncFirmUsersToHrModule(options?: {
             });
           }
           if (Array.isArray(json?.data) && json.data.length > 0) {
-            if (pbUsersList.length <= 1) {
-              pbUsersList = json.data.filter(
-                (p: any) =>
-                  !isPlaceholderFirmStaffRecord(p) &&
-                  !isDeletedUserMatch(p, deletedEmailSet, deletedIdSet)
-              );
-            } else {
-              const serverByEmail = new Map<string, any>();
-              const serverById = new Map<string, any>();
-              json.data.forEach((p: any) => {
-                if (
-                  !p ||
-                  isPlaceholderFirmStaffRecord(p) ||
-                  isDeletedUserMatch(p, deletedEmailSet, deletedIdSet)
-                ) {
-                  return;
-                }
-                if (p.id) serverById.set(String(p.id), p);
-                const em = String(p.email || '').trim().toLowerCase();
-                if (em) serverByEmail.set(em, p);
-              });
-              pbUsersList = pbUsersList.map((pbUser: any) => {
-                const em = String(pbUser?.email || '').trim().toLowerCase();
-                const sp = (pbUser?.id ? serverById.get(String(pbUser.id)) : undefined) || (em ? serverByEmail.get(em) : undefined);
-                if (!sp) return pbUser;
-                const spMs = Date.parse(String(sp.updatedAt || sp.updated_at || '')) || 0;
-                const pbMs = Date.parse(String(pbUser.updated || pbUser.updated_at || '')) || 0;
-                if (spMs >= pbMs - 5000 || (!pbUser.role_id && sp.role_id) || (!pbUser.role_title && sp.role_title)) {
-                  return {
-                    ...pbUser,
-                    role: sp.role || pbUser.role,
-                    role_id: sp.role_id || pbUser.role_id,
-                    role_title: sp.role_title || pbUser.role_title,
-                    is_super_admin: sp.is_super_admin ?? pbUser.is_super_admin,
-                    is_branch_admin: sp.is_branch_admin ?? pbUser.is_branch_admin,
-                    branch_id: sp.branch_id || pbUser.branch_id,
-                    branch_name: sp.branch_name || pbUser.branch_name,
-                    branch: sp.branch || pbUser.branch,
-                    updatedAt: sp.updatedAt || pbUser.updatedAt,
-                  };
-                }
-                return pbUser;
-              });
-            }
+            const validServerProfiles = json.data.filter(
+              (p: any) =>
+                p &&
+                !isPlaceholderFirmStaffRecord(p) &&
+                !isDeletedUserMatch(p, deletedEmailSet, deletedIdSet)
+            );
+            const serverByEmail = new Map<string, any>();
+            const serverById = new Map<string, any>();
+            validServerProfiles.forEach((p: any) => {
+              if (p.id) serverById.set(String(p.id), p);
+              const em = String(p.email || '').trim().toLowerCase();
+              if (em) serverByEmail.set(em, p);
+            });
+
+            const matchedServerIds = new Set<string>();
+            const matchedServerEmails = new Set<string>();
+            pbUsersList = pbUsersList.map((pbUser: any) => {
+              const em = String(pbUser?.email || '').trim().toLowerCase();
+              const sp =
+                (pbUser?.id ? serverById.get(String(pbUser.id)) : undefined) ||
+                (em ? serverByEmail.get(em) : undefined);
+              if (!sp) return pbUser;
+              if (sp.id) matchedServerIds.add(String(sp.id));
+              const spEm = String(sp.email || '').trim().toLowerCase();
+              if (spEm) matchedServerEmails.add(spEm);
+              const spMs = Date.parse(String(sp.updatedAt || sp.updated_at || '')) || 0;
+              const pbMs = Date.parse(String(pbUser.updated || pbUser.updated_at || '')) || 0;
+              if (spMs >= pbMs - 5000 || (!pbUser.role_id && sp.role_id) || (!pbUser.role_title && sp.role_title)) {
+                return {
+                  ...pbUser,
+                  role: sp.role || pbUser.role,
+                  role_id: sp.role_id || pbUser.role_id,
+                  role_title: sp.role_title || pbUser.role_title,
+                  is_super_admin: sp.is_super_admin ?? pbUser.is_super_admin,
+                  is_branch_admin: sp.is_branch_admin ?? pbUser.is_branch_admin,
+                  branch_id: sp.branch_id || pbUser.branch_id,
+                  branch_name: sp.branch_name || pbUser.branch_name,
+                  branch: sp.branch || pbUser.branch,
+                  updatedAt: sp.updatedAt || pbUser.updatedAt,
+                };
+              }
+              return pbUser;
+            });
+
+            validServerProfiles.forEach((sp: any) => {
+              const spId = String(sp.id || '').trim();
+              const spEm = String(sp.email || '').trim().toLowerCase();
+              if ((spId && matchedServerIds.has(spId)) || (spEm && matchedServerEmails.has(spEm))) {
+                return;
+              }
+              pbUsersList.push(sp);
+              if (spId) matchedServerIds.add(spId);
+              if (spEm) matchedServerEmails.add(spEm);
+            });
           }
         }
       } catch {
@@ -384,12 +395,26 @@ export async function syncFirmUsersToHrModule(options?: {
       skipCache,
     });
     let existingEmployeesReadOk = Boolean(!existingRes.error && !existingRes.missingCollection);
-    if ((!Array.isArray(existingRes.data) || existingRes.data.length === 0) && !existingRes.missingCollection) {
+    if (
+      (!Array.isArray(existingRes.data) || existingRes.data.length <= 2 || existingRes.error) &&
+      !existingRes.missingCollection
+    ) {
       try {
-        const directEmps = await pb.collection('employees').getFullList<HrSyncedEmployee>({ requestKey: null });
+        const directEmps = await pb.collection('employees').getFullList<HrSyncedEmployee>({
+          batch: 200,
+          requestKey: null,
+        });
         if (Array.isArray(directEmps)) {
-          if (directEmps.length > 0) {
-            existingRes.data = directEmps;
+          const currentRows = Array.isArray(existingRes.data) ? [...existingRes.data] : [];
+          const seenIds = new Set(currentRows.map((r: any) => String(r?.id || '').trim()).filter(Boolean));
+          directEmps.forEach((item: any) => {
+            const id = String(item?.id || '').trim();
+            if (id && seenIds.has(id)) return;
+            currentRows.push(item as HrSyncedEmployee);
+            if (id) seenIds.add(id);
+          });
+          if (currentRows.length > 0) {
+            existingRes.data = currentRows;
           }
           existingRes.error = null;
           existingEmployeesReadOk = true;
@@ -1043,11 +1068,14 @@ export async function syncFirmUsersToHrModule(options?: {
       const cId = String(candidate.id || '').trim();
       const cUid = String(candidate.user_id || '').trim();
       const cEmail = String(candidate.email || '').trim().toLowerCase();
-      // Canonical match order: user_id first, then record id, then normalized email
-      if (cUid) {
-        const byUid = mergedFinalList.findIndex(
-          (item) => String(item.user_id || '').trim() === cUid
-        );
+      // Canonical match order: valid PocketBase user_id first (only if emails do not conflict), then record id, then normalized email
+      if (cUid && isValidId(cUid)) {
+        const byUid = mergedFinalList.findIndex((item) => {
+          if (String(item.user_id || '').trim() !== cUid) return false;
+          const itemEmail = String(item.email || '').trim().toLowerCase();
+          if (cEmail && itemEmail && cEmail !== itemEmail) return false;
+          return true;
+        });
         if (byUid >= 0) return byUid;
       }
       if (cId) {

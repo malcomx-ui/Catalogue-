@@ -42,6 +42,7 @@ import {
   formatPocketBaseError,
   isValidPocketBaseId,
   escapePbFilterValue,
+  invalidatePbCache,
 } from '../lib/pocketbase';
 import {
   STAFF_EMPLOYEES_UPDATED_EVENT,
@@ -1127,6 +1128,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_final_approver: isFinalApproverFlag,
     };
 
+    invalidatePbCache();
     setCurrentUser(loggedInUser);
     setIsAuthenticated(true);
 
@@ -1790,6 +1792,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         } else if (token && token !== lastAuthToken) {
           lastAuthToken = token;
+          invalidatePbCache();
           refreshStaffFromSupabase(true);
         }
       }

@@ -2604,8 +2604,25 @@ export const PocketBaseService = {
         skipCache: true,
       });
       if (!empRes.missingCollection && !empRes.error && Array.isArray(empRes.data)) {
-        empRows = empRes.data;
+        empRows = [...empRes.data];
         empReadOk = true;
+      }
+      if ((empRows.length <= 2 || empRes.error) && !empRes.missingCollection) {
+        try {
+          const directEmps = await pb.collection('employees').getFullList({ batch: 200, requestKey: null });
+          if (Array.isArray(directEmps)) {
+            const seenIds = new Set(empRows.map((r: any) => String(r?.id || '').trim()).filter(Boolean));
+            directEmps.forEach((item: any) => {
+              const id = String(item?.id || '').trim();
+              if (id && seenIds.has(id)) return;
+              empRows.push(item);
+              if (id) seenIds.add(id);
+            });
+            empReadOk = true;
+          }
+        } catch {
+          // ignore direct employees fallback notice
+        }
       }
     } catch {
       // ignore optional employees enrichment
@@ -2632,7 +2649,8 @@ export const PocketBaseService = {
         const res = await fetch('/api/profiles', {
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         });
-        if (res.ok) {
+        const profilesCt = String(res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && profilesCt.includes('application/json')) {
           const json = await res.json().catch(() => null);
           serverAuthoritative = Boolean(json?.authoritative);
           if (Array.isArray(json?.deletedEmails)) {
@@ -2658,9 +2676,7 @@ export const PocketBaseService = {
               if (p.id) serverProfilesById.set(String(p.id), p);
               const pem = String(p.email || '').trim().toLowerCase();
               if (pem) serverProfilesByEmail.set(pem, p);
-              if (pbUsersCount <= 1 || serverAuthoritative) {
-                addRecord(p);
-              }
+              addRecord(p);
             });
             if (serverAuthoritative && !pbUsersFetchedOk) {
               rawPbUsers = validProfiles;
@@ -2674,12 +2690,10 @@ export const PocketBaseService = {
       }
     }
 
-    // PocketBase `users` listRule restricts regular user tokens (including Super Admin without _superusers token)
-    // to self-only (`pbUsersCount <= 1`). Only treat the users list as authoritative when the server had
-    // superuser access or PocketBase actually returned multiple users.
-    const isAuthoritative = Boolean(
-      serverAuthoritative || (pbUsersFetchedOk && pbUsersCount > 1)
-    );
+    // PocketBase `users` listRule can restrict regular user tokens (returning 1 or a partial subset of rows)
+    // when no `_superusers` admin token is configured. Only treat the users list as authoritative when
+    // the server verified full visibility with a `_superusers` token.
+    const isAuthoritative = Boolean(serverAuthoritative);
 
     if (deletedEmailSet.size > 0 || deletedIdSet.size > 0) {
       rawPbUsers = rawPbUsers.filter((u: any) => !isDeletedUserMatch(u, deletedEmailSet, deletedIdSet));
@@ -2702,9 +2716,9 @@ export const PocketBaseService = {
       pruneStaleUserLocalOverrides(rawPbUsers, { allowSingleUserPrune: serverAuthoritative });
     }
 
-    // If PocketBase `users` listRule restricts visibility to self and is NOT authoritative, hydrate active firm
+    // If PocketBase `users` listRule is not verified authoritative via superuser token, hydrate active firm
     // staff from `employees` while skipping placeholders and explicitly deleted user accounts.
-    if (!isAuthoritative && pbUsersCount <= 1 && typeof window !== 'undefined') {
+    if (!isAuthoritative && typeof window !== 'undefined') {
       empRows.forEach((emp: any) => {
         if (!emp || isPlaceholderFirmStaffRecord(emp)) return;
         if (isDeletedUserMatch(emp, deletedEmailSet, deletedIdSet)) return;
@@ -2768,7 +2782,7 @@ export const PocketBaseService = {
 
     // Attach live linked employee_id, employee/system flags, and approver booleans across all returned users
     const localOverrides = readLocalHrOverrides();
-    if (!isAuthoritative && pbUsersCount <= 1) {
+    if (!isAuthoritative) {
       Object.values(localOverrides).forEach((ov: any) => {
         if (!ov || typeof ov !== 'object' || isPlaceholderFirmStaffRecord(ov)) return;
         if (isDeletedUserMatch(ov, deletedEmailSet, deletedIdSet)) return;
