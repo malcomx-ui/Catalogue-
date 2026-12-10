@@ -103,6 +103,7 @@ import {
   assertCanReviewLeave,
   buildInitialLeaveSubmissionPayload,
   canActorReviewFinal,
+  canActorViewAllLeaveRequests,
   checkActiveLeaveRequestRestriction,
   countPendingLeaveApprovalsForActor,
   decideLeaveFinal,
@@ -1727,12 +1728,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 }) => {
   const { availableUsers, branches, roles, systemSettings, refreshStaffFromSupabase } = useApp();
   const configuredHolidays = systemSettings?.publicHolidays;
+  const canViewAllLeaves = canActorViewAllLeaveRequests(currentUser as any);
   const isAuthorized =
     !gateForSuperAdmin ||
     canAccessHrManagement(currentUser) ||
     Boolean(
       leaveRequestsOnly &&
-        (canAccessApprovalsNav(currentUser) || canAccessApprovalsModule(currentUser as any))
+        (canViewAllLeaves ||
+          canAccessApprovalsNav(currentUser) ||
+          canAccessApprovalsModule(currentUser as any))
     );
   const isSuperAdmin = isSuperAdminUser(currentUser);
   const isManagingPartner = isManagingPartnerUser(currentUser);
@@ -2363,7 +2367,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   );
 
   const pendingLeaveCount = useMemo(
-    () => leaveRequests.filter((l) => isPendingLeaveStatus(l.status, (l as any).workflow_stage, l.id)).length,
+    () =>
+      leaveRequests.filter((l) => getLeaveDisplayStatus(l).statusBucket === 'Pending').length,
     [leaveRequests]
   );
 
@@ -2375,6 +2380,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           employeeId: currentUser.employeeId || currentUser.employee_id || null,
           email: currentUser.email || null,
           name: currentUser.name || null,
+          role: currentUser.role || null,
+          roleId: currentUser.roleId || currentUser.role_id || null,
+          roleTitle: (currentUser as any).roleTitle || (currentUser as any).role_title || null,
           isLevel1Approver: Boolean(
             currentUser.isLevel1Approver ?? currentUser.is_level1_approver
           ),
@@ -2388,6 +2396,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             (currentUser as any)?.isBranchAdmin ?? (currentUser as any)?.is_branch_admin
           ),
           isSuperAdmin,
+          isManagingPartner,
           isAdminFinanceAssistant,
           branchId: currentUser.branchId || null,
           branchName: currentUser.branchName || null,
@@ -2396,13 +2405,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     return countPendingLeaveApprovalsForActor(
       leaveRequests,
       actor,
-      canAccessApprovalsModule(currentUser)
+      canViewAllLeaves || canAccessApprovalsModule(currentUser)
     );
-  }, [leaveRequests, currentUser, isSuperAdmin, isAdminFinanceAssistant]);
+  }, [leaveRequests, currentUser, isSuperAdmin, isManagingPartner, isAdminFinanceAssistant, canViewAllLeaves]);
 
   useEffect(() => {
-    onPendingLeaveCountChange?.(leaveRequestsOnly ? actionablePendingLeaveCount : pendingLeaveCount);
-  }, [leaveRequestsOnly, actionablePendingLeaveCount, pendingLeaveCount, onPendingLeaveCountChange]);
+    onPendingLeaveCountChange?.(
+      leaveRequestsOnly && !canViewAllLeaves ? actionablePendingLeaveCount : pendingLeaveCount
+    );
+  }, [leaveRequestsOnly, canViewAllLeaves, actionablePendingLeaveCount, pendingLeaveCount, onPendingLeaveCountChange]);
 
   const currentEatMonthInfo = useMemo(() => getEatDateParts(), []);
 

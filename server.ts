@@ -5468,45 +5468,152 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
       });
     }
 
-    const actorRole = resolveCanonicalRole(
-      verifiedPbActor.role_id || verifiedPbActor.role,
-      verifiedPbActor.role_title,
-      verifiedPbActor.is_super_admin,
-      verifiedPbActor.email
+    const dbSnapshot = readDatabase();
+    const verifiedEmail = String(verifiedPbActor.email || '').trim().toLowerCase();
+    const verifiedId = String(verifiedPbActor.id || '').trim();
+    const matchedDbUser: any = (dbSnapshot.users || []).find(
+      (u: any) =>
+        (verifiedId && String(u?.id || '').trim() === verifiedId) ||
+        (verifiedEmail && String(u?.email || '').trim().toLowerCase() === verifiedEmail)
     );
-    const actorRoleNorm = String(actorRole.role || '').toLowerCase();
-    const actorTitleNorm = String(verifiedPbActor.role_title || actorRole.roleTitle || '').toLowerCase();
+    const matchedDbEmployee = (Array.isArray((dbSnapshot as any).employees)
+      ? (dbSnapshot as any).employees
+      : []
+    ).find(
+      (e: any) =>
+        (verifiedId && String(e?.user_id || e?.id || '').trim() === verifiedId) ||
+        (verifiedEmail && String(e?.email || '').trim().toLowerCase() === verifiedEmail)
+    );
+
+    const actorRole = resolveCanonicalRole(
+      verifiedPbActor.role_id ||
+        verifiedPbActor.role ||
+        matchedDbUser?.roleId ||
+        matchedDbUser?.role,
+      verifiedPbActor.role_title ||
+        matchedDbUser?.roleTitle ||
+        matchedDbEmployee?.job_title,
+      verifiedPbActor.is_super_admin ?? matchedDbUser?.isSuperAdmin,
+      verifiedEmail
+    );
+    const actorRoleNorm = String(actorRole.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const actorRawRoleNorm = String(
+      verifiedPbActor.role || matchedDbUser?.role || ''
+    )
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    const actorRoleIdNorm = String(
+      verifiedPbActor.role_id || matchedDbUser?.roleId || actorRole.roleId || ''
+    )
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    const actorTitleNorm = [
+      verifiedPbActor.role_title,
+      verifiedPbActor.job_title,
+      actorRole.roleTitle,
+      matchedDbUser?.roleTitle,
+      matchedDbEmployee?.job_title,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    const actorNameNorm = String(
+      verifiedPbActor.full_name ||
+        verifiedPbActor.name ||
+        matchedDbUser?.name ||
+        matchedDbEmployee?.full_name ||
+        ''
+    )
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+
+    const isNamedFirmLeaveViewer = Boolean(
+      verifiedEmail === 'barbaranyangoma@mkadvocates.ug' ||
+        verifiedEmail === 'janetkemigisa@mkadvocates.ug' ||
+        verifiedEmail === 'charlesmuhumuza@mkadvocates.ug' ||
+        verifiedEmail === 'infosightug@gmail.com' ||
+        actorNameNorm === 'barbara nyangoma' ||
+        actorNameNorm === 'janet kemigisa' ||
+        actorNameNorm === 'charles muhumuza'
+    );
+
+    const broadRoleCodes = new Set([
+      'super_admin',
+      'role_super_admin',
+      'managing_partner',
+      'role_managing_partner',
+      'partner',
+      'role_partner',
+      'hr_manager',
+      'role_hr_manager',
+      'hr_admin',
+      'role_hr_admin',
+      'human_resources',
+      'human_resource',
+      'people_ops',
+      'administration_finance',
+      'role_administration_finance',
+      'finance_admin',
+      'role_finance_admin',
+      'finance_administration',
+      'role_finance_administration',
+      'admin_finance_assistant',
+      'role_admin_finance_assistant',
+      'finance_assistant',
+      'role_finance_assistant',
+      'branch_admin',
+      'office_admin',
+      'firm_admin',
+      'executive',
+      'role_executive',
+      'team_lead',
+    ]);
+
     const isBroadLeaveViewer = Boolean(
       actorRole.isSuperAdmin ||
-        actorRoleNorm === 'managing_partner' ||
-        actorRoleNorm === 'partner' ||
-        actorRoleNorm === 'hr_manager' ||
-        actorRoleNorm === 'administration_finance' ||
-        actorRoleNorm === 'finance_admin' ||
-        actorRoleNorm === 'admin_finance_assistant' ||
-        actorRoleNorm === 'finance_assistant' ||
-        actorRoleNorm === 'branch_admin' ||
-        actorRoleNorm === 'office_admin' ||
-        actorRoleNorm === 'team_lead' ||
+        isNamedFirmLeaveViewer ||
+        broadRoleCodes.has(actorRoleNorm) ||
+        broadRoleCodes.has(actorRawRoleNorm) ||
+        broadRoleCodes.has(actorRoleIdNorm) ||
         actorTitleNorm.includes('managing partner') ||
         actorTitleNorm.includes('hr') ||
+        actorTitleNorm.includes('human resource') ||
+        actorTitleNorm.includes('people operations') ||
         actorTitleNorm.includes('finance') ||
+        actorTitleNorm.includes('administration') ||
+        actorTitleNorm.includes('executive') ||
         Boolean(
           verifiedPbActor.is_level1_approver ||
             verifiedPbActor.is_level2_approver ||
-            verifiedPbActor.is_final_approver
+            verifiedPbActor.is_final_approver ||
+            matchedDbUser?.isLevel1Approver ||
+            matchedDbUser?.isLevel2Approver ||
+            matchedDbUser?.isFinalApprover
         )
     );
 
     const suToken = isBroadLeaveViewer ? await getPbSuperuserToken() : null;
     const effectiveToken = suToken || bearerToken || undefined;
-    const pbRes = await pbListCollectionWithMeta<any>('leave_requests', effectiveToken, {
+    let pbRes = await pbListCollectionWithMeta<any>('leave_requests', effectiveToken, {
       sort: '-created',
-      perPage: '150',
+      perPage: '200',
     });
+    if (!pbRes.ok || pbRes.items.length === 0) {
+      const unsortedRes = await pbListCollectionWithMeta<any>('leave_requests', effectiveToken, {
+        perPage: '200',
+      });
+      if (unsortedRes.items.length > 0 || (!pbRes.ok && unsortedRes.ok)) {
+        pbRes = unsortedRes;
+      }
+    }
 
-    if (pbRes.items.length > 0 && isBroadLeaveViewer && (suToken || actorRole.isSuperAdmin)) {
-      upsertMirroredLeaveRequestsToDb(pbRes.items, { pruneMissing: Boolean(suToken) });
+    if (pbRes.items.length > 0) {
+      upsertMirroredLeaveRequestsToDb(pbRes.items, {
+        pruneMissing: Boolean(suToken && isBroadLeaveViewer),
+      });
     }
 
     const db = readDatabase();

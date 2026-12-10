@@ -57,6 +57,9 @@ import {
   type ActiveUser,
   canAccessHrManagement,
   formatLeaveAttachmentSize,
+  isAdminFinanceAssistantUser,
+  isHrManagerUser,
+  isManagingPartnerUser,
   isSuperAdminUser,
 } from '../../lib/hrSupabase';
 import { getEffectiveUser } from '../../lib/supabase';
@@ -67,6 +70,7 @@ import {
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
+  canActorViewAllLeaveRequests,
   enrichLeaveActorIdentity,
   extractCleanLeaveReason,
   formatLeaveExclusionsClause,
@@ -168,8 +172,19 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
     [propCurrentUser, appCurrentUser]
   );
   const isSuperAdmin = useMemo(() => isSuperAdminUser(effectiveUser as any), [effectiveUser]);
+  const isManagingPartner = useMemo(() => isManagingPartnerUser(effectiveUser as any), [effectiveUser]);
+  const isHrManager = useMemo(() => isHrManagerUser(effectiveUser as any), [effectiveUser]);
+  const isAdminFinanceAssistant = useMemo(
+    () => isAdminFinanceAssistantUser(effectiveUser as any),
+    [effectiveUser]
+  );
   const isFirmHrViewer = useMemo(
-    () => Boolean(isSuperAdmin || canAccessHrManagement(effectiveUser as any)),
+    () =>
+      Boolean(
+        isSuperAdmin ||
+          canAccessHrManagement(effectiveUser as any) ||
+          canActorViewAllLeaveRequests(effectiveUser as any)
+      ),
     [effectiveUser, isSuperAdmin]
   );
   const currentActor = useMemo(() => {
@@ -195,6 +210,14 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
       name:
         effectiveUser.name ||
         (matchedEmp ? `${matchedEmp.first_name} ${matchedEmp.last_name}`.trim() : null),
+      role: (effectiveUser as any).role || null,
+      roleId: (effectiveUser as any).roleId || (effectiveUser as any).role_id || null,
+      roleTitle:
+        (effectiveUser as any).roleTitle ||
+        (effectiveUser as any).role_title ||
+        matchedEmp?.job_title ||
+        null,
+      jobTitle: (effectiveUser as any).jobTitle || matchedEmp?.job_title || null,
       isLevel1Approver: Boolean(
         (effectiveUser as any).isLevel1Approver ??
           (effectiveUser as any).is_level1_approver ??
@@ -214,10 +237,20 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
         (effectiveUser as any).isBranchAdmin ?? (effectiveUser as any).is_branch_admin
       ),
       isSuperAdmin,
+      isManagingPartner,
+      isHrManager,
+      isAdminFinanceAssistant,
       branchId: (effectiveUser as any).branchId || null,
       branchName: (effectiveUser as any).branchName || matchedEmp?.department || null,
     });
-  }, [effectiveUser, employees, isSuperAdmin]);
+  }, [
+    effectiveUser,
+    employees,
+    isSuperAdmin,
+    isManagingPartner,
+    isHrManager,
+    isAdminFinanceAssistant,
+  ]);
   const [workflowTick, setWorkflowTick] = useState(0);
   const currentEatYear = useMemo(() => getCurrentEatYear(), []);
   const [leaveSnapshots, setLeaveSnapshots] = useState<LeaveYearSnapshotRecord[]>(() =>
@@ -364,15 +397,19 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
     return map;
   }, [employees]);
 
+  const visibleBaseRequests = useMemo(() => {
+    void workflowTick;
+    if (!requestsOnly || isFirmHrViewer || canActorViewAllLeaveRequests(currentActor)) {
+      return leaveRequests;
+    }
+    return leaveRequests.filter((l) =>
+      isLeaveRoutedToOrVisibleToActor(currentActor, l as any, isFirmHrViewer)
+    );
+  }, [currentActor, isFirmHrViewer, leaveRequests, requestsOnly, workflowTick]);
+
   const filteredRequests = useMemo(() => {
     void workflowTick;
-    return leaveRequests.filter((l) => {
-      if (
-        requestsOnly &&
-        !isLeaveRoutedToOrVisibleToActor(currentActor, l as any, isFirmHrViewer)
-      ) {
-        return false;
-      }
+    return visibleBaseRequests.filter((l) => {
       const display = getLeaveDisplayStatus(l);
       if (
         leaveStatusFilter !== 'ALL' &&
@@ -389,11 +426,8 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
       return true;
     });
   }, [
-    currentActor,
-    isFirmHrViewer,
-    leaveRequests,
+    visibleBaseRequests,
     leaveStatusFilter,
-    requestsOnly,
     requestsYearFilter,
     workflowTick,
   ]);
@@ -747,7 +781,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
               }`}
             >
               <CalendarClock className="w-3.5 h-3.5" />
-              <span>Requests &amp; Approvals ({leaveRequests.length})</span>
+              <span>Requests &amp; Approvals ({visibleBaseRequests.length})</span>
             </button>
 
             <button

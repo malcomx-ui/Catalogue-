@@ -5,6 +5,9 @@ import {
   submitLeaveRequest,
   getStaffLeaveBalances,
   isAdminFinanceAssistantUser,
+  isHrManagerUser,
+  isManagingPartnerUser,
+  isSuperAdminUser,
   type StaffLeaveBalance,
 } from '../../lib/hrSupabase';
 import {
@@ -69,6 +72,7 @@ import {
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
+  canActorViewAllLeaveRequests,
   checkActiveLeaveRequestRestriction,
   decideLeaveFinal,
   extractCleanLeaveReason,
@@ -301,6 +305,10 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
 
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isAdmin = isUserAdmin(effectiveUser);
+  const canViewAllLeaves = useMemo(
+    () => Boolean(isAdmin || canActorViewAllLeaveRequests(effectiveUser as any)),
+    [isAdmin, effectiveUser]
+  );
 
   // Active sub-tab & selected staff member for dedicated workspace view
   const [activeSubTab, setActiveSubTab] = useState<StaffSubTab>('directory');
@@ -1233,17 +1241,22 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   const filteredLeaves = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return leaveRequests.filter((l) => {
-      if (l.branchName && !matchesActiveBranch(undefined, l.branchName)) return false;
+      if (!canViewAllLeaves && l.branchName && !matchesActiveBranch(undefined, l.branchName)) {
+        return false;
+      }
       if (!q) return true;
+      const display = getLeaveDisplayStatus(l);
       return (
         l.employeeName.toLowerCase().includes(q) ||
         l.employeeEmail.toLowerCase().includes(q) ||
         l.leave_type.toLowerCase().includes(q) ||
         l.reason.toLowerCase().includes(q) ||
-        l.status.toLowerCase().includes(q)
+        l.status.toLowerCase().includes(q) ||
+        display.statusBucket.toLowerCase().includes(q) ||
+        display.badgeLabel.toLowerCase().includes(q)
       );
     });
-  }, [leaveRequests, matchesActiveBranch, searchQuery]);
+  }, [leaveRequests, canViewAllLeaves, matchesActiveBranch, searchQuery]);
 
   const pendingLeaveCount = useMemo(
     () => filteredLeaves.filter((l) => getLeaveDisplayStatus(l).statusBucket === 'Pending').length,
@@ -1274,6 +1287,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             employeeId: (effectiveUser as any).employeeId || (effectiveUser as any).employee_id || null,
             email: effectiveUser.email,
             name: effectiveUser.name,
+            role: (effectiveUser as any).role || null,
+            roleId: (effectiveUser as any).roleId || (effectiveUser as any).role_id || null,
+            roleTitle: (effectiveUser as any).roleTitle || (effectiveUser as any).role_title || null,
             isLevel1Approver: Boolean(
               (effectiveUser as any).isLevel1Approver ?? (effectiveUser as any).is_level1_approver
             ),
@@ -1283,7 +1299,9 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             isFinalApprover: Boolean(
               (effectiveUser as any).isFinalApprover ?? (effectiveUser as any).is_final_approver
             ),
-            isSuperAdmin: Boolean((effectiveUser as any).isSuperAdmin),
+            isSuperAdmin: isSuperAdminUser(effectiveUser as any),
+            isManagingPartner: isManagingPartnerUser(effectiveUser as any),
+            isHrManager: isHrManagerUser(effectiveUser as any),
             isAdminFinanceAssistant: isAdminFinanceAssistantUser(effectiveUser),
             isBranchAdmin: Boolean((effectiveUser as any).isBranchAdmin),
             branchId: effectiveUser.branchId,

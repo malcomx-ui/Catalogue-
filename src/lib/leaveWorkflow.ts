@@ -36,6 +36,13 @@ export interface LeaveActorIdentity {
   employeeId?: string | null;
   email?: string | null;
   name?: string | null;
+  role?: string | null;
+  roleId?: string | null;
+  roleTitle?: string | null;
+  jobTitle?: string | null;
+  isSuperAdmin?: boolean;
+  isManagingPartner?: boolean;
+  isHrManager?: boolean;
   isAdminFinanceAssistant?: boolean;
 }
 
@@ -768,6 +775,30 @@ export function enrichLeaveActorIdentity<T extends LeaveActorIdentity>(
       actor.name ||
       matched?.fullName ||
       (isCurrentSessionUser ? pbRecord?.full_name || pbRecord?.name : null) ||
+      null,
+    role:
+      actor.role ||
+      matched?.role ||
+      (isCurrentSessionUser ? pbRecord?.role : null) ||
+      null,
+    roleId:
+      actor.roleId ||
+      (actor as any).role_id ||
+      matched?.roleId ||
+      (isCurrentSessionUser ? pbRecord?.role_id || pbRecord?.roleId : null) ||
+      null,
+    roleTitle:
+      actor.roleTitle ||
+      (actor as any).role_title ||
+      matched?.roleTitle ||
+      matched?.jobTitle ||
+      (isCurrentSessionUser ? pbRecord?.role_title || pbRecord?.roleTitle || pbRecord?.job_title : null) ||
+      null,
+    jobTitle:
+      actor.jobTitle ||
+      (actor as any).job_title ||
+      matched?.jobTitle ||
+      (isCurrentSessionUser ? pbRecord?.job_title || pbRecord?.jobTitle : null) ||
       null,
   };
 
@@ -2231,9 +2262,141 @@ export function canActorReviewFinal(
 }
 
 /**
+ * Returns true when the actor is permitted to view ALL firm leave requests
+ * (both Pending and Approved, across all branches and statuses):
+ * - Super Admin
+ * - Barbara Nyangoma (barbaranyangoma@mkadvocates.ug)
+ * - Janet Kemigisa (janetkemigisa@mkadvocates.ug)
+ * - Managing Partner (charlesmuhumuza@mkadvocates.ug / managing_partner)
+ * - Their roles & matching admin/finance/HR/executive roles
+ *   (managing_partner, administration_finance, finance_admin, admin_finance_assistant,
+ *   hr_manager, hr_admin, partner, executive, etc.).
+ */
+export function canActorViewAllLeaveRequests(
+  rawActor?: (LeaveActorIdentity & {
+    isSuperAdmin?: boolean;
+    is_super_admin?: boolean;
+    isManagingPartner?: boolean;
+    isHrManager?: boolean;
+    isAdminFinanceAssistant?: boolean;
+    role_id?: string | null;
+    role_title?: string | null;
+    job_title?: string | null;
+    department?: string | null;
+    fullName?: string | null;
+    full_name?: string | null;
+  }) | null
+): boolean {
+  if (!rawActor) return false;
+  const actor = enrichLeaveActorIdentity(rawActor) || rawActor;
+  if (
+    actor.isSuperAdmin === true ||
+    (actor as any).is_super_admin === true ||
+    actor.isManagingPartner === true ||
+    actor.isHrManager === true ||
+    actor.isAdminFinanceAssistant === true
+  ) {
+    return true;
+  }
+
+  const email = cleanToken(actor.email);
+  if (
+    email === 'infosightug@gmail.com' ||
+    email === 'barbaranyangoma@mkadvocates.ug' ||
+    email === 'janetkemigisa@mkadvocates.ug' ||
+    email === 'charlesmuhumuza@mkadvocates.ug'
+  ) {
+    return true;
+  }
+
+  const nameNorm = String(
+    actor.name || (actor as any).fullName || (actor as any).full_name || ''
+  )
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (
+    nameNorm === 'barbara nyangoma' ||
+    nameNorm === 'janet kemigisa' ||
+    nameNorm === 'charles muhumuza'
+  ) {
+    return true;
+  }
+
+  const roleNorm = String(actor.role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const roleIdNorm = String(actor.roleId || (actor as any).role_id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const titleNorm = String(
+    actor.roleTitle ||
+      (actor as any).role_title ||
+      actor.jobTitle ||
+      (actor as any).job_title ||
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  const deptNorm = String((actor as any).department || '').trim().toLowerCase();
+  const combined = `${roleNorm} ${roleIdNorm} ${titleNorm} ${deptNorm}`;
+
+  const allowedRoleCodes = new Set([
+    'super_admin',
+    'role_super_admin',
+    'managing_partner',
+    'role_managing_partner',
+    'partner',
+    'role_partner',
+    'administration_finance',
+    'role_administration_finance',
+    'finance_admin',
+    'role_finance_admin',
+    'finance_administration',
+    'role_finance_administration',
+    'admin_finance_assistant',
+    'role_admin_finance_assistant',
+    'hr_manager',
+    'role_hr_manager',
+    'hr_admin',
+    'role_hr_admin',
+    'human_resources',
+    'human_resource',
+    'people_ops',
+    'executive',
+    'role_executive',
+    'firm_admin',
+    'office_admin',
+  ]);
+
+  if (allowedRoleCodes.has(roleNorm) || allowedRoleCodes.has(roleIdNorm)) {
+    return true;
+  }
+
+  return Boolean(
+    titleNorm.includes('managing partner') ||
+      titleNorm.includes('administration & finance') ||
+      titleNorm.includes('administration and finance') ||
+      titleNorm.includes('finance & administration') ||
+      titleNorm.includes('finance and administration') ||
+      titleNorm.includes('admin & finance') ||
+      titleNorm.includes('admin and finance') ||
+      titleNorm.includes('hr manager') ||
+      titleNorm.includes('human resource') ||
+      titleNorm.includes('head of hr') ||
+      titleNorm.includes('people operations') ||
+      titleNorm.includes('executive') ||
+      /\bhr\b/.test(combined)
+  );
+}
+
+/**
  * Determines whether a leave request is routed to or actionable by the signed-in approver in the Approvals view.
- * Super Admins and HR Management viewers see all firm leave requests; other approvers see requests routed to them
- * (as Level 1 or Final Approver), requests actionable by them, and their own requests.
+ * Super Admins, Barbara Nyangoma, Janet Kemigisa, Managing Partner, and HR/Admin/Finance/Executive roles
+ * see ALL firm leave requests (Pending and Approved across all branches); other approvers see requests
+ * routed to them (as Level 1 or Final Approver), requests actionable by them, and their own requests.
  */
 export function isLeaveRoutedToOrVisibleToActor(
   rawActor: (LeaveActorIdentity & {
@@ -2241,6 +2404,8 @@ export function isLeaveRoutedToOrVisibleToActor(
     isLevel2Approver?: boolean;
     isFinalApprover?: boolean;
     isSuperAdmin?: boolean;
+    isManagingPartner?: boolean;
+    isHrManager?: boolean;
     isBranchAdmin?: boolean;
     isAdminFinanceAssistant?: boolean;
     branchId?: string | null;
@@ -2252,7 +2417,7 @@ export function isLeaveRoutedToOrVisibleToActor(
   if (isFirmHrViewer) return true;
   const actor = enrichLeaveActorIdentity(rawActor);
   if (!actor) return false;
-  if (actor.isSuperAdmin || actor.isAdminFinanceAssistant) return true;
+  if (canActorViewAllLeaveRequests(actor)) return true;
   const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
   const assignedL1 = extractLevel1Identity(meta);
   if (assignedL1 && isSameLeaveIdentity(actor, assignedL1)) {
@@ -3757,9 +3922,22 @@ export async function fetchLiveLeaveRequests(options?: {
     const normalized = normalizeLeaveRecord(raw);
     const id = String(normalized?.id || '').trim();
     if (!id) return;
-    if (!byId.has(id)) {
+    const existing = byId.get(id);
+    if (!existing) {
       byId.set(id, normalized);
+      return;
     }
+    const existingStage = getLeaveDisplayStatus(existing).stage;
+    const incomingStage = getLeaveDisplayStatus(normalized).stage;
+    const preferIncoming =
+      getStageProgressionRank(incomingStage) > getStageProgressionRank(existingStage) ||
+      getLeaveRecordSortTimestamp(normalized) > getLeaveRecordSortTimestamp(existing);
+    byId.set(
+      id,
+      normalizeLeaveRecord(
+        preferIncoming ? { ...existing, ...normalized } : { ...normalized, ...existing }
+      )
+    );
   };
 
   let primaryError: any = null;
