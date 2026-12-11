@@ -218,7 +218,7 @@ async function safePbUpdateWithFieldPruning(
   return res;
 }
 
-import { resolveCanonicalBranchMeta } from './branchRegistry';
+import { resolveCanonicalBranchMeta, resolveFirmDepartment } from './branchRegistry';
 
 function resolveCanonicalBranchFallback(branchId?: string | null, branchName?: string | null): { id: string; name: string } {
   return resolveCanonicalBranchMeta(branchId, branchName);
@@ -874,8 +874,8 @@ export async function ensureEmployeeForUser(
       updatePayload.role_id = roleMeta.roleId;
       updatePayload.role_title = jobTitleLabel;
     }
-    if (shouldInitJobTitle) {
-      updatePayload.job_title = explicitUserJobTitle || jobTitleLabel;
+    if (shouldInitJobTitle && explicitUserJobTitle) {
+      updatePayload.job_title = explicitUserJobTitle;
     }
     if (options?.forceBranchSync || !String(matched.branch_id || '').trim() || !String(matched.branch_name || '').trim()) {
       if (branchIdVal) updatePayload.branch_id = branchIdVal;
@@ -883,7 +883,10 @@ export async function ensureEmployeeForUser(
       updatePayload.branch = branchLabel;
     }
     if (!String(matched.department || '').trim()) {
-      updatePayload.department = branchLabel;
+      updatePayload.department = resolveFirmDepartment(
+        undefined,
+        explicitUserJobTitle || jobTitleLabel
+      );
     }
     const wasNonSystemEmployee = !matched.has_user_account && !matched.is_system_user;
     if (options?.forceStatusSync || wasNonSystemEmployee || !String(matched.status || '').trim()) {
@@ -1025,11 +1028,14 @@ export async function ensureEmployeeForUser(
     role: roleMeta.role,
     role_id: roleMeta.roleId,
     role_title: jobTitleLabel,
-    job_title: explicitUserJobTitle || jobTitleLabel,
+    ...(explicitUserJobTitle ? { job_title: explicitUserJobTitle } : {}),
     ...(branchIdVal ? { branch_id: branchIdVal } : {}),
     branch_name: branchLabel,
     branch: branchLabel,
-    department: branchLabel,
+    department: resolveFirmDepartment(
+      userRecord?.department,
+      explicitUserJobTitle || jobTitleLabel
+    ),
     status: derivedStatus,
     is_active: derivedStatus.toLowerCase() !== 'inactive',
     user_id: validUserId,
@@ -1066,22 +1072,25 @@ export async function ensureEmployeeForUser(
       : {}),
   };
 
-  let ins = await safePbCreate<any>('employees', createPayload);
-  if (ins.error && Number((ins.error as any)?.status ?? (ins.error as any)?.response?.code ?? 0) === 400) {
-    const fieldErrors = (ins.error as any)?.response?.data || (ins.error as any)?.data?.data;
-    if (fieldErrors && typeof fieldErrors === 'object') {
-      const prunedCreate = { ...createPayload };
-      let removedAny = false;
-      Object.keys(fieldErrors).forEach((k) => {
-        if (k && !['full_name', 'first_name', 'last_name', 'email', 'can_approve_leave'].includes(k)) {
-          delete prunedCreate[k];
-          removedAny = true;
-        }
-      });
-      if (removedAny) {
-        ins = await safePbCreate<any>('employees', prunedCreate);
-      }
+  let attemptCreateBody: Record<string, any> = { ...createPayload };
+  let ins = await safePbCreate<any>('employees', attemptCreateBody);
+  for (let i = 0; i < 3; i += 1) {
+    if (!ins.error || Number((ins.error as any)?.status ?? (ins.error as any)?.response?.code ?? 0) !== 400) {
+      break;
     }
+    const fieldErrors = (ins.error as any)?.response?.data || (ins.error as any)?.data?.data;
+    if (!fieldErrors || typeof fieldErrors !== 'object') break;
+    const prunedCreate = { ...attemptCreateBody };
+    let removedAny = false;
+    Object.keys(fieldErrors).forEach((k) => {
+      if (k && !['full_name', 'first_name', 'last_name', 'email', 'can_approve_leave'].includes(k) && k in prunedCreate) {
+        delete prunedCreate[k];
+        removedAny = true;
+      }
+    });
+    if (!removedAny) break;
+    attemptCreateBody = prunedCreate;
+    ins = await safePbCreate<any>('employees', attemptCreateBody);
   }
   if (ins.error || !ins.data?.id) {
     return {

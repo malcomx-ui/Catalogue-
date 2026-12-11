@@ -132,8 +132,10 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
 
   const effectiveActor = getEffectiveUser(currentUser as any);
+  const actorIsSuperAdmin = isStrictSuperAdmin(effectiveActor);
   const actorIsFinanceAssistant =
-    !isStrictSuperAdmin(effectiveActor) && isAnyFinanceAssistant(effectiveActor);
+    !actorIsSuperAdmin && isAnyFinanceAssistant(effectiveActor);
+  const hideSystemAccessRoleFields = !actorIsSuperAdmin;
   const isPrimaryOwner = user.email?.trim().toLowerCase() === 'infosightug@gmail.com';
   const isSelfTarget = Boolean(
     (effectiveActor?.id && user.id && String(effectiveActor.id) === String(user.id)) ||
@@ -180,11 +182,15 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     const canonicalBranchName = selectedBranch.name || resolvedBranchMeta.name || user.branchName;
     const cleanJobTitle = sanitizeRoleInputValue(jobTitle);
 
-    const updates: Partial<User> = actorIsFinanceAssistant
+    const updates: Partial<User> = hideSystemAccessRoleFields
       ? {
           name: name.trim(),
           email: email.trim().toLowerCase(),
-          ...(cleanJobTitle ? { jobTitle: cleanJobTitle, job_title: cleanJobTitle } : {}),
+          ...(cleanJobTitle
+            ? { jobTitle: cleanJobTitle, job_title: cleanJobTitle }
+            : sanitizeRoleInputValue(user.jobTitle || user.job_title)
+            ? { jobTitle: '', job_title: '' }
+            : {}),
           branchId: resolvedBranchMeta.id,
           branchName: canonicalBranchName,
           branch_id: resolvedBranchMeta.id,
@@ -422,17 +428,13 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
             )}
           </div>
 
-          {/* Assigned Role & Station Grid */}
+          {/* System Access Role (Super Admin only) & Station Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
-                Assigned Access Role
-              </label>
-              {actorIsFinanceAssistant ? (
-                <div className="w-full bg-slate-100 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-700 dark:text-slate-300 font-medium">
-                  {selectedRoleObj?.name || user.roleTitle || user.role}
-                </div>
-              ) : (
+            {!hideSystemAccessRoleFields && (
+              <div>
+                <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
+                  System Access Role
+                </label>
                 <select
                   disabled={isPrimaryOwner}
                   value={roleId}
@@ -452,10 +454,10 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                     </option>
                   ))}
                 </select>
-              )}
-            </div>
+              </div>
+            )}
 
-            <div>
+            <div className={hideSystemAccessRoleFields ? 'sm:col-span-2' : ''}>
               <label
                 htmlFor="edit-staff-branch-select"
                 className="block text-slate-700 dark:text-slate-300 font-bold mb-1"
@@ -479,7 +481,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {!actorIsFinanceAssistant && (
+            {!hideSystemAccessRoleFields && (
               <div>
                 <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
                   System Role Display Label
@@ -494,7 +496,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                 />
               </div>
             )}
-            <div className={actorIsFinanceAssistant ? 'sm:col-span-2' : ''}>
+            <div className={hideSystemAccessRoleFields ? 'sm:col-span-2' : ''}>
               <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
                 HR Job Title / Position
               </label>

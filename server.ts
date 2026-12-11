@@ -300,6 +300,7 @@ async function pbPatchUserWithFallback(
             ...(payload.role !== undefined ? { role: payload.role } : {}),
             ...(payload.role_id !== undefined ? { role_id: payload.role_id } : {}),
             ...(payload.role_title !== undefined ? { role_title: payload.role_title } : {}),
+            ...(payload.job_title !== undefined ? { job_title: payload.job_title } : {}),
             ...(payload.is_super_admin !== undefined ? { is_super_admin: payload.is_super_admin } : {}),
             ...(payload.is_branch_admin !== undefined ? { is_branch_admin: payload.is_branch_admin } : {}),
             ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
@@ -367,6 +368,7 @@ async function pbPatchUserWithFallback(
                 role: payload.role ?? lastRes.data.role,
                 role_id: payload.role_id ?? lastRes.data.role_id,
                 role_title: payload.role_title ?? lastRes.data.role_title,
+                ...(payload.job_title !== undefined ? { job_title: payload.job_title } : {}),
                 is_super_admin: payload.is_super_admin ?? lastRes.data.is_super_admin,
                 is_branch_admin: payload.is_branch_admin ?? lastRes.data.is_branch_admin,
                 ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
@@ -403,6 +405,7 @@ async function pbPatchUserWithFallback(
         role: payload.role ?? finalRes.data.role,
         role_id: payload.role_id ?? finalRes.data.role_id,
         role_title: payload.role_title ?? finalRes.data.role_title,
+        ...(payload.job_title !== undefined ? { job_title: payload.job_title } : {}),
         is_super_admin: payload.is_super_admin ?? finalRes.data.is_super_admin,
         is_branch_admin: payload.is_branch_admin ?? finalRes.data.is_branch_admin,
         ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
@@ -8108,35 +8111,19 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
             String(sanitizedPayload.status || 'Active').trim().toLowerCase() !== 'inactive';
         }
 
-        const writeEmployeeWithRetry = async (
-          method: 'POST' | 'PATCH',
-          endpoint: string,
-          body: Record<string, any>
-        ) => {
-          let attemptBody: Record<string, any> = { ...body };
-          let result = await pbRequest<any>(endpoint, { method, token: effectiveToken, body: attemptBody });
-          if (!result.ok && result.status === 400 && result.data?.data && typeof result.data.data === 'object') {
-            const rejectedFields = Object.keys(result.data.data);
-            if (rejectedFields.length > 0) {
-              const pruned = { ...attemptBody };
-              rejectedFields.forEach((f) => {
-                if (!['full_name', 'first_name', 'last_name', 'email'].includes(f)) {
-                  delete pruned[f];
-                }
-              });
-              result = await pbRequest<any>(endpoint, { method, token: effectiveToken, body: pruned });
-            }
-          }
-          return result;
-        };
-
         const pbWriteRes = targetEmpId
-          ? await writeEmployeeWithRetry(
+          ? await pbWriteEmployeeWithFieldPruning(
               'PATCH',
               `/api/collections/employees/records/${encodeURIComponent(targetEmpId)}`,
+              effectiveToken,
               sanitizedPayload
             )
-          : await writeEmployeeWithRetry('POST', '/api/collections/employees/records', sanitizedPayload);
+          : await pbWriteEmployeeWithFieldPruning(
+              'POST',
+              '/api/collections/employees/records',
+              effectiveToken,
+              sanitizedPayload
+            );
 
         if (!pbWriteRes.ok || !pbWriteRes.data?.id) {
           return {

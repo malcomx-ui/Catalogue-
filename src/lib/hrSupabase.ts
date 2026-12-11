@@ -24,7 +24,7 @@ import {
   readDeletedUsersLocally,
   readLocalHrOverrides,
 } from './staffDirectory';
-import { resolveCanonicalBranchMeta } from './branchRegistry';
+import { resolveCanonicalBranchMeta, resolveFirmDepartment } from './branchRegistry';
 import {
   calculateUgandaWorkingDays,
   type PublicHolidayConfig,
@@ -940,7 +940,7 @@ export async function syncFirmUsersToHrModule(options?: {
         : resolveRoleDisplayTitle(roleMeta.role, effectiveRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
       const preservedJobTitle =
         sanitizeRoleInputValue(ov?.job_title || existing?.job_title || u?.job_title || u?.title) ||
-        resolvedRoleLabel;
+        '';
       const preferExistingEmpFields = Boolean(
         existing && existingUpdatedMs > 0 && existingUpdatedMs >= pbUpdatedMs - 5000
       );
@@ -968,10 +968,11 @@ export async function syncFirmUsersToHrModule(options?: {
         role: roleMeta.role,
         role_id: roleMeta.roleId,
         role_title: resolvedRoleLabel,
-        job_title: preservedJobTitle,
-        department:
-          String(existing?.department || '').trim() ||
-          resolveCanonicalBranchMeta(effectiveBranchId, effectiveBranchName).name,
+        job_title: preservedJobTitle || null,
+        department: resolveFirmDepartment(
+          existing?.department,
+          preservedJobTitle || resolvedRoleLabel || roleMeta.role
+        ),
         status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
         created_at: existing?.created_at || u.created,
         user_id: validUserId || existing?.user_id || null,
@@ -1080,7 +1081,7 @@ export async function syncFirmUsersToHrModule(options?: {
           role: roleMeta.role,
           role_id: roleMeta.roleId,
           role_title: resolvedRoleLabel,
-          job_title: row.job_title,
+          ...(row.job_title ? { job_title: row.job_title } : {}),
           department: row.department,
           status: row.status,
           user_id: validUserId,
@@ -1122,7 +1123,9 @@ export async function syncFirmUsersToHrModule(options?: {
                 role_title: resolvedRoleLabel,
                 ...(sanitizeRoleInputValue(matchedLive.job_title) && !isPlaceholderRoleValue(matchedLive.job_title)
                   ? {}
-                  : { job_title: row.job_title }),
+                  : row.job_title
+                  ? { job_title: row.job_title }
+                  : {}),
                 is_employee: true,
                 has_user_account: true,
                 is_system_user: true,
@@ -1240,7 +1243,7 @@ export async function syncFirmUsersToHrModule(options?: {
               role: roleMeta.role,
               role_id: roleMeta.roleId,
               role_title: resolvedRoleLabel,
-              ...(jobTitleNeedsInit ? { job_title: row.job_title } : {}),
+              ...(jobTitleNeedsInit && row.job_title ? { job_title: row.job_title } : {}),
               is_employee: true,
               has_user_account: true,
               is_system_user: true,
