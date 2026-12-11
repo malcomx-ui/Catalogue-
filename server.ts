@@ -1215,8 +1215,29 @@ function upsertMirroredEmployeesToDb(
         (uid ? existingByUserId.get(uid) : undefined) ||
         (em ? existingByEmail.get(em) : undefined);
       const preservedFlags = mergeApproverFlagsServer(prev, emp);
+      const pickNonEmpty = (nextVal: any, prevVal: any) => {
+        const n = typeof nextVal === 'string' ? nextVal.trim() : nextVal;
+        if (n !== undefined && n !== null && n !== '') return nextVal;
+        const p = typeof prevVal === 'string' ? prevVal.trim() : prevVal;
+        return p !== undefined && p !== null && p !== '' ? prevVal : undefined;
+      };
+      const preservedBranchRole: Record<string, any> = {};
+      if (prev) {
+        const bId = pickNonEmpty(emp?.branch_id, prev.branch_id);
+        const bName = pickNonEmpty(emp?.branch_name, prev.branch_name);
+        const bShort = pickNonEmpty(emp?.branch, prev.branch);
+        const rVal = pickNonEmpty(emp?.role, prev.role);
+        const rId = pickNonEmpty(emp?.role_id, prev.role_id);
+        const rTitle = pickNonEmpty(emp?.role_title, prev.role_title);
+        if (bId !== undefined) preservedBranchRole.branch_id = bId;
+        if (bName !== undefined) preservedBranchRole.branch_name = bName;
+        if (bShort !== undefined) preservedBranchRole.branch = bShort;
+        if (rVal !== undefined) preservedBranchRole.role = rVal;
+        if (rId !== undefined) preservedBranchRole.role_id = rId;
+        if (rTitle !== undefined) preservedBranchRole.role_title = rTitle;
+      }
       const merged = prev
-        ? { ...prev, ...emp, ...preservedFlags, id: empId || prev.id || matchedKey }
+        ? { ...prev, ...emp, ...preservedBranchRole, ...preservedFlags, id: empId || prev.id || matchedKey }
         : { ...emp, ...preservedFlags, id: empId || matchedKey };
       const finalKey = String(merged.id || matchedKey);
       if (finalKey !== matchedKey) {
@@ -7440,6 +7461,73 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         }
       : {};
 
+    const rawBranchIdInput = String(sanitizedPayload.branch_id || req.body?.branchId || '').trim();
+    const rawBranchNameInput = String(
+      sanitizedPayload.branch_name || sanitizedPayload.branch || ''
+    ).trim();
+    const hasExplicitBranch = Boolean(rawBranchIdInput || rawBranchNameInput);
+    const explicitBranchMeta = hasExplicitBranch
+      ? resolveCanonicalBranch(rawBranchIdInput, rawBranchNameInput)
+      : null;
+    if (explicitBranchMeta) {
+      sanitizedPayload.branch_id = explicitBranchMeta.id;
+      sanitizedPayload.branch_name = explicitBranchMeta.name;
+      sanitizedPayload.branch = explicitBranchMeta.name;
+      if (!String(sanitizedPayload.department || '').trim()) {
+        sanitizedPayload.department = explicitBranchMeta.name;
+      }
+    }
+
+    const rawRoleIdInput = String(sanitizedPayload.role_id || req.body?.roleId || '').trim();
+    const rawRoleInput = String(sanitizedPayload.role || '').trim();
+    const rawRoleTitleInput = String(
+      sanitizedPayload.role_title || sanitizedPayload.job_title || ''
+    ).trim();
+    const hasExplicitRole = Boolean(rawRoleIdInput || rawRoleInput || sanitizedPayload.role_title);
+    const explicitRoleMeta = hasExplicitRole
+      ? resolveCanonicalRole(
+          rawRoleIdInput || rawRoleInput,
+          rawRoleTitleInput,
+          undefined,
+          cleanEmail
+        )
+      : null;
+    if (explicitRoleMeta) {
+      const isCustomRole =
+        rawRoleIdInput.startsWith('role-custom-') || rawRoleInput.startsWith('role-custom-');
+      sanitizedPayload.role_id = isCustomRole
+        ? rawRoleIdInput || rawRoleInput
+        : explicitRoleMeta.roleId;
+      sanitizedPayload.role = isCustomRole
+        ? rawRoleIdInput || rawRoleInput
+        : explicitRoleMeta.role;
+      sanitizedPayload.role_title = String(
+        sanitizedPayload.role_title ||
+          (isCustomRole ? rawRoleTitleInput : explicitRoleMeta.roleTitle) ||
+          explicitRoleMeta.roleTitle
+      ).trim();
+      if (!String(sanitizedPayload.job_title || '').trim() && sanitizedPayload.role_title) {
+        sanitizedPayload.job_title = sanitizedPayload.role_title;
+      }
+    }
+
+    const authoritativeBranchRoleOverlay: Record<string, any> = {
+      ...(explicitBranchMeta
+        ? {
+            branch_id: explicitBranchMeta.id,
+            branch_name: explicitBranchMeta.name,
+            branch: explicitBranchMeta.name,
+          }
+        : {}),
+      ...(explicitRoleMeta
+        ? {
+            role_id: sanitizedPayload.role_id,
+            role: sanitizedPayload.role,
+            role_title: sanitizedPayload.role_title,
+          }
+        : {}),
+    };
+
     if (!profileSyncOnly) {
       const saveResult = await withServerEmployeeUpsertLock(async () => {
         // Resolve authoritative PocketBase `employees` record ID in strict canonical priority:
@@ -7562,6 +7650,7 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         return {
           employee: {
             ...pbWriteRes.data,
+            ...authoritativeBranchRoleOverlay,
             ...authoritativeEmployeeFlagOverlay,
           },
         };
@@ -7599,6 +7688,7 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       // so toggling flags persists across reloads even if PocketBase `employees` lacks those columns.
       const mirrorSnapshot: Record<string, any> = {
         ...sanitizedPayload,
+        ...authoritativeBranchRoleOverlay,
         ...authoritativeEmployeeFlagOverlay,
         ...(requestedEmployeeId ? { id: requestedEmployeeId } : {}),
         ...(requestedUserId ? { user_id: requestedUserId } : {}),
@@ -7629,6 +7719,7 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         employee: savedEmployee,
         linkedUserId: null,
         persistedInPocketBase: Boolean(savedEmployee?.id || profileSyncOnly),
+        authMode,
       });
     }
 
@@ -7663,11 +7754,22 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       userSyncPatch.employee_id = finalEmpId;
     }
     if (canSyncProfileDetails) {
-      if (sanitizedPayload.job_title) {
-        userSyncPatch.role_title = String(sanitizedPayload.job_title).trim();
+      const syncedRoleTitle = String(
+        sanitizedPayload.role_title || sanitizedPayload.job_title || ''
+      ).trim();
+      if (syncedRoleTitle) {
+        userSyncPatch.role_title = syncedRoleTitle;
       }
-      if (sanitizedPayload.department) {
-        const bMeta = resolveCanonicalBranch(req.body?.branchId, sanitizedPayload.department);
+      if (explicitRoleMeta && actorRole.isSuperAdmin) {
+        userSyncPatch.role = sanitizedPayload.role;
+        userSyncPatch.role_id = sanitizedPayload.role_id;
+        userSyncPatch.is_super_admin = Boolean(explicitRoleMeta.isSuperAdmin);
+        userSyncPatch.is_branch_admin = Boolean(explicitRoleMeta.isBranchAdmin);
+      }
+      if (explicitBranchMeta || sanitizedPayload.department) {
+        const bMeta =
+          explicitBranchMeta ||
+          resolveCanonicalBranch(req.body?.branchId, sanitizedPayload.department);
         userSyncPatch.branch_id = bMeta.id;
         userSyncPatch.branch_name = bMeta.name;
         userSyncPatch.branch = bMeta.name;
@@ -7710,9 +7812,13 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         if (idx >= 0) {
           const prevUser = db.users[idx] as any;
           const bMeta =
-            canSyncProfileDetails && sanitizedPayload.department
-              ? resolveCanonicalBranch(req.body?.branchId || prevUser.branchId, sanitizedPayload.department)
+            canSyncProfileDetails && (explicitBranchMeta || sanitizedPayload.department)
+              ? explicitBranchMeta ||
+                resolveCanonicalBranch(req.body?.branchId || prevUser.branchId, sanitizedPayload.department)
               : null;
+          const syncedRoleTitle = String(
+            sanitizedPayload.role_title || sanitizedPayload.job_title || ''
+          ).trim();
           db.users[idx] = {
             ...prevUser,
             ...(sanitizedPayload.full_name ? { name: String(sanitizedPayload.full_name).trim(), full_name: String(sanitizedPayload.full_name).trim() } : {}),
@@ -7721,8 +7827,17 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
               ? { date_of_birth: sanitizedPayload.date_of_birth, dateOfBirth: sanitizedPayload.date_of_birth }
               : {}),
             ...(finalEmpId ? { employeeId: finalEmpId, employee_id: finalEmpId } : {}),
-            ...(canSyncProfileDetails && sanitizedPayload.job_title
-              ? { roleTitle: String(sanitizedPayload.job_title).trim(), role_title: String(sanitizedPayload.job_title).trim() }
+            ...(canSyncProfileDetails && syncedRoleTitle
+              ? { roleTitle: syncedRoleTitle, role_title: syncedRoleTitle }
+              : {}),
+            ...(canSyncProfileDetails && explicitRoleMeta && actorRole.isSuperAdmin
+              ? {
+                  role: sanitizedPayload.role,
+                  roleId: sanitizedPayload.role_id,
+                  role_id: sanitizedPayload.role_id,
+                  isSuperAdmin: Boolean(explicitRoleMeta.isSuperAdmin),
+                  isBranchAdmin: Boolean(explicitRoleMeta.isBranchAdmin),
+                }
               : {}),
             ...(bMeta
               ? { branchId: bMeta.id, branch_id: bMeta.id, branchName: bMeta.name, branch_name: bMeta.name, branch: bMeta.name }
@@ -7750,23 +7865,31 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
           };
           writeDatabase(db);
         } else if (cleanEmail) {
-          const bMeta = resolveCanonicalBranch(req.body?.branchId, sanitizedPayload.department);
-          const inferredRole = resolveCanonicalRole(
-            sanitizedPayload.role_id || sanitizedPayload.role,
-            sanitizedPayload.job_title,
-            undefined,
-            cleanEmail
-          );
+          const bMeta =
+            explicitBranchMeta ||
+            resolveCanonicalBranch(req.body?.branchId, sanitizedPayload.department);
+          const inferredRole =
+            explicitRoleMeta ||
+            resolveCanonicalRole(
+              sanitizedPayload.role_id || req.body?.roleId || sanitizedPayload.role,
+              sanitizedPayload.role_title || sanitizedPayload.job_title,
+              undefined,
+              cleanEmail
+            );
+          const finalRoleTitle = String(
+            sanitizedPayload.role_title || sanitizedPayload.job_title || inferredRole.roleTitle
+          ).trim();
           db.users.push({
             id: linkedUserId || finalEmpId || randomUUID(),
             email: cleanEmail,
             name: String(sanitizedPayload.full_name || cleanEmail.split('@')[0]).trim(),
             full_name: String(sanitizedPayload.full_name || cleanEmail.split('@')[0]).trim(),
             phone: sanitizedPayload.phone_number || '',
-            role: inferredRole.role,
-            roleId: inferredRole.roleId,
-            roleTitle: String(sanitizedPayload.job_title || inferredRole.roleTitle).trim(),
-            role_title: String(sanitizedPayload.job_title || inferredRole.roleTitle).trim(),
+            role: sanitizedPayload.role || inferredRole.role,
+            roleId: sanitizedPayload.role_id || inferredRole.roleId,
+            role_id: sanitizedPayload.role_id || inferredRole.roleId,
+            roleTitle: finalRoleTitle,
+            role_title: finalRoleTitle,
             branchId: bMeta.id,
             branch_id: bMeta.id,
             branchName: bMeta.name,

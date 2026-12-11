@@ -7,6 +7,7 @@ import {
   isStrictSuperAdmin,
   isAnyFinanceAssistant,
 } from '../../lib/supabase';
+import { CANONICAL_FIRM_BRANCH_SEEDS } from '../../lib/branchRegistry';
 import {
   UserCheck,
   Building2,
@@ -63,9 +64,21 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     const matchedRole = roles.find((r) => r.id === initialRoleId);
     return matchedRole?.name || '';
   });
+  const branchOptions = React.useMemo(() => {
+    const byId = new Map<string, { id: string; name: string }>();
+    (branches || []).forEach((b) => {
+      if (b?.id && b?.name) byId.set(b.id, { id: b.id, name: b.name });
+    });
+    CANONICAL_FIRM_BRANCH_SEEDS.forEach((seed) => {
+      if (!byId.has(seed.id)) {
+        byId.set(seed.id, { id: seed.id, name: seed.branch_name });
+      }
+    });
+    return Array.from(byId.values());
+  }, [branches]);
   const [branchId, setBranchId] = useState(() => {
-    const matched = branches.find((b) => b.id === user.branchId || b.name === user.branchName);
-    return matched?.id || resolveBranchMeta(user.branchId, user.branchName).id || branches[0]?.id || 'kla-hq';
+    const matched = branchOptions.find((b) => b.id === user.branchId || b.name === user.branchName);
+    return matched?.id || resolveBranchMeta(user.branchId, user.branchName).id || branchOptions[0]?.id || 'kla-hq';
   });
   const [rollNo, setRollNo] = useState(user.advocateRollNo || '');
   const [mustChangePassword, setMustChangePassword] = useState(user.mustChangePassword ?? false);
@@ -155,15 +168,23 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     const resolvedIsSuperAdmin = isCustomRole ? false : roleMeta.isSuperAdmin;
     const resolvedIsBranchAdmin = isCustomRole ? false : roleMeta.isBranchAdmin;
 
-    const selectedBranch = branches.find((b) => b.id === branchId) || branches[0];
-    const resolvedBranchMeta = resolveBranchMeta(selectedBranch?.id || branchId, selectedBranch?.name || user.branchName);
+    const selectedBranch = branchOptions.find((b) => b.id === branchId);
+    if (!branchId || !selectedBranch) {
+      setError('Office / Branch Station is required. Please select a firm branch before saving.');
+      return;
+    }
+    const resolvedBranchMeta = resolveBranchMeta(selectedBranch.id, selectedBranch.name || user.branchName);
+    const canonicalBranchName = selectedBranch.name || resolvedBranchMeta.name || user.branchName;
 
     const updates: Partial<User> = actorIsFinanceAssistant
       ? {
           name: name.trim(),
           email: email.trim().toLowerCase(),
           branchId: resolvedBranchMeta.id,
-          branchName: selectedBranch?.name || resolvedBranchMeta.name || user.branchName,
+          branchName: canonicalBranchName,
+          branch_id: resolvedBranchMeta.id,
+          branch_name: canonicalBranchName,
+          branch: canonicalBranchName,
           advocateRollNo: rollNo.trim() || undefined,
           employeeId: user.employeeId || user.employee_id || null,
           employee_id: user.employeeId || user.employee_id || null,
@@ -172,14 +193,19 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
           name: name.trim(),
           email: email.trim().toLowerCase(),
           roleId: resolvedRoleId,
+          role_id: resolvedRoleId,
           role: resolvedRole,
           roleTitle: resolvedRoleTitle,
+          role_title: resolvedRoleTitle,
           isSuperAdmin: resolvedIsSuperAdmin,
           isBranchAdmin: resolvedIsBranchAdmin,
           can_import_mortgages: resolvedIsSuperAdmin || isRoleSuperAdmin ? true : canImportMortgagesFlag,
           canImportMortgages: resolvedIsSuperAdmin || isRoleSuperAdmin ? true : canImportMortgagesFlag,
           branchId: resolvedBranchMeta.id,
-          branchName: selectedBranch?.name || resolvedBranchMeta.name || user.branchName,
+          branchName: canonicalBranchName,
+          branch_id: resolvedBranchMeta.id,
+          branch_name: canonicalBranchName,
+          branch: canonicalBranchName,
           advocateRollNo: rollNo.trim() || undefined,
           mustChangePassword,
           isEmployee: isEmployeeFlag,
@@ -420,15 +446,20 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
-                Office / Branch Station
+              <label
+                htmlFor="edit-staff-branch-select"
+                className="block text-slate-700 dark:text-slate-300 font-bold mb-1"
+              >
+                Office / Branch Station <span className="text-rose-500">*</span>
               </label>
               <select
+                id="edit-staff-branch-select"
+                required
                 value={branchId}
                 onChange={(e) => setBranchId(e.target.value)}
                 className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400"
               >
-                {branches.map((b) => (
+                {branchOptions.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>

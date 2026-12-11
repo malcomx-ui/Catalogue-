@@ -49,10 +49,13 @@ import { useApp } from '../context/AppContext';
 import { SupabaseService } from '../lib/supabase';
 import {
   CANONICAL_ROLE_IDS,
+  CANONICAL_ROLE_TITLES,
   resolveCanonicalRoleFromTitle,
   resolveCanonicalRoleMeta,
   resolveRoleDisplayTitle,
+  type CanonicalUserRole,
 } from '../types';
+import { CANONICAL_FIRM_BRANCH_SEEDS } from '../lib/branchRegistry';
 import { showCleanMessage } from '../utils/notification';
 import { emitStaffBirthdaysUpdated, STAFF_BIRTHDAYS_UPDATED_EVENT } from '../utils/birthdayAlerts';
 import {
@@ -183,6 +186,12 @@ export interface HrEmployee {
   date_of_birth: string | null;
   job_title: string | null;
   department: string | null;
+  branch_id?: string | null;
+  branch_name?: string | null;
+  branch?: string | null;
+  role?: string | null;
+  role_id?: string | null;
+  role_title?: string | null;
   status: string;
   created_at?: string;
   user_id?: string | null;
@@ -282,12 +291,19 @@ function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
     date_of_birth: member.dateOfBirth || null,
     job_title: member.jobTitle || member.roleTitle || null,
     department: member.department || member.branchName || null,
+    branch_id: member.branchId || null,
+    branch_name: member.branchName || null,
+    branch: member.branch || member.branchName || null,
+    role: member.role || null,
+    role_id: member.roleId || null,
+    role_title: member.roleTitle || null,
     status: member.status || 'Active',
     created_at: member.createdAt || undefined,
     user_id: member.userId || null,
     is_employee: member.isEmployee,
     has_user_account: member.hasUserAccount,
     is_system_user: member.isSystemUser,
+    can_approve_leave: Boolean(member.canApproveLeave),
     is_level1_approver: Boolean(member.isLevel1Approver),
     is_level2_approver: Boolean(member.isLevel2Approver),
     is_final_approver: Boolean(member.isFinalApprover),
@@ -731,6 +747,7 @@ async function saveEmployeeViaServerApi(input: {
   userId?: string | null;
   email?: string | null;
   branchId?: string | null;
+  roleId?: string | null;
   payload: Record<string, any>;
   isFinanceAssistant?: boolean;
   profileSyncOnly?: boolean;
@@ -881,6 +898,7 @@ interface RawFirmUserProfile {
   role_id?: string | null;
   role_title?: string | null;
   title?: string | null;
+  branch_id?: string | null;
   branch?: string | null;
   branch_name?: string | null;
   branchName?: string | null;
@@ -923,9 +941,21 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     email: profile.email,
   });
   const { first_name, last_name } = splitStaffName(resolvedFullName, profile.email);
+  const branchMeta = resolveCanonicalBranchMeta(
+    profile.branch_id,
+    profile.branch_name || profile.branchName || profile.branch
+  );
   const branchLabel =
     (profile.branch_name || profile.branchName || profile.branch || '').trim() ||
-    'Kampala Central (Head Office)';
+    branchMeta.name;
+  const roleMeta = resolveCanonicalRoleMeta(
+    profile.role,
+    profile.role_id,
+    undefined,
+    profile.email,
+    profile.role_title || profile.title
+  );
+  const resolvedTitle = formatFirmRoleTitle(profile.role, profile.role_title || profile.title, profile.role_id);
   return {
     id: profile.id,
     full_name: resolvedFullName,
@@ -934,14 +964,24 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     email: profile.email ? profile.email.trim() : null,
     phone_number: profile.phone ? String(profile.phone).trim() : null,
     date_of_birth: extractDobFromRecord(profile),
-    job_title: formatFirmRoleTitle(profile.role, profile.role_title || profile.title, profile.role_id),
+    job_title: resolvedTitle,
     department: branchLabel,
+    branch_id: branchMeta.id,
+    branch_name: branchLabel,
+    branch: branchLabel,
+    role: roleMeta.role,
+    role_id: roleMeta.roleId,
+    role_title: resolvedTitle,
     status: profile.is_suspended ? 'Inactive' : 'Active',
     created_at: profile.created_at || undefined,
     user_id: isValidPocketBaseId(profile.id) ? profile.id : null,
     is_employee: profile.is_employee !== undefined && profile.is_employee !== null ? Boolean(profile.is_employee) : true,
     has_user_account: true,
     is_system_user: true,
+    can_approve_leave: Boolean(
+      profile.can_approve_leave ??
+        (profile.is_level1_approver || profile.is_level2_approver || profile.is_final_approver)
+    ),
     is_level1_approver: Boolean(profile.is_level1_approver),
     is_level2_approver: Boolean(profile.is_level2_approver),
     is_final_approver: Boolean(profile.is_final_approver),
@@ -1086,6 +1126,7 @@ async function fetchConnectedFirmProfiles(
           role: row.role || null,
           role_id: row.role_id || row.roleId || null,
           role_title: row.role_title || row.roleTitle || null,
+          branch_id: row.branch_id || row.branchId || null,
           branch: row.branch || row.branch_name || null,
           branch_name: row.branch_name || row.branch || null,
           is_suspended: Boolean(row.is_suspended),
@@ -1135,6 +1176,7 @@ async function fetchConnectedFirmProfiles(
           role: u.role,
           role_id: u.roleId || u.role_id || null,
           role_title: u.roleTitle || u.title || null,
+          branch_id: u.branchId || u.branch_id || null,
           branch_name: u.branchName || u.branch || null,
           is_suspended: u.isSuspended || u.isActive === false,
           updated_at: u.updated || u.updated_at || u.updatedAt || null,
@@ -1234,11 +1276,36 @@ function mergeEmployeesWithFirmProfiles(
         : matchedProfile?.role_title || matchedProfile?.title || emp.job_title || overrideAny.role_title || overrideAny.job_title || '';
     const resolvedMergedJobTitle = matchedProfile
       ? formatFirmRoleTitle(
-          overrideAny.role || matchedProfile.role,
+          overrideAny.role || emp.role || matchedProfile.role,
           mergedRoleTitleCandidate,
-          overrideAny.role_id || matchedProfile.role_id
+          overrideAny.role_id || emp.role_id || matchedProfile.role_id
         )
-      : String(mergedRoleTitleCandidate || '').trim() || 'Unassigned Role';
+      : String(mergedRoleTitleCandidate || '').trim() ||
+        formatFirmRoleTitle(overrideAny.role || emp.role, emp.role_title || emp.job_title, overrideAny.role_id || emp.role_id);
+
+    const mergedRoleMeta = resolveCanonicalRoleMeta(
+      overrideAny.role || emp.role || matchedProfile?.role,
+      overrideAny.role_id || emp.role_id || matchedProfile?.role_id,
+      undefined,
+      emp.email || matchedProfile?.email,
+      resolvedMergedJobTitle
+    );
+    const rawMergedBranchId = String(
+      overrideAny.branch_id || emp.branch_id || matchedProfile?.branch_id || ''
+    ).trim();
+    const rawMergedBranchName = String(
+      overrideAny.branch_name ||
+        overrideAny.branch ||
+        emp.branch_name ||
+        emp.branch ||
+        matchedProfile?.branch_name ||
+        matchedProfile?.branch ||
+        ''
+    ).trim();
+    const mergedBranchMeta =
+      rawMergedBranchId || rawMergedBranchName
+        ? resolveCanonicalBranchMeta(rawMergedBranchId, rawMergedBranchName)
+        : resolveCanonicalBranchMeta(null, emp.department);
 
     const explicitOverrideDob = extractExplicitDobUpdate(override);
     const resolvedDob = explicitOverrideDob.present
@@ -1304,6 +1371,12 @@ function mergeEmployeesWithFirmProfiles(
       id: emp.id,
       date_of_birth: resolvedDob,
       job_title: resolvedMergedJobTitle,
+      branch_id: mergedBranchMeta.id,
+      branch_name: rawMergedBranchName || mergedBranchMeta.name,
+      branch: rawMergedBranchName || mergedBranchMeta.name,
+      role: mergedRoleMeta.role,
+      role_id: mergedRoleMeta.roleId,
+      role_title: resolvedMergedJobTitle || mergedRoleMeta.roleTitle,
       user_id: hasSystemAccount ? linkedUid : null,
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasSystemAccount,
@@ -2555,6 +2628,58 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     }).length;
   }, [employees, currentEatMonthInfo.month]);
 
+  const canonicalBranchOptions = useMemo(() => {
+    const byId = new Map<string, { id: string; name: string; isHeadquarters?: boolean }>();
+    (branches || []).forEach((b) => {
+      if (!b) return;
+      const meta = resolveCanonicalBranchMeta(b.id, b.name);
+      const id = String(b.id || meta.id).trim();
+      const name = String(b.name || meta.name).trim();
+      if (id && name && !byId.has(id)) {
+        byId.set(id, { id, name, isHeadquarters: b.isHeadquarters || id === 'kla-hq' });
+      }
+    });
+    CANONICAL_FIRM_BRANCH_SEEDS.forEach((seed) => {
+      if (!byId.has(seed.id)) {
+        byId.set(seed.id, {
+          id: seed.id,
+          name: seed.branch_name,
+          isHeadquarters: seed.isHeadquarters,
+        });
+      }
+    });
+    return Array.from(byId.values());
+  }, [branches]);
+
+  const canonicalRoleOptions = useMemo(() => {
+    const byId = new Map<
+      string,
+      { id: string; role: string; name: string; isSuperAdmin?: boolean }
+    >();
+    (roles || []).forEach((r) => {
+      if (!r?.id) return;
+      const meta = resolveCanonicalRoleMeta(r.id, r.id, Boolean(r.isSuperAdmin), undefined, r.name);
+      byId.set(r.id, {
+        id: r.id,
+        role: meta.role,
+        name: r.name || meta.roleTitle,
+        isSuperAdmin: Boolean(r.isSuperAdmin || meta.isSuperAdmin),
+      });
+    });
+    (Object.keys(CANONICAL_ROLE_TITLES) as CanonicalUserRole[]).forEach((roleKey) => {
+      const roleId = CANONICAL_ROLE_IDS[roleKey];
+      if (!byId.has(roleId)) {
+        byId.set(roleId, {
+          id: roleId,
+          role: roleKey,
+          name: CANONICAL_ROLE_TITLES[roleKey],
+          isSuperAdmin: roleKey === 'super_admin',
+        });
+      }
+    });
+    return Array.from(byId.values());
+  }, [roles]);
+
   const departmentsList = useMemo(() => {
     const set = new Set<string>(DEPARTMENTS);
     employees.forEach((e) => {
@@ -2602,6 +2727,19 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   // Employee CRUD handlers
   const openAddEmployee = () => {
     if (!canAddEmployees) return;
+    const defaultRoleOption =
+      canonicalRoleOptions.find((r) => r.id === 'role-advocate') ||
+      canonicalRoleOptions[0] || {
+        id: 'role-advocate',
+        role: 'lawyer',
+        name: CANONICAL_ROLE_TITLES.lawyer,
+      };
+    const defaultBranchOption =
+      canonicalBranchOptions.find((b) => b.id === 'kla-hq' || b.isHeadquarters) ||
+      canonicalBranchOptions[0] || {
+        id: 'kla-hq',
+        name: 'Kampala Central (Head Office)',
+      };
     setEditingEmployee(null);
     setEmpForm({
       first_name: '',
@@ -2615,8 +2753,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       is_employee: true,
       has_user_account: false,
       user_id: '',
-      user_role_id: roles.find((r) => r.id === 'role-advocate')?.id || roles[0]?.id || 'role-advocate',
-      user_branch_id: branches.find((b) => b.id === 'kla-hq' || b.isHeadquarters)?.id || branches[0]?.id || 'kla-hq',
+      user_role_id: defaultRoleOption.id,
+      user_branch_id: defaultBranchOption.id,
       user_password: 'MK@Law2026',
       is_level1_approver: false,
       is_level2_approver: false,
@@ -2649,12 +2787,25 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         matchedActiveSystemUser
     );
     const inferredRoleMeta = resolveCanonicalRoleMeta(
-      matchedUser?.role,
-      matchedUser?.roleId,
+      emp.role || matchedUser?.role,
+      emp.role_id || matchedUser?.roleId,
       matchedUser?.isSuperAdmin,
       emp.email || matchedUser?.email,
-      emp.job_title || matchedUser?.roleTitle
+      emp.role_title || emp.job_title || matchedUser?.roleTitle
     );
+    const resolvedBranchMetaForEdit = resolveCanonicalBranchMeta(
+      emp.branch_id || matchedUser?.branchId,
+      emp.branch_name || emp.branch || matchedUser?.branchName || emp.department
+    );
+    const matchedBranchOption =
+      canonicalBranchOptions.find((b) => b.id === resolvedBranchMetaForEdit.id) ||
+      canonicalBranchOptions.find((b) => b.name === (emp.branch_name || emp.branch || emp.department)) ||
+      canonicalBranchOptions[0];
+    const matchedRoleOption =
+      canonicalRoleOptions.find((r) => r.id === (emp.role_id || inferredRoleMeta.roleId)) ||
+      canonicalRoleOptions.find((r) => r.id === matchedUser?.roleId) ||
+      canonicalRoleOptions.find((r) => r.id === 'role-advocate') ||
+      canonicalRoleOptions[0];
     setEditingEmployee(emp);
     setEmpForm({
       first_name: emp.first_name || '',
@@ -2662,22 +2813,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       email: emp.email || '',
       phone_number: emp.phone_number || '',
       date_of_birth: toDobInputValue(extractDobFromRecord(emp)),
-      job_title: emp.job_title || '',
+      job_title: emp.job_title || emp.role_title || '',
       department: emp.department || DEPARTMENTS[0],
       status: emp.status || 'Active',
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasLinkedAccount,
       user_id: String(emp.user_id || emp.linked_profile_id || matchedUser?.id || ''),
-      user_role_id:
-        inferredRoleMeta.roleId ||
-        matchedUser?.roleId ||
-        roles.find((r) => r.id === 'role-advocate')?.id ||
-        'role-advocate',
-      user_branch_id:
-        matchedUser?.branchId ||
-        branches.find((b) => b.name === emp.department)?.id ||
-        branches[0]?.id ||
-        'kla-hq',
+      user_role_id: matchedRoleOption?.id || 'role-advocate',
+      user_branch_id: matchedBranchOption?.id || 'kla-hq',
       user_password: 'MK@Law2026',
       ...(() => {
         const rawL1 = Boolean(
@@ -2819,6 +2962,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       showCleanMessage('First name and last name are required.', 'warning');
       return;
     }
+    const selectedBranchObj = canonicalBranchOptions.find(
+      (b) => b.id === String(empForm.user_branch_id || '').trim()
+    );
+    if (!empForm.user_branch_id.trim() || !selectedBranchObj) {
+      showCleanMessage(
+        'Office / Branch Station is required. Please select a valid branch station before saving.',
+        'warning'
+      );
+      return;
+    }
     const isCreatingNewEmployee = !editingEmployee;
     const canConvertEmployeeToSystemUser = Boolean(editingEmployee && isSuperAdmin);
 
@@ -2827,6 +2980,27 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       showCleanMessage('An email address is required when creating or linking a system user account.', 'warning');
       return;
     }
+
+    const resolvedBranchMeta = resolveCanonicalBranchMeta(
+      selectedBranchObj.id,
+      selectedBranchObj.name
+    );
+    const canonicalBranchName = selectedBranchObj.name || resolvedBranchMeta.name;
+    const selectedRoleObj = canonicalRoleOptions.find(
+      (r) => r.id === String(empForm.user_role_id || '').trim()
+    );
+    const explicitJobTitleInput = empForm.job_title.trim();
+    const selectedRoleMeta = resolveCanonicalRoleMeta(
+      selectedRoleObj?.role || empForm.user_role_id || 'lawyer',
+      selectedRoleObj?.id || empForm.user_role_id || 'role-advocate',
+      Boolean(selectedRoleObj?.isSuperAdmin),
+      cleanEmail || undefined,
+      explicitJobTitleInput || selectedRoleObj?.name
+    );
+    const resolvedAssignedRoleTitle =
+      explicitJobTitleInput ||
+      selectedRoleObj?.name ||
+      selectedRoleMeta.roleTitle;
 
     setSavingEmployee(true);
     setErrorMsg(null);
@@ -2901,6 +3075,19 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         )
       : Boolean(effectiveL1 || effectiveL2 || effectiveFinal);
 
+    const effectiveRoleForSave =
+      isFinanceAssistant && editingEmployee
+        ? (editingEmployee.role || selectedRoleMeta.role)
+        : selectedRoleMeta.role;
+    const effectiveRoleIdForSave =
+      isFinanceAssistant && editingEmployee
+        ? (editingEmployee.role_id || selectedRoleMeta.roleId)
+        : selectedRoleMeta.roleId;
+    const effectiveRoleTitleForSave =
+      isFinanceAssistant && editingEmployee
+        ? (explicitJobTitleInput || editingEmployee.role_title || editingEmployee.job_title || resolvedAssignedRoleTitle)
+        : resolvedAssignedRoleTitle;
+
     const payload: Record<string, any> = {
       full_name: resolvedFullName,
       first_name: trimmedFirst,
@@ -2908,8 +3095,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       email: cleanEmail || null,
       phone_number: empForm.phone_number.trim() || null,
       ...dobPersistencePayload,
-      job_title: empForm.job_title.trim() || null,
-      department: empForm.department.trim() || null,
+      job_title: effectiveRoleTitleForSave || null,
+      role: effectiveRoleForSave,
+      role_id: effectiveRoleIdForSave,
+      role_title: effectiveRoleTitleForSave,
+      branch_id: resolvedBranchMeta.id,
+      branch_name: canonicalBranchName,
+      branch: canonicalBranchName,
+      department: empForm.department.trim() || canonicalBranchName,
       status: empForm.status || 'Active',
       is_employee: effectiveIsEmployee,
       ...(isCreatingNewEmployee
@@ -2940,6 +3133,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       mode: editingEmployee ? 'edit' : 'create',
       full_name: payload.full_name,
       email: payload.email,
+      branch_id: payload.branch_id,
+      branch_name: payload.branch_name,
+      role: payload.role,
+      role_id: payload.role_id,
+      role_title: payload.role_title,
       is_employee: payload.is_employee,
       has_user_account: payload.has_user_account,
       user_id: payload.user_id,
@@ -2949,6 +3147,21 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
     const previousDobInput = toDobInputValue(extractDobFromRecord(editingEmployee));
     const nextDobInput = toDobInputValue(normalizedDob);
+    const previousBranchIdForDiff = editingEmployee
+      ? resolveCanonicalBranchMeta(
+          editingEmployee.branch_id,
+          editingEmployee.branch_name || editingEmployee.branch || editingEmployee.department
+        ).id
+      : '';
+    const previousRoleIdForDiff = editingEmployee
+      ? resolveCanonicalRoleMeta(
+          editingEmployee.role,
+          editingEmployee.role_id,
+          undefined,
+          editingEmployee.email,
+          editingEmployee.role_title || editingEmployee.job_title
+        ).roleId
+      : '';
 
     const isBirthdayOnlyChange = Boolean(
       editingEmployee &&
@@ -2959,6 +3172,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       empForm.phone_number.trim() === (editingEmployee.phone_number || '').trim() &&
       empForm.job_title.trim() === (editingEmployee.job_title || '').trim() &&
       empForm.department.trim() === (editingEmployee.department || '').trim() &&
+      resolvedBranchMeta.id === previousBranchIdForDiff &&
+      effectiveRoleIdForSave === previousRoleIdForDiff &&
       empForm.status === (editingEmployee.status || 'Active') &&
       Boolean(empForm.has_user_account) === Boolean(editingEmployee.has_user_account) &&
       Boolean(empForm.is_level1_approver) === Boolean(editingEmployee.is_level1_approver) &&
@@ -3151,7 +3366,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           employeeId: resolvedTargetEmpId || editingEmployee?.id || null,
           userId: effectiveUserId || editingEmployee?.user_id || editingEmployee?.linked_profile_id || null,
           email: cleanEmail || editingEmployee?.email || null,
-          branchId: empForm.user_branch_id,
+          branchId: resolvedBranchMeta.id,
+          roleId: effectiveRoleIdForSave,
           payload,
           isFinanceAssistant: isFinanceAssistantOnly,
           skipDirectPbFallback: true,
@@ -3235,6 +3451,18 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       if (!isCreatingNewEmployee && canAddEmployees && linkedUserId && isValidPocketBaseId(linkedUserId)) {
         const directUserSyncPatch: Record<string, any> = {
           ...(nextDobInput !== previousDobInput ? dobPersistencePayload : {}),
+          branch_id: resolvedBranchMeta.id,
+          branch_name: canonicalBranchName,
+          branch: canonicalBranchName,
+          ...(isSuperAdmin
+            ? {
+                role: effectiveRoleForSave,
+                role_id: effectiveRoleIdForSave,
+                role_title: effectiveRoleTitleForSave,
+                is_super_admin: selectedRoleMeta.isSuperAdmin,
+                is_branch_admin: selectedRoleMeta.isBranchAdmin,
+              }
+            : {}),
           ...(!isFinanceAssistant
             ? {
                 can_approve_leave: effectiveCanApproveLeave,
@@ -3257,7 +3485,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           employeeId: persistedEmployeeId,
           userId: linkedUserId,
           email: cleanEmail || editingEmployee?.email || null,
-          branchId: empForm.user_branch_id,
+          branchId: resolvedBranchMeta.id,
+          roleId: effectiveRoleIdForSave,
           payload: {
             ...payload,
             date_of_birth: returnedDob,
@@ -3327,6 +3556,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         date_of_birth: returnedDob,
         job_title: payload.job_title,
         department: payload.department,
+        branch_id: resolvedBranchMeta.id,
+        branch_name: canonicalBranchName,
+        branch: canonicalBranchName,
+        role: effectiveRoleForSave,
+        role_id: effectiveRoleIdForSave,
+        role_title: effectiveRoleTitleForSave,
         status: payload.status,
         is_employee: effectiveIsEmployee,
         has_user_account: rowHasSystemAccount,
@@ -3390,22 +3625,36 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         editingEmployee?.id,
         linkedUserId,
       ]);
-      if (!isFinanceAssistant && !pbEchoedApproverFlags && !serverMirrorSynced) {
-        const flagFallbackOverride = {
-          can_approve_leave: effectiveCanApproveLeave,
-          is_level1_approver: effectiveL1,
-          is_level2_approver: effectiveL2,
-          is_final_approver: effectiveFinal,
+      const pbEchoedBranchRole = Boolean(
+        persistedRecord &&
+          String(persistedRecord.branch_id || '').trim() === resolvedBranchMeta.id &&
+          String(persistedRecord.role_id || '').trim() === effectiveRoleIdForSave
+      );
+      if (!serverMirrorSynced && ((!isFinanceAssistant && !pbEchoedApproverFlags) || !pbEchoedBranchRole)) {
+        const fallbackOverride: Record<string, any> = {
+          branch_id: resolvedBranchMeta.id,
+          branch_name: canonicalBranchName,
+          branch: canonicalBranchName,
+          role: effectiveRoleForSave,
+          role_id: effectiveRoleIdForSave,
+          role_title: effectiveRoleTitleForSave,
+          job_title: effectiveRoleTitleForSave,
+          ...(!isFinanceAssistant
+            ? {
+                can_approve_leave: effectiveCanApproveLeave,
+                is_level1_approver: effectiveL1,
+                is_level2_approver: effectiveL2,
+                is_final_approver: effectiveFinal,
+              }
+            : {}),
         };
-        if (cleanEmail) writeLocalHrOverride(cleanEmail, flagFallbackOverride);
-        if (persistedEmployeeId) writeLocalHrOverride(persistedEmployeeId, flagFallbackOverride);
-        if (linkedUserId) writeLocalHrOverride(linkedUserId, flagFallbackOverride);
+        if (cleanEmail) writeLocalHrOverride(cleanEmail, fallbackOverride);
+        if (persistedEmployeeId) writeLocalHrOverride(persistedEmployeeId, fallbackOverride);
+        if (linkedUserId) writeLocalHrOverride(linkedUserId, fallbackOverride);
       }
 
-      const branchMetaForCache = resolveCanonicalBranchMeta(
-        empForm.user_branch_id,
-        payload.department
-      );
+      const finalRoleMetaForCache = resolvedLinkRoleMeta || selectedRoleMeta;
+      const finalRoleTitleForCache = resolvedLinkRoleTitle || effectiveRoleTitleForSave || updatedRow.job_title || 'Unassigned Role';
       const cachedUnifiedMember: UnifiedStaffMember = {
         key: `emp:${updatedRow.id}`,
         id: updatedRow.id,
@@ -3418,25 +3667,25 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         phone: updatedRow.phone_number || null,
         dateOfBirth: returnedDob,
         advocateRollNo: '',
-        role: (resolvedLinkRoleMeta?.role || 'lawyer') as any,
-        roleId: resolvedLinkRoleMeta?.roleId || '',
-        roleTitle: resolvedLinkRoleTitle || updatedRow.job_title || 'Unassigned Role',
-        jobTitle: updatedRow.job_title || 'Unassigned Role',
-        branchId: branchMetaForCache.id,
-        branchName: branchMetaForCache.name,
-        branch: branchMetaForCache.name,
-        department: updatedRow.department || branchMetaForCache.name,
+        role: (finalRoleMetaForCache.role || effectiveRoleForSave || 'lawyer') as any,
+        roleId: finalRoleMetaForCache.roleId || effectiveRoleIdForSave,
+        roleTitle: finalRoleTitleForCache,
+        jobTitle: updatedRow.job_title || finalRoleTitleForCache,
+        branchId: resolvedBranchMeta.id,
+        branchName: canonicalBranchName,
+        branch: canonicalBranchName,
+        department: updatedRow.department || canonicalBranchName,
         status: updatedRow.status || 'Active',
         isEmployee: effectiveIsEmployee,
         hasUserAccount: rowHasSystemAccount,
         isSystemUser: rowHasSystemAccount,
-        isSuperAdmin: Boolean(resolvedLinkRoleMeta?.isSuperAdmin),
-        isBranchAdmin: Boolean(resolvedLinkRoleMeta?.isBranchAdmin),
+        isSuperAdmin: Boolean(finalRoleMetaForCache.isSuperAdmin),
+        isBranchAdmin: Boolean(finalRoleMetaForCache.isBranchAdmin),
         isLevel1Approver: Boolean(updatedRow.is_level1_approver),
         isLevel2Approver: Boolean(updatedRow.is_level2_approver),
         isFinalApprover: Boolean(updatedRow.is_final_approver),
         canApproveLeave: effectiveCanApproveLeave,
-        canImportMortgages: Boolean(resolvedLinkRoleMeta?.isSuperAdmin),
+        canImportMortgages: Boolean(finalRoleMetaForCache.isSuperAdmin),
         mustChangePassword: false,
         isSuspended: String(updatedRow.status || '').toLowerCase() === 'inactive',
         createdAt: updatedRow.created_at || null,
@@ -3459,15 +3708,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             lastName: payload.last_name,
             phone: payload.phone_number,
             jobTitle: payload.job_title,
-            ...(resolvedLinkRoleMeta
-              ? {
-                  role: resolvedLinkRoleMeta.role,
-                  roleId: resolvedLinkRoleMeta.roleId,
-                  roleTitle: resolvedLinkRoleTitle || resolvedLinkRoleMeta.roleTitle,
-                  isSuperAdmin: resolvedLinkRoleMeta.isSuperAdmin,
-                  isBranchAdmin: resolvedLinkRoleMeta.isBranchAdmin,
-                }
-              : {}),
+            role: (finalRoleMetaForCache.role || effectiveRoleForSave) as any,
+            roleId: finalRoleMetaForCache.roleId || effectiveRoleIdForSave,
+            roleTitle: finalRoleTitleForCache,
+            isSuperAdmin: finalRoleMetaForCache.isSuperAdmin,
+            isBranchAdmin: finalRoleMetaForCache.isBranchAdmin,
+            branchId: resolvedBranchMeta.id,
+            branchName: canonicalBranchName,
+            branch: canonicalBranchName,
             department: payload.department,
             status: payload.status,
             dateOfBirth: returnedDob,
@@ -4891,6 +5139,66 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   </div>
 
                   <div className="min-w-0">
+                    <label
+                      htmlFor="hr-employee-branch-select"
+                      className="block font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Office / Branch Station <span className="text-rose-500">*</span>
+                    </label>
+                    <select
+                      id="hr-employee-branch-select"
+                      name="branch_id"
+                      required
+                      value={empForm.user_branch_id}
+                      onChange={(e) => setEmpForm((p) => ({ ...p, user_branch_id: e.target.value }))}
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    >
+                      <option value="">Select Office / Branch Station...</option>
+                      {canonicalBranchOptions.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="hr-employee-role-select"
+                      className="block font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Assigned Role
+                    </label>
+                    <select
+                      id="hr-employee-role-select"
+                      name="role_id"
+                      disabled={Boolean(editingEmployee && isFinanceAssistant)}
+                      value={empForm.user_role_id}
+                      onChange={(e) => {
+                        const nextRoleId = e.target.value;
+                        const roleObj = canonicalRoleOptions.find((r) => r.id === nextRoleId);
+                        setEmpForm((p) => ({
+                          ...p,
+                          user_role_id: nextRoleId,
+                          job_title:
+                            !p.job_title.trim() ||
+                            canonicalRoleOptions.some(
+                              (r) => r.name.toLowerCase() === p.job_title.trim().toLowerCase()
+                            )
+                              ? (roleObj?.name || p.job_title)
+                              : p.job_title,
+                        }));
+                      }}
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium disabled:opacity-60 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    >
+                      {canonicalRoleOptions.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="min-w-0">
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Job Title
                     </label>
@@ -5057,68 +5365,23 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                         <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-700 min-w-0">
                           {matchedExisting && (
                             <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-[11px] text-emerald-800 dark:text-emerald-200 break-words">
-                              Matched existing system user account <strong>{matchedExisting.email}</strong> (ID: <code className="font-mono">{matchedExisting.id}</code>) — saving will sync role and office without creating duplicates.
+                              Matched existing system user account <strong>{matchedExisting.email}</strong> (ID: <code className="font-mono">{matchedExisting.id}</code>) — saving will sync the selected Assigned Role and Office / Branch Station without creating duplicates.
                             </div>
                           )}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 min-w-0">
-                            <div className="min-w-0">
+                          {!matchedExisting && (
+                            <div className="min-w-0 max-w-xs">
                               <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                                System Role
+                                Initial Password (8+ chars)
                               </label>
-                              <select
-                                value={empForm.user_role_id}
-                                onChange={(e) => {
-                                  const nextRoleId = e.target.value;
-                                  const roleObj = roles.find((r) => r.id === nextRoleId);
-                                  setEmpForm((p) => ({
-                                    ...p,
-                                    user_role_id: nextRoleId,
-                                    job_title:
-                                      !p.job_title.trim() || roles.some((r) => r.name.toLowerCase() === p.job_title.trim().toLowerCase())
-                                        ? (roleObj?.name || p.job_title)
-                                        : p.job_title,
-                                  }));
-                                }}
-                                className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-[11px] text-slate-900 dark:text-slate-100"
-                              >
-                                {roles.map((r) => (
-                                  <option key={r.id} value={r.id}>
-                                    {r.name}
-                                  </option>
-                                ))}
-                              </select>
+                              <input
+                                type="text"
+                                value={empForm.user_password}
+                                onChange={(e) => setEmpForm((p) => ({ ...p, user_password: e.target.value }))}
+                                placeholder="MK@Law2026"
+                                className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-[11px] font-mono text-slate-900 dark:text-slate-100"
+                              />
                             </div>
-                            <div className="min-w-0">
-                              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                                Office / Branch Station
-                              </label>
-                              <select
-                                value={empForm.user_branch_id}
-                                onChange={(e) => setEmpForm((p) => ({ ...p, user_branch_id: e.target.value }))}
-                                className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-[11px] text-slate-900 dark:text-slate-100"
-                              >
-                                {branches.map((b) => (
-                                  <option key={b.id} value={b.id}>
-                                    {b.name}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            {!matchedExisting && (
-                              <div className="min-w-0 sm:col-span-2 lg:col-span-1">
-                                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                                  Initial Password (8+ chars)
-                                </label>
-                                <input
-                                  type="text"
-                                  value={empForm.user_password}
-                                  onChange={(e) => setEmpForm((p) => ({ ...p, user_password: e.target.value }))}
-                                  placeholder="MK@Law2026"
-                                  className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-[11px] font-mono text-slate-900 dark:text-slate-100"
-                                />
-                              </div>
-                            )}
-                          </div>
+                          )}
                         </div>
                       );
                     })()}

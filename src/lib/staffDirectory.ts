@@ -801,7 +801,7 @@ export function mergeUnifiedStaffRecords(
     const rawOvRole = String(ov.role || '').trim();
     const rawOvRoleId = String(ov.role_id || ov.roleId || '').trim();
     const rawOvTitle = String(ov.role_title || ov.roleTitle || ov.job_title || '').trim();
-    const rawEmpTitle = String(e.job_title || '').trim();
+    const rawEmpTitle = String(e.role_title || e.job_title || '').trim();
 
     const userHasExplicitNonFallbackRole = Boolean(
       rawUserRoleId ||
@@ -859,7 +859,12 @@ export function mergeUnifiedStaffRecords(
           roleMeta.roleId
         )
       : String(rawEmpTitle || rawOvTitle || '').trim() ||
-        resolveRoleDisplayTitle(e.role || ov.role, e.job_title || ov.job_title, e.role_id || ov.role_id, 'Unassigned Role');
+        resolveRoleDisplayTitle(
+          e.role || ov.role,
+          e.role_title || e.job_title || ov.role_title || ov.job_title,
+          e.role_id || ov.role_id,
+          'Unassigned Role'
+        );
 
     const preferOvBranch = Boolean(ov.branch_id || ov.branch_name) && ovUpdatedMs >= userUpdatedMs - 5000;
     const rawBranchId = String(
@@ -1247,6 +1252,25 @@ export async function loadUnifiedDirectory(options?: {
                   );
                   if (matchIdx >= 0) {
                     const existingRow = rows[matchIdx];
+                    const branchRoleFill: Record<string, any> = {};
+                    if (!String(existingRow?.branch_id || '').trim() && String(item.branch_id || '').trim()) {
+                      branchRoleFill.branch_id = String(item.branch_id).trim();
+                    }
+                    if (!String(existingRow?.branch_name || '').trim() && String(item.branch_name || '').trim()) {
+                      branchRoleFill.branch_name = String(item.branch_name).trim();
+                    }
+                    if (!String(existingRow?.branch || '').trim() && String(item.branch || '').trim()) {
+                      branchRoleFill.branch = String(item.branch).trim();
+                    }
+                    if (!String(existingRow?.role || '').trim() && String(item.role || '').trim()) {
+                      branchRoleFill.role = String(item.role).trim();
+                    }
+                    if (!String(existingRow?.role_id || '').trim() && String(item.role_id || '').trim()) {
+                      branchRoleFill.role_id = String(item.role_id).trim();
+                    }
+                    if (!String(existingRow?.role_title || '').trim() && String(item.role_title || '').trim()) {
+                      branchRoleFill.role_title = String(item.role_title).trim();
+                    }
                     const serverFlagMs = Date.parse(String(item.approverFlagsUpdatedAt || '')) || 0;
                     const existingFlagMs = Date.parse(String(existingRow?.approverFlagsUpdatedAt || '')) || 0;
                     const existingUpdatedMs = Date.parse(String(existingRow?.updated || existingRow?.updated_at || '')) || 0;
@@ -1268,6 +1292,7 @@ export async function loadUnifiedDirectory(options?: {
                         !(serverFlagMs > 0 && serverFlagMs >= existingUpdatedMs - 5000);
                       rows[matchIdx] = {
                         ...existingRow,
+                        ...branchRoleFill,
                         ...(item.is_level1_approver !== undefined
                           ? { is_level1_approver: Boolean(item.is_level1_approver) }
                           : {}),
@@ -1283,6 +1308,11 @@ export async function loadUnifiedDirectory(options?: {
                         ...(item.approverFlagsUpdatedAt
                           ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
                           : {}),
+                      };
+                    } else if (Object.keys(branchRoleFill).length > 0) {
+                      rows[matchIdx] = {
+                        ...existingRow,
+                        ...branchRoleFill,
                       };
                     }
                     return;

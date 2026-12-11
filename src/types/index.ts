@@ -858,9 +858,11 @@ export interface User {
   roleId?: string;
   role_id?: string;
   roleTitle: string;
+  role_title?: string;
   branchId: string;
   branch_id?: string;
   branchName: string;
+  branch_name?: string;
   branch?: string;
   avatarUrl?: string;
   advocateRollNo?: string; // e.g. ULS / Bar Council ID
