@@ -49,6 +49,7 @@ import {
 import {
   checkActiveLeaveRequestRestriction,
   getEligibleLevel1Approvers,
+  loadUnifiedStaffDirectorySafe,
   type CleanApproverOption,
   type LeaveActorIdentity,
 } from '../../lib/leaveWorkflow';
@@ -239,9 +240,15 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     () => (Array.isArray(snapshots) ? snapshots : []),
     [snapshots]
   );
+  const [liveDirectory, setLiveDirectory] = useState<UnifiedStaffMember[] | null>(null);
   const safeDirectory = useMemo(
-    () => (Array.isArray(unifiedStaffDirectory) ? unifiedStaffDirectory : []),
-    [unifiedStaffDirectory]
+    () =>
+      Array.isArray(liveDirectory)
+        ? liveDirectory
+        : Array.isArray(unifiedStaffDirectory)
+        ? unifiedStaffDirectory
+        : [],
+    [liveDirectory, unifiedStaffDirectory]
   );
 
   const isStaffSelectable = safeStaffOptions.length > 0;
@@ -303,7 +310,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       loadLeaveBalanceAdjustments({ forceRefresh: true }).catch(() =>
         readCachedLeaveBalanceAdjustments()
       ),
-    ]).then(([typesRes, allocs, adjs]) => {
+      loadUnifiedStaffDirectorySafe(undefined, true).catch(() => null),
+    ]).then(([typesRes, allocs, adjs, freshDir]) => {
       if (cancelled) return;
       if (typesRes?.policies?.length) {
         setSharedLeaveTypes(sanitizeSharedLeaveTypes(typesRes.policies));
@@ -313,6 +321,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       }
       if (Array.isArray(adjs)) {
         setSharedAdjustments(adjs);
+      }
+      if (Array.isArray(freshDir) && freshDir.length > 0) {
+        setLiveDirectory(freshDir);
       }
     });
 
@@ -819,6 +830,10 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     }
     if (exceedsRemainingBalance) {
       setSubmitError(balanceExceededMessage);
+      return;
+    }
+    if (eligibleApprovers.length === 0) {
+      setSubmitError('No eligible approver is configured yet. Contact HR or an administrator.');
       return;
     }
     if (!chosenApprover) {
@@ -1499,12 +1514,13 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
                     <select
                       id="progressive-leave-approver"
                       required
+                      disabled={eligibleApprovers.length === 0}
                       value={approverId}
                       onChange={(e) => {
                         setApproverId(e.target.value);
                         setSubmitError(null);
                       }}
-                      className="w-full px-3 py-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] text-sm text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-[#8A9DB2] focus:outline-none focus:ring-2 focus:ring-[#3370FF]/25 focus:border-[#3370FF] transition"
+                      className="w-full px-3 py-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] text-sm text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-[#8A9DB2] focus:outline-none focus:ring-2 focus:ring-[#3370FF]/25 focus:border-[#3370FF] disabled:opacity-60 disabled:cursor-not-allowed transition"
                     >
                       <option value="">Select approver...</option>
                       {eligibleApprovers.map((opt) => (
@@ -1627,7 +1643,12 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
             </button>
             <button
               type="submit"
-              disabled={effectiveSubmitting || !step3Complete || activeLeaveRestriction.blocked}
+              disabled={
+                effectiveSubmitting ||
+                eligibleApprovers.length === 0 ||
+                !step3Complete ||
+                activeLeaveRestriction.blocked
+              }
               className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer transition"
             >
               {effectiveSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

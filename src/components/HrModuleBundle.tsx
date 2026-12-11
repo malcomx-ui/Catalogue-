@@ -109,6 +109,7 @@ import {
   decideLeaveFinal,
   extractCleanLeaveReason,
   getLeaveDisplayStatus,
+  isEligibleLeaveApproverMember,
   isPendingLeaveStatus,
   LEAVE_STATUS_CHANGED_EVENT,
   LEAVE_WORKFLOW_UPDATED_EVENT,
@@ -3750,6 +3751,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     if (!payload.staffId) {
       showCleanMessage('Please select an employee first.', 'warning');
       return;
+    }
+    if (!payload.approver?.member || !isEligibleLeaveApproverMember(payload.approver.member)) {
+      const msg = 'No eligible approver is configured yet. Contact HR or an administrator.';
+      showCleanMessage(msg, 'warning');
+      throw new Error(msg);
     }
 
     const empNameForCheck = targetEmp

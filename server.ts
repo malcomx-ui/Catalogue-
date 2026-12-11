@@ -6614,6 +6614,90 @@ const handleLeaveWorkflowAction = async (
         });
       }
 
+      // Strictly verify the forwarded recipient is an active staff/user with can_approve_leave === true
+      const [pbEmployees, pbUsers] = await Promise.all([
+        pbListCollection<any>('employees', readToken).catch(() => []),
+        pbListCollection<any>('users', readToken).catch(() => []),
+      ]);
+      const dbEmployees: any[] = Array.isArray((dbSnapshot as any).employees)
+        ? (dbSnapshot as any).employees
+        : [];
+      const dbUsers: any[] = Array.isArray((dbSnapshot as any).users)
+        ? (dbSnapshot as any).users
+        : [];
+      const targetIdTokens = new Set(
+        [targetId, targetUserId, targetEmpId]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const matchesForwardTargetRecord = (rec: any): boolean => {
+        if (!rec || typeof rec !== 'object') return false;
+        const recIds = [rec.id, rec.employee_id, rec.employeeId, rec.user_id, rec.userId]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean);
+        if (recIds.some((idToken) => targetIdTokens.has(idToken))) return true;
+        const recEmail = String(rec.email || '').trim().toLowerCase();
+        if (targetEmail && recEmail && recEmail === targetEmail) return true;
+        return false;
+      };
+      const matchedPbEmp = pbEmployees.find(matchesForwardTargetRecord) || null;
+      const matchedDbEmp = dbEmployees.find(matchesForwardTargetRecord) || null;
+      const matchedPbUser = pbUsers.find(matchesForwardTargetRecord) || null;
+      const matchedDbUser = dbUsers.find(matchesForwardTargetRecord) || null;
+      const matchedTargetRecords = [
+        matchedPbEmp,
+        matchedDbEmp,
+        matchedPbUser,
+        matchedDbUser,
+      ].filter(Boolean);
+
+      const isRecordInactiveOrSuspended = (rec: any): boolean => {
+        if (!rec) return false;
+        if (rec.is_suspended === true || rec.isSuspended === true) return true;
+        const st = String(rec.status || '').trim().toLowerCase();
+        return st === 'inactive' || st === 'terminated' || st === 'suspended';
+      };
+
+      if (matchedTargetRecords.some(isRecordInactiveOrSuspended)) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'Selected recipient is inactive or suspended and cannot approve leave requests.',
+        });
+      }
+
+      const resolveStrictCanApproveLeave = (): boolean => {
+        if (matchedPbEmp && typeof matchedPbEmp.can_approve_leave === 'boolean') {
+          return matchedPbEmp.can_approve_leave === true;
+        }
+        if (
+          matchedDbEmp &&
+          (typeof matchedDbEmp.can_approve_leave === 'boolean' ||
+            typeof matchedDbEmp.canApproveLeave === 'boolean')
+        ) {
+          return Boolean(matchedDbEmp.can_approve_leave ?? matchedDbEmp.canApproveLeave);
+        }
+        if (matchedPbUser && typeof matchedPbUser.can_approve_leave === 'boolean') {
+          return matchedPbUser.can_approve_leave === true;
+        }
+        if (
+          matchedDbUser &&
+          (typeof matchedDbUser.can_approve_leave === 'boolean' ||
+            typeof matchedDbUser.canApproveLeave === 'boolean')
+        ) {
+          return Boolean(matchedDbUser.can_approve_leave ?? matchedDbUser.canApproveLeave);
+        }
+        return false;
+      };
+
+      if (!resolveStrictCanApproveLeave()) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'No eligible approver is configured yet. Selected recipient must be an active approver with leave approval authority enabled.',
+        });
+      }
+
       const routeType =
         body.routeType === 'kampala_admin_partner_proxy'
           ? 'kampala_admin_partner_proxy'

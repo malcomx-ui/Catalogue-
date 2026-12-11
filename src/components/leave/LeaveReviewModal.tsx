@@ -145,7 +145,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
       try {
         const [dir, leavesRes, resolvedLeave, typesRes, snapsRes, allocList, adjList] =
           await Promise.all([
-            loadUnifiedStaffDirectorySafe(availableUsers),
+            loadUnifiedStaffDirectorySafe(availableUsers, true),
             safePbGetFullList<any>('leave_requests', { pageSize: 150, skipCache: true }),
             findLeaveRequestById(leaveId, initialLeave ? [initialLeave] : undefined),
             loadLeaveTypes().catch(() => null),
@@ -200,6 +200,11 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
         matched?.jobTitle ||
         null,
       jobTitle: (currentUser as any)?.jobTitle || matched?.jobTitle || null,
+      canApproveLeave: Boolean(
+        (currentUser as any)?.canApproveLeave ??
+          (currentUser as any)?.can_approve_leave ??
+          matched?.canApproveLeave
+      ),
       isLevel1Approver: Boolean(
         currentUser?.isLevel1Approver ?? currentUser?.is_level1_approver ?? matched?.isLevel1Approver
       ),
@@ -472,8 +477,12 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
 
   const handleForwardToApprover = async () => {
     if (!leave) return;
+    if (eligibleForwardApprovers.length === 0) {
+      setErrorMsg('No eligible approver is configured yet. Contact HR or an administrator.');
+      return;
+    }
     if (!selectedForwardOption) {
-      setErrorMsg('Please select a staff member or approver to forward this leave request to.');
+      setErrorMsg('Please select an eligible approver to forward this leave request to.');
       return;
     }
     setErrorMsg(null);
@@ -1251,14 +1260,15 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                           </label>
                           <select
                             id="leave-review-forward-approver"
+                            disabled={eligibleForwardApprovers.length === 0}
                             value={selectedForwardApproverId}
                             onChange={(e) => {
                               setSelectedForwardApproverId(e.target.value);
                               if (errorMsg) setErrorMsg(null);
                             }}
-                            className="w-full px-3 py-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] text-sm text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#3370FF]/25 focus:border-[#3370FF] transition"
+                            className="w-full px-3 py-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] text-sm text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#3370FF]/25 focus:border-[#3370FF] disabled:opacity-60 disabled:cursor-not-allowed transition"
                           >
-                            <option value="">Select staff member or approver...</option>
+                            <option value="">Select eligible approver...</option>
                             {eligibleForwardApprovers.map((opt) => {
                               const roleHint =
                                 opt.member.roleTitle || opt.member.jobTitle || opt.member.branchName || '';
@@ -1271,7 +1281,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                           </select>
                           {eligibleForwardApprovers.length === 0 && (
                             <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
-                              No other active staff members or approvers were found to forward to.
+                              No eligible approver is configured yet. Contact HR or an administrator.
                             </p>
                           )}
                         </div>
@@ -1339,9 +1349,13 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                       {approvalActionMode === 'forward' ? (
                         <button
                           type="button"
-                          disabled={submitting || !selectedForwardOption}
+                          disabled={
+                            submitting ||
+                            eligibleForwardApprovers.length === 0 ||
+                            !selectedForwardOption
+                          }
                           onClick={() => void handleForwardToApprover()}
-                          className="px-4 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                          className="px-4 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                         >
                           <Send className="w-3.5 h-3.5" />
                           <span>Forward for Approval</span>

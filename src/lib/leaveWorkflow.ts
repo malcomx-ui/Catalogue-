@@ -2100,7 +2100,8 @@ function memberToIdentity(member: UnifiedStaffMember): LeaveActorIdentity {
 }
 
 function isMemberActive(member: UnifiedStaffMember): boolean {
-  if (member.isSuspended) return false;
+  if (!member) return false;
+  if (member.isSuspended || (member as any).is_suspended === true) return false;
   const st = cleanToken(member.status);
   if (st === 'inactive' || st === 'terminated' || st === 'suspended') return false;
   return true;
@@ -2183,12 +2184,13 @@ function hasSystemUserApproverAccess(member: UnifiedStaffMember): boolean {
   );
 }
 
-function isEligibleLeaveApproverMember(member: UnifiedStaffMember): boolean {
+export function isEligibleLeaveApproverMember(member: UnifiedStaffMember): boolean {
   if (!isMemberActive(member)) return false;
-  if (!member.hasUserAccount || !member.isSystemUser || member.source === 'employee_only') {
-    return false;
+  const rawCanApprove = (member as any).can_approve_leave;
+  if (typeof rawCanApprove === 'boolean') {
+    return rawCanApprove === true;
   }
-  return isAdminFinanceAssistantMember(member);
+  return member.canApproveLeave === true;
 }
 
 export function isKampalaAdminPartnerProxyMember(member: UnifiedStaffMember): boolean {
@@ -2253,8 +2255,9 @@ function dedupeApproverOptions(options: CleanApproverOption[]): CleanApproverOpt
 
 /**
  * Clean-name Leave Request approver options.
- * Restricted to active system users in Finance and Admin Assistant (admin_finance_assistant)
- * and Administration & Finance (finance_admin / administration_finance), excluding the requester.
+ * Strictly restricted to active staff/users with `can_approve_leave === true`
+ * (excluding suspended/inactive accounts and the leave requester).
+ * Never pads or falls back to non-approver staff.
  */
 export function getEligibleLevel1Approvers(
   staff: UnifiedStaffMember[],
@@ -2270,8 +2273,7 @@ export function getEligibleLevel1Approvers(
 
 /**
  * Clean-name Final approver options for Leave Requests.
- * Restricted to active system users in Finance and Admin Assistant (admin_finance_assistant)
- * and Administration & Finance (finance_admin / administration_finance),
+ * Strictly restricted to active staff/users with `can_approve_leave === true`,
  * excluding BOTH the requester AND the Level 1 approver.
  */
 export function getEligibleFinalApprovers(
@@ -2290,8 +2292,7 @@ export function getEligibleFinalApprovers(
 
 /**
  * Clean-name Admin from Kampala (acting on behalf of the partner) options for Leave Requests.
- * Restricted to active system users in Finance and Admin Assistant (admin_finance_assistant)
- * and Administration & Finance (finance_admin / administration_finance),
+ * Strictly restricted to active staff/users with `can_approve_leave === true`,
  * excluding BOTH the requester AND the Level 1 approver.
  */
 export function getEligibleKampalaPartnerAdmins(
@@ -2310,54 +2311,21 @@ export function getEligibleKampalaPartnerAdmins(
 
 /**
  * Staff / approvers eligible to receive a forwarded leave request for approval.
- * Includes active firm approvers (Managing Partner, Partners, Administration & Finance,
- * HR Manager, Branch Admins, Level 1/2/Final Approvers, Super Admin) and active system
- * staff members, excluding the requester and the current acting approver.
+ * Strictly restricted to active staff/users with `can_approve_leave === true`
+ * (excluding suspended/inactive accounts, the leave requester, and the current acting approver).
+ * Never pads or falls back to non-approver staff.
  */
 export function getEligibleForwardApprovers(
   staff: UnifiedStaffMember[],
   requester?: LeaveActorIdentity | null,
   currentActor?: LeaveActorIdentity | null
 ): CleanApproverOption[] {
-  const activeCandidates = (staff || [])
-    .filter((m) => isMemberActive(m))
+  const raw = (staff || [])
+    .filter((m) => isEligibleLeaveApproverMember(m))
     .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
-    .filter((m) => !currentActor || !isSameLeaveIdentity(memberToIdentity(m), currentActor));
-
-  const systemCandidates = activeCandidates.filter(
-    (m) => Boolean(m.hasUserAccount || m.isSystemUser || m.userId)
-  );
-  const pool = systemCandidates.length > 0 ? systemCandidates : activeCandidates;
-
-  const priorityScore = (m: UnifiedStaffMember): number => {
-    if (hasSystemUserApproverAccess(m)) return 0;
-    const roleNorm = cleanToken(m.role).replace(/[\s-]+/g, '_');
-    const titleNorm = cleanToken(m.roleTitle || m.jobTitle);
-    if (
-      roleNorm === 'partner' ||
-      roleNorm === 'hr_manager' ||
-      roleNorm === 'hr_admin' ||
-      roleNorm === 'branch_admin' ||
-      roleNorm === 'team_lead' ||
-      titleNorm.includes('partner') ||
-      titleNorm.includes('hr') ||
-      titleNorm.includes('admin') ||
-      titleNorm.includes('finance') ||
-      titleNorm.includes('manager') ||
-      titleNorm.includes('head')
-    ) {
-      return 1;
-    }
-    return 2;
-  };
-
-  const raw = pool
+    .filter((m) => !currentActor || !isSameLeaveIdentity(memberToIdentity(m), currentActor))
     .map(toCleanApproverOption)
-    .sort((a, b) => {
-      const scoreDiff = priorityScore(a.member) - priorityScore(b.member);
-      if (scoreDiff !== 0) return scoreDiff;
-      return a.label.localeCompare(b.label);
-    });
+    .sort((a, b) => a.label.localeCompare(b.label));
   return dedupeApproverOptions(raw);
 }
 
@@ -3876,7 +3844,17 @@ export async function forwardLeaveRequest(params: {
   const requester = extractRequesterIdentity(leave, existingMeta);
   const enrichedActor = enrichLeaveActorIdentity(actor) || actor;
 
-  const targetMember = 'member' in forwardTo ? forwardTo.member : null;
+  const targetMember =
+    'member' in forwardTo
+      ? forwardTo.member
+      : 'canApproveLeave' in forwardTo
+      ? (forwardTo as UnifiedStaffMember)
+      : null;
+  if (targetMember && !isEligibleLeaveApproverMember(targetMember)) {
+    throw new Error(
+      'Selected recipient is not an active eligible leave approver.'
+    );
+  }
   const rawTarget: LeaveActorIdentity = {
     id: targetMember?.id || ('id' in forwardTo ? forwardTo.id : null),
     userId: targetMember?.userId || ('userId' in forwardTo ? forwardTo.userId : null),
@@ -4786,10 +4764,11 @@ export async function findLeaveRequestById(
 }
 
 export async function loadUnifiedStaffDirectorySafe(
-  fallbackUsers?: any[]
+  fallbackUsers?: any[],
+  forceRefresh: boolean = false
 ): Promise<UnifiedStaffMember[]> {
   return loadUnifiedDirectory({
-    forceRefresh: false,
+    forceRefresh,
     reconcile: false,
     fallbackUsers,
   });
