@@ -52,7 +52,6 @@ import {
   CANONICAL_ROLE_IDS,
   CANONICAL_ROLE_TITLES,
   isPlaceholderRoleValue,
-  resolveCanonicalRoleFromTitle,
   resolveCanonicalRoleMeta,
   resolveRoleDisplayTitle,
   sanitizeRoleInputValue,
@@ -953,7 +952,8 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     branchMeta.name;
   const cleanRole = sanitizeRoleInputValue(profile.role);
   const cleanRoleId = sanitizeRoleInputValue(profile.role_id);
-  const cleanRoleTitle = sanitizeRoleInputValue(profile.role_title || profile.title);
+  const cleanRoleTitle = sanitizeRoleInputValue(profile.role_title);
+  const cleanJobTitle = sanitizeRoleInputValue((profile as any).job_title || profile.title);
   const roleMeta = resolveCanonicalRoleMeta(
     cleanRole,
     cleanRoleId,
@@ -961,7 +961,7 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     profile.email,
     cleanRoleTitle
   );
-  const resolvedTitle = formatFirmRoleTitle(roleMeta.role, cleanRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
+  const resolvedRoleTitle = formatFirmRoleTitle(roleMeta.role, cleanRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
   return {
     id: profile.id,
     full_name: resolvedFullName,
@@ -970,14 +970,18 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     email: profile.email ? profile.email.trim() : null,
     phone_number: profile.phone ? String(profile.phone).trim() : null,
     date_of_birth: extractDobFromRecord(profile),
-    job_title: resolvedTitle,
-    department: branchLabel,
+    job_title: cleanJobTitle || resolvedRoleTitle,
+    department: resolveFirmDepartment(
+      (profile as any).department,
+      cleanJobTitle || resolvedRoleTitle || roleMeta.role,
+      []
+    ),
     branch_id: branchMeta.id,
     branch_name: branchLabel,
     branch: branchLabel,
     role: roleMeta.role,
     role_id: roleMeta.roleId,
-    role_title: resolvedTitle,
+    role_title: resolvedRoleTitle,
     status: profile.is_suspended ? 'Inactive' : 'Active',
     created_at: profile.created_at || undefined,
     user_id: isValidPocketBaseId(profile.id) ? profile.id : null,
@@ -1303,13 +1307,16 @@ function mergeEmployeesWithFirmProfiles(
 
     const ovRole = sanitizeRoleInputValue(overrideAny.role);
     const ovRoleId = sanitizeRoleInputValue(overrideAny.role_id || overrideAny.roleId);
-    const ovTitle = sanitizeRoleInputValue(overrideAny.role_title || overrideAny.job_title);
+    const ovTitle = sanitizeRoleInputValue(overrideAny.role_title);
+    const ovJobTitle = sanitizeRoleInputValue(overrideAny.job_title);
     const empRole = sanitizeRoleInputValue(emp.role);
     const empRoleId = sanitizeRoleInputValue(emp.role_id || (emp as any).roleId);
-    const empTitle = sanitizeRoleInputValue(emp.role_title || emp.job_title);
+    const empTitle = sanitizeRoleInputValue(emp.role_title);
+    const empJobTitle = sanitizeRoleInputValue(emp.job_title || (emp as any).title);
     const profRole = sanitizeRoleInputValue(matchedProfile?.role);
     const profRoleId = sanitizeRoleInputValue(matchedProfile?.role_id);
-    const profTitle = sanitizeRoleInputValue(matchedProfile?.role_title || matchedProfile?.title);
+    const profTitle = sanitizeRoleInputValue(matchedProfile?.role_title);
+    const profJobTitle = sanitizeRoleInputValue((matchedProfile as any)?.job_title || matchedProfile?.title);
 
     const empHasExplicitRole = Boolean(
       empRoleId || empTitle || (empRole && !['lawyer'].includes(empRole.toLowerCase()))
@@ -1354,14 +1361,17 @@ function mergeEmployeesWithFirmProfiles(
       emp.email || matchedProfile?.email,
       mergedRoleTitleCandidate
     );
-    const resolvedMergedJobTitle = matchedProfile
-      ? formatFirmRoleTitle(
-          mergedRoleMeta.role,
-          mergedRoleTitleCandidate || mergedRoleMeta.roleTitle,
-          mergedRoleMeta.roleId
-        )
-      : mergedRoleTitleCandidate ||
-        formatFirmRoleTitle(mergedRoleMeta.role, empTitle || mergedRoleMeta.roleTitle, mergedRoleMeta.roleId);
+    const resolvedMergedRoleTitle = formatFirmRoleTitle(
+      mergedRoleMeta.role,
+      mergedRoleTitleCandidate || mergedRoleMeta.roleTitle,
+      mergedRoleMeta.roleId
+    );
+    const resolvedMergedJobTitle =
+      (preferOverrideRole ? ovJobTitle : '') ||
+      empJobTitle ||
+      ovJobTitle ||
+      profJobTitle ||
+      (hasSystemAccount ? resolvedMergedRoleTitle : '');
     const rawMergedBranchId = String(
       overrideAny.branch_id || emp.branch_id || matchedProfile?.branch_id || ''
     ).trim();
@@ -1451,7 +1461,7 @@ function mergeEmployeesWithFirmProfiles(
       branch: rawMergedBranchName || mergedBranchMeta.name,
       role: mergedRoleMeta.role,
       role_id: mergedRoleMeta.roleId,
-      role_title: resolvedMergedJobTitle || mergedRoleMeta.roleTitle,
+      role_title: resolvedMergedRoleTitle || mergedRoleMeta.roleTitle,
       status: mergedStatus,
       is_active: hasSystemAccount ? mergedStatus.toLowerCase() !== 'inactive' : false,
       user_id: hasSystemAccount ? linkedUid : null,
@@ -2899,7 +2909,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     );
     const cleanEmpRole = sanitizeRoleInputValue(emp.role);
     const cleanEmpRoleId = sanitizeRoleInputValue(emp.role_id);
-    const cleanEmpRoleTitle = sanitizeRoleInputValue(emp.role_title || emp.job_title);
+    const cleanEmpRoleTitle = sanitizeRoleInputValue(emp.role_title);
+    const cleanEmpJobTitle = sanitizeRoleInputValue(emp.job_title || (emp as any).title);
     const cleanUserRole = sanitizeRoleInputValue(matchedUser?.role);
     const cleanUserRoleId = sanitizeRoleInputValue(matchedUser?.roleId);
     const cleanUserRoleTitle = sanitizeRoleInputValue(matchedUser?.roleTitle);
@@ -2930,10 +2941,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       email: emp.email || '',
       phone_number: emp.phone_number || '',
       date_of_birth: toDobInputValue(extractDobFromRecord(emp)),
-      job_title: cleanEmpRoleTitle || cleanUserRoleTitle || inferredRoleMeta.roleTitle || '',
+      job_title: cleanEmpJobTitle || sanitizeRoleInputValue(matchedUser?.jobTitle || matchedUser?.job_title) || '',
       department: resolveFirmDepartment(
         emp.department,
-        cleanEmpRoleTitle || cleanEmpRole || cleanUserRoleTitle || cleanUserRole,
+        cleanEmpJobTitle || cleanEmpRoleTitle || cleanEmpRole || cleanUserRoleTitle || cleanUserRole,
         canonicalBranchOptions
       ),
       status: hasLinkedAccount ? (emp.status || 'Active') : 'Inactive',
@@ -3031,13 +3042,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       sanitizeRoleInputValue(emp.role_id),
       undefined,
       cleanEmail,
-      sanitizeRoleInputValue(emp.role_title || emp.job_title)
+      sanitizeRoleInputValue(emp.role_title)
     );
     const persistRoleTitle = resolveRoleDisplayTitle(
       persistRoleMeta.role,
-      sanitizeRoleInputValue(emp.role_title || emp.job_title) || persistRoleMeta.roleTitle,
+      sanitizeRoleInputValue(emp.role_title) || persistRoleMeta.roleTitle,
       persistRoleMeta.roleId
     );
+    const persistJobTitle = sanitizeRoleInputValue(emp.job_title) || persistRoleTitle;
     const row: Record<string, any> = {
       full_name: resolvedFullName,
       first_name: emp.first_name,
@@ -3048,7 +3060,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       role: persistRoleMeta.role,
       role_id: persistRoleMeta.roleId,
       role_title: persistRoleTitle,
-      job_title: persistRoleTitle,
+      job_title: persistJobTitle,
       department: emp.department || null,
       status: emp.status || 'Active',
       user_id: linkedUid,
@@ -3157,10 +3169,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       selectedRoleObj?.id || sanitizeRoleInputValue(empForm.user_role_id) || 'role-advocate',
       Boolean(selectedRoleObj?.isSuperAdmin),
       cleanEmail || undefined,
-      explicitJobTitleInput || selectedRoleObj?.name
+      selectedRoleObj?.name
     );
     const resolvedAssignedRoleTitle =
-      explicitJobTitleInput ||
       selectedRoleObj?.name ||
       selectedRoleMeta.roleTitle;
 
@@ -3237,21 +3248,37 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         )
       : Boolean(effectiveL1 || effectiveL2 || effectiveFinal);
 
+    // Separate HR placement title (`job_title`) from Super Admin system permission role (`role`/`role_id`/`role_title`).
+    // Non-Super-Admin HR cannot assign or escalate system roles (such as `managing_partner` or `super_admin`).
     const existingEmpRoleClean = sanitizeRoleInputValue(editingEmployee?.role);
     const existingEmpRoleIdClean = sanitizeRoleInputValue(editingEmployee?.role_id);
-    const existingEmpRoleTitleClean = sanitizeRoleInputValue(editingEmployee?.role_title || editingEmployee?.job_title);
-    const effectiveRoleForSave =
-      isFinanceAssistant && editingEmployee
-        ? (existingEmpRoleClean || selectedRoleMeta.role)
-        : selectedRoleMeta.role;
-    const effectiveRoleIdForSave =
-      isFinanceAssistant && editingEmployee
-        ? (existingEmpRoleIdClean || selectedRoleMeta.roleId)
-        : selectedRoleMeta.roleId;
-    const effectiveRoleTitleForSave =
-      isFinanceAssistant && editingEmployee
-        ? (explicitJobTitleInput || existingEmpRoleTitleClean || resolvedAssignedRoleTitle)
-        : resolvedAssignedRoleTitle;
+    const existingEmpRoleTitleClean = sanitizeRoleInputValue(editingEmployee?.role_title);
+    const existingRoleMetaForPreserve = editingEmployee
+      ? resolveCanonicalRoleMeta(
+          existingEmpRoleClean,
+          existingEmpRoleIdClean,
+          undefined,
+          cleanEmail || editingEmployee.email,
+          existingEmpRoleTitleClean
+        )
+      : null;
+    const canAssignSystemRoleHere = Boolean(isSuperAdmin && !isCreatingNewEmployee);
+    const effectiveRoleForSave = canAssignSystemRoleHere
+      ? selectedRoleMeta.role
+      : isCreatingNewEmployee
+      ? 'lawyer'
+      : existingRoleMetaForPreserve?.role || existingEmpRoleClean || 'lawyer';
+    const effectiveRoleIdForSave = canAssignSystemRoleHere
+      ? selectedRoleMeta.roleId
+      : isCreatingNewEmployee
+      ? 'role-advocate'
+      : existingRoleMetaForPreserve?.roleId || existingEmpRoleIdClean || 'role-advocate';
+    const effectiveRoleTitleForSave = canAssignSystemRoleHere
+      ? resolvedAssignedRoleTitle
+      : isCreatingNewEmployee
+      ? CANONICAL_ROLE_TITLES.lawyer
+      : existingEmpRoleTitleClean || existingRoleMetaForPreserve?.roleTitle || CANONICAL_ROLE_TITLES.lawyer;
+    const effectiveJobTitleForSave = explicitJobTitleInput || '';
 
     const effectiveStatusForSave =
       isCreatingNewEmployee || !effectiveHasUserAccount
@@ -3268,7 +3295,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       email: cleanEmail || null,
       phone_number: empForm.phone_number.trim() || null,
       ...dobPersistencePayload,
-      job_title: effectiveRoleTitleForSave || null,
+      job_title: effectiveJobTitleForSave || null,
       role: effectiveRoleForSave,
       role_id: effectiveRoleIdForSave,
       role_title: effectiveRoleTitleForSave,
@@ -3277,7 +3304,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       branch: canonicalBranchName,
       department: resolveFirmDepartment(
         empForm.department,
-        effectiveRoleTitleForSave || effectiveRoleForSave,
+        effectiveJobTitleForSave || effectiveRoleTitleForSave || effectiveRoleForSave,
         canonicalBranchOptions
       ),
       status: effectiveStatusForSave,
@@ -3337,7 +3364,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           editingEmployee.role_id,
           undefined,
           editingEmployee.email,
-          editingEmployee.role_title || editingEmployee.job_title
+          editingEmployee.role_title
         ).roleId
       : '';
 
@@ -3574,26 +3601,22 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       let linkMessage = '';
       let linkedUserId: string | null = isCreatingNewEmployee ? null : (serverLinkedUserId || effectiveUserId);
       let resolvedLinkRoleMeta: ReturnType<typeof resolveCanonicalRoleMeta> | null = null;
-      let resolvedLinkRoleTitle = String(payload.job_title || '').trim();
+      let resolvedLinkRoleTitle = String(effectiveRoleTitleForSave || '').trim();
       if (canConvertEmployeeToSystemUser && effectiveHasUserAccount && cleanEmail) {
         const selectedRoleObj = roles.find((r) => r.id === empForm.user_role_id);
         const selectedBranchObj = branches.find((b) => b.id === empForm.user_branch_id);
-        const explicitJobTitle = String(payload.job_title || '').trim();
         const linkRoleMeta = resolveCanonicalRoleMeta(
           empForm.user_role_id,
           empForm.user_role_id,
           Boolean(selectedRoleObj?.isSuperAdmin),
           cleanEmail,
-          explicitJobTitle || selectedRoleObj?.name
+          selectedRoleObj?.name
         );
-        const canonicalLinkTitle = linkRoleMeta.isCustom
-          ? (explicitJobTitle || selectedRoleObj?.name || linkRoleMeta.roleTitle)
-          : (explicitJobTitle || linkRoleMeta.roleTitle);
-        if (!payload.job_title) {
-          payload.job_title = canonicalLinkTitle;
-        }
+        const canonicalLinkRoleTitle = linkRoleMeta.isCustom
+          ? (selectedRoleObj?.name || linkRoleMeta.roleTitle)
+          : (selectedRoleObj?.name || linkRoleMeta.roleTitle);
         resolvedLinkRoleMeta = linkRoleMeta;
-        resolvedLinkRoleTitle = canonicalLinkTitle;
+        resolvedLinkRoleTitle = canonicalLinkRoleTitle;
         const linkRes = await ensureUserForEmployee(
           {
             id: persistedEmployeeId || editingEmployee?.id || '',
@@ -3604,9 +3627,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           {
             role: linkRoleMeta.role,
             roleId: linkRoleMeta.roleId,
-            roleTitle: canonicalLinkTitle,
+            roleTitle: canonicalLinkRoleTitle,
             branchId: selectedBranchObj?.id || empForm.user_branch_id,
-            branchName: selectedBranchObj?.name || payload.department || undefined,
+            branchName: selectedBranchObj?.name || canonicalBranchName || undefined,
             password: empForm.user_password,
             isEmployee: empForm.is_employee,
           }
@@ -3628,27 +3651,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       if (!isCreatingNewEmployee && canAddEmployees && linkedUserId && isValidPocketBaseId(linkedUserId)) {
         const verifiedLinkedUserId = linkedUserId;
-        const targetIsSuperAdmin = Boolean(
-          existingMatchedUser?.isSuperAdmin ||
-            sanitizeRoleInputValue(editingEmployee?.role) === 'super_admin' ||
-            String(editingEmployee?.email || '').trim().toLowerCase() === 'infosightug@gmail.com'
-        );
-        const canSyncRoleToLinkedUser = Boolean(
-          !isFinanceAssistant &&
-            (isSuperAdmin || (!selectedRoleMeta.isSuperAdmin && !targetIsSuperAdmin))
-        );
+        const canSyncRoleToLinkedUser = Boolean(isSuperAdmin);
         const directUserSyncPatch: Record<string, any> = {
           ...(nextDobInput !== previousDobInput ? dobPersistencePayload : {}),
           branch_id: resolvedBranchMeta.id,
           branch_name: canonicalBranchName,
           branch: canonicalBranchName,
+          ...(payload.job_title ? { job_title: payload.job_title } : {}),
           ...(canSyncRoleToLinkedUser
             ? {
                 role: effectiveRoleForSave,
                 role_id: effectiveRoleIdForSave,
                 role_title: effectiveRoleTitleForSave,
                 is_branch_admin: selectedRoleMeta.isBranchAdmin,
-                ...(isSuperAdmin ? { is_super_admin: selectedRoleMeta.isSuperAdmin } : {}),
+                is_super_admin: selectedRoleMeta.isSuperAdmin,
               }
             : {}),
           ...(!isFinanceAssistant
@@ -3830,7 +3846,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           role: effectiveRoleForSave,
           role_id: effectiveRoleIdForSave,
           role_title: effectiveRoleTitleForSave,
-          job_title: effectiveRoleTitleForSave,
+          job_title: effectiveJobTitleForSave || null,
           ...(!isFinanceAssistant
             ? {
                 can_approve_leave: effectiveCanApproveLeave,
@@ -3845,8 +3861,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         if (linkedUserId) writeLocalHrOverride(linkedUserId, fallbackOverride);
       }
 
-      const finalRoleMetaForCache = resolvedLinkRoleMeta || selectedRoleMeta;
-      const finalRoleTitleForCache = resolvedLinkRoleTitle || effectiveRoleTitleForSave || updatedRow.job_title || 'Unassigned Role';
+      const finalRoleMetaForCache = resolvedLinkRoleMeta || (canAssignSystemRoleHere ? selectedRoleMeta : existingRoleMetaForPreserve) || selectedRoleMeta;
+      const finalRoleTitleForCache = resolvedLinkRoleTitle || effectiveRoleTitleForSave || 'Litigation Advocate';
       const cachedUnifiedMember: UnifiedStaffMember = {
         key: `emp:${updatedRow.id}`,
         id: updatedRow.id,
@@ -5360,62 +5376,54 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   </div>
                   <div className="min-w-0">
                     <label
+                      htmlFor="hr-employee-title-input"
+                      className="block font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Job Title / Position
+                    </label>
+                    <input
+                      id="hr-employee-title-input"
+                      type="text"
+                      value={empForm.job_title}
+                      onChange={(e) => setEmpForm((p) => ({ ...p, job_title: e.target.value }))}
+                      placeholder="e.g. Legal Associate, Senior Counsel, Office Assistant"
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label
                       htmlFor="hr-employee-role-select"
                       className="block font-semibold text-slate-700 dark:text-slate-300 mb-1"
                     >
-                      Assigned Role
+                      System Access Role
                     </label>
-                    <select
-                      id="hr-employee-role-select"
-                      name="role_id"
-                      disabled={Boolean(editingEmployee && isFinanceAssistant)}
-                      value={empForm.user_role_id}
-                      onChange={(e) => {
-                        const nextRoleId = e.target.value;
-                        const roleObj = canonicalRoleOptions.find((r) => r.id === nextRoleId);
-                        setEmpForm((p) => ({
-                          ...p,
-                          user_role_id: nextRoleId,
-                          job_title:
-                            !p.job_title.trim() ||
-                            canonicalRoleOptions.some(
-                              (r) => r.name.toLowerCase() === p.job_title.trim().toLowerCase()
-                            )
-                              ? (roleObj?.name || p.job_title)
-                              : p.job_title,
-                        }));
-                      }}
-                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium disabled:opacity-60 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    >
-                      {canonicalRoleOptions.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="min-w-0">
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Job Title
-                    </label>
-                    <input
-                      type="text"
-                      value={empForm.job_title}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const matchedCanonical = resolveCanonicalRoleFromTitle(val);
-                        setEmpForm((p) => {
-                          const next = { ...p, job_title: val };
-                          if (matchedCanonical && CANONICAL_ROLE_IDS[matchedCanonical]) {
-                            next.user_role_id = CANONICAL_ROLE_IDS[matchedCanonical];
-                          }
-                          return next;
-                        });
-                      }}
-                      placeholder="e.g. Finance Assistant or Senior Associate"
-                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
+                    {editingEmployee && isSuperAdmin ? (
+                      <select
+                        id="hr-employee-role-select"
+                        name="role_id"
+                        value={empForm.user_role_id}
+                        onChange={(e) => setEmpForm((p) => ({ ...p, user_role_id: e.target.value }))}
+                        className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      >
+                        {canonicalRoleOptions.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div
+                        id="hr-employee-role-select"
+                        className="w-full min-w-0 bg-slate-100 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-600 dark:text-slate-300 font-medium truncate"
+                        title="System permission roles are assigned only by a Super Admin when activating portal access"
+                      >
+                        {editingEmployee?.has_user_account
+                          ? canonicalRoleOptions.find((r) => r.id === empForm.user_role_id)?.name ||
+                            editingEmployee.role_title ||
+                            'Assigned by Super Admin'
+                          : 'Assigned by Super Admin upon activation'}
+                      </div>
+                    )}
                   </div>
                   <div className="min-w-0">
                     <label

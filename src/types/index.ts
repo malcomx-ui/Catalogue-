@@ -892,6 +892,8 @@ export interface User {
   role_id?: string;
   roleTitle: string;
   role_title?: string;
+  jobTitle?: string;
+  job_title?: string;
   branchId: string;
   branch_id?: string;
   branchName: string;

@@ -169,6 +169,7 @@ const SERVER_OPTIONAL_USER_FIELDS = [
   'is_system_user',
   'employee_id',
   'role_id',
+  'job_title',
   'date_of_birth',
   'dob',
 ] as const;
@@ -1320,12 +1321,6 @@ function upsertMirroredEmployeesToDb(
       const merged = prev
         ? { ...prev, ...emp, ...preservedBranchRole, ...preservedFlags, id: empId || prev.id || matchedKey }
         : { ...emp, ...preservedBranchRole, ...preservedFlags, id: empId || matchedKey };
-      if (!sanitizeRoleValueServer(merged.role_title) && sanitizeRoleValueServer(merged.job_title)) {
-        merged.role_title = sanitizeRoleValueServer(merged.job_title);
-      }
-      if (!sanitizeRoleValueServer(merged.job_title) && sanitizeRoleValueServer(merged.role_title)) {
-        merged.job_title = sanitizeRoleValueServer(merged.role_title);
-      }
       if (isPlaceholderRoleValueServer(merged.role_title)) delete merged.role_title;
       if (isPlaceholderRoleValueServer(merged.job_title)) delete merged.job_title;
       const mergedHasSystemAccount = Boolean(
@@ -1380,7 +1375,8 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
       if (isRecentlyDeletedUser(pid, em) || isPersistedDeletedUser(db, pid, em)) return;
 
       const cleanPbRoleInput = sanitizeRoleValueServer(p.role_id || p.role);
-      const cleanPbRoleTitleInput = sanitizeRoleValueServer(p.role_title || p.job_title);
+      const cleanPbRoleTitleInput = sanitizeRoleValueServer(p.role_title);
+      const cleanPbJobTitleInput = sanitizeRoleValueServer(p.job_title);
       const rMeta = resolveCanonicalRole(
         cleanPbRoleInput,
         cleanPbRoleTitleInput,
@@ -1440,6 +1436,8 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
         const nextRoleTitle = preferPrevRole
           ? cleanPrevTitleInput || resolvedRMeta.roleTitle
           : cleanPbRoleTitleInput || resolvedRMeta.roleTitle || cleanPrevTitleInput;
+        const nextJobTitle =
+          cleanPbJobTitleInput || sanitizeRoleValueServer(prev.jobTitle || prev.job_title);
         const nextUser = {
           ...prev,
           id: prev.id === 'user-admin' ? prev.id : pid || prev.id,
@@ -1450,6 +1448,7 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           role: resolvedRMeta.role,
           roleId: resolvedRMeta.roleId,
           roleTitle: nextRoleTitle,
+          ...(nextJobTitle ? { jobTitle: nextJobTitle, job_title: nextJobTitle } : {}),
           branchId: bMeta.id,
           branchName: bMeta.name,
           isSuperAdmin: resolvedRMeta.isSuperAdmin,
@@ -1489,6 +1488,9 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           role: rMeta.role,
           roleId: rMeta.roleId,
           roleTitle: cleanPbRoleTitleInput || rMeta.roleTitle,
+          ...(cleanPbJobTitleInput
+            ? { jobTitle: cleanPbJobTitleInput, job_title: cleanPbJobTitleInput }
+            : {}),
           branchId: bMeta.id,
           branchName: bMeta.name,
           isSuperAdmin: rMeta.isSuperAdmin,
@@ -3221,6 +3223,8 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       role_id,
       roleTitle,
       role_title,
+      jobTitle,
+      job_title,
       branch,
       branchName,
       branch_name,
@@ -3260,6 +3264,8 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     const rawBranchName = (branchName || branch_name || branch || '').trim();
     const rawRoleId = sanitizeRoleValueServer(roleId || role_id || role);
     const rawRoleTitle = sanitizeRoleValueServer(roleTitle || role_title);
+    const hasExplicitJobTitle = jobTitle !== undefined || job_title !== undefined;
+    const rawJobTitle = sanitizeRoleValueServer(jobTitle ?? job_title);
     const isSuperInput =
       isSuperAdmin !== undefined
         ? Boolean(isSuperAdmin)
@@ -3529,6 +3535,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           role: roleMeta.role,
           role_id: roleMeta.roleId,
           role_title: roleMeta.roleTitle,
+          ...(hasExplicitJobTitle ? { job_title: rawJobTitle } : {}),
           branch_id: branchMeta.id,
           branch_name: branchMeta.name,
           branch: branchMeta.name,
@@ -3711,6 +3718,9 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           role: roleMeta.role,
           roleId: roleMeta.roleId,
           roleTitle: roleMeta.roleTitle,
+          ...(actorIsSuperAdmin && hasExplicitJobTitle
+            ? { jobTitle: rawJobTitle, job_title: rawJobTitle }
+            : {}),
           branchName: branchMeta.name,
           branchId: branchMeta.id,
           isSuperAdmin: roleMeta.isSuperAdmin,
@@ -3739,6 +3749,9 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         role: roleMeta.role,
         roleId: roleMeta.roleId,
         roleTitle: roleMeta.roleTitle,
+        ...(actorIsSuperAdmin && hasExplicitJobTitle && rawJobTitle
+          ? { jobTitle: rawJobTitle, job_title: rawJobTitle }
+          : {}),
         branchId: branchMeta.id,
         branchName: branchMeta.name,
         isSuperAdmin: roleMeta.isSuperAdmin,
@@ -3755,12 +3768,13 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       } as any);
     }
 
-    // Keep server-mirrored HR employees AND PocketBase `employees` aligned whenever role, branch, name, status, or approver flags are updated via Super Admin user edit
+    // Keep server-mirrored HR employees AND PocketBase `employees` aligned whenever role, branch, name, status, job title, or approver flags are updated via Super Admin user edit
     const shouldSyncEmployeeMirror = Boolean(
       hasApproverFlagWrite ||
         (actorIsSuperAdmin &&
           (rawRoleId ||
             rawRoleTitle ||
+            hasExplicitJobTitle ||
             isSuperInput !== undefined ||
             isBranchInput !== undefined ||
             rawBranchId ||
@@ -3786,7 +3800,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         role: roleMeta.role,
         role_id: roleMeta.roleId,
         role_title: roleMeta.roleTitle,
-        job_title: roleMeta.roleTitle,
+        ...(actorIsSuperAdmin && hasExplicitJobTitle ? { job_title: rawJobTitle } : {}),
         ...(rawBranchId || rawBranchName
           ? {
               branch_id: branchMeta.id,
@@ -3928,9 +3942,20 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         ? String(existingProfile?.suspended_reason || existingDbUser?.suspendedReason || '')
         : '';
 
+    const resolvedReturnedJobTitle =
+      actorIsSuperAdmin && hasExplicitJobTitle
+        ? rawJobTitle
+        : sanitizeRoleValueServer(
+            completeProfile?.job_title ||
+              existingProfile?.job_title ||
+              (existingDbUser as any)?.jobTitle ||
+              (existingDbUser as any)?.job_title
+          );
+
     const returnedProfile = completeProfile
       ? {
           ...completeProfile,
+          ...(resolvedReturnedJobTitle ? { job_title: resolvedReturnedJobTitle } : {}),
           is_suspended: resolvedIsSuspended,
           isSuspended: resolvedIsSuspended,
           suspended_reason: resolvedSuspendedReason,
@@ -3944,6 +3969,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           role: roleMeta.role,
           role_id: roleMeta.roleId,
           role_title: roleMeta.roleTitle,
+          ...(resolvedReturnedJobTitle ? { job_title: resolvedReturnedJobTitle } : {}),
           branch_id: branchMeta.id,
           branch_name: branchMeta.name,
           branch: branchMeta.name,
@@ -3965,6 +3991,9 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       role: roleMeta.role,
       roleId: roleMeta.roleId,
       roleTitle: roleMeta.roleTitle,
+      ...(resolvedReturnedJobTitle
+        ? { jobTitle: resolvedReturnedJobTitle, job_title: resolvedReturnedJobTitle }
+        : {}),
       branchId: branchMeta.id,
       branchName: branchMeta.name,
       isSuperAdmin: roleMeta.isSuperAdmin,
@@ -4035,6 +4064,8 @@ const handleUserCreate = async (req: Request, res: Response) => {
       role_id,
       roleTitle,
       role_title,
+      jobTitle,
+      job_title,
       branch,
       branchName,
       branch_name,
@@ -4056,6 +4087,7 @@ const handleUserCreate = async (req: Request, res: Response) => {
     const rawPassword = (password || '').trim() || 'MK@Law2026';
     const rawRoleId = sanitizeRoleValueServer(roleId || role_id || role) || 'role-advocate';
     const rawRoleTitle = sanitizeRoleValueServer(roleTitle || role_title);
+    const rawJobTitle = sanitizeRoleValueServer(jobTitle ?? job_title);
     const resolvedBranchId = (branchId || branch_id || '').trim();
     const resolvedBranchName = (branchName || branch_name || branch || '').trim();
 
@@ -4104,6 +4136,7 @@ const handleUserCreate = async (req: Request, res: Response) => {
       role: roleMeta.role,
       role_id: roleMeta.roleId,
       role_title: roleMeta.roleTitle,
+      ...(rawJobTitle ? { job_title: rawJobTitle } : {}),
       branch: branchMeta.name,
       branch_name: branchMeta.name,
       branch_id: branchMeta.id,
@@ -4173,6 +4206,7 @@ const handleUserCreate = async (req: Request, res: Response) => {
       role: roleMeta.role,
       roleId: roleMeta.roleId,
       roleTitle: roleMeta.roleTitle,
+      ...(rawJobTitle ? { jobTitle: rawJobTitle, job_title: rawJobTitle } : {}),
       branchId: branchMeta.id,
       branchName: branchMeta.name,
       isSuperAdmin: roleMeta.isSuperAdmin,
@@ -4195,11 +4229,11 @@ const handleUserCreate = async (req: Request, res: Response) => {
       db.users = [newUserRecord, ...(db.users || [])];
     }
     clearPersistedDeletedUser(db, finalRecordId, resolvedEmail);
-    const empRoleSyncPatch = {
+    const empRoleSyncPatch: Record<string, any> = {
       role: roleMeta.role,
       role_id: roleMeta.roleId,
       role_title: roleMeta.roleTitle,
-      job_title: roleMeta.roleTitle,
+      ...(rawJobTitle ? { job_title: rawJobTitle } : {}),
       branch_id: branchMeta.id,
       branch_name: branchMeta.name,
       branch: branchMeta.name,
@@ -5823,7 +5857,8 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
             `${String(emp?.first_name || '').trim()} ${String(emp?.last_name || '').trim()}`.trim() ||
             em.split('@')[0]
         ).trim();
-        const rawEmpTitle = sanitizeRoleValueServer(emp?.role_title || emp?.job_title);
+        const rawEmpTitle = sanitizeRoleValueServer(emp?.role_title);
+        const rawEmpJobTitle = sanitizeRoleValueServer(emp?.job_title);
         const rawEmpRole = sanitizeRoleValueServer(emp?.role_id || emp?.role);
         const rMeta = resolveCanonicalRole(
           rawEmpRole,
@@ -5833,7 +5868,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         );
         const bMeta = resolveCanonicalBranch(
           emp?.branch_id || emp?.branchId,
-          emp?.branch_name || emp?.branchName || emp?.branch || emp?.department
+          emp?.branch_name || emp?.branchName || emp?.branch
         );
         const empSuspended = String(emp?.status || '').trim().toLowerCase() === 'inactive';
 
@@ -5849,6 +5884,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
           roleId: rMeta.roleId,
           role_title: rawEmpTitle || rMeta.roleTitle,
           roleTitle: rawEmpTitle || rMeta.roleTitle,
+          ...(rawEmpJobTitle ? { job_title: rawEmpJobTitle, jobTitle: rawEmpJobTitle } : {}),
           branch_id: bMeta.id,
           branchId: bMeta.id,
           branch_name: bMeta.name,
@@ -5926,7 +5962,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
           prevRoleTitleClean
       );
       const empRoleIdClean = sanitizeRoleValueServer(matchedEmp?.role_id || matchedEmp?.role);
-      const empRoleTitleClean = sanitizeRoleValueServer(matchedEmp?.role_title || matchedEmp?.job_title);
+      const empRoleTitleClean = sanitizeRoleValueServer(matchedEmp?.role_title);
       const empHasExplicitRole = Boolean(
         sanitizeRoleValueServer(matchedEmp?.role_id) ||
           (empRoleIdClean &&
@@ -6021,6 +6057,11 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
           ? Boolean(mergedUserFlags.can_approve_leave)
           : Boolean(resolvedL1 || resolvedL2 || resolvedFinal);
 
+      const resolvedProfileJobTitle =
+        sanitizeRoleValueServer(p.job_title) ||
+        sanitizeRoleValueServer(matchedEmp?.job_title) ||
+        sanitizeRoleValueServer(prev.jobTitle || prev.job_title);
+
       mergedByEmail.set(em, {
         ...prev,
         ...p,
@@ -6031,6 +6072,9 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         roleId: rMeta.roleId,
         role_title: effectiveRoleTitle || rMeta.roleTitle,
         roleTitle: effectiveRoleTitle || rMeta.roleTitle,
+        ...(resolvedProfileJobTitle
+          ? { job_title: resolvedProfileJobTitle, jobTitle: resolvedProfileJobTitle }
+          : {}),
         branch_id: bMeta.id,
         branchId: bMeta.id,
         branch_name: bMeta.name,
@@ -6292,7 +6336,7 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
 
         if (existingEmp?.id) {
           const empRoleIdRaw = sanitizeRoleValueServer(existingEmp.role_id || existingEmp.role);
-          const empRoleTitleRaw = sanitizeRoleValueServer(existingEmp.role_title || existingEmp.job_title);
+          const empRoleTitleRaw = sanitizeRoleValueServer(existingEmp.role_title);
           const empRoleMeta = resolveCanonicalRole(empRoleIdRaw, empRoleTitleRaw, undefined, email);
           const empHasExplicitRole = Boolean(
             sanitizeRoleValueServer(existingEmp.role_id) ||
@@ -6327,13 +6371,15 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
           if (
             String(existingEmp.role || '').trim() !== alignedRoleMeta.role ||
             String(existingEmp.role_id || '').trim() !== alignedRoleMeta.roleId ||
-            sanitizeRoleValueServer(existingEmp.role_title) !== alignedRoleMeta.roleTitle ||
-            sanitizeRoleValueServer(existingEmp.job_title) !== alignedRoleMeta.roleTitle
+            sanitizeRoleValueServer(existingEmp.role_title) !== alignedRoleMeta.roleTitle
           ) {
             patch.role = alignedRoleMeta.role;
             patch.role_id = alignedRoleMeta.roleId;
             patch.role_title = alignedRoleMeta.roleTitle;
-            patch.job_title = alignedRoleMeta.roleTitle;
+          }
+          const uJobTitleClean = sanitizeRoleValueServer(u?.job_title || u?.jobTitle);
+          if (!sanitizeRoleValueServer(existingEmp.job_title) && uJobTitleClean) {
+            patch.job_title = uJobTitleClean;
           }
           if (!String(existingEmp.phone_number || '').trim() && userPhone) {
             patch.phone_number = userPhone;
@@ -6388,11 +6434,12 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
             role: uRoleMeta.role,
             role_id: uRoleMeta.roleId,
             role_title: uRoleMeta.roleTitle,
-            job_title: uRoleMeta.roleTitle,
+            ...(sanitizeRoleValueServer(u?.job_title || u?.jobTitle)
+              ? { job_title: sanitizeRoleValueServer(u?.job_title || u?.jobTitle) }
+              : {}),
             branch_id: uBranchMeta.id,
             branch_name: uBranchMeta.name,
             branch: uBranchMeta.name,
-            department: uBranchMeta.name,
             status: u?.is_suspended || u?.isSuspended ? 'Inactive' : 'Active',
             is_active: !(u?.is_suspended || u?.isSuspended),
             ...(validUid ? { user_id: validUid } : {}),
@@ -6605,7 +6652,7 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
       const empUpdatedMs = Date.parse(String(next.updated || next.updated_at || '')) || 0;
       const userUpdatedMs = Date.parse(String(linkedDbUser?.updatedAt || linkedDbUser?.updated_at || '')) || 0;
       const empRoleIdClean = sanitizeRoleValueServer(next.role_id || next.role);
-      const empRoleTitleClean = sanitizeRoleValueServer(next.role_title || next.job_title);
+      const empRoleTitleClean = sanitizeRoleValueServer(next.role_title);
       const empHasExplicitRole = Boolean(
         sanitizeRoleValueServer(next.role_id) ||
           (empRoleIdClean &&
@@ -6634,17 +6681,19 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
         next.role = uMeta.role;
         next.role_id = uMeta.roleId;
         next.role_title = userRoleTitleClean || uMeta.roleTitle;
-        next.job_title = userRoleTitleClean || uMeta.roleTitle;
       } else if (empHasExplicitRole) {
         const eMeta = resolveCanonicalRole(empRoleIdClean, empRoleTitleClean, undefined, em);
         next.role = eMeta.role;
         next.role_id = eMeta.roleId;
         next.role_title = empRoleTitleClean || eMeta.roleTitle;
-        next.job_title = empRoleTitleClean || eMeta.roleTitle;
       } else {
         if (isPlaceholderRoleValueServer(next.role_title)) delete next.role_title;
-        if (isPlaceholderRoleValueServer(next.job_title)) delete next.job_title;
       }
+      const userJobTitleClean = sanitizeRoleValueServer(linkedDbUser?.jobTitle || linkedDbUser?.job_title);
+      if (!sanitizeRoleValueServer(next.job_title) && userJobTitleClean) {
+        next.job_title = userJobTitleClean;
+      }
+      if (isPlaceholderRoleValueServer(next.job_title)) delete next.job_title;
       const isLinkedSystemUser = Boolean(
         next.has_user_account === true ||
           next.is_system_user === true ||
@@ -7876,27 +7925,39 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       sanitizedPayload.branch_id = explicitBranchMeta.id;
       sanitizedPayload.branch_name = explicitBranchMeta.name;
       sanitizedPayload.branch = explicitBranchMeta.name;
-      if (!String(sanitizedPayload.department || '').trim()) {
-        sanitizedPayload.department = explicitBranchMeta.name;
-      }
     }
 
     const rawRoleIdInput = sanitizeRoleValueServer(sanitizedPayload.role_id || req.body?.roleId);
     const rawRoleInput = sanitizeRoleValueServer(sanitizedPayload.role);
+    const hasJobTitleProp = sanitizedPayload.job_title !== undefined;
     const rawJobTitleInput = sanitizeRoleValueServer(sanitizedPayload.job_title);
-    const rawRoleTitleInput = sanitizeRoleValueServer(
-      sanitizedPayload.role_title || rawJobTitleInput
-    );
+    const rawRoleTitleInput = sanitizeRoleValueServer(sanitizedPayload.role_title);
+    if (hasJobTitleProp) {
+      if (rawJobTitleInput) {
+        sanitizedPayload.job_title = rawJobTitleInput;
+      } else if (isPlaceholderRoleValueServer(sanitizedPayload.job_title)) {
+        delete sanitizedPayload.job_title;
+      }
+    }
+
     const hasExplicitRole = Boolean(rawRoleIdInput || rawRoleInput || rawRoleTitleInput);
-    const explicitRoleMeta = hasExplicitRole
-      ? resolveCanonicalRole(
-          rawRoleIdInput || rawRoleInput,
-          rawRoleTitleInput,
-          undefined,
-          cleanEmail
-        )
-      : null;
-    if (explicitRoleMeta) {
+    let explicitRoleMeta =
+      actorRole.isSuperAdmin && hasExplicitRole
+        ? resolveCanonicalRole(
+            rawRoleIdInput || rawRoleInput,
+            rawRoleTitleInput,
+            undefined,
+            cleanEmail
+          )
+        : null;
+    if (!actorRole.isSuperAdmin) {
+      // HR cannot assign or escalate system roles from HR Employee Directory
+      delete sanitizedPayload.role;
+      delete sanitizedPayload.role_id;
+      delete sanitizedPayload.role_title;
+      delete sanitizedPayload.is_super_admin;
+      delete sanitizedPayload.is_branch_admin;
+    } else if (explicitRoleMeta) {
       const isCustomRole =
         rawRoleIdInput.startsWith('role-custom-') || rawRoleInput.startsWith('role-custom-');
       sanitizedPayload.role_id = isCustomRole
@@ -7906,17 +7967,13 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         ? rawRoleIdInput || rawRoleInput
         : explicitRoleMeta.role;
       sanitizedPayload.role_title = String(
-        sanitizeRoleValueServer(sanitizedPayload.role_title) ||
+        rawRoleTitleInput ||
           (isCustomRole ? rawRoleTitleInput : explicitRoleMeta.roleTitle) ||
           explicitRoleMeta.roleTitle
       ).trim();
-      sanitizedPayload.job_title = sanitizedPayload.role_title;
     } else {
       if (isPlaceholderRoleValueServer(sanitizedPayload.role_title)) {
         delete sanitizedPayload.role_title;
-      }
-      if (isPlaceholderRoleValueServer(sanitizedPayload.job_title)) {
-        delete sanitizedPayload.job_title;
       }
       if (isPlaceholderRoleValueServer(sanitizedPayload.role)) {
         delete sanitizedPayload.role;
@@ -7934,14 +7991,14 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
             branch: explicitBranchMeta.name,
           }
         : {}),
-      ...(explicitRoleMeta
+      ...(actorRole.isSuperAdmin && explicitRoleMeta
         ? {
             role_id: sanitizedPayload.role_id,
             role: sanitizedPayload.role,
             role_title: sanitizedPayload.role_title,
-            job_title: sanitizedPayload.job_title,
           }
         : {}),
+      ...(rawJobTitleInput ? { job_title: rawJobTitleInput } : {}),
     };
 
     if (!profileSyncOnly) {
@@ -8018,11 +8075,24 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
           sanitizedPayload.user_id = null;
           sanitizedPayload.status = 'Inactive';
           sanitizedPayload.is_active = false;
+          if (!actorRole.isSuperAdmin) {
+            sanitizedPayload.role = 'lawyer';
+            sanitizedPayload.role_id = 'role-advocate';
+            sanitizedPayload.role_title = 'Litigation Advocate';
+            authoritativeBranchRoleOverlay.role = 'lawyer';
+            authoritativeBranchRoleOverlay.role_id = 'role-advocate';
+            authoritativeBranchRoleOverlay.role_title = 'Litigation Advocate';
+          }
         } else if (!actorRole.isSuperAdmin) {
-          // Only Super Admin has the right to convert an employee into a system user
+          // Only Super Admin has the right to convert an employee into a system user or change system roles
           delete sanitizedPayload.has_user_account;
           delete sanitizedPayload.is_system_user;
           delete sanitizedPayload.user_id;
+          delete sanitizedPayload.role;
+          delete sanitizedPayload.role_id;
+          delete sanitizedPayload.role_title;
+          delete sanitizedPayload.is_super_admin;
+          delete sanitizedPayload.is_branch_admin;
         }
         const isExplicitNonSystemSave = Boolean(
           isCreatedAsEmployeeOnly ||
@@ -8214,11 +8284,8 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
     );
     const canPropagateRoleToLinkedUser = Boolean(
       canSyncProfileDetails &&
-        explicitRoleMeta &&
-        (actorRole.isSuperAdmin ||
-          (!explicitRoleMeta.isSuperAdmin &&
-            !targetCurrentlySuperAdmin &&
-            cleanEmail !== 'infosightug@gmail.com'))
+        actorRole.isSuperAdmin &&
+        explicitRoleMeta
     );
 
     const userSyncPatch: Record<string, any> = {};
@@ -8237,27 +8304,21 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       userSyncPatch.employee_id = finalEmpId;
     }
     if (canSyncProfileDetails) {
-      const syncedRoleTitle = sanitizeRoleValueServer(
-        sanitizedPayload.role_title || sanitizedPayload.job_title
-      );
+      const syncedRoleTitle = sanitizeRoleValueServer(sanitizedPayload.role_title);
       if (canPropagateRoleToLinkedUser && explicitRoleMeta) {
         userSyncPatch.role = sanitizedPayload.role;
         userSyncPatch.role_id = sanitizedPayload.role_id;
         userSyncPatch.role_title = syncedRoleTitle || explicitRoleMeta.roleTitle;
-        if (actorRole.isSuperAdmin) {
-          userSyncPatch.is_super_admin = Boolean(explicitRoleMeta.isSuperAdmin);
-        }
+        userSyncPatch.is_super_admin = Boolean(explicitRoleMeta.isSuperAdmin);
         userSyncPatch.is_branch_admin = Boolean(explicitRoleMeta.isBranchAdmin);
-      } else if (syncedRoleTitle && !targetCurrentlySuperAdmin) {
-        userSyncPatch.role_title = syncedRoleTitle;
       }
-      if (explicitBranchMeta || sanitizedPayload.department) {
-        const bMeta =
-          explicitBranchMeta ||
-          resolveCanonicalBranch(req.body?.branchId, sanitizedPayload.department);
-        userSyncPatch.branch_id = bMeta.id;
-        userSyncPatch.branch_name = bMeta.name;
-        userSyncPatch.branch = bMeta.name;
+      if (rawJobTitleInput) {
+        userSyncPatch.job_title = rawJobTitleInput;
+      }
+      if (explicitBranchMeta) {
+        userSyncPatch.branch_id = explicitBranchMeta.id;
+        userSyncPatch.branch_name = explicitBranchMeta.name;
+        userSyncPatch.branch = explicitBranchMeta.name;
       }
       if (sanitizedPayload.status) {
         userSyncPatch.is_suspended = String(sanitizedPayload.status).trim().toLowerCase() === 'inactive';
@@ -8297,23 +8358,10 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         if (idx >= 0) {
           const prevUser = db.users[idx] as any;
           const bMeta =
-            canSyncProfileDetails && (explicitBranchMeta || sanitizedPayload.department)
-              ? explicitBranchMeta ||
-                resolveCanonicalBranch(req.body?.branchId || prevUser.branchId, sanitizedPayload.department)
-              : null;
-          const syncedRoleTitle = sanitizeRoleValueServer(
-            sanitizedPayload.role_title || sanitizedPayload.job_title
-          );
-          const dbTargetCurrentlySuperAdmin = Boolean(
-            targetCurrentlySuperAdmin || prevUser.isSuperAdmin || String(prevUser.role || '').toLowerCase() === 'super_admin'
-          );
+            canSyncProfileDetails && explicitBranchMeta ? explicitBranchMeta : null;
+          const syncedRoleTitle = sanitizeRoleValueServer(sanitizedPayload.role_title);
           const canPropagateDbRole = Boolean(
-            canSyncProfileDetails &&
-              explicitRoleMeta &&
-              (actorRole.isSuperAdmin ||
-                (!explicitRoleMeta.isSuperAdmin &&
-                  !dbTargetCurrentlySuperAdmin &&
-                  cleanEmail !== 'infosightug@gmail.com'))
+            canSyncProfileDetails && actorRole.isSuperAdmin && explicitRoleMeta
           );
           db.users[idx] = {
             ...prevUser,
@@ -8330,11 +8378,12 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
                   role_id: sanitizedPayload.role_id,
                   roleTitle: syncedRoleTitle || explicitRoleMeta.roleTitle,
                   role_title: syncedRoleTitle || explicitRoleMeta.roleTitle,
-                  ...(actorRole.isSuperAdmin ? { isSuperAdmin: Boolean(explicitRoleMeta.isSuperAdmin) } : {}),
+                  isSuperAdmin: Boolean(explicitRoleMeta.isSuperAdmin),
                   isBranchAdmin: Boolean(explicitRoleMeta.isBranchAdmin),
                 }
-              : canSyncProfileDetails && syncedRoleTitle && !dbTargetCurrentlySuperAdmin
-              ? { roleTitle: syncedRoleTitle, role_title: syncedRoleTitle }
+              : {}),
+            ...(canSyncProfileDetails && rawJobTitleInput
+              ? { jobTitle: rawJobTitleInput, job_title: rawJobTitleInput }
               : {}),
             ...(bMeta
               ? { branchId: bMeta.id, branch_id: bMeta.id, branchName: bMeta.name, branch_name: bMeta.name, branch: bMeta.name }
@@ -8364,17 +8413,17 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         } else if (cleanEmail) {
           const bMeta =
             explicitBranchMeta ||
-            resolveCanonicalBranch(req.body?.branchId, sanitizedPayload.department);
+            resolveCanonicalBranch(req.body?.branchId, undefined);
           const inferredRole =
             explicitRoleMeta ||
             resolveCanonicalRole(
               sanitizedPayload.role_id || req.body?.roleId || sanitizedPayload.role,
-              sanitizedPayload.role_title || sanitizedPayload.job_title,
+              sanitizedPayload.role_title,
               undefined,
               cleanEmail
             );
           const finalRoleTitle = String(
-            sanitizedPayload.role_title || sanitizedPayload.job_title || inferredRole.roleTitle
+            sanitizedPayload.role_title || inferredRole.roleTitle
           ).trim();
           db.users.push({
             id: linkedUserId || finalEmpId || randomUUID(),
@@ -8387,6 +8436,7 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
             role_id: sanitizedPayload.role_id || inferredRole.roleId,
             roleTitle: finalRoleTitle,
             role_title: finalRoleTitle,
+            ...(rawJobTitleInput ? { jobTitle: rawJobTitleInput, job_title: rawJobTitleInput } : {}),
             branchId: bMeta.id,
             branch_id: bMeta.id,
             branchName: bMeta.name,

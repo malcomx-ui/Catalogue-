@@ -8,6 +8,8 @@ export interface UserEditFormProps {
     full_name: string;
     email: string;
     roleId?: string;
+    job_title?: string;
+    jobTitle?: string;
     branch_id?: string;
     can_manage_cases?: boolean;
     can_manage_clients?: boolean;
@@ -73,6 +75,12 @@ export const UserEditForm: React.FC<UserEditFormProps> = ({ initialData, branche
       await onSave({
         id: initialData.id,
         ...formData,
+        ...(initialData.job_title || initialData.jobTitle
+          ? {
+              job_title: initialData.job_title || initialData.jobTitle,
+              jobTitle: initialData.jobTitle || initialData.job_title,
+            }
+          : {}),
         branch_id: resolvedBranch.id,
         branch_name: canonicalBranchName,
         branchId: resolvedBranch.id,

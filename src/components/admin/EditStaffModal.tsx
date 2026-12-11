@@ -64,6 +64,9 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     const matchedRole = roles.find((r) => r.id === initialRoleId);
     return matchedRole?.name || '';
   });
+  const [jobTitle, setJobTitle] = useState(() => {
+    return sanitizeRoleInputValue(user.jobTitle || user.job_title) || '';
+  });
   const branchOptions = React.useMemo(() => {
     const byId = new Map<string, { id: string; name: string }>();
     (branches || []).forEach((b) => {
@@ -175,11 +178,13 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     }
     const resolvedBranchMeta = resolveBranchMeta(selectedBranch.id, selectedBranch.name || user.branchName);
     const canonicalBranchName = selectedBranch.name || resolvedBranchMeta.name || user.branchName;
+    const cleanJobTitle = sanitizeRoleInputValue(jobTitle);
 
     const updates: Partial<User> = actorIsFinanceAssistant
       ? {
           name: name.trim(),
           email: email.trim().toLowerCase(),
+          ...(cleanJobTitle ? { jobTitle: cleanJobTitle, job_title: cleanJobTitle } : {}),
           branchId: resolvedBranchMeta.id,
           branchName: canonicalBranchName,
           branch_id: resolvedBranchMeta.id,
@@ -197,6 +202,11 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
           role: resolvedRole,
           roleTitle: resolvedRoleTitle,
           role_title: resolvedRoleTitle,
+          ...(cleanJobTitle
+            ? { jobTitle: cleanJobTitle, job_title: cleanJobTitle }
+            : sanitizeRoleInputValue(user.jobTitle || user.job_title)
+            ? { jobTitle: '', job_title: '' }
+            : {}),
           isSuperAdmin: resolvedIsSuperAdmin,
           isBranchAdmin: resolvedIsBranchAdmin,
           can_import_mortgages: resolvedIsSuperAdmin || isRoleSuperAdmin ? true : canImportMortgagesFlag,
@@ -468,21 +478,35 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
             </div>
           </div>
 
-          {!actorIsFinanceAssistant && (
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {!actorIsFinanceAssistant && (
+              <div>
+                <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
+                  System Role Display Label
+                </label>
+                <input
+                  type="text"
+                  disabled={isPrimaryOwner}
+                  value={roleTitle}
+                  onChange={(e) => setRoleTitle(e.target.value)}
+                  placeholder="e.g. Branch Administrator, Litigation Advocate"
+                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400 focus:bg-white dark:focus:bg-slate-800"
+                />
+              </div>
+            )}
+            <div className={actorIsFinanceAssistant ? 'sm:col-span-2' : ''}>
               <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
-                Role Title / Designation
+                HR Job Title / Position
               </label>
               <input
                 type="text"
-                disabled={isPrimaryOwner}
-                value={roleTitle}
-                onChange={(e) => setRoleTitle(e.target.value)}
-                placeholder="e.g. Branch Administrator, Regional Team Lead, Senior Associate"
-                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400 focus:bg-white dark:focus:bg-slate-800"
+                value={jobTitle}
+                onChange={(e) => setJobTitle(e.target.value)}
+                placeholder="e.g. Legal Associate, Senior Counsel"
+                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400 focus:bg-white dark:focus:bg-slate-800"
               />
             </div>
-          )}
+          </div>
 
           {/* Advocate Roll / Bar No */}
           <div>

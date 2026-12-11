@@ -882,13 +882,13 @@ export async function syncFirmUsersToHrModule(options?: {
 
       const rawUserRole = sanitizeRoleInputValue(u?.role);
       const rawUserRoleId = sanitizeRoleInputValue(u?.role_id || u?.roleId);
-      const rawUserRoleTitle = sanitizeRoleInputValue(u?.role_title || u?.roleTitle || u?.title);
+      const rawUserRoleTitle = sanitizeRoleInputValue(u?.role_title || u?.roleTitle);
       const rawOvRole = sanitizeRoleInputValue(ov?.role);
       const rawOvRoleId = sanitizeRoleInputValue(ov?.role_id || ov?.roleId);
-      const rawOvTitle = sanitizeRoleInputValue(ov?.role_title || ov?.roleTitle || ov?.job_title);
+      const rawOvTitle = sanitizeRoleInputValue(ov?.role_title || ov?.roleTitle);
       const rawEmpRole = sanitizeRoleInputValue((existing as any)?.role);
       const rawEmpRoleId = sanitizeRoleInputValue((existing as any)?.role_id || (existing as any)?.roleId);
-      const rawEmpTitle = sanitizeRoleInputValue((existing as any)?.role_title || existing?.job_title);
+      const rawEmpTitle = sanitizeRoleInputValue((existing as any)?.role_title);
 
       const userHasExplicitRole = Boolean(
         rawUserRoleId ||
@@ -935,9 +935,12 @@ export async function syncFirmUsersToHrModule(options?: {
         emailKey,
         effectiveRoleTitle
       );
-      const resolvedJobTitle = roleMeta.isCustom
+      const resolvedRoleLabel = roleMeta.isCustom
         ? formatHrJobTitle(roleMeta.role, effectiveRoleTitle, roleMeta.roleId)
         : resolveRoleDisplayTitle(roleMeta.role, effectiveRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
+      const preservedJobTitle =
+        sanitizeRoleInputValue(ov?.job_title || existing?.job_title || u?.job_title || u?.title) ||
+        resolvedRoleLabel;
       const preferExistingEmpFields = Boolean(
         existing && existingUpdatedMs > 0 && existingUpdatedMs >= pbUpdatedMs - 5000
       );
@@ -964,12 +967,11 @@ export async function syncFirmUsersToHrModule(options?: {
         date_of_birth: extractDobFromRecord(existing, u),
         role: roleMeta.role,
         role_id: roleMeta.roleId,
-        role_title: resolvedJobTitle,
-        job_title: resolvedJobTitle,
-        department: resolveCanonicalBranchMeta(
-          effectiveBranchId,
-          effectiveBranchName
-        ).name,
+        role_title: resolvedRoleLabel,
+        job_title: preservedJobTitle,
+        department:
+          String(existing?.department || '').trim() ||
+          resolveCanonicalBranchMeta(effectiveBranchId, effectiveBranchName).name,
         status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
         created_at: existing?.created_at || u.created,
         user_id: validUserId || existing?.user_id || null,
@@ -1077,7 +1079,7 @@ export async function syncFirmUsersToHrModule(options?: {
           ...buildDobPersistencePayload(row.date_of_birth),
           role: roleMeta.role,
           role_id: roleMeta.roleId,
-          role_title: row.job_title,
+          role_title: resolvedRoleLabel,
           job_title: row.job_title,
           department: row.department,
           status: row.status,
@@ -1117,8 +1119,10 @@ export async function syncFirmUsersToHrModule(options?: {
                 last_name: String(matchedLive.last_name || '').trim() || row.last_name,
                 role: roleMeta.role,
                 role_id: roleMeta.roleId,
-                role_title: row.job_title,
-                job_title: row.job_title,
+                role_title: resolvedRoleLabel,
+                ...(sanitizeRoleInputValue(matchedLive.job_title) && !isPlaceholderRoleValue(matchedLive.job_title)
+                  ? {}
+                  : { job_title: row.job_title }),
                 is_employee: true,
                 has_user_account: true,
                 is_system_user: true,
@@ -1201,14 +1205,13 @@ export async function syncFirmUsersToHrModule(options?: {
         const existingRoleTrimmed = sanitizeRoleInputValue((existing as any).role);
         const existingRoleIdTrimmed = sanitizeRoleInputValue((existing as any).role_id || (existing as any).roleId);
         const existingRoleTitleTrimmed = sanitizeRoleInputValue((existing as any).role_title);
-        const targetRoleTitleTrimmed = String(row.job_title || '').trim();
+        const targetRoleTitleTrimmed = String(resolvedRoleLabel || '').trim();
+        const jobTitleNeedsInit = !existingJobTitleTrimmed || isPlaceholderRoleValue(existing.job_title);
         const jobTitleNeedsRepair =
-          !existingJobTitleTrimmed ||
-          existingJobTitleTrimmed !== targetRoleTitleTrimmed ||
+          jobTitleNeedsInit ||
           existingRoleTrimmed !== roleMeta.role ||
           existingRoleIdTrimmed !== roleMeta.roleId ||
           existingRoleTitleTrimmed !== targetRoleTitleTrimmed ||
-          isPlaceholderRoleValue(existing.job_title) ||
           isPlaceholderRoleValue((existing as any).role) ||
           isPlaceholderRoleValue((existing as any).role_title);
         const existingEmailRaw = String(existing.email || '').trim();
@@ -1236,8 +1239,8 @@ export async function syncFirmUsersToHrModule(options?: {
               last_name: row.last_name,
               role: roleMeta.role,
               role_id: roleMeta.roleId,
-              role_title: row.job_title,
-              job_title: row.job_title,
+              role_title: resolvedRoleLabel,
+              ...(jobTitleNeedsInit ? { job_title: row.job_title } : {}),
               is_employee: true,
               has_user_account: true,
               is_system_user: true,

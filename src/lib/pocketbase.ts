@@ -765,6 +765,7 @@ const OPTIONAL_USER_EXTRA_FIELDS = [
   'is_system_user',
   'employee_id',
   'role_id',
+  'job_title',
   'date_of_birth',
   'dob',
 ] as const;
@@ -798,6 +799,9 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
       : {}),
     ...(requestedPayload?.is_final_approver !== undefined
       ? { is_final_approver: Boolean(requestedPayload.is_final_approver) }
+      : {}),
+    ...(requestedPayload?.job_title !== undefined
+      ? { job_title: requestedPayload.job_title }
       : {}),
   };
 

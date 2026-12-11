@@ -802,10 +802,10 @@ export function mergeUnifiedStaffRecords(
     const rawUserTitle = sanitizeRoleInputValue(u.role_title || u.roleTitle);
     const rawOvRole = sanitizeRoleInputValue(ov.role);
     const rawOvRoleId = sanitizeRoleInputValue(ov.role_id || ov.roleId);
-    const rawOvTitle = sanitizeRoleInputValue(ov.role_title || ov.roleTitle || ov.job_title);
+    const rawOvTitle = sanitizeRoleInputValue(ov.role_title || ov.roleTitle);
     const rawEmpRole = sanitizeRoleInputValue(e.role);
     const rawEmpRoleId = sanitizeRoleInputValue(e.role_id || e.roleId);
-    const rawEmpTitle = sanitizeRoleInputValue(e.role_title || e.job_title);
+    const rawEmpTitle = sanitizeRoleInputValue(e.role_title);
 
     const userHasExplicitNonFallbackRole = Boolean(
       rawUserRoleId ||
@@ -1077,7 +1077,9 @@ export function mergeUnifiedStaffRecords(
       role: (roleMeta.role || 'lawyer') as User['role'],
       roleId: roleMeta.roleId,
       roleTitle: resolvedRoleTitle,
-      jobTitle: String(ov.job_title || e.job_title || '').trim() || resolvedRoleTitle,
+      jobTitle:
+        sanitizeRoleInputValue(ov.job_title || e.job_title || e.title || u.job_title || u.jobTitle) ||
+        '',
       branchId: branchMeta.id,
       branchName: branchMeta.name,
       branch: branchMeta.name,
@@ -1119,6 +1121,8 @@ export function unifiedMemberToUser(member: UnifiedStaffMember): User {
     roleId: member.roleId,
     role_id: member.roleId,
     roleTitle: member.roleTitle,
+    jobTitle: member.jobTitle,
+    job_title: member.jobTitle,
     branchId: member.branchId,
     branch_id: member.branchId,
     branchName: member.branchName,

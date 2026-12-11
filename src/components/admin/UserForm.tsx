@@ -14,6 +14,8 @@ export interface UserFormProps {
     full_name?: string;
     email?: string;
     roleId?: string;
+    job_title?: string;
+    jobTitle?: string;
     branch_id?: string;
     branch_name?: string;
   };
@@ -36,6 +38,9 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
   const [email, setEmail] = useState(initialData?.email || '');
   const [roleId, setRoleId] = useState<string>(
     () => resolveCanonicalRoleKey(initialData?.roleId, initialData?.roleId) || 'branch_admin'
+  );
+  const [jobTitle, setJobTitle] = useState<string>(
+    () => String(initialData?.job_title || initialData?.jobTitle || '').trim()
   );
   const [branchId, setBranchId] = useState(defaultBranchMeta.id);
   const [loading, setLoading] = useState(false);
@@ -99,6 +104,7 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
               is_branch_admin: roleMeta.isBranchAdmin,
             }
           : {}),
+        ...(jobTitle.trim() ? { jobTitle: jobTitle.trim(), job_title: jobTitle.trim() } : {}),
         // Always assign a valid branch_id & matching branch_name from the mandatory branch selector
         branch_id: resolvedBranch.id,
         branch_name: canonicalBranchName,
@@ -182,6 +188,18 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
             ? 'Allows viewing across all branches while restricting create, edit, and delete operations to the assigned branch.'
             : `Assigns canonical role "${resolvedRoleMeta.role}" (${resolvedRoleMeta.roleTitle}) to the user and linked HR record.`}
         </p>
+      </div>
+
+      {/* Independent HR Job Title */}
+      <div>
+        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">Job Title / Designation (Optional)</label>
+        <input
+          type="text"
+          value={jobTitle}
+          onChange={(e) => setJobTitle(e.target.value)}
+          className="mt-1 block w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-3 py-2 shadow-xs focus:border-blue-500 focus:outline-none"
+          placeholder="e.g. Legal Associate"
+        />
       </div>
 
       {/* Mandatory Branch Selector (always active & defaulted so profile branch_id is never null) */}

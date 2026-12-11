@@ -3230,7 +3230,8 @@ export const PocketBaseService = {
             (emp?.id && u.employeeId === emp.id)
         );
         if (!alreadyPresent) {
-          const rawEmpTitle = sanitizeRoleInputValue(emp.role_title || emp.job_title);
+          const rawEmpTitle = sanitizeRoleInputValue(emp.role_title);
+          const rawEmpJobTitle = sanitizeRoleInputValue(emp.job_title);
           const empRoleMeta = resolveUserRoleMeta(
             sanitizeRoleInputValue(emp.role),
             sanitizeRoleInputValue(emp.role_id || emp.roleId),
@@ -3251,8 +3252,9 @@ export const PocketBaseService = {
             role: empRoleMeta.role,
             role_id: empRoleMeta.roleId,
             role_title: resolveRoleDisplayTitle(empRoleMeta.role, rawEmpTitle || empRoleMeta.roleTitle, empRoleMeta.roleId, 'Unassigned Role'),
+            ...(rawEmpJobTitle ? { job_title: rawEmpJobTitle } : {}),
             branch_id: emp.branch_id || emp.branchId,
-            branch_name: emp.branch_name || emp.branchName || emp.department || 'Kampala Central (Head Office)',
+            branch_name: emp.branch_name || emp.branchName || emp.branch || 'Kampala Central (Head Office)',
             is_suspended: String(emp.status || '').toLowerCase() === 'inactive',
             employee_id: emp.id,
             is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
@@ -3304,9 +3306,10 @@ export const PocketBaseService = {
             }),
             role: ov.role,
             role_id: ov.role_id || ov.roleId,
-            role_title: ov.role_title || ov.roleTitle || ov.job_title,
+            role_title: ov.role_title || ov.roleTitle,
+            ...(ov.job_title ? { job_title: ov.job_title } : {}),
             branch_id: ov.branch_id || ov.branchId,
-            branch_name: ov.branch_name || ov.branchName || ov.department || 'Kampala Central (Head Office)',
+            branch_name: ov.branch_name || ov.branchName || ov.branch || 'Kampala Central (Head Office)',
             is_suspended: Boolean(ov.is_suspended) || String(ov.status || '').toLowerCase() === 'inactive',
             employee_id: ov.employee_id || ov.employeeId || null,
             is_employee: ov.is_employee !== undefined ? Boolean(ov.is_employee) : true,
@@ -3460,12 +3463,12 @@ export const PocketBaseService = {
       const serverRole = sanitizeRoleInputValue(serverProf?.role);
       const serverRoleId = sanitizeRoleInputValue(serverProf?.role_id || serverProf?.roleId);
       const serverRoleTitle = sanitizeRoleInputValue(serverProf?.role_title || serverProf?.roleTitle);
-      const empJobTitle = sanitizeRoleInputValue(matchedEmp?.role_title || matchedEmp?.job_title);
+      const empJobTitle = sanitizeRoleInputValue(matchedEmp?.role_title);
       const empRole = sanitizeRoleInputValue(matchedEmp?.role);
       const empRoleId = sanitizeRoleInputValue(matchedEmp?.role_id || matchedEmp?.roleId);
       const ovRole = sanitizeRoleInputValue(ov?.role);
       const ovRoleId = sanitizeRoleInputValue(ov?.role_id || ov?.roleId);
-      const ovRoleTitle = sanitizeRoleInputValue(ov?.role_title || ov?.roleTitle || ov?.job_title);
+      const ovRoleTitle = sanitizeRoleInputValue(ov?.role_title || ov?.roleTitle);
 
       const pbHasExplicitNonFallbackRole = Boolean(
         rawPbRoleId ||
@@ -3644,12 +3647,23 @@ export const PocketBaseService = {
           ).trim() || undefined
         : undefined;
 
+      const resolvedJobTitle =
+        sanitizeRoleInputValue(
+          ov?.job_title ||
+            matchedEmp?.job_title ||
+            rawPb?.job_title ||
+            serverProf?.job_title ||
+            u.jobTitle ||
+            u.job_title
+        ) || undefined;
+
       staffList[idx] = {
         ...u,
         role: hydratedRoleMeta.role as any,
         roleId: hydratedRoleMeta.roleId,
         role_id: hydratedRoleMeta.roleId,
         roleTitle: hydratedRoleTitle,
+        ...(resolvedJobTitle ? { jobTitle: resolvedJobTitle, job_title: resolvedJobTitle } : {}),
         branchId: resolvedBranchMeta.id,
         branch_id: resolvedBranchMeta.id,
         branchName: resolvedBranchMeta.name,
@@ -3745,6 +3759,9 @@ export const PocketBaseService = {
       if (cleanRoleTitleInput) payload.role_title = cleanRoleTitleInput;
       if (updates.isSuperAdmin !== undefined) payload.is_super_admin = Boolean(updates.isSuperAdmin);
       if (updates.isBranchAdmin !== undefined) payload.is_branch_admin = Boolean(updates.isBranchAdmin);
+    }
+    if (updates.jobTitle !== undefined || updates.job_title !== undefined) {
+      payload.job_title = sanitizeRoleInputValue(updates.jobTitle ?? updates.job_title) || '';
     }
     if (bMeta) {
       payload.branch_id = bMeta.id;
@@ -3978,6 +3995,7 @@ export const PocketBaseService = {
           ...(protectedPayload.role !== undefined ? { role: protectedPayload.role } : {}),
           ...(protectedPayload.role_id !== undefined ? { role_id: protectedPayload.role_id } : {}),
           ...(protectedPayload.role_title !== undefined ? { role_title: protectedPayload.role_title } : {}),
+          ...(protectedPayload.job_title !== undefined ? { job_title: protectedPayload.job_title } : {}),
           ...(protectedPayload.is_super_admin !== undefined ? { is_super_admin: protectedPayload.is_super_admin } : {}),
           ...(protectedPayload.is_branch_admin !== undefined ? { is_branch_admin: protectedPayload.is_branch_admin } : {}),
           ...(protectedPayload.branch_id !== undefined ? { branch_id: protectedPayload.branch_id } : {}),
@@ -4046,7 +4064,14 @@ export const PocketBaseService = {
       invalidatePbCache('pb:page:employees');
       invalidatePbCache('pb:unified:directory');
 
-      if (actorIsStrictSuperAdmin && ((hasRoleChange && roleMeta) || updates.roleTitle !== undefined || hasBranchChange)) {
+      const explicitJobTitleForOverride =
+        updates.jobTitle !== undefined || updates.job_title !== undefined
+          ? sanitizeRoleInputValue(updates.jobTitle ?? updates.job_title)
+          : undefined;
+      if (
+        actorIsStrictSuperAdmin &&
+        ((hasRoleChange && roleMeta) || updates.roleTitle !== undefined || hasBranchChange || explicitJobTitleForOverride !== undefined)
+      ) {
         const persistedRoleTitle = roleMeta
           ? String(protectedPayload.role_title || roleMeta.roleTitle || '').trim()
           : String(protectedPayload.role_title || updates.roleTitle || '').trim();
@@ -4062,7 +4087,11 @@ export const PocketBaseService = {
           ...(persistedRoleTitle
             ? {
                 role_title: persistedRoleTitle,
-                job_title: persistedRoleTitle,
+              }
+            : {}),
+          ...(explicitJobTitleForOverride !== undefined
+            ? {
+                job_title: explicitJobTitleForOverride,
               }
             : {}),
           ...(bMeta
@@ -4070,7 +4099,6 @@ export const PocketBaseService = {
                 branch_id: bMeta.id,
                 branch_name: bMeta.name,
                 branch: bMeta.name,
-                department: bMeta.name,
               }
             : {}),
         };
@@ -4086,7 +4114,11 @@ export const PocketBaseService = {
             ...(persistedRoleTitle
               ? {
                   roleTitle: persistedRoleTitle,
-                  jobTitle: persistedRoleTitle,
+                }
+              : {}),
+            ...(explicitJobTitleForOverride !== undefined
+              ? {
+                  jobTitle: explicitJobTitleForOverride,
                 }
               : {}),
             ...(roleAndBranchOverride.is_super_admin !== undefined
@@ -4804,6 +4836,7 @@ export const PocketBaseService = {
         ? (cleanInsertRoleTitle || roleMeta.roleTitle)
         : resolveRoleDisplayTitle(roleMeta.role, cleanInsertRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
 
+      const cleanInsertJobTitle = sanitizeRoleInputValue(u.jobTitle || u.job_title);
       const userPayload: Record<string, any> = {
         email: cleanEmail,
         emailVisibility: true,
@@ -4812,6 +4845,7 @@ export const PocketBaseService = {
         role: roleMeta.role,
         role_id: roleMeta.roleId,
         role_title: resolvedRoleTitle,
+        ...(cleanInsertJobTitle ? { job_title: cleanInsertJobTitle } : {}),
         branch: bMeta.name,
         branch_name: bMeta.name,
         branch_id: bMeta.id,
@@ -4924,10 +4958,9 @@ export const PocketBaseService = {
         role: roleMeta.role,
         role_id: roleMeta.roleId,
         role_title: resolvedRoleTitle,
-        job_title: resolvedRoleTitle,
+        ...(cleanInsertJobTitle ? { job_title: cleanInsertJobTitle } : {}),
         branch_id: bMeta.id,
         branch_name: bMeta.name,
-        department: bMeta.name,
         status: u.isSuspended ? 'Inactive' : 'Active',
         is_employee: true,
         has_user_account: true,
@@ -5682,8 +5715,9 @@ export function mapRowToUser(u: any): User {
     sanitizeRoleInputValue(u.role_id || u.roleId),
     Boolean(u.is_super_admin ?? u.isSuperAdmin),
     email,
-    sanitizeRoleInputValue(u.role_title || u.roleTitle || u.job_title)
+    sanitizeRoleInputValue(u.role_title || u.roleTitle)
   );
+  const cleanJobTitle = sanitizeRoleInputValue(u.job_title || u.jobTitle);
 
   const branchMeta = resolveBranchMeta(
     u.branch_id || u.branchId,
@@ -5733,9 +5767,10 @@ export function mapRowToUser(u: any): User {
     role_id: roleMeta.roleId,
     roleTitle: resolveRoleDisplayTitle(
       roleMeta.role,
-      sanitizeRoleInputValue(u.role_title || u.roleTitle || u.job_title) || roleMeta.roleTitle,
+      sanitizeRoleInputValue(u.role_title || u.roleTitle) || roleMeta.roleTitle,
       roleMeta.roleId
     ),
+    ...(cleanJobTitle ? { jobTitle: cleanJobTitle, job_title: cleanJobTitle } : {}),
     branchId,
     branch_id: branchId,
     branchName,
@@ -5812,6 +5847,9 @@ export function mapUserToFirmUserRow(u: Partial<User>): any {
     row.role_title = meta.isCustom
       ? (cleanMapRoleTitle || meta.roleTitle)
       : resolveRoleDisplayTitle(meta.role, cleanMapRoleTitle || meta.roleTitle, meta.roleId);
+  }
+  if (u.jobTitle !== undefined || u.job_title !== undefined) {
+    row.job_title = sanitizeRoleInputValue(u.jobTitle ?? u.job_title) || '';
   }
   if (u.branchId !== undefined) row.branch_id = resolveBranchId(u.branchId, u.branchName);
   if (u.branchName !== undefined) {
