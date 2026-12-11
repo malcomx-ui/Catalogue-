@@ -30,6 +30,8 @@ const knownMissingPbCollections = new Set<string>([
   'mortgages',
 ]);
 
+let cachedPbSuperuserToken: { token: string; expiresAt: number } | null = null;
+
 async function pbRequest<T = any>(
   apiPath: string,
   options: { method?: string; token?: string; body?: any } = {}
@@ -38,8 +40,12 @@ async function pbRequest<T = any>(
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
-    if (options.token) {
-      headers.Authorization = options.token;
+    const normalizedToken =
+      typeof options.token === 'string'
+        ? options.token.replace(/^Bearer\s+/i, '').trim()
+        : '';
+    if (normalizedToken) {
+      headers.Authorization = normalizedToken;
     }
     const res = await fetch(`${POCKETBASE_URL}${apiPath}`, {
       method: options.method || 'GET',
@@ -48,6 +54,14 @@ async function pbRequest<T = any>(
     });
     const json = await res.json().catch(() => null);
     if (!res.ok) {
+      if (
+        res.status === 401 &&
+        cachedPbSuperuserToken &&
+        normalizedToken &&
+        normalizedToken === cachedPbSuperuserToken.token
+      ) {
+        cachedPbSuperuserToken = null;
+      }
       return {
         ok: false,
         status: res.status,
@@ -66,16 +80,31 @@ async function pbRequest<T = any>(
   }
 }
 
-async function pbVerifyUserToken(token: string): Promise<any | null> {
-  if (!token) return null;
+async function pbVerifyUserSession(
+  token: string
+): Promise<{ record: any; token: string } | null> {
+  const cleanToken = String(token || '').replace(/^Bearer\s+/i, '').trim();
+  if (!cleanToken) return null;
   const res = await pbRequest<any>('/api/collections/users/auth-refresh', {
     method: 'POST',
-    token,
+    token: cleanToken,
   });
-  return res.ok && res.data?.record ? res.data.record : null;
+  if (!res.ok || !res.data?.record) {
+    return null;
+  }
+  const refreshedToken = String(res.data?.token || cleanToken)
+    .replace(/^Bearer\s+/i, '')
+    .trim();
+  return {
+    record: res.data.record,
+    token: refreshedToken || cleanToken,
+  };
 }
 
-let cachedPbSuperuserToken: { token: string; expiresAt: number } | null = null;
+async function pbVerifyUserToken(token: string): Promise<any | null> {
+  const session = await pbVerifyUserSession(token);
+  return session?.record || null;
+}
 
 async function getPbSuperuserToken(): Promise<string | null> {
   if (cachedPbSuperuserToken && cachedPbSuperuserToken.expiresAt > Date.now()) {
@@ -103,7 +132,7 @@ async function getPbSuperuserToken(): Promise<string | null> {
     });
     if (res.ok && res.data?.token) {
       cachedPbSuperuserToken = {
-        token: String(res.data.token),
+        token: String(res.data.token).replace(/^Bearer\s+/i, '').trim(),
         expiresAt: Date.now() + 10 * 60 * 1000,
       };
       return cachedPbSuperuserToken.token;
@@ -3100,7 +3129,8 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     const db = readDatabase();
     const actor = resolveRequestActor(req, db);
     const bearerToken = extractBearerToken(req);
-    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
     if (bearerToken && !verifiedPbActor && !actor.hasMatchedDbUser) {
       return res.status(401).json({ success: false, error: 'Invalid or expired authentication token.' });
     }
@@ -3136,7 +3166,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     let authUserId: string | null = targetId && !targetId.startsWith('user-') ? targetId : null;
     let existingProfile: any = null;
     const superuserToken = actorIsSuperAdmin && verifiedPbActor ? await getPbSuperuserToken() : null;
-    const effectivePbToken = superuserToken || bearerToken;
+    const effectivePbToken = superuserToken || verifiedSession?.token || '';
 
     if (effectivePbToken) {
       try {
@@ -3794,6 +3824,28 @@ const handleUserUpdate = async (req: Request, res: Response) => {
 // ==============================================================================
 const handleUserCreate = async (req: Request, res: Response) => {
   try {
+    const bearerToken = extractBearerToken(req);
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
+    if (!verifiedPbActor) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required to create staff accounts.',
+      });
+    }
+    const creatorRole = resolveCanonicalRole(
+      verifiedPbActor.role_id || verifiedPbActor.role,
+      verifiedPbActor.role_title,
+      verifiedPbActor.is_super_admin,
+      verifiedPbActor.email
+    );
+    if (!creatorRole.isSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'Restricted: Only Super Administrators can create staff accounts.',
+      });
+    }
+
     const {
       name,
       full_name,
@@ -3859,7 +3911,8 @@ const handleUserCreate = async (req: Request, res: Response) => {
     );
 
     const baseRoll = (advocateRollNo || advocate_roll_no || '').split(':::[PW]:')[0].trim();
-    const bearerToken = extractBearerToken(req);
+    const suToken = await getPbSuperuserToken();
+    const effectiveCreateToken = suToken || verifiedSession!.token;
     const nowIso = new Date().toISOString();
 
     const pbCreatePayload: Record<string, any> = {
@@ -3887,7 +3940,7 @@ const handleUserCreate = async (req: Request, res: Response) => {
     let pbError: string | null = null;
     let pbRes = await pbRequest<any>('/api/collections/users/records', {
       method: 'POST',
-      token: bearerToken || undefined,
+      token: effectiveCreateToken,
       body: pbCreatePayload,
     });
     if (!pbRes.ok && pbRes.status === 400) {
@@ -3917,7 +3970,7 @@ const handleUserCreate = async (req: Request, res: Response) => {
           }
           pbRes = await pbRequest<any>('/api/collections/users/records', {
             method: 'POST',
-            token: bearerToken || undefined,
+            token: effectiveCreateToken,
             body: attemptBody,
           });
           if (pbRes.ok && pbRes.data?.id) break;
@@ -4194,7 +4247,8 @@ app.post('/api/auth/update-password', async (req: Request, res: Response) => {
     }
 
     const bearerToken = extractBearerToken(req);
-    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
     if (!verifiedPbActor) {
       return res.status(401).json({ success: false, error: 'Valid authentication token required to update password.' });
     }
@@ -4218,7 +4272,7 @@ app.post('/api/auth/update-password', async (req: Request, res: Response) => {
     }
 
     const superuserToken = actorRole.isSuperAdmin ? await getPbSuperuserToken() : null;
-    const effectiveToken = superuserToken || bearerToken;
+    const effectiveToken = superuserToken || verifiedSession!.token;
 
     let resolvedTargetId = userId || (isSelf ? actorId : '');
     if (!resolvedTargetId && cleanEmail) {
@@ -4581,7 +4635,8 @@ async function ensureFinanceAdminUserProvisioned(options: {
 app.post('/api/users/provision-finance-admin', async (req: Request, res: Response) => {
   try {
     const bearerToken = extractBearerToken(req);
-    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
     if (!verifiedPbActor) {
       return res.status(401).json({
         success: false,
@@ -4613,7 +4668,7 @@ app.post('/api/users/provision-finance-admin', async (req: Request, res: Respons
     }
 
     const suToken = await getPbSuperuserToken();
-    const effectiveToken = suToken || bearerToken;
+    const effectiveToken = suToken || verifiedSession!.token;
     const result = await ensureFinanceAdminUserProvisioned({
       temporaryPassword: requestedTempPassword,
       mustChangePassword: req.body?.mustChangePassword !== false,
@@ -5116,7 +5171,8 @@ const handleUserDelete = async (req: Request, res: Response) => {
     const db = readDatabase();
     const actor = resolveRequestActor(req, db);
     const bearerToken = extractBearerToken(req);
-    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
 
     if (bearerToken && !verifiedPbActor && !actor.hasMatchedDbUser) {
       return res.status(401).json({ success: false, error: 'Invalid or expired authentication token.' });
@@ -5166,7 +5222,7 @@ const handleUserDelete = async (req: Request, res: Response) => {
     }
 
     const superuserToken = await getPbSuperuserToken();
-    const effectivePbToken = superuserToken || bearerToken;
+    const effectivePbToken = superuserToken || verifiedSession?.token || '';
     const isPbId = (val: string) => /^[a-zA-Z0-9]{15}$/.test(val);
 
     let pbUserRecord: any = null;
@@ -5391,15 +5447,24 @@ app.post(['/api/users/:id/delete', '/api/staff/:id/delete'], handleUserDelete);
 app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Response) => {
   try {
     const bearerToken = extractBearerToken(req);
-    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-    const superuserToken = verifiedPbActor ? await getPbSuperuserToken() : null;
-    const effectiveReadToken = superuserToken || bearerToken || undefined;
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
+    if (!verifiedPbActor) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required to load staff profiles.',
+      });
+    }
+    const superuserToken = await getPbSuperuserToken();
+    const effectiveReadToken = superuserToken || verifiedSession!.token;
+    const authMode = superuserToken ? 'superuser' : 'forwarded_user';
 
-    const [pbUsersResult, pbEmployees] = await Promise.all([
+    const [pbUsersResult, pbEmployeesResult] = await Promise.all([
       pbListCollectionWithMeta<any>('users', effectiveReadToken, { sort: '-created' }),
-      pbListCollection<any>('employees', effectiveReadToken).catch(() => []),
+      pbListCollectionWithMeta<any>('employees', effectiveReadToken),
     ]);
     const pbUsers = pbUsersResult.items;
+    const pbEmployees = pbEmployeesResult.items;
     const verifiedRoleMeta = verifiedPbActor
       ? resolveCanonicalRole(
           verifiedPbActor.role_id || verifiedPbActor.role,
@@ -5758,18 +5823,23 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
     return res.json({
       success: true,
       authoritative: isAuthoritativePbList,
+      authMode,
+      pbUsersOk: pbUsersResult.ok,
+      pbEmployeesOk: pbEmployeesResult.ok,
+      source: isAuthoritativePbList
+        ? 'pocketbase_authoritative'
+        : pbUsersResult.ok || pbEmployeesResult.ok
+        ? 'pocketbase_merged'
+        : 'server_mirror',
       deletedEmails,
       deletedIds,
       data: Array.from(mergedByEmail.values()).map(sanitizeUserRecordForClient),
     });
-  } catch {
-    const db = readDatabase();
-    return res.json({
-      success: true,
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
       authoritative: false,
-      deletedEmails: [],
-      deletedIds: [],
-      data: (db.users || []).map(sanitizeUserRecordForClient),
+      error: err?.message || 'Failed to load staff profiles.',
     });
   }
 });
@@ -5797,24 +5867,72 @@ let hrSyncUsersInFlight: Promise<{
 // Sync PocketBase firm users into the HR module 'employees' collection (canonical user_id-first, then normalized email)
 app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
   try {
+    const bearerToken = extractBearerToken(req);
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
+    if (!verifiedPbActor) {
+      return res.status(401).json({
+        success: false,
+        source: 'pocketbase',
+        totalFetched: 0,
+        upsertedCount: 0,
+        employees: [],
+        error: 'Authentication required to sync HR user records.',
+      });
+    }
+
+    const actorRole = resolveCanonicalRole(
+      verifiedPbActor.role_id || verifiedPbActor.role,
+      verifiedPbActor.role_title,
+      verifiedPbActor.is_super_admin,
+      verifiedPbActor.email
+    );
+    const actorRoleNorm = String(actorRole.role || '').toLowerCase();
+    const actorTitleNorm = String(verifiedPbActor.role_title || actorRole.roleTitle || '').toLowerCase();
+    const canSyncUsers = Boolean(
+      actorRole.isSuperAdmin ||
+        actorRoleNorm === 'managing_partner' ||
+        actorRoleNorm === 'partner' ||
+        actorRoleNorm === 'administration_finance' ||
+        actorRoleNorm === 'finance_admin' ||
+        actorRoleNorm === 'admin_finance_assistant' ||
+        actorRoleNorm === 'finance_assistant' ||
+        actorTitleNorm.includes('finance') ||
+        actorTitleNorm.includes('managing partner') ||
+        actorTitleNorm.includes('hr')
+    );
+    if (!canSyncUsers) {
+      return res.status(403).json({
+        success: false,
+        source: 'pocketbase',
+        totalFetched: 0,
+        upsertedCount: 0,
+        employees: [],
+        error: 'Not authorized to sync HR employee directory records.',
+      });
+    }
+
     if (hrSyncUsersInFlight) {
       const shared = await hrSyncUsersInFlight;
       return res.status(shared.status).json(shared.body);
     }
 
-    const bearerToken = extractBearerToken(req);
+    const forwardedUserToken = verifiedSession!.token;
     hrSyncUsersInFlight = withServerEmployeeUpsertLock(async () => {
       const suToken = await getPbSuperuserToken();
-      const effectiveToken = suToken || bearerToken || undefined;
+      const effectiveToken = suToken || forwardedUserToken;
+      const authMode = suToken ? 'superuser' : 'forwarded_user';
       const db = readDatabase();
       const pbUsers = await pbListCollection<any>('users', effectiveToken);
       const pbEmployeesRes = await pbListCollectionWithMeta<any>('employees', effectiveToken);
       if (!pbEmployeesRes.ok) {
         return {
-          status: 502,
+          status: pbEmployeesRes.status >= 400 && pbEmployeesRes.status < 600 ? pbEmployeesRes.status : 502,
           body: {
             success: false,
             source: 'pocketbase',
+            authMode,
+            pbStatus: pbEmployeesRes.status,
             totalFetched: 0,
             upsertedCount: 0,
             employees: [],
@@ -5960,6 +6078,7 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
         body: {
           success: true,
           source: pbUsers.length > 0 ? 'pocketbase' : 'central_db',
+          authMode,
           totalFetched: candidateUsers.length,
           upsertedCount,
           employees: refreshed,
@@ -5989,7 +6108,8 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
 app.get('/api/hr/employees', async (req: Request, res: Response) => {
   try {
     const bearerToken = extractBearerToken(req);
-    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
     if (!verifiedPbActor) {
       return res.status(401).json({
         success: false,
@@ -6028,15 +6148,28 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
     }
 
     const suToken = await getPbSuperuserToken();
-    const effectiveToken = suToken || bearerToken || undefined;
-    const pbEmployees = await pbListCollection<any>('employees', effectiveToken);
-    if (Array.isArray(pbEmployees) && pbEmployees.length > 0) {
+    const effectiveToken = suToken || verifiedSession!.token;
+    const authMode = suToken ? 'superuser' : 'forwarded_user';
+    const pbEmployeesRes = await pbListCollectionWithMeta<any>('employees', effectiveToken);
+    const pbEmployees = pbEmployeesRes.items;
+    if (pbEmployeesRes.ok && pbEmployees.length > 0) {
       upsertMirroredEmployeesToDb(pbEmployees, {
         pruneMissing: Boolean(suToken),
       });
     }
     const db = readDatabase();
     const mirroredEmployees: any[] = Array.isArray((db as any).employees) ? (db as any).employees : [];
+    if (!pbEmployeesRes.ok && mirroredEmployees.length === 0) {
+      return res.status(pbEmployeesRes.status >= 400 && pbEmployeesRes.status < 600 ? pbEmployeesRes.status : 502).json({
+        success: false,
+        data: [],
+        authoritative: false,
+        authMode,
+        pbOk: false,
+        pbStatus: pbEmployeesRes.status,
+        error: 'Unable to fetch Employee Directory records from PocketBase.',
+      });
+    }
 
     // Merge live PocketBase records with server-mirrored employees (preferring live PB records on conflict)
     // so authorized staff (e.g., Janet on another device) always see the full synced HR directory
@@ -6115,7 +6248,11 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
     return res.json({
       success: true,
       data: filtered,
-      authoritative: Boolean(suToken || (actorRole.isSuperAdmin && pbEmployees.length > 0)),
+      authoritative: Boolean(pbEmployeesRes.ok && (suToken || (actorRole.isSuperAdmin && pbEmployees.length > 0))),
+      authMode,
+      pbOk: pbEmployeesRes.ok,
+      pbStatus: pbEmployeesRes.status,
+      source: pbEmployeesRes.ok ? 'pocketbase_merged' : 'server_mirror',
     });
   } catch (err: any) {
     return res.status(500).json({
@@ -6129,7 +6266,8 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
 app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
   try {
     const bearerToken = extractBearerToken(req);
-    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
     if (!verifiedPbActor) {
       return res.status(401).json({
         success: false,
@@ -6272,7 +6410,7 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
     const suTokenMaybe = await getPbSuperuserToken();
     if (!isBroadLeaveViewer) {
       // Cross-device authority check against live PocketBase `employees.can_approve_leave`
-      const empCheckToken = suTokenMaybe || bearerToken || undefined;
+      const empCheckToken = suTokenMaybe || verifiedSession!.token;
       if (empCheckToken && (verifiedEmail || verifiedId)) {
         const filters: string[] = [];
         if (verifiedId) filters.push(`user_id="${escapePbFilter(verifiedId)}"`);
@@ -6293,12 +6431,14 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
         });
         if (liveEmp) {
           isBroadLeaveViewer = true;
+          upsertMirroredEmployeesToDb([liveEmp], { pruneMissing: false });
         }
       }
     }
 
     const suToken = isBroadLeaveViewer ? suTokenMaybe : null;
-    const effectiveToken = suToken || bearerToken || undefined;
+    const effectiveToken = suToken || verifiedSession!.token;
+    const authMode = suToken ? 'superuser' : 'forwarded_user';
     let pbRes = await pbListCollectionWithMeta<any>('leave_requests', effectiveToken, {
       sort: '-created',
       perPage: '200',
@@ -6331,12 +6471,19 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
             mirroredLeaves.map((item) => normalizeServerLeaveRecord(item, configuredHolidays))
           ),
           authoritative: false,
+          authMode,
+          pbOk: false,
+          pbStatus: pbRes.status,
+          source: 'server_mirror',
         });
       }
       return res.status(pbRes.status >= 400 && pbRes.status < 600 ? pbRes.status : 502).json({
         success: false,
         data: [],
         authoritative: false,
+        authMode,
+        pbOk: false,
+        pbStatus: pbRes.status,
         error: 'Unable to fetch leave requests from PocketBase.',
       });
     }
@@ -6430,6 +6577,10 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
       success: true,
       data: finalLeaves,
       authoritative: Boolean(suToken && isBroadLeaveViewer),
+      authMode,
+      pbOk: pbRes.ok,
+      pbStatus: pbRes.status,
+      source: pbRes.ok ? 'pocketbase_merged' : 'server_mirror',
     });
   } catch (err: any) {
     return res.status(500).json({
@@ -6447,7 +6598,8 @@ const handleLeaveWorkflowAction = async (
 ) => {
   try {
     const bearerToken = extractBearerToken(req);
-    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
     if (!verifiedPbActor) {
       return res.status(401).json({
         success: false,
@@ -6552,7 +6704,8 @@ const handleLeaveWorkflowAction = async (
 
     // Load current leave record from PocketBase (preferred) or central mirror
     const suToken = await getPbSuperuserToken();
-    const readToken = suToken || bearerToken;
+    const readToken = suToken || verifiedSession!.token;
+    const authMode = suToken ? 'superuser' : 'forwarded_user';
     const isPbId = /^[a-z0-9]{15}$/i.test(leaveId);
     let existingLeave: any = null;
     if (isPbId) {
@@ -6665,15 +6818,17 @@ const handleLeaveWorkflowAction = async (
     const hasAssignedFinal =
       assignedFinalIds.length > 0 || assignedFinalEmails.length > 0 || assignedFinalNames.length > 0;
 
-    const isAuthorizedUnassignedApprover = Boolean(
+    let isAuthorizedUnassignedApprover = Boolean(
       actorRole.isSuperAdmin ||
-        verifiedPbActor.can_approve_leave ||
+        verifiedPbActor.can_approve_leave === true ||
         verifiedPbActor.is_level1_approver ||
         verifiedPbActor.is_level2_approver ||
         verifiedPbActor.is_final_approver ||
         verifiedPbActor.is_branch_admin ||
-        matchedDbUser?.canApproveLeave ||
-        matchedDbUser?.can_approve_leave ||
+        matchedDbEmployee?.can_approve_leave === true ||
+        matchedDbEmployee?.canApproveLeave === true ||
+        matchedDbUser?.canApproveLeave === true ||
+        matchedDbUser?.can_approve_leave === true ||
         matchedDbUser?.isLevel1Approver ||
         matchedDbUser?.isLevel2Approver ||
         matchedDbUser?.isFinalApprover ||
@@ -6685,6 +6840,33 @@ const handleLeaveWorkflowAction = async (
           String(actorRole.role || '').trim().toLowerCase()
         )
     );
+    const needsUnassignedApproverCheck =
+      (currentStage === 'awaiting_final_approval' || currentStage === 'forwarded')
+        ? !hasAssignedFinal
+        : !hasAssignedL1;
+    if (!isAuthorizedUnassignedApprover && needsUnassignedApproverCheck && (verifiedEmail || verifiedId)) {
+      const empFilters: string[] = [];
+      if (verifiedId) empFilters.push(`user_id="${escapePbFilter(verifiedId)}"`);
+      if (verifiedEmail) empFilters.push(`email="${escapePbFilter(verifiedEmail)}"`);
+      const empLookup = await pbListCollectionWithMeta<any>('employees', readToken, {
+        perPage: '10',
+        filter: empFilters.join(' || '),
+      });
+      const liveEmp = empLookup.items.find((e: any) => {
+        const st = String(e?.status || '').trim().toLowerCase();
+        return (
+          e?.can_approve_leave === true &&
+          e?.is_suspended !== true &&
+          st !== 'inactive' &&
+          st !== 'terminated' &&
+          st !== 'suspended'
+        );
+      });
+      if (liveEmp) {
+        isAuthorizedUnassignedApprover = true;
+        upsertMirroredEmployeesToDb([liveEmp], { pruneMissing: false });
+      }
+    }
 
     if (currentStage === 'awaiting_final_approval' || currentStage === 'forwarded') {
       if (hasAssignedFinal) {
@@ -7052,6 +7234,8 @@ const handleLeaveWorkflowAction = async (
 
     let persistedToPocketBase = false;
     let pbUpdatedRecord: any = null;
+    let lastPbPatchStatus: number | null = null;
+    let lastPbPatchError: string | null = null;
     if (isPbId) {
       const fullPbPayload = {
         ...nextRecordPatch,
@@ -7076,11 +7260,14 @@ const handleLeaveWorkflowAction = async (
             body: payload,
           }
         );
+        lastPbPatchStatus = patchRes.status;
         if (patchRes.ok && patchRes.data) {
           persistedToPocketBase = true;
           pbUpdatedRecord = patchRes.data;
+          lastPbPatchError = null;
           break;
         }
+        lastPbPatchError = patchRes.error || `PocketBase HTTP ${patchRes.status}`;
         if (patchRes.status !== 400) {
           break;
         }
@@ -7103,6 +7290,9 @@ const handleLeaveWorkflowAction = async (
     return res.json({
       success: true,
       persistedToPocketBase,
+      authMode,
+      pbStatus: lastPbPatchStatus,
+      pbError: persistedToPocketBase ? null : lastPbPatchError,
       data: updatedMirroredRecord,
     });
   } catch (err: any) {
@@ -7126,7 +7316,8 @@ app.post('/api/hr/leave-requests/:id/forward', (req: Request, res: Response) =>
 app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
   try {
     const bearerToken = extractBearerToken(req);
-    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    const verifiedPbActor = verifiedSession?.record || null;
     if (!verifiedPbActor) {
       return res.status(401).json({
         success: false,
@@ -7201,7 +7392,8 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
     }
 
     const suToken = await getPbSuperuserToken();
-    const effectiveToken = suToken || bearerToken;
+    const effectiveToken = suToken || verifiedSession!.token;
+    const authMode = suToken ? 'superuser' : 'forwarded_user';
 
     let savedEmployee: any = null;
     let isCreatedAsEmployeeOnly = false;
@@ -7615,6 +7807,7 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       employee: savedEmployee,
       linkedUserId: linkedUserId || null,
       persistedInPocketBase: Boolean(savedEmployee?.id || profileSyncOnly),
+      authMode,
     });
   } catch (err: any) {
     return res.status(500).json({
