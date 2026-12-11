@@ -187,6 +187,7 @@ export interface HrEmployee {
   is_level1_approver?: boolean;
   is_level2_approver?: boolean;
   is_final_approver?: boolean;
+  approverFlagsUpdatedAt?: string | null;
   /** Client-only connection metadata */
   source?: 'hr_synced' | 'hr_only' | 'firm_profile';
   linked_profile_id?: string | null;
@@ -886,6 +887,7 @@ interface RawFirmUserProfile {
   is_level1_approver?: boolean | null;
   is_level2_approver?: boolean | null;
   is_final_approver?: boolean | null;
+  approverFlagsUpdatedAt?: string | null;
 }
 
 function resolveHrFullName(input: {
@@ -1002,20 +1004,45 @@ async function fetchConnectedFirmProfiles(
             });
           }
           if (Array.isArray(json?.data) && json.data.length > 0) {
-            const seenIds = new Set(data.map((r: any) => String(r?.id || '').trim()).filter(Boolean));
-            const seenEmails = new Set(
-              data.map((r: any) => String(r?.email || '').trim().toLowerCase()).filter(Boolean)
-            );
             json.data.forEach((item: any) => {
               if (!item || isPlaceholderFirmStaffRecord(item) || isDeletedUserMatch(item, deletedEmailSet, deletedIdSet)) {
                 return;
               }
               const id = String(item.id || '').trim();
               const em = String(item.email || '').trim().toLowerCase();
-              if ((id && seenIds.has(id)) || (em && seenEmails.has(em))) return;
+              const matchIdx = data.findIndex(
+                (r: any) =>
+                  (id && String(r?.id || '').trim() === id) ||
+                  (em && String(r?.email || '').trim().toLowerCase() === em)
+              );
+              if (matchIdx >= 0) {
+                const existingRow = data[matchIdx];
+                const serverFlagMs = Date.parse(String(item.approverFlagsUpdatedAt || '')) || 0;
+                const existingFlagMs = Date.parse(String(existingRow?.approverFlagsUpdatedAt || '')) || 0;
+                const existingMissingFlags =
+                  existingRow?.is_level1_approver === undefined &&
+                  existingRow?.is_level2_approver === undefined &&
+                  existingRow?.is_final_approver === undefined;
+                if (serverFlagMs >= existingFlagMs && (serverFlagMs > 0 || existingMissingFlags)) {
+                  data[matchIdx] = {
+                    ...existingRow,
+                    ...(item.is_level1_approver !== undefined || item.isLevel1Approver !== undefined
+                      ? { is_level1_approver: Boolean(item.is_level1_approver ?? item.isLevel1Approver) }
+                      : {}),
+                    ...(item.is_level2_approver !== undefined || item.isLevel2Approver !== undefined
+                      ? { is_level2_approver: Boolean(item.is_level2_approver ?? item.isLevel2Approver) }
+                      : {}),
+                    ...(item.is_final_approver !== undefined || item.isFinalApprover !== undefined
+                      ? { is_final_approver: Boolean(item.is_final_approver ?? item.isFinalApprover) }
+                      : {}),
+                    ...(item.approverFlagsUpdatedAt
+                      ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
+                      : {}),
+                  };
+                }
+                return;
+              }
               data.push(item);
-              if (id) seenIds.add(id);
-              if (em) seenEmails.add(em);
             });
           }
         }
@@ -1060,6 +1087,7 @@ async function fetchConnectedFirmProfiles(
           is_level1_approver: Boolean(row.is_level1_approver ?? row.isLevel1Approver),
           is_level2_approver: Boolean(row.is_level2_approver ?? row.isLevel2Approver),
           is_final_approver: Boolean(row.is_final_approver ?? row.isFinalApprover),
+          approverFlagsUpdatedAt: row.approverFlagsUpdatedAt || null,
         };
         const emailKey = String(mapped.email || '').trim().toLowerCase();
         if (emailKey) {
@@ -1201,6 +1229,26 @@ function mergeEmployeesWithFirmProfiles(
       ? explicitOverrideDob.value
       : extractDobFromRecord(emp, matchedProfile);
 
+    const empFlagMs = Date.parse(String(emp.approverFlagsUpdatedAt || '')) || 0;
+    const profileFlagMs = Date.parse(String(matchedProfile?.approverFlagsUpdatedAt || '')) || 0;
+    const pickMergedFlag = (
+      key: 'is_level1_approver' | 'is_level2_approver' | 'is_final_approver'
+    ): boolean => {
+      if (override[key] !== undefined) return Boolean(override[key]);
+      if (profileFlagMs > empFlagMs && matchedProfile?.[key] !== undefined && matchedProfile?.[key] !== null) {
+        return Boolean(matchedProfile[key]);
+      }
+      if (empFlagMs > profileFlagMs && emp[key] !== undefined) {
+        return Boolean(emp[key]);
+      }
+      if (emp[key] === true || matchedProfile?.[key] === true) return true;
+      return Boolean(emp[key] ?? matchedProfile?.[key]);
+    };
+    const mergedFlagUpdatedAt =
+      profileFlagMs > empFlagMs
+        ? matchedProfile?.approverFlagsUpdatedAt || emp.approverFlagsUpdatedAt || null
+        : emp.approverFlagsUpdatedAt || matchedProfile?.approverFlagsUpdatedAt || null;
+
     const mergedRow: HrEmployee = {
       ...emp,
       ...override,
@@ -1211,15 +1259,10 @@ function mergeEmployeesWithFirmProfiles(
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasSystemAccount,
       is_system_user: hasSystemAccount,
-      is_level1_approver: Boolean(
-        override.is_level1_approver ?? emp.is_level1_approver ?? matchedProfile?.is_level1_approver
-      ),
-      is_level2_approver: Boolean(
-        override.is_level2_approver ?? emp.is_level2_approver ?? matchedProfile?.is_level2_approver
-      ),
-      is_final_approver: Boolean(
-        override.is_final_approver ?? emp.is_final_approver ?? matchedProfile?.is_final_approver
-      ),
+      is_level1_approver: pickMergedFlag('is_level1_approver'),
+      is_level2_approver: pickMergedFlag('is_level2_approver'),
+      is_final_approver: pickMergedFlag('is_final_approver'),
+      approverFlagsUpdatedAt: mergedFlagUpdatedAt,
       source: hasSystemAccount ? 'hr_synced' : 'hr_only',
       linked_profile_id: hasSystemAccount ? (matchedProfile?.id || linkedUid) : null,
     };
@@ -2074,6 +2117,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   is_employee: true,
                   has_user_account: hasSys,
                   is_system_user: hasSys,
+                  is_level1_approver: Boolean(u.isLevel1Approver ?? u.is_level1_approver),
+                  is_level2_approver: Boolean(u.isLevel2Approver ?? u.is_level2_approver),
+                  is_final_approver: Boolean(u.isFinalApprover ?? u.is_final_approver),
                   source: hasSys ? ('hr_synced' as const) : ('hr_only' as const),
                 };
               });
@@ -2165,6 +2211,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     is_employee: true,
                     has_user_account: hasSys,
                     is_system_user: hasSys,
+                    is_level1_approver: Boolean(u.isLevel1Approver ?? u.is_level1_approver),
+                    is_level2_approver: Boolean(u.isLevel2Approver ?? u.is_level2_approver),
+                    is_final_approver: Boolean(u.isFinalApprover ?? u.is_final_approver),
                     source: hasSys ? ('hr_synced' as const) : ('hr_only' as const),
                   };
                 })
@@ -2551,13 +2600,19 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         'kla-hq',
       user_password: 'MK@Law2026',
       is_level1_approver: Boolean(
-        emp.is_level1_approver ?? matchedUser?.isLevel1Approver ?? matchedUser?.is_level1_approver
+        emp.approverFlagsUpdatedAt
+          ? emp.is_level1_approver
+          : (emp.is_level1_approver || matchedUser?.isLevel1Approver || matchedUser?.is_level1_approver)
       ),
       is_level2_approver: Boolean(
-        emp.is_level2_approver ?? matchedUser?.isLevel2Approver ?? matchedUser?.is_level2_approver
+        emp.approverFlagsUpdatedAt
+          ? emp.is_level2_approver
+          : (emp.is_level2_approver || matchedUser?.isLevel2Approver || matchedUser?.is_level2_approver)
       ),
       is_final_approver: Boolean(
-        emp.is_final_approver ?? matchedUser?.isFinalApprover ?? matchedUser?.is_final_approver
+        emp.approverFlagsUpdatedAt
+          ? emp.is_final_approver
+          : (emp.is_final_approver || matchedUser?.isFinalApprover || matchedUser?.is_final_approver)
       ),
     });
     const cachedInitAllocs = readCachedInitialLeaveAllocations();
@@ -3052,25 +3107,63 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         }
       }
 
-      if (!isCreatingNewEmployee && canAddEmployees && linkedUserId && isValidPocketBaseId(linkedUserId) && nextDobInput !== previousDobInput) {
-        await pb.collection('users').update(linkedUserId, dobPersistencePayload).catch(() => null);
+      if (!isCreatingNewEmployee && canAddEmployees && linkedUserId && isValidPocketBaseId(linkedUserId)) {
+        const directUserSyncPatch: Record<string, any> = {
+          ...(nextDobInput !== previousDobInput ? dobPersistencePayload : {}),
+          ...(!isFinanceAssistant
+            ? {
+                is_level1_approver: effectiveL1,
+                is_level2_approver: effectiveL2,
+                is_final_approver: effectiveFinal,
+              }
+            : {}),
+        };
+        if (Object.keys(directUserSyncPatch).length > 0) {
+          await pb.collection('users').update(linkedUserId, directUserSyncPatch).catch(() => null);
+        }
       }
 
-      // Sync linked PocketBase `users` and central `db.users` (/api/profiles) on the shared backend only for linked system users
-      if (!isCreatingNewEmployee && !persistedViaServer && (effectiveHasUserAccount || (linkedUserId && isValidPocketBaseId(linkedUserId)))) {
+      // Always sync saved employee record & Leave Approval Authority flags to the shared backend store
+      // (even for employee-only records or when PocketBase `employees` silently drops unknown boolean fields).
+      let serverMirrorSynced = persistedViaServer;
+      if (!persistedViaServer) {
         const syncRes = await saveEmployeeViaServerApi({
           employeeId: persistedEmployeeId,
           userId: linkedUserId,
           email: cleanEmail || editingEmployee?.email || null,
           branchId: empForm.user_branch_id,
-          payload: { ...payload, date_of_birth: returnedDob },
+          payload: {
+            ...payload,
+            date_of_birth: returnedDob,
+            ...(!isFinanceAssistant
+              ? {
+                  is_level1_approver: effectiveL1,
+                  is_level2_approver: effectiveL2,
+                  is_final_approver: effectiveFinal,
+                }
+              : {}),
+          },
           isFinanceAssistant: isFinanceAssistantOnly,
           profileSyncOnly: true,
         });
+        if (syncRes.ok) {
+          serverMirrorSynced = true;
+        }
         if (syncRes.ok && syncRes.linkedUserId && !linkedUserId) {
           linkedUserId = syncRes.linkedUserId;
         }
       }
+
+      const pbEchoedApproverFlags = Boolean(
+        persistedRecord &&
+          persistedRecord.is_level1_approver !== undefined &&
+          persistedRecord.is_level2_approver !== undefined &&
+          persistedRecord.is_final_approver !== undefined &&
+          Boolean(persistedRecord.is_level1_approver) === effectiveL1 &&
+          Boolean(persistedRecord.is_level2_approver) === effectiveL2 &&
+          Boolean(persistedRecord.is_final_approver) === effectiveFinal
+      );
+      const savedFlagTimestamp = !isFinanceAssistant ? new Date().toISOString() : (editingEmployee?.approverFlagsUpdatedAt || null);
 
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
@@ -3107,9 +3200,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         is_system_user: rowHasSystemAccount,
         user_id: rowHasSystemAccount ? linkedUserId : null,
         linked_profile_id: rowHasSystemAccount ? linkedUserId : null,
-        is_level1_approver: Boolean(payload.is_level1_approver),
-        is_level2_approver: Boolean(payload.is_level2_approver),
-        is_final_approver: Boolean(payload.is_final_approver),
+        is_level1_approver: effectiveL1,
+        is_level2_approver: effectiveL2,
+        is_final_approver: effectiveFinal,
+        approverFlagsUpdatedAt: savedFlagTimestamp,
         source: rowHasSystemAccount ? 'hr_synced' : 'hr_only',
         created_at: editingEmployee?.created_at || new Date().toISOString(),
       };
@@ -3152,7 +3246,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         }
       }
 
-      // Clear any stale browser-local overrides so shared backend data remains the single source of truth across computers
+      // Clear stale browser-local overrides once shared backend or PocketBase persisted the flags;
+      // if neither PocketBase echoed the columns nor the backend mirror was reachable (static preview),
+      // persist the approver flags in local HR override so refreshes still preserve the toggled state.
       clearLocalHrOverride([
         cleanEmail,
         editingEmployee?.email,
@@ -3160,6 +3256,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         editingEmployee?.id,
         linkedUserId,
       ]);
+      if (!isFinanceAssistant && !pbEchoedApproverFlags && !serverMirrorSynced) {
+        const flagFallbackOverride = {
+          is_level1_approver: effectiveL1,
+          is_level2_approver: effectiveL2,
+          is_final_approver: effectiveFinal,
+        };
+        if (cleanEmail) writeLocalHrOverride(cleanEmail, flagFallbackOverride);
+        if (persistedEmployeeId) writeLocalHrOverride(persistedEmployeeId, flagFallbackOverride);
+        if (linkedUserId) writeLocalHrOverride(linkedUserId, flagFallbackOverride);
+      }
 
       const branchMetaForCache = resolveCanonicalBranchMeta(
         empForm.user_branch_id,
@@ -3229,9 +3335,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             department: payload.department,
             status: payload.status,
             dateOfBirth: returnedDob,
-            isLevel1Approver: Boolean(payload.is_level1_approver),
-            isLevel2Approver: Boolean(payload.is_level2_approver),
-            isFinalApprover: Boolean(payload.is_final_approver),
+            isLevel1Approver: effectiveL1,
+            isLevel2Approver: effectiveL2,
+            isFinalApprover: effectiveFinal,
           }
         );
       }

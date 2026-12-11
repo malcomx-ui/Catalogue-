@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { User, Branch, CustomRole } from '../../types';
 import {
   resolveUserRoleMeta,
@@ -82,6 +82,19 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   const [isFinalApprover, setIsFinalApprover] = useState<boolean>(
     Boolean(user.isFinalApprover ?? user.is_final_approver)
   );
+  useEffect(() => {
+    setIsLevel1Approver(Boolean(user.isLevel1Approver ?? user.is_level1_approver));
+    setIsLevel2Approver(Boolean(user.isLevel2Approver ?? user.is_level2_approver));
+    setIsFinalApprover(Boolean(user.isFinalApprover ?? user.is_final_approver));
+  }, [
+    user.id,
+    user.isLevel1Approver,
+    user.is_level1_approver,
+    user.isLevel2Approver,
+    user.is_level2_approver,
+    user.isFinalApprover,
+    user.is_final_approver,
+  ]);
   const [error, setError] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);

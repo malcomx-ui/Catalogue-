@@ -786,6 +786,15 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
     ...(requestedPayload?.suspended_reason !== undefined
       ? { suspended_reason: requestedPayload.suspended_reason }
       : {}),
+    ...(requestedPayload?.is_level1_approver !== undefined
+      ? { is_level1_approver: Boolean(requestedPayload.is_level1_approver) }
+      : {}),
+    ...(requestedPayload?.is_level2_approver !== undefined
+      ? { is_level2_approver: Boolean(requestedPayload.is_level2_approver) }
+      : {}),
+    ...(requestedPayload?.is_final_approver !== undefined
+      ? { is_final_approver: Boolean(requestedPayload.is_final_approver) }
+      : {}),
   };
 
   if (

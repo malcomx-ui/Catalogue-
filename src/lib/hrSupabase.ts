@@ -347,17 +347,52 @@ export async function syncFirmUsersToHrModule(options?: {
               if (spEm) matchedServerEmails.add(spEm);
               const spMs = Date.parse(String(sp.updatedAt || sp.updated_at || '')) || 0;
               const pbMs = Date.parse(String(pbUser.updated || pbUser.updated_at || '')) || 0;
-              if (spMs >= pbMs - 5000 || (!pbUser.role_id && sp.role_id) || (!pbUser.role_title && sp.role_title)) {
+              const spFlagMs = Date.parse(String(sp.approverFlagsUpdatedAt || '')) || 0;
+              const pbMissingApproverFlags =
+                pbUser.is_level1_approver === undefined &&
+                pbUser.is_level2_approver === undefined &&
+                pbUser.is_final_approver === undefined;
+              const shouldMergeApproverFlags =
+                spFlagMs > 0 ||
+                pbMissingApproverFlags ||
+                spMs >= pbMs - 5000;
+              if (
+                spMs >= pbMs - 5000 ||
+                shouldMergeApproverFlags ||
+                (!pbUser.role_id && sp.role_id) ||
+                (!pbUser.role_title && sp.role_title)
+              ) {
+                const preferServerRole =
+                  spMs >= pbMs - 5000 ||
+                  (!pbUser.role_id && sp.role_id) ||
+                  (!pbUser.role_title && sp.role_title);
                 return {
                   ...pbUser,
-                  role: sp.role || pbUser.role,
-                  role_id: sp.role_id || pbUser.role_id,
-                  role_title: sp.role_title || pbUser.role_title,
-                  is_super_admin: sp.is_super_admin ?? pbUser.is_super_admin,
-                  is_branch_admin: sp.is_branch_admin ?? pbUser.is_branch_admin,
-                  branch_id: sp.branch_id || pbUser.branch_id,
-                  branch_name: sp.branch_name || pbUser.branch_name,
-                  branch: sp.branch || pbUser.branch,
+                  ...(preferServerRole
+                    ? {
+                        role: sp.role || pbUser.role,
+                        role_id: sp.role_id || pbUser.role_id,
+                        role_title: sp.role_title || pbUser.role_title,
+                        is_super_admin: sp.is_super_admin ?? pbUser.is_super_admin,
+                        is_branch_admin: sp.is_branch_admin ?? pbUser.is_branch_admin,
+                        branch_id: sp.branch_id || pbUser.branch_id,
+                        branch_name: sp.branch_name || pbUser.branch_name,
+                        branch: sp.branch || pbUser.branch,
+                      }
+                    : {}),
+                  ...(shouldMergeApproverFlags
+                    ? {
+                        is_level1_approver:
+                          sp.is_level1_approver ?? sp.isLevel1Approver ?? pbUser.is_level1_approver,
+                        is_level2_approver:
+                          sp.is_level2_approver ?? sp.isLevel2Approver ?? pbUser.is_level2_approver,
+                        is_final_approver:
+                          sp.is_final_approver ?? sp.isFinalApprover ?? pbUser.is_final_approver,
+                        ...(sp.approverFlagsUpdatedAt
+                          ? { approverFlagsUpdatedAt: sp.approverFlagsUpdatedAt }
+                          : {}),
+                      }
+                    : {}),
                   updatedAt: sp.updatedAt || pbUser.updatedAt,
                 };
               }
@@ -438,18 +473,45 @@ export async function syncFirmUsersToHrModule(options?: {
           }
           if (Array.isArray(json?.data) && json.data.length > 0) {
             const currentRows = Array.isArray(existingRes.data) ? [...existingRes.data] : [];
-            const seenIds = new Set(currentRows.map((r: any) => String(r?.id || '').trim()).filter(Boolean));
-            const seenEmails = new Set(
-              currentRows.map((r: any) => String(r?.email || '').trim().toLowerCase()).filter(Boolean)
-            );
             json.data.forEach((item: any) => {
               if (!item) return;
               const id = String(item.id || '').trim();
+              const uid = String(item.user_id || '').trim();
               const em = String(item.email || '').trim().toLowerCase();
-              if ((id && seenIds.has(id)) || (em && seenEmails.has(em))) return;
+              const matchIdx = currentRows.findIndex(
+                (r: any) =>
+                  (id && String(r?.id || '').trim() === id) ||
+                  (uid && String(r?.user_id || '').trim() === uid) ||
+                  (em && String(r?.email || '').trim().toLowerCase() === em)
+              );
+              if (matchIdx >= 0) {
+                const existingRow: any = currentRows[matchIdx];
+                const serverFlagMs = Date.parse(String(item.approverFlagsUpdatedAt || '')) || 0;
+                const existingFlagMs = Date.parse(String(existingRow?.approverFlagsUpdatedAt || '')) || 0;
+                const existingMissingFlags =
+                  existingRow?.is_level1_approver === undefined &&
+                  existingRow?.is_level2_approver === undefined &&
+                  existingRow?.is_final_approver === undefined;
+                if (serverFlagMs >= existingFlagMs && (serverFlagMs > 0 || existingMissingFlags)) {
+                  currentRows[matchIdx] = {
+                    ...existingRow,
+                    ...(item.is_level1_approver !== undefined
+                      ? { is_level1_approver: Boolean(item.is_level1_approver) }
+                      : {}),
+                    ...(item.is_level2_approver !== undefined
+                      ? { is_level2_approver: Boolean(item.is_level2_approver) }
+                      : {}),
+                    ...(item.is_final_approver !== undefined
+                      ? { is_final_approver: Boolean(item.is_final_approver) }
+                      : {}),
+                    ...(item.approverFlagsUpdatedAt
+                      ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
+                      : {}),
+                  };
+                }
+                return;
+              }
               currentRows.push(item as HrSyncedEmployee);
-              if (id) seenIds.add(id);
-              if (em) seenEmails.add(em);
             });
             existingRes.data = currentRows;
           }
@@ -549,6 +611,16 @@ export async function syncFirmUsersToHrModule(options?: {
             branch_id: u.branchId || u.branch_id || null,
             branch_name: u.branchName || u.branch || null,
             is_suspended: Boolean(u.isSuspended || u.isActive === false),
+            ...(u.isLevel1Approver !== undefined || u.is_level1_approver !== undefined
+              ? { is_level1_approver: Boolean(u.isLevel1Approver ?? u.is_level1_approver) }
+              : {}),
+            ...(u.isLevel2Approver !== undefined || u.is_level2_approver !== undefined
+              ? { is_level2_approver: Boolean(u.isLevel2Approver ?? u.is_level2_approver) }
+              : {}),
+            ...(u.isFinalApprover !== undefined || u.is_final_approver !== undefined
+              ? { is_final_approver: Boolean(u.isFinalApprover ?? u.is_final_approver) }
+              : {}),
+            ...(u.approverFlagsUpdatedAt ? { approverFlagsUpdatedAt: u.approverFlagsUpdatedAt } : {}),
           });
         }
       });
@@ -786,15 +858,54 @@ export async function syncFirmUsersToHrModule(options?: {
         is_employee: true,
         has_user_account: true,
         is_system_user: true,
-        is_level1_approver: Boolean(
-          (existing as any)?.is_level1_approver ?? u.is_level1_approver ?? u.isLevel1Approver
-        ),
-        is_level2_approver: Boolean(
-          (existing as any)?.is_level2_approver ?? u.is_level2_approver ?? u.isLevel2Approver
-        ),
-        is_final_approver: Boolean(
-          (existing as any)?.is_final_approver ?? u.is_final_approver ?? u.isFinalApprover
-        ),
+        is_level1_approver: (() => {
+          const exMs = Date.parse(String((existing as any)?.approverFlagsUpdatedAt || '')) || 0;
+          const uMs = Date.parse(String((u as any)?.approverFlagsUpdatedAt || '')) || 0;
+          if (uMs > exMs) {
+            return Boolean(u.is_level1_approver ?? u.isLevel1Approver ?? (existing as any)?.is_level1_approver);
+          }
+          if (exMs > uMs) {
+            return Boolean((existing as any)?.is_level1_approver ?? u.is_level1_approver ?? u.isLevel1Approver);
+          }
+          return Boolean(
+            (existing as any)?.is_level1_approver ?? u.is_level1_approver ?? u.isLevel1Approver
+          );
+        })(),
+        is_level2_approver: (() => {
+          const exMs = Date.parse(String((existing as any)?.approverFlagsUpdatedAt || '')) || 0;
+          const uMs = Date.parse(String((u as any)?.approverFlagsUpdatedAt || '')) || 0;
+          if (uMs > exMs) {
+            return Boolean(u.is_level2_approver ?? u.isLevel2Approver ?? (existing as any)?.is_level2_approver);
+          }
+          if (exMs > uMs) {
+            return Boolean((existing as any)?.is_level2_approver ?? u.is_level2_approver ?? u.isLevel2Approver);
+          }
+          return Boolean(
+            (existing as any)?.is_level2_approver ?? u.is_level2_approver ?? u.isLevel2Approver
+          );
+        })(),
+        is_final_approver: (() => {
+          const exMs = Date.parse(String((existing as any)?.approverFlagsUpdatedAt || '')) || 0;
+          const uMs = Date.parse(String((u as any)?.approverFlagsUpdatedAt || '')) || 0;
+          if (uMs > exMs) {
+            return Boolean(u.is_final_approver ?? u.isFinalApprover ?? (existing as any)?.is_final_approver);
+          }
+          if (exMs > uMs) {
+            return Boolean((existing as any)?.is_final_approver ?? u.is_final_approver ?? u.isFinalApprover);
+          }
+          return Boolean(
+            (existing as any)?.is_final_approver ?? u.is_final_approver ?? u.isFinalApprover
+          );
+        })(),
+        ...((existing as any)?.approverFlagsUpdatedAt || (u as any)?.approverFlagsUpdatedAt
+          ? {
+              approverFlagsUpdatedAt:
+                (Date.parse(String((u as any)?.approverFlagsUpdatedAt || '')) || 0) >
+                (Date.parse(String((existing as any)?.approverFlagsUpdatedAt || '')) || 0)
+                  ? (u as any)?.approverFlagsUpdatedAt
+                  : (existing as any)?.approverFlagsUpdatedAt,
+            }
+          : {}),
       };
 
       const intermediateEmptyFields = inspectEmptyOrBlankFields(row);
@@ -1134,9 +1245,30 @@ export async function syncFirmUsersToHrModule(options?: {
           is_employee: row.is_employee ?? prev.is_employee ?? true,
           has_user_account: row.has_user_account ?? prev.has_user_account ?? true,
           is_system_user: row.is_system_user ?? prev.is_system_user ?? true,
-          is_level1_approver: prev.is_level1_approver ?? row.is_level1_approver,
-          is_level2_approver: prev.is_level2_approver ?? row.is_level2_approver,
-          is_final_approver: prev.is_final_approver ?? row.is_final_approver,
+          is_level1_approver:
+            (Date.parse(String((row as any)?.approverFlagsUpdatedAt || '')) || 0) >=
+            (Date.parse(String((prev as any)?.approverFlagsUpdatedAt || '')) || 0)
+              ? (row.is_level1_approver ?? prev.is_level1_approver)
+              : (prev.is_level1_approver ?? row.is_level1_approver),
+          is_level2_approver:
+            (Date.parse(String((row as any)?.approverFlagsUpdatedAt || '')) || 0) >=
+            (Date.parse(String((prev as any)?.approverFlagsUpdatedAt || '')) || 0)
+              ? (row.is_level2_approver ?? prev.is_level2_approver)
+              : (prev.is_level2_approver ?? row.is_level2_approver),
+          is_final_approver:
+            (Date.parse(String((row as any)?.approverFlagsUpdatedAt || '')) || 0) >=
+            (Date.parse(String((prev as any)?.approverFlagsUpdatedAt || '')) || 0)
+              ? (row.is_final_approver ?? prev.is_final_approver)
+              : (prev.is_final_approver ?? row.is_final_approver),
+          ...((row as any)?.approverFlagsUpdatedAt || (prev as any)?.approverFlagsUpdatedAt
+            ? {
+                approverFlagsUpdatedAt:
+                  (Date.parse(String((row as any)?.approverFlagsUpdatedAt || '')) || 0) >=
+                  (Date.parse(String((prev as any)?.approverFlagsUpdatedAt || '')) || 0)
+                    ? (row as any)?.approverFlagsUpdatedAt || (prev as any)?.approverFlagsUpdatedAt
+                    : (prev as any)?.approverFlagsUpdatedAt || (row as any)?.approverFlagsUpdatedAt,
+              }
+            : {}),
         };
       } else {
         mergedFinalList.push({ ...row, email: normalizedRowEmail });

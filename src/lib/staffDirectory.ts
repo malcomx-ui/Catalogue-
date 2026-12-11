@@ -950,10 +950,19 @@ export function mergeUnifiedStaffRecords(
       if (ov[snakeKey] !== undefined || ov[camelKey] !== undefined) {
         return Boolean(ov[snakeKey] ?? ov[camelKey]);
       }
-      if (e[snakeKey] !== undefined || e[camelKey] !== undefined) {
+      const empFlagMs = Date.parse(String(e?.approverFlagsUpdatedAt || '')) || 0;
+      const userFlagMs = Date.parse(String(u?.approverFlagsUpdatedAt || '')) || 0;
+      const hasEmpFlag = e[snakeKey] !== undefined || e[camelKey] !== undefined;
+      const hasUserFlag = u[snakeKey] !== undefined || u[camelKey] !== undefined;
+      if (hasEmpFlag && hasUserFlag) {
+        if (userFlagMs > empFlagMs) return Boolean(u[snakeKey] ?? u[camelKey]);
+        if (empFlagMs > userFlagMs) return Boolean(e[snakeKey] ?? e[camelKey]);
+        return Boolean(e[snakeKey] ?? e[camelKey] ?? u[snakeKey] ?? u[camelKey]);
+      }
+      if (hasEmpFlag) {
         return Boolean(e[snakeKey] ?? e[camelKey]);
       }
-      if (u[snakeKey] !== undefined || u[camelKey] !== undefined) {
+      if (hasUserFlag) {
         return Boolean(u[snakeKey] ?? u[camelKey]);
       }
       if (
@@ -1153,18 +1162,45 @@ export async function loadUnifiedDirectory(options?: {
             if (apiRes.ok && ct.includes('application/json')) {
               const json = await apiRes.json().catch(() => null);
               if (Array.isArray(json?.data) && json.data.length > 0) {
-                const seenIds = new Set(rows.map((r: any) => String(r?.id || '').trim()).filter(Boolean));
-                const seenEmails = new Set(
-                  rows.map((r: any) => String(r?.email || '').trim().toLowerCase()).filter(Boolean)
-                );
                 json.data.forEach((item: any) => {
                   if (!item) return;
                   const id = String(item.id || '').trim();
+                  const uid = String(item.user_id || '').trim();
                   const em = String(item.email || '').trim().toLowerCase();
-                  if ((id && seenIds.has(id)) || (em && seenEmails.has(em))) return;
+                  const matchIdx = rows.findIndex(
+                    (r: any) =>
+                      (id && String(r?.id || '').trim() === id) ||
+                      (uid && String(r?.user_id || '').trim() === uid) ||
+                      (em && String(r?.email || '').trim().toLowerCase() === em)
+                  );
+                  if (matchIdx >= 0) {
+                    const existingRow = rows[matchIdx];
+                    const serverFlagMs = Date.parse(String(item.approverFlagsUpdatedAt || '')) || 0;
+                    const existingFlagMs = Date.parse(String(existingRow?.approverFlagsUpdatedAt || '')) || 0;
+                    const existingMissingFlags =
+                      existingRow?.is_level1_approver === undefined &&
+                      existingRow?.is_level2_approver === undefined &&
+                      existingRow?.is_final_approver === undefined;
+                    if (serverFlagMs >= existingFlagMs && (serverFlagMs > 0 || existingMissingFlags)) {
+                      rows[matchIdx] = {
+                        ...existingRow,
+                        ...(item.is_level1_approver !== undefined
+                          ? { is_level1_approver: Boolean(item.is_level1_approver) }
+                          : {}),
+                        ...(item.is_level2_approver !== undefined
+                          ? { is_level2_approver: Boolean(item.is_level2_approver) }
+                          : {}),
+                        ...(item.is_final_approver !== undefined
+                          ? { is_final_approver: Boolean(item.is_final_approver) }
+                          : {}),
+                        ...(item.approverFlagsUpdatedAt
+                          ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
+                          : {}),
+                      };
+                    }
+                    return;
+                  }
                   rows.push(item);
-                  if (id) seenIds.add(id);
-                  if (em) seenEmails.add(em);
                 });
               }
             }
@@ -1245,27 +1281,51 @@ export async function loadUnifiedDirectory(options?: {
                     const preferServerSuspension =
                       p.is_suspended !== undefined &&
                       (serverMs >= pbMs - 5000 || existingPb?.is_suspended === undefined);
+                    const serverFlagMs = Date.parse(String(p.approverFlagsUpdatedAt || '')) || 0;
+                    const pbMissingApproverFlags =
+                      existingPb?.is_level1_approver === undefined &&
+                      existingPb?.is_level2_approver === undefined &&
+                      existingPb?.is_final_approver === undefined;
+                    const preferServerApproverFlags = serverFlagMs > 0 || pbMissingApproverFlags;
                     if (
                       serverMs >= pbMs - 5000 ||
                       preferServerSuspension ||
+                      preferServerApproverFlags ||
                       (!existingPb?.role_id && p.role_id) ||
                       (!existingPb?.role_title && p.role_title) ||
                       (!existingDob && serverDob)
                     ) {
                       const mergedDob = existingDob || serverDob || null;
+                      const preferServerRole =
+                        serverMs >= pbMs - 5000 ||
+                        (!existingPb?.role_id && p.role_id) ||
+                        (!existingPb?.role_title && p.role_title);
                       pbUsers[matchIdx] = {
                         ...existingPb,
-                        role: p.role || existingPb.role,
-                        role_id: p.role_id || existingPb.role_id,
-                        role_title: p.role_title || existingPb.role_title,
-                        is_super_admin: p.is_super_admin ?? existingPb.is_super_admin,
-                        is_branch_admin: p.is_branch_admin ?? existingPb.is_branch_admin,
-                        branch_id: p.branch_id || existingPb.branch_id,
-                        branch_name: p.branch_name || existingPb.branch_name,
-                        branch: p.branch || existingPb.branch,
-                        is_level1_approver: p.is_level1_approver ?? existingPb.is_level1_approver,
-                        is_level2_approver: p.is_level2_approver ?? existingPb.is_level2_approver,
-                        is_final_approver: p.is_final_approver ?? existingPb.is_final_approver,
+                        ...(preferServerRole
+                          ? {
+                              role: p.role || existingPb.role,
+                              role_id: p.role_id || existingPb.role_id,
+                              role_title: p.role_title || existingPb.role_title,
+                              is_super_admin: p.is_super_admin ?? existingPb.is_super_admin,
+                              is_branch_admin: p.is_branch_admin ?? existingPb.is_branch_admin,
+                              branch_id: p.branch_id || existingPb.branch_id,
+                              branch_name: p.branch_name || existingPb.branch_name,
+                              branch: p.branch || existingPb.branch,
+                            }
+                          : {}),
+                        is_level1_approver: preferServerApproverFlags
+                          ? (p.is_level1_approver ?? p.isLevel1Approver ?? existingPb.is_level1_approver)
+                          : (existingPb.is_level1_approver ?? p.is_level1_approver),
+                        is_level2_approver: preferServerApproverFlags
+                          ? (p.is_level2_approver ?? p.isLevel2Approver ?? existingPb.is_level2_approver)
+                          : (existingPb.is_level2_approver ?? p.is_level2_approver),
+                        is_final_approver: preferServerApproverFlags
+                          ? (p.is_final_approver ?? p.isFinalApprover ?? existingPb.is_final_approver)
+                          : (existingPb.is_final_approver ?? p.is_final_approver),
+                        ...(p.approverFlagsUpdatedAt
+                          ? { approverFlagsUpdatedAt: p.approverFlagsUpdatedAt }
+                          : {}),
                         is_suspended: preferServerSuspension
                           ? Boolean(p.is_suspended)
                           : (existingPb.is_suspended ?? p.is_suspended),

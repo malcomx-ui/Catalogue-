@@ -3038,6 +3038,63 @@ export const PocketBaseService = {
           // ignore direct employees fallback notice
         }
       }
+      if (typeof window !== 'undefined') {
+        try {
+          const token = pb.authStore.token || '';
+          const apiEmpRes = await fetch('/api/hr/employees', {
+            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          });
+          const apiEmpCt = String(apiEmpRes.headers.get('content-type') || '').toLowerCase();
+          if (apiEmpRes.ok && apiEmpCt.includes('application/json')) {
+            const apiEmpJson = await apiEmpRes.json().catch(() => null);
+            if (Array.isArray(apiEmpJson?.data) && apiEmpJson.data.length > 0) {
+              apiEmpJson.data.forEach((item: any) => {
+                if (!item) return;
+                const id = String(item.id || '').trim();
+                const uid = String(item.user_id || '').trim();
+                const em = String(item.email || '').trim().toLowerCase();
+                const matchIdx = empRows.findIndex(
+                  (r: any) =>
+                    (id && String(r?.id || '').trim() === id) ||
+                    (uid && String(r?.user_id || '').trim() === uid) ||
+                    (em && String(r?.email || '').trim().toLowerCase() === em)
+                );
+                if (matchIdx >= 0) {
+                  const prevRow = empRows[matchIdx];
+                  const serverFlagMs = Date.parse(String(item.approverFlagsUpdatedAt || '')) || 0;
+                  const prevFlagMs = Date.parse(String(prevRow?.approverFlagsUpdatedAt || '')) || 0;
+                  const prevMissing =
+                    prevRow?.is_level1_approver === undefined &&
+                    prevRow?.is_level2_approver === undefined &&
+                    prevRow?.is_final_approver === undefined;
+                  if (serverFlagMs >= prevFlagMs && (serverFlagMs > 0 || prevMissing)) {
+                    empRows[matchIdx] = {
+                      ...prevRow,
+                      ...(item.is_level1_approver !== undefined
+                        ? { is_level1_approver: Boolean(item.is_level1_approver) }
+                        : {}),
+                      ...(item.is_level2_approver !== undefined
+                        ? { is_level2_approver: Boolean(item.is_level2_approver) }
+                        : {}),
+                      ...(item.is_final_approver !== undefined
+                        ? { is_final_approver: Boolean(item.is_final_approver) }
+                        : {}),
+                      ...(item.approverFlagsUpdatedAt
+                        ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
+                        : {}),
+                    };
+                  }
+                } else {
+                  empRows.push(item);
+                }
+              });
+              empReadOk = true;
+            }
+          }
+        } catch {
+          // ignore if /api/hr/employees unavailable
+        }
+      }
     } catch {
       // ignore optional employees enrichment
     }
@@ -3278,10 +3335,33 @@ export const PocketBaseService = {
         if (ov && (ov[snakeKey] !== undefined || ov[camelKey] !== undefined)) {
           return Boolean(ov[snakeKey] ?? ov[camelKey]);
         }
-        if (serverProf && (serverProf[snakeKey] !== undefined || serverProf[camelKey] !== undefined)) {
+        const serverFlagMs = Date.parse(String(serverProf?.approverFlagsUpdatedAt || '')) || 0;
+        const empFlagMs = Date.parse(String(matchedEmp?.approverFlagsUpdatedAt || '')) || 0;
+        const serverHasFlag = Boolean(
+          serverProf && (serverProf[snakeKey] !== undefined || serverProf[camelKey] !== undefined)
+        );
+        const empHasFlag = Boolean(
+          matchedEmp && (matchedEmp[snakeKey] !== undefined || matchedEmp[camelKey] !== undefined)
+        );
+        const rawPbHasFlag = Boolean(
+          rawPb && (rawPb[snakeKey] !== undefined || rawPb[camelKey] !== undefined)
+        );
+        if (empFlagMs > serverFlagMs && empHasFlag) {
+          return Boolean(matchedEmp[snakeKey] ?? matchedEmp[camelKey]);
+        }
+        if (serverFlagMs > 0 && serverHasFlag) {
           return Boolean(serverProf[snakeKey] ?? serverProf[camelKey]);
         }
-        if (matchedEmp && (matchedEmp[snakeKey] !== undefined || matchedEmp[camelKey] !== undefined)) {
+        if (empHasFlag && Boolean(matchedEmp[snakeKey] ?? matchedEmp[camelKey])) {
+          return true;
+        }
+        if (rawPbHasFlag && Boolean(rawPb[snakeKey] ?? rawPb[camelKey])) {
+          return true;
+        }
+        if (serverHasFlag) {
+          return Boolean(serverProf[snakeKey] ?? serverProf[camelKey]);
+        }
+        if (empHasFlag) {
           return Boolean(matchedEmp[snakeKey] ?? matchedEmp[camelKey]);
         }
         return Boolean((u as any)[camelKey] ?? (u as any)[snakeKey]);
@@ -3801,6 +3881,9 @@ export const PocketBaseService = {
           ...(protectedPayload.branch_name !== undefined ? { branch_name: protectedPayload.branch_name, branch: protectedPayload.branch_name } : {}),
           ...(protectedPayload.is_suspended !== undefined ? { is_suspended: Boolean(protectedPayload.is_suspended) } : {}),
           ...(protectedPayload.suspended_reason !== undefined ? { suspended_reason: protectedPayload.suspended_reason } : {}),
+          ...(protectedPayload.is_level1_approver !== undefined ? { is_level1_approver: Boolean(protectedPayload.is_level1_approver) } : {}),
+          ...(protectedPayload.is_level2_approver !== undefined ? { is_level2_approver: Boolean(protectedPayload.is_level2_approver) } : {}),
+          ...(protectedPayload.is_final_approver !== undefined ? { is_final_approver: Boolean(protectedPayload.is_final_approver) } : {}),
         };
       }
 
@@ -4668,6 +4751,35 @@ export const PocketBaseService = {
       }
       if (empSync.error) {
         linkWarning = `User saved, HR employee link notice: ${empSync.error}`;
+      }
+
+      if (savedRecord?.id && (isL1 || isL2 || isFinal)) {
+        try {
+          const authToken = String(pb.authStore.token || '').trim();
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (authToken) headers.Authorization = `Bearer ${authToken}`;
+          await fetch(`/api/users/${encodeURIComponent(String(savedRecord.id))}`, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({
+              email: cleanEmail,
+              name: cleanName,
+              role: roleMeta.role,
+              roleId: roleMeta.roleId,
+              roleTitle: resolvedRoleTitle,
+              branchId: bMeta.id,
+              branchName: bMeta.name,
+              isLevel1Approver: isL1,
+              is_level1_approver: isL1,
+              isLevel2Approver: isL2,
+              is_level2_approver: isL2,
+              isFinalApprover: isFinal,
+              is_final_approver: isFinal,
+            }),
+          });
+        } catch {
+          // Non-fatal: local override and PocketBase write already ran
+        }
       }
 
       const staffOverridePatch = {

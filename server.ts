@@ -274,6 +274,9 @@ async function pbPatchUserWithFallback(
                 is_branch_admin: payload.is_branch_admin ?? lastRes.data.is_branch_admin,
                 ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
                 ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
+                ...(payload.is_level1_approver !== undefined ? { is_level1_approver: Boolean(payload.is_level1_approver) } : {}),
+                ...(payload.is_level2_approver !== undefined ? { is_level2_approver: Boolean(payload.is_level2_approver) } : {}),
+                ...(payload.is_final_approver !== undefined ? { is_final_approver: Boolean(payload.is_final_approver) } : {}),
               }
             : lastRes.data,
         };
@@ -306,6 +309,9 @@ async function pbPatchUserWithFallback(
         is_branch_admin: payload.is_branch_admin ?? finalRes.data.is_branch_admin,
         ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
         ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
+        ...(payload.is_level1_approver !== undefined ? { is_level1_approver: Boolean(payload.is_level1_approver) } : {}),
+        ...(payload.is_level2_approver !== undefined ? { is_level2_approver: Boolean(payload.is_level2_approver) } : {}),
+        ...(payload.is_final_approver !== undefined ? { is_final_approver: Boolean(payload.is_final_approver) } : {}),
       },
     };
   }
@@ -1000,6 +1006,84 @@ function isPlaceholderOrExcludedStaffRecord(rec: any): boolean {
   return false;
 }
 
+function mergeApproverFlagsServer(
+  prev: any,
+  incoming: any
+): {
+  is_level1_approver?: boolean;
+  is_level2_approver?: boolean;
+  is_final_approver?: boolean;
+  approverFlagsUpdatedAt?: string;
+} {
+  const prevFlagMs = Date.parse(String(prev?.approverFlagsUpdatedAt || '')) || 0;
+  const incomingFlagMs = Date.parse(String(incoming?.approverFlagsUpdatedAt || '')) || 0;
+  const incomingUpdatedMs =
+    Date.parse(String(incoming?.updated || incoming?.updated_at || incoming?.updatedAt || '')) || 0;
+
+  const hasPrevFlags =
+    prev &&
+    (prev.is_level1_approver !== undefined ||
+      prev.isLevel1Approver !== undefined ||
+      prev.is_level2_approver !== undefined ||
+      prev.isLevel2Approver !== undefined ||
+      prev.is_final_approver !== undefined ||
+      prev.isFinalApprover !== undefined);
+
+  const incomingHasExplicitFlagWrite = incomingFlagMs > 0 && incomingFlagMs >= prevFlagMs;
+  const preferPrevFlags = Boolean(
+    hasPrevFlags &&
+      !incomingHasExplicitFlagWrite &&
+      (prevFlagMs > 0 ||
+        (incoming?.is_level1_approver === undefined &&
+          incoming?.isLevel1Approver === undefined &&
+          incoming?.is_level2_approver === undefined &&
+          incoming?.isLevel2Approver === undefined &&
+          incoming?.is_final_approver === undefined &&
+          incoming?.isFinalApprover === undefined)) &&
+      (prevFlagMs >= incomingUpdatedMs - 5000 ||
+        (incoming?.is_level1_approver === undefined &&
+          incoming?.isLevel1Approver === undefined &&
+          incoming?.is_level2_approver === undefined &&
+          incoming?.isLevel2Approver === undefined &&
+          incoming?.is_final_approver === undefined &&
+          incoming?.isFinalApprover === undefined) ||
+        // If PocketBase collection does not persist approver columns, PB records return false/undefined
+        // even after later edits to unrelated fields (e.g. phone/birthday); preserve server-saved flags
+        // unless PB explicitly shows a true flag or incoming explicitly saved flags.
+        (prevFlagMs > 0 &&
+          !Boolean(incoming?.is_level1_approver ?? incoming?.isLevel1Approver) &&
+          !Boolean(incoming?.is_level2_approver ?? incoming?.isLevel2Approver) &&
+          !Boolean(incoming?.is_final_approver ?? incoming?.isFinalApprover)))
+  );
+
+  const pick = (
+    snake: 'is_level1_approver' | 'is_level2_approver' | 'is_final_approver',
+    camel: 'isLevel1Approver' | 'isLevel2Approver' | 'isFinalApprover'
+  ): boolean | undefined => {
+    const prevVal = prev?.[snake] !== undefined ? prev[snake] : prev?.[camel];
+    const incVal = incoming?.[snake] !== undefined ? incoming[snake] : incoming?.[camel];
+    if (preferPrevFlags && prevVal !== undefined) return Boolean(prevVal);
+    if (incVal !== undefined) return Boolean(incVal);
+    if (prevVal !== undefined) return Boolean(prevVal);
+    return undefined;
+  };
+
+  const l1 = pick('is_level1_approver', 'isLevel1Approver');
+  const l2 = pick('is_level2_approver', 'isLevel2Approver');
+  const lf = pick('is_final_approver', 'isFinalApprover');
+  const bestFlagAt =
+    incomingFlagMs >= prevFlagMs
+      ? incoming?.approverFlagsUpdatedAt || prev?.approverFlagsUpdatedAt
+      : prev?.approverFlagsUpdatedAt || incoming?.approverFlagsUpdatedAt;
+
+  return {
+    ...(l1 !== undefined ? { is_level1_approver: l1 } : {}),
+    ...(l2 !== undefined ? { is_level2_approver: l2 } : {}),
+    ...(lf !== undefined ? { is_final_approver: lf } : {}),
+    ...(bestFlagAt ? { approverFlagsUpdatedAt: String(bestFlagAt) } : {}),
+  };
+}
+
 function upsertMirroredEmployeesToDb(
   records: any[],
   options?: { pruneMissing?: boolean }
@@ -1008,6 +1092,19 @@ function upsertMirroredEmployeesToDb(
   try {
     const db = readDatabase();
     const existing: any[] = Array.isArray((db as any).employees) ? (db as any).employees : [];
+    const existingById = new Map<string, any>();
+    const existingByUserId = new Map<string, any>();
+    const existingByEmail = new Map<string, any>();
+    existing.forEach((e: any) => {
+      if (!e || typeof e !== 'object') return;
+      const eid = String(e.id || '').trim();
+      const uid = String(e.user_id || '').trim();
+      const em = String(e.email || '').trim().toLowerCase();
+      if (eid) existingById.set(eid, e);
+      if (uid) existingByUserId.set(uid, e);
+      if (em) existingByEmail.set(em, e);
+    });
+
     const byId = new Map<string, any>();
     const byUserId = new Map<string, string>();
     const byEmail = new Map<string, string>();
@@ -1040,8 +1137,15 @@ function upsertMirroredEmployeesToDb(
         empId ||
         uid ||
         em;
-      const prev = byId.get(matchedKey);
-      const merged = prev ? { ...prev, ...emp, id: empId || prev.id || matchedKey } : { ...emp, id: empId || matchedKey };
+      const prev =
+        byId.get(matchedKey) ||
+        (empId ? existingById.get(empId) : undefined) ||
+        (uid ? existingByUserId.get(uid) : undefined) ||
+        (em ? existingByEmail.get(em) : undefined);
+      const preservedFlags = mergeApproverFlagsServer(prev, emp);
+      const merged = prev
+        ? { ...prev, ...emp, ...preservedFlags, id: empId || prev.id || matchedKey }
+        : { ...emp, ...preservedFlags, id: empId || matchedKey };
       const finalKey = String(merged.id || matchedKey);
       if (finalKey !== matchedKey) {
         byId.delete(matchedKey);
@@ -1100,6 +1204,19 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
 
       if (idx >= 0) {
         const prev = existing[idx];
+        const mergedUserFlags = mergeApproverFlagsServer(prev, p);
+        const nextL1 =
+          mergedUserFlags.is_level1_approver !== undefined
+            ? Boolean(mergedUserFlags.is_level1_approver)
+            : Boolean(prev.isLevel1Approver ?? prev.is_level1_approver);
+        const nextL2 =
+          mergedUserFlags.is_level2_approver !== undefined
+            ? Boolean(mergedUserFlags.is_level2_approver)
+            : Boolean(prev.isLevel2Approver ?? prev.is_level2_approver);
+        const nextFinal =
+          mergedUserFlags.is_final_approver !== undefined
+            ? Boolean(mergedUserFlags.is_final_approver)
+            : Boolean(prev.isFinalApprover ?? prev.is_final_approver);
         const nextUser = {
           ...prev,
           id: prev.id === 'user-admin' ? prev.id : pid || prev.id,
@@ -1114,9 +1231,15 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           branchName: bMeta.name,
           isSuperAdmin: rMeta.isSuperAdmin,
           isBranchAdmin: p.is_branch_admin !== undefined ? Boolean(p.is_branch_admin) : prev.isBranchAdmin,
-          isLevel1Approver: p.is_level1_approver !== undefined ? Boolean(p.is_level1_approver) : prev.isLevel1Approver,
-          isLevel2Approver: p.is_level2_approver !== undefined ? Boolean(p.is_level2_approver) : prev.isLevel2Approver,
-          isFinalApprover: p.is_final_approver !== undefined ? Boolean(p.is_final_approver) : prev.isFinalApprover,
+          isLevel1Approver: nextL1,
+          is_level1_approver: nextL1,
+          isLevel2Approver: nextL2,
+          is_level2_approver: nextL2,
+          isFinalApprover: nextFinal,
+          is_final_approver: nextFinal,
+          ...(mergedUserFlags.approverFlagsUpdatedAt
+            ? { approverFlagsUpdatedAt: mergedUserFlags.approverFlagsUpdatedAt }
+            : {}),
           isSuspended: p.is_suspended !== undefined ? Boolean(p.is_suspended) : prev.isSuspended,
           ...(p.employee_id ? { employee_id: p.employee_id, employeeId: p.employee_id } : {}),
           ...(dob ? { date_of_birth: dob, dateOfBirth: dob } : {}),
@@ -2791,6 +2914,9 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     if (bearerToken && !verifiedPbActor && !actor.hasMatchedDbUser) {
       return res.status(401).json({ success: false, error: 'Invalid or expired authentication token.' });
     }
+    if (!verifiedPbActor && !actor.hasActor) {
+      return res.status(401).json({ success: false, error: 'Authentication required to update staff records.' });
+    }
 
     const pbActorRole = verifiedPbActor
       ? resolveCanonicalRole(
@@ -2907,6 +3033,34 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           : is_employee !== undefined
           ? Boolean(is_employee)
           : undefined;
+      const requestedL1 =
+        isLevel1Approver !== undefined
+          ? Boolean(isLevel1Approver)
+          : is_level1_approver !== undefined
+          ? Boolean(is_level1_approver)
+          : undefined;
+      const requestedL2 =
+        isLevel2Approver !== undefined
+          ? Boolean(isLevel2Approver)
+          : is_level2_approver !== undefined
+          ? Boolean(is_level2_approver)
+          : undefined;
+      const requestedFinal =
+        isFinalApprover !== undefined
+          ? Boolean(isFinalApprover)
+          : is_final_approver !== undefined
+          ? Boolean(is_final_approver)
+          : undefined;
+      const existingDbUserAny = existingDbUser as any;
+      const existingTargetL1 = Boolean(
+        existingProfile?.is_level1_approver ?? existingDbUserAny?.isLevel1Approver ?? existingDbUserAny?.is_level1_approver ?? false
+      );
+      const existingTargetL2 = Boolean(
+        existingProfile?.is_level2_approver ?? existingDbUserAny?.isLevel2Approver ?? existingDbUserAny?.is_level2_approver ?? false
+      );
+      const existingTargetFinal = Boolean(
+        existingProfile?.is_final_approver ?? existingDbUserAny?.isFinalApprover ?? existingDbUserAny?.is_final_approver ?? false
+      );
 
       const selfClearingMustChange =
         isSelfTarget && requestedMustChange === false;
@@ -2917,6 +3071,9 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         (requestedCanImport !== undefined && requestedCanImport !== existingTargetCanImport) ||
         (requestedSuspended !== undefined && requestedSuspended !== existingTargetIsSuspended) ||
         (requestedIsEmployee !== undefined && requestedIsEmployee !== existingTargetIsEmployee) ||
+        (requestedL1 !== undefined && requestedL1 !== existingTargetL1) ||
+        (requestedL2 !== undefined && requestedL2 !== existingTargetL2) ||
+        (requestedFinal !== undefined && requestedFinal !== existingTargetFinal) ||
         (requestedMustChange !== undefined &&
           !selfClearingMustChange &&
           requestedMustChange !== existingTargetMustChange);
@@ -3095,6 +3252,39 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     // 3. Update in-memory and server_data/firm_database.json
     const finalRecordId = completeProfile?.id || authUserId || existingDbUser?.id || randomUUID();
     let foundInDb = false;
+    const hasApproverFlagWrite = Boolean(
+      actorIsSuperAdmin &&
+        (isLevel1Approver !== undefined ||
+          is_level1_approver !== undefined ||
+          isLevel2Approver !== undefined ||
+          is_level2_approver !== undefined ||
+          isFinalApprover !== undefined ||
+          is_final_approver !== undefined)
+    );
+    const nextApproverFlagsPatch: Record<string, any> = hasApproverFlagWrite
+      ? {
+          ...(isLevel1Approver !== undefined || is_level1_approver !== undefined
+            ? {
+                isLevel1Approver: Boolean(isLevel1Approver ?? is_level1_approver),
+                is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver),
+              }
+            : {}),
+          ...(isLevel2Approver !== undefined || is_level2_approver !== undefined
+            ? {
+                isLevel2Approver: Boolean(isLevel2Approver ?? is_level2_approver),
+                is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver),
+              }
+            : {}),
+          ...(isFinalApprover !== undefined || is_final_approver !== undefined
+            ? {
+                isFinalApprover: Boolean(isFinalApprover ?? is_final_approver),
+                is_final_approver: Boolean(isFinalApprover ?? is_final_approver),
+              }
+            : {}),
+          approverFlagsUpdatedAt: nowIso,
+        }
+      : {};
+
     db.users = (db.users || []).map((u: any) => {
       if (
         (targetId && u.id === targetId) ||
@@ -3123,15 +3313,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           temporaryPassword: trimmedPassword ? undefined : u.temporaryPassword,
           mustChangePassword: finalMustChange !== undefined ? finalMustChange : u.mustChangePassword,
           advocateRollNo: advocateRollNo || advocate_roll_no || u.advocateRollNo,
-          ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
-            ? { isLevel1Approver: Boolean(isLevel1Approver ?? is_level1_approver), is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
-            : {}),
-          ...(actorIsSuperAdmin && (isLevel2Approver !== undefined || is_level2_approver !== undefined)
-            ? { isLevel2Approver: Boolean(isLevel2Approver ?? is_level2_approver), is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
-            : {}),
-          ...(actorIsSuperAdmin && (isFinalApprover !== undefined || is_final_approver !== undefined)
-            ? { isFinalApprover: Boolean(isFinalApprover ?? is_final_approver), is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
-            : {}),
+          ...nextApproverFlagsPatch,
           updatedAt: nowIso,
           profileSynced: profileUpdated,
         };
@@ -3157,18 +3339,45 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         password: trimmedPassword || defaultRolePassword(roleMeta.roleId),
         mustChangePassword: Boolean(finalMustChange),
         advocateRollNo: advocateRollNo || advocate_roll_no || '',
-        ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
-          ? { isLevel1Approver: Boolean(isLevel1Approver ?? is_level1_approver), is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
-          : {}),
-        ...(actorIsSuperAdmin && (isLevel2Approver !== undefined || is_level2_approver !== undefined)
-          ? { isLevel2Approver: Boolean(isLevel2Approver ?? is_level2_approver), is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
-          : {}),
-        ...(actorIsSuperAdmin && (isFinalApprover !== undefined || is_final_approver !== undefined)
-          ? { isFinalApprover: Boolean(isFinalApprover ?? is_final_approver), is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
-          : {}),
+        ...nextApproverFlagsPatch,
         updatedAt: nowIso,
         profileSynced: profileUpdated,
       } as any);
+    }
+
+    // Keep server-mirrored HR employees in sync when approver flags are updated via Super Admin user edit
+    if (hasApproverFlagWrite) {
+      const mirroredEmps: any[] = Array.isArray((db as any).employees) ? [...(db as any).employees] : [];
+      let matchedEmpInDb = false;
+      const updatedMirroredEmps = mirroredEmps.map((emp: any) => {
+        const empUid = String(emp?.user_id || '').trim();
+        const empId = String(emp?.id || '').trim();
+        const empEmail = String(emp?.email || '').trim().toLowerCase();
+        const isMatch =
+          (finalRecordId && (empUid === finalRecordId || empId === finalRecordId)) ||
+          (targetId && (empUid === targetId || empId === targetId)) ||
+          (finalEmail && empEmail === finalEmail) ||
+          (lookupPreviousEmail && empEmail === lookupPreviousEmail);
+        if (!isMatch) return emp;
+        matchedEmpInDb = true;
+        return {
+          ...emp,
+          ...(nextApproverFlagsPatch.is_level1_approver !== undefined
+            ? { is_level1_approver: nextApproverFlagsPatch.is_level1_approver }
+            : {}),
+          ...(nextApproverFlagsPatch.is_level2_approver !== undefined
+            ? { is_level2_approver: nextApproverFlagsPatch.is_level2_approver }
+            : {}),
+          ...(nextApproverFlagsPatch.is_final_approver !== undefined
+            ? { is_final_approver: nextApproverFlagsPatch.is_final_approver }
+            : {}),
+          approverFlagsUpdatedAt: nowIso,
+          updated: nowIso,
+        };
+      });
+      if (matchedEmpInDb) {
+        (db as any).employees = updatedMirroredEmps;
+      }
     }
     writeDatabase(db);
 
@@ -3197,6 +3406,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           isSuspended: resolvedIsSuspended,
           suspended_reason: resolvedSuspendedReason,
           suspendedReason: resolvedSuspendedReason,
+          ...nextApproverFlagsPatch,
         }
       : {
           id: finalRecordId,
@@ -3215,15 +3425,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           isSuspended: resolvedIsSuspended,
           suspended_reason: resolvedSuspendedReason,
           suspendedReason: resolvedSuspendedReason,
-          ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
-            ? { is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
-            : {}),
-          ...(actorIsSuperAdmin && (isLevel2Approver !== undefined || is_level2_approver !== undefined)
-            ? { is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
-            : {}),
-          ...(actorIsSuperAdmin && (isFinalApprover !== undefined || is_final_approver !== undefined)
-            ? { is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
-            : {}),
+          ...nextApproverFlagsPatch,
           updated_at: nowIso,
         };
 
@@ -3245,15 +3447,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       suspendedReason: resolvedSuspendedReason || undefined,
       suspended_reason: resolvedSuspendedReason || undefined,
       advocateRollNo: advocateRollNo || advocate_roll_no || existingDbUser?.advocateRollNo || '',
-      ...(actorIsSuperAdmin && (isLevel1Approver !== undefined || is_level1_approver !== undefined)
-        ? { isLevel1Approver: Boolean(isLevel1Approver ?? is_level1_approver) }
-        : {}),
-      ...(actorIsSuperAdmin && (isLevel2Approver !== undefined || is_level2_approver !== undefined)
-        ? { isLevel2Approver: Boolean(isLevel2Approver ?? is_level2_approver) }
-        : {}),
-      ...(actorIsSuperAdmin && (isFinalApprover !== undefined || is_final_approver !== undefined)
-        ? { isFinalApprover: Boolean(isFinalApprover ?? is_final_approver) }
-        : {}),
+      ...nextApproverFlagsPatch,
       updatedAt: nowIso,
     };
 
@@ -4912,7 +5106,9 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
 
     const db = readDatabase();
     const mirroredDbEmployees: any[] = Array.isArray((db as any).employees) ? (db as any).employees : [];
-    const combinedEmployees = [...(pbEmployees || []), ...mirroredDbEmployees];
+    // mirroredDbEmployees was just refreshed via upsertMirroredEmployeesToDb with preserved approver flags,
+    // so place mirroredDbEmployees first to ensure server-saved approverFlagsUpdatedAt/flags are never masked by raw PB rows.
+    const combinedEmployees = [...mirroredDbEmployees, ...(pbEmployees || [])];
 
     const empByEmail = new Map<string, any>();
     const empByUserId = new Map<string, any>();
@@ -5055,9 +5251,13 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
           is_employee: emp?.is_employee !== undefined ? Boolean(emp.is_employee) : true,
           has_user_account: true,
           is_system_user: true,
-          is_level1_approver: Boolean(emp?.is_level1_approver),
-          is_level2_approver: Boolean(emp?.is_level2_approver),
-          is_final_approver: Boolean(emp?.is_final_approver),
+          is_level1_approver: Boolean(emp?.is_level1_approver ?? emp?.isLevel1Approver),
+          isLevel1Approver: Boolean(emp?.is_level1_approver ?? emp?.isLevel1Approver),
+          is_level2_approver: Boolean(emp?.is_level2_approver ?? emp?.isLevel2Approver),
+          isLevel2Approver: Boolean(emp?.is_level2_approver ?? emp?.isLevel2Approver),
+          is_final_approver: Boolean(emp?.is_final_approver ?? emp?.isFinalApprover),
+          isFinalApprover: Boolean(emp?.is_final_approver ?? emp?.isFinalApprover),
+          ...(emp?.approverFlagsUpdatedAt ? { approverFlagsUpdatedAt: String(emp.approverFlagsUpdatedAt) } : {}),
           date_of_birth:
             emp?.date_of_birth || emp?.birth_date || emp?.dob || emp?.birthday || undefined,
           updatedAt: emp?.updated || emp?.updated_at || undefined,
@@ -5147,6 +5347,19 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         prev.birthday ||
         null;
 
+      const dbMirroredEmp = (Array.isArray((db as any).employees) ? (db as any).employees : []).find(
+        (e: any) =>
+          (p.id && (String(e?.user_id || '').trim() === String(p.id) || String(e?.id || '').trim() === String(p.id))) ||
+          (em && String(e?.email || '').trim().toLowerCase() === em)
+      );
+      const mergedUserFlags = mergeApproverFlagsServer(
+        mergeApproverFlagsServer(dbMirroredEmp, prev),
+        mergeApproverFlagsServer(matchedEmp, p)
+      );
+      const resolvedL1 = Boolean(mergedUserFlags.is_level1_approver);
+      const resolvedL2 = Boolean(mergedUserFlags.is_level2_approver);
+      const resolvedFinal = Boolean(mergedUserFlags.is_final_approver);
+
       mergedByEmail.set(em, {
         ...prev,
         ...p,
@@ -5177,9 +5390,15 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         suspended_reason: resolvedSuspendedReason || undefined,
         suspendedReason: resolvedSuspendedReason || undefined,
         advocate_roll_no: p.advocate_roll_no || prev.advocate_roll_no || prev.advocateRollNo,
-        is_level1_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isLevel1Approver !== undefined ? Boolean(prev.isLevel1Approver) : Boolean(p.is_level1_approver ?? prev.isLevel1Approver),
-        is_level2_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isLevel2Approver !== undefined ? Boolean(prev.isLevel2Approver) : Boolean(p.is_level2_approver ?? prev.isLevel2Approver),
-        is_final_approver: prevUpdatedMs >= pbUpdatedMs - 5000 && prev.isFinalApprover !== undefined ? Boolean(prev.isFinalApprover) : Boolean(p.is_final_approver ?? prev.isFinalApprover),
+        is_level1_approver: resolvedL1,
+        isLevel1Approver: resolvedL1,
+        is_level2_approver: resolvedL2,
+        isLevel2Approver: resolvedL2,
+        is_final_approver: resolvedFinal,
+        isFinalApprover: resolvedFinal,
+        ...(mergedUserFlags.approverFlagsUpdatedAt
+          ? { approverFlagsUpdatedAt: mergedUserFlags.approverFlagsUpdatedAt }
+          : {}),
         ...(resolvedProfileDob ? { date_of_birth: resolvedProfileDob, dateOfBirth: resolvedProfileDob } : {}),
         updatedAt: prevUpdatedMs > pbUpdatedMs ? (prev.updatedAt || prev.updated_at) : (p.updated || p.updated_at || prev.updatedAt),
       });
@@ -5506,6 +5725,16 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
       return true;
     };
 
+    const dbUsersList: any[] = Array.isArray(db.users) ? db.users : [];
+    const dbUserById = new Map<string, any>();
+    const dbUserByEmail = new Map<string, any>();
+    dbUsersList.forEach((u: any) => {
+      const uid = String(u?.id || '').trim();
+      const em = String(u?.email || '').trim().toLowerCase();
+      if (uid) dbUserById.set(uid, u);
+      if (em) dbUserByEmail.set(em, u);
+    });
+
     const mergeEmpRecord = (emp: any, preferIncoming: boolean) => {
       if (!isAllowedEmployee(emp)) return;
       const empId = String(emp.id || '').trim();
@@ -5519,7 +5748,24 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
       const targetKey = existingKey || empId || uid || em;
       if (!targetKey) return;
       const prev = mergedByKey.get(targetKey);
-      const next = prev ? (preferIncoming ? { ...prev, ...emp } : { ...emp, ...prev }) : emp;
+      const baseNext = prev ? (preferIncoming ? { ...prev, ...emp } : { ...emp, ...prev }) : { ...emp };
+      const preservedFlags = preferIncoming
+        ? mergeApproverFlagsServer(prev, emp)
+        : mergeApproverFlagsServer(emp, prev);
+      const linkedDbUser =
+        (uid ? dbUserById.get(uid) : undefined) ||
+        (empId ? dbUserById.get(empId) : undefined) ||
+        (em ? dbUserByEmail.get(em) : undefined);
+      const crossHydratedFlags = linkedDbUser
+        ? mergeApproverFlagsServer(
+            { ...baseNext, ...preservedFlags },
+            linkedDbUser
+          )
+        : preservedFlags;
+      const next = {
+        ...baseNext,
+        ...crossHydratedFlags,
+      };
       mergedByKey.set(targetKey, next);
       if (uid) keyByUserId.set(uid, targetKey);
       if (em) keyByEmail.set(em, targetKey);
@@ -6469,6 +6715,30 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
     let savedEmployee: any = null;
     let isCreatedAsEmployeeOnly = false;
 
+    const nowIso = new Date().toISOString();
+    const canSyncProfileDetails = !isStandaloneFinanceAssistantActor;
+    const canSyncApproverFlags = !isAssistantActor;
+    const hasExplicitApproverFlags = Boolean(
+      canSyncApproverFlags &&
+        (sanitizedPayload.is_level1_approver !== undefined ||
+          sanitizedPayload.is_level2_approver !== undefined ||
+          sanitizedPayload.is_final_approver !== undefined)
+    );
+    const authoritativeEmployeeFlagOverlay: Record<string, any> = hasExplicitApproverFlags
+      ? {
+          ...(sanitizedPayload.is_level1_approver !== undefined
+            ? { is_level1_approver: Boolean(sanitizedPayload.is_level1_approver) }
+            : {}),
+          ...(sanitizedPayload.is_level2_approver !== undefined
+            ? { is_level2_approver: Boolean(sanitizedPayload.is_level2_approver) }
+            : {}),
+          ...(sanitizedPayload.is_final_approver !== undefined
+            ? { is_final_approver: Boolean(sanitizedPayload.is_final_approver) }
+            : {}),
+          approverFlagsUpdatedAt: nowIso,
+        }
+      : {};
+
     if (!profileSyncOnly) {
       const saveResult = await withServerEmployeeUpsertLock(async () => {
         // Resolve authoritative PocketBase `employees` record ID in strict canonical priority:
@@ -6588,7 +6858,12 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
           };
         }
 
-        return { employee: pbWriteRes.data };
+        return {
+          employee: {
+            ...pbWriteRes.data,
+            ...authoritativeEmployeeFlagOverlay,
+          },
+        };
       });
 
       if ('errorMessage' in saveResult && saveResult.errorMessage) {
@@ -6617,6 +6892,20 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       if (savedEmployee?.id) {
         upsertMirroredEmployeesToDb([savedEmployee], { pruneMissing: false });
       }
+    } else if (requestedEmployeeId || requestedUserId || cleanEmail) {
+      // Even on profileSyncOnly (called after direct PocketBase employee write), ALWAYS mirror the
+      // saved employee fields & Leave Approval Authority flags into server_data/firm_database.json
+      // so toggling flags persists across reloads even if PocketBase `employees` lacks those columns.
+      const mirrorSnapshot: Record<string, any> = {
+        ...sanitizedPayload,
+        ...authoritativeEmployeeFlagOverlay,
+        ...(requestedEmployeeId ? { id: requestedEmployeeId } : {}),
+        ...(requestedUserId ? { user_id: requestedUserId } : {}),
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        updated: nowIso,
+      };
+      upsertMirroredEmployeesToDb([mirrorSnapshot], { pruneMissing: false });
+      savedEmployee = mirrorSnapshot;
     }
 
     // Keep linked PocketBase `users` record and central `db.users` synced ONLY for employees who are system users
@@ -6656,9 +6945,6 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         linkedUserId = String(matchedUser.id);
       }
     }
-
-    const canSyncProfileDetails = !isStandaloneFinanceAssistantActor;
-    const canSyncApproverFlags = !isAssistantActor;
 
     const userSyncPatch: Record<string, any> = {};
     if (sanitizedPayload.full_name) {
@@ -6705,10 +6991,13 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       await pbPatchUserWithFallback(linkedUserId, effectiveToken, userSyncPatch).catch(() => null);
     }
 
-    // Update matching entry in central db.users so /api/profiles reflects the latest Employee Directory update immediately
+    // Update (or insert if missing) matching entry in central db.users so /api/profiles reflects the latest flags & Employee Directory update immediately
     try {
       const db = readDatabase();
-      if (Array.isArray(db.users) && (linkedUserId || cleanEmail)) {
+      if (!Array.isArray(db.users)) {
+        db.users = [];
+      }
+      if (linkedUserId || cleanEmail) {
         const idx = db.users.findIndex(
           (u: any) =>
             (linkedUserId && String(u?.id || '').trim() === linkedUserId) ||
@@ -6749,8 +7038,53 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
             ...(canSyncApproverFlags && sanitizedPayload.is_final_approver !== undefined
               ? { isFinalApprover: Boolean(sanitizedPayload.is_final_approver), is_final_approver: Boolean(sanitizedPayload.is_final_approver) }
               : {}),
-            updatedAt: new Date().toISOString(),
+            ...(hasExplicitApproverFlags ? { approverFlagsUpdatedAt: nowIso } : {}),
+            updatedAt: nowIso,
           };
+          writeDatabase(db);
+        } else if (cleanEmail) {
+          const bMeta = resolveCanonicalBranch(req.body?.branchId, sanitizedPayload.department);
+          const inferredRole = resolveCanonicalRole(
+            sanitizedPayload.role_id || sanitizedPayload.role,
+            sanitizedPayload.job_title,
+            undefined,
+            cleanEmail
+          );
+          db.users.push({
+            id: linkedUserId || finalEmpId || randomUUID(),
+            email: cleanEmail,
+            name: String(sanitizedPayload.full_name || cleanEmail.split('@')[0]).trim(),
+            full_name: String(sanitizedPayload.full_name || cleanEmail.split('@')[0]).trim(),
+            phone: sanitizedPayload.phone_number || '',
+            role: inferredRole.role,
+            roleId: inferredRole.roleId,
+            roleTitle: String(sanitizedPayload.job_title || inferredRole.roleTitle).trim(),
+            role_title: String(sanitizedPayload.job_title || inferredRole.roleTitle).trim(),
+            branchId: bMeta.id,
+            branch_id: bMeta.id,
+            branchName: bMeta.name,
+            branch_name: bMeta.name,
+            branch: bMeta.name,
+            isSuperAdmin: inferredRole.isSuperAdmin,
+            isBranchAdmin: inferredRole.isBranchAdmin,
+            isSuspended: String(sanitizedPayload.status || '').trim().toLowerCase() === 'inactive',
+            is_suspended: String(sanitizedPayload.status || '').trim().toLowerCase() === 'inactive',
+            ...(finalEmpId ? { employeeId: finalEmpId, employee_id: finalEmpId } : {}),
+            ...(sanitizedPayload.date_of_birth !== undefined
+              ? { date_of_birth: sanitizedPayload.date_of_birth, dateOfBirth: sanitizedPayload.date_of_birth }
+              : {}),
+            ...(canSyncApproverFlags && sanitizedPayload.is_level1_approver !== undefined
+              ? { isLevel1Approver: Boolean(sanitizedPayload.is_level1_approver), is_level1_approver: Boolean(sanitizedPayload.is_level1_approver) }
+              : {}),
+            ...(canSyncApproverFlags && sanitizedPayload.is_level2_approver !== undefined
+              ? { isLevel2Approver: Boolean(sanitizedPayload.is_level2_approver), is_level2_approver: Boolean(sanitizedPayload.is_level2_approver) }
+              : {}),
+            ...(canSyncApproverFlags && sanitizedPayload.is_final_approver !== undefined
+              ? { isFinalApprover: Boolean(sanitizedPayload.is_final_approver), is_final_approver: Boolean(sanitizedPayload.is_final_approver) }
+              : {}),
+            ...(hasExplicitApproverFlags ? { approverFlagsUpdatedAt: nowIso } : {}),
+            updatedAt: nowIso,
+          } as any);
           writeDatabase(db);
         }
       }
