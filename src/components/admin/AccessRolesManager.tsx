@@ -400,6 +400,8 @@ export const AccessRolesManager: React.FC = () => {
       const res = await updateUser(user.id, {
         branchId: newBranchId,
         branchName: selectedBranch?.name,
+        branch_id: newBranchId,
+        branch_name: selectedBranch?.name,
       });
       if (res.success) {
         showToast('success', `${user.name} reassigned to ${selectedBranch?.name || newBranchId}.`);
