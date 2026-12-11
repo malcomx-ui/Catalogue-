@@ -754,8 +754,10 @@ export async function ensureEmployeeForUser(
     if (options?.forceBranchSync || !String(matched.department || '').trim()) {
       updatePayload.department = branchLabel;
     }
-    if (options?.forceStatusSync || !String(matched.status || '').trim()) {
+    const wasNonSystemEmployee = !matched.has_user_account && !matched.is_system_user;
+    if (options?.forceStatusSync || wasNonSystemEmployee || !String(matched.status || '').trim()) {
       updatePayload.status = derivedStatus;
+      updatePayload.is_active = derivedStatus.toLowerCase() !== 'inactive';
     }
     const userDobUpdate = extractExplicitDobUpdate(userRecord);
     const existingMatchedDob = extractDobFromRecord(matched);
@@ -870,6 +872,7 @@ export async function ensureEmployeeForUser(
     job_title: jobTitleLabel,
     department: branchLabel,
     status: derivedStatus,
+    is_active: derivedStatus.toLowerCase() !== 'inactive',
     user_id: validUserId,
     is_employee: true,
     has_user_account: true,
@@ -1210,8 +1213,15 @@ export async function ensureUserForEmployee(
     if (explicitEmpDob.present) {
       Object.assign(updatePayload, buildDobPersistencePayload(explicitEmpDob.value, matchedUser));
     }
+    const wasAlreadySystemUser = Boolean(
+      employeeRecord?.has_user_account || employeeRecord?.is_system_user
+    );
     if (employeeRecord?.status !== undefined && String(employeeRecord.status).trim() !== '') {
-      updatePayload.is_suspended = String(employeeRecord.status).trim().toLowerCase() === 'inactive';
+      updatePayload.is_suspended = wasAlreadySystemUser
+        ? String(employeeRecord.status).trim().toLowerCase() === 'inactive'
+        : false;
+    } else if (!wasAlreadySystemUser) {
+      updatePayload.is_suspended = false;
     }
     if (validEmployeeId) {
       updatePayload.employee_id = validEmployeeId;
@@ -1276,6 +1286,8 @@ export async function ensureUserForEmployee(
           is_employee: effectiveIsEmployee,
           has_user_account: true,
           is_system_user: true,
+          status: updatePayload.is_suspended ? 'Inactive' : 'Active',
+          is_active: !updatePayload.is_suspended,
           ...(syncedTitle ? { job_title: syncedTitle } : {}),
         });
       }
@@ -1383,7 +1395,7 @@ export async function ensureUserForEmployee(
       is_branch_admin: roleMeta.isBranchAdmin,
       can_import_mortgages: roleMeta.isSuperAdmin,
       must_change_password: options?.mustChangePassword !== false,
-      is_suspended: String(employeeRecord?.status || '').toLowerCase() === 'inactive',
+      is_suspended: false,
       is_employee: effectiveIsEmployee,
       has_user_account: true,
       is_system_user: true,
@@ -1428,6 +1440,8 @@ export async function ensureUserForEmployee(
         is_employee: effectiveIsEmployee,
         has_user_account: true,
         is_system_user: true,
+        status: 'Active',
+        is_active: true,
         job_title: canonicalCreatedTitle,
       });
     }

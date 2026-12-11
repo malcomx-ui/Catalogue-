@@ -896,6 +896,10 @@ export interface User {
   is_final_approver?: boolean;
   canApproveLeave?: boolean;
   can_approve_leave?: boolean;
+  isActive?: boolean;
+  is_active?: boolean;
+  status?: string;
+  source?: 'linked' | 'user_only' | 'employee_only';
 }
 
 export interface BranchStaffMember {

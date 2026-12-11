@@ -1239,6 +1239,19 @@ function upsertMirroredEmployeesToDb(
       const merged = prev
         ? { ...prev, ...emp, ...preservedBranchRole, ...preservedFlags, id: empId || prev.id || matchedKey }
         : { ...emp, ...preservedFlags, id: empId || matchedKey };
+      const mergedHasSystemAccount = Boolean(
+        merged.has_user_account === true ||
+          merged.is_system_user === true ||
+          /^[a-zA-Z0-9]{15}$/.test(String(merged.user_id || '').trim())
+      );
+      if (!mergedHasSystemAccount) {
+        merged.has_user_account = false;
+        merged.is_system_user = false;
+        merged.status = 'Inactive';
+        merged.is_active = false;
+      } else if (merged.is_active === undefined) {
+        merged.is_active = String(merged.status || 'Active').trim().toLowerCase() !== 'inactive';
+      }
       const finalKey = String(merged.id || matchedKey);
       if (finalKey !== matchedKey) {
         byId.delete(matchedKey);
@@ -6035,9 +6048,15 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
           if (email && String(existingEmp.email || '').trim().toLowerCase() !== email) {
             patch.email = email;
           }
+          const wasNonSystem = !existingEmp.has_user_account && !existingEmp.is_system_user;
           if (!existingEmp.has_user_account) patch.has_user_account = true;
           if (!existingEmp.is_system_user) patch.is_system_user = true;
           if (existingEmp.is_employee === false) patch.is_employee = true;
+          if (wasNonSystem) {
+            const derivedUserStatus = u?.is_suspended || u?.isSuspended ? 'Inactive' : 'Active';
+            patch.status = derivedUserStatus;
+            patch.is_active = derivedUserStatus !== 'Inactive';
+          }
           if (!String(existingEmp.phone_number || '').trim() && userPhone) {
             patch.phone_number = userPhone;
           }
@@ -6252,10 +6271,24 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
             linkedDbUser
           )
         : preservedFlags;
-      const next = {
+      const next: Record<string, any> = {
         ...baseNext,
         ...crossHydratedFlags,
       };
+      const isLinkedSystemUser = Boolean(
+        next.has_user_account === true ||
+          next.is_system_user === true ||
+          /^[a-zA-Z0-9]{15}$/.test(String(next.user_id || '').trim()) ||
+          linkedDbUser
+      );
+      if (!isLinkedSystemUser) {
+        next.has_user_account = false;
+        next.is_system_user = false;
+        next.status = 'Inactive';
+        next.is_active = false;
+      } else if (next.is_active === undefined) {
+        next.is_active = String(next.status || 'Active').trim().toLowerCase() !== 'inactive';
+      }
       mergedByKey.set(targetKey, next);
       if (uid) keyByUserId.set(uid, targetKey);
       if (em) keyByEmail.set(em, targetKey);
@@ -7594,17 +7627,32 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         }
 
         if (!targetEmpId) {
-          // New records created from Add Employee are ALWAYS saved as employees only (never system users)
+          // New records created from Add Employee are ALWAYS saved as non-system employees (Inactive until provisioned)
           isCreatedAsEmployeeOnly = true;
           sanitizedPayload.is_employee = true;
           sanitizedPayload.has_user_account = false;
           sanitizedPayload.is_system_user = false;
           sanitizedPayload.user_id = null;
+          sanitizedPayload.status = 'Inactive';
+          sanitizedPayload.is_active = false;
         } else if (!actorRole.isSuperAdmin) {
           // Only Super Admin has the right to convert an employee into a system user
           delete sanitizedPayload.has_user_account;
           delete sanitizedPayload.is_system_user;
           delete sanitizedPayload.user_id;
+        }
+        const isExplicitNonSystemSave = Boolean(
+          isCreatedAsEmployeeOnly ||
+            (sanitizedPayload.is_system_user === false &&
+              sanitizedPayload.has_user_account === false &&
+              !isPbId(String(sanitizedPayload.user_id || '')))
+        );
+        if (isExplicitNonSystemSave) {
+          sanitizedPayload.status = 'Inactive';
+          sanitizedPayload.is_active = false;
+        } else if (sanitizedPayload.status !== undefined) {
+          sanitizedPayload.is_active =
+            String(sanitizedPayload.status || 'Active').trim().toLowerCase() !== 'inactive';
         }
 
         const writeEmployeeWithRetry = async (
@@ -7652,6 +7700,16 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
             ...pbWriteRes.data,
             ...authoritativeBranchRoleOverlay,
             ...authoritativeEmployeeFlagOverlay,
+            ...(isExplicitNonSystemSave
+              ? {
+                  has_user_account: false,
+                  is_system_user: false,
+                  status: 'Inactive',
+                  is_active: false,
+                }
+              : sanitizedPayload.is_active !== undefined
+              ? { is_active: Boolean(sanitizedPayload.is_active) }
+              : {}),
           },
         };
       });
@@ -7686,10 +7744,28 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       // Even on profileSyncOnly (called after direct PocketBase employee write), ALWAYS mirror the
       // saved employee fields & Leave Approval Authority flags into server_data/firm_database.json
       // so toggling flags persists across reloads even if PocketBase `employees` lacks those columns.
+      const isProfileSyncNonSystem = Boolean(
+        sanitizedPayload.is_system_user === false &&
+          sanitizedPayload.has_user_account === false &&
+          !/^[a-zA-Z0-9]{15}$/.test(requestedUserId)
+      );
       const mirrorSnapshot: Record<string, any> = {
         ...sanitizedPayload,
         ...authoritativeBranchRoleOverlay,
         ...authoritativeEmployeeFlagOverlay,
+        ...(isProfileSyncNonSystem
+          ? {
+              has_user_account: false,
+              is_system_user: false,
+              status: 'Inactive',
+              is_active: false,
+            }
+          : sanitizedPayload.status !== undefined
+          ? {
+              is_active:
+                String(sanitizedPayload.status || 'Active').trim().toLowerCase() !== 'inactive',
+            }
+          : {}),
         ...(requestedEmployeeId ? { id: requestedEmployeeId } : {}),
         ...(requestedUserId ? { user_id: requestedUserId } : {}),
         ...(cleanEmail ? { email: cleanEmail } : {}),

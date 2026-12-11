@@ -193,6 +193,7 @@ export interface HrEmployee {
   role_id?: string | null;
   role_title?: string | null;
   status: string;
+  is_active?: boolean;
   created_at?: string;
   user_id?: string | null;
   is_employee?: boolean;
@@ -281,6 +282,8 @@ function computeDaysUntilBirthday(dob?: string | null): { daysUntil: number; isT
 }
 
 function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
+  const isSysUser = Boolean(member.hasUserAccount || member.isSystemUser);
+  const resolvedStatus = isSysUser ? (member.status || 'Active') : 'Inactive';
   return {
     id: member.employeeId || member.id,
     full_name: member.fullName,
@@ -297,7 +300,8 @@ function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
     role: member.role || null,
     role_id: member.roleId || null,
     role_title: member.roleTitle || null,
-    status: member.status || 'Active',
+    status: resolvedStatus,
+    is_active: isSysUser ? String(resolvedStatus).toLowerCase() !== 'inactive' : false,
     created_at: member.createdAt || undefined,
     user_id: member.userId || null,
     is_employee: member.isEmployee,
@@ -1365,6 +1369,9 @@ function mergeEmployeesWithFirmProfiles(
     const mergedFinal =
       explicitMergedCanApprove === false ? false : hydrateAllMergedFromCan ? true : rawMergedFinal;
 
+    const mergedStatus = hasSystemAccount
+      ? String((override as any).status || emp.status || (matchedProfile?.is_suspended ? 'Inactive' : 'Active')).trim() || 'Active'
+      : 'Inactive';
     const mergedRow: HrEmployee = {
       ...emp,
       ...override,
@@ -1377,6 +1384,8 @@ function mergeEmployeesWithFirmProfiles(
       role: mergedRoleMeta.role,
       role_id: mergedRoleMeta.roleId,
       role_title: resolvedMergedJobTitle || mergedRoleMeta.roleTitle,
+      status: mergedStatus,
+      is_active: hasSystemAccount ? mergedStatus.toLowerCase() !== 'inactive' : false,
       user_id: hasSystemAccount ? linkedUid : null,
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasSystemAccount,
@@ -2749,7 +2758,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       date_of_birth: '',
       job_title: '',
       department: DEPARTMENTS[0],
-      status: 'Active',
+      status: 'Inactive',
       is_employee: true,
       has_user_account: false,
       user_id: '',
@@ -2815,7 +2824,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       date_of_birth: toDobInputValue(extractDobFromRecord(emp)),
       job_title: emp.job_title || emp.role_title || '',
       department: emp.department || DEPARTMENTS[0],
-      status: emp.status || 'Active',
+      status: hasLinkedAccount ? (emp.status || 'Active') : 'Inactive',
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasLinkedAccount,
       user_id: String(emp.user_id || emp.linked_profile_id || matchedUser?.id || ''),
@@ -3088,6 +3097,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         ? (explicitJobTitleInput || editingEmployee.role_title || editingEmployee.job_title || resolvedAssignedRoleTitle)
         : resolvedAssignedRoleTitle;
 
+    const effectiveStatusForSave =
+      isCreatingNewEmployee || !effectiveHasUserAccount
+        ? 'Inactive'
+        : empForm.status || 'Active';
+    const effectiveIsActiveForSave = Boolean(
+      effectiveHasUserAccount && String(effectiveStatusForSave).trim().toLowerCase() !== 'inactive'
+    );
+
     const payload: Record<string, any> = {
       full_name: resolvedFullName,
       first_name: trimmedFirst,
@@ -3103,7 +3120,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       branch_name: canonicalBranchName,
       branch: canonicalBranchName,
       department: empForm.department.trim() || canonicalBranchName,
-      status: empForm.status || 'Active',
+      status: effectiveStatusForSave,
+      is_active: effectiveIsActiveForSave,
       is_employee: effectiveIsEmployee,
       ...(isCreatingNewEmployee
         ? {
@@ -3562,7 +3580,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         role: effectiveRoleForSave,
         role_id: effectiveRoleIdForSave,
         role_title: effectiveRoleTitleForSave,
-        status: payload.status,
+        status: rowHasSystemAccount ? payload.status : 'Inactive',
+        is_active: rowHasSystemAccount ? String(payload.status || 'Active').toLowerCase() !== 'inactive' : false,
         is_employee: effectiveIsEmployee,
         has_user_account: rowHasSystemAccount,
         is_system_user: rowHasSystemAccount,
@@ -3675,7 +3694,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         branchName: canonicalBranchName,
         branch: canonicalBranchName,
         department: updatedRow.department || canonicalBranchName,
-        status: updatedRow.status || 'Active',
+        status: rowHasSystemAccount ? (updatedRow.status || 'Active') : 'Inactive',
+        isActive: rowHasSystemAccount ? String(updatedRow.status || 'Active').toLowerCase() !== 'inactive' : false,
         isEmployee: effectiveIsEmployee,
         hasUserAccount: rowHasSystemAccount,
         isSystemUser: rowHasSystemAccount,
@@ -3687,7 +3707,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         canApproveLeave: effectiveCanApproveLeave,
         canImportMortgages: Boolean(finalRoleMetaForCache.isSuperAdmin),
         mustChangePassword: false,
-        isSuspended: String(updatedRow.status || '').toLowerCase() === 'inactive',
+        isSuspended: rowHasSystemAccount ? String(updatedRow.status || '').toLowerCase() === 'inactive' : false,
         createdAt: updatedRow.created_at || null,
         source: rowHasSystemAccount ? 'linked' : 'employee_only',
       };
@@ -3717,7 +3737,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             branchName: canonicalBranchName,
             branch: canonicalBranchName,
             department: payload.department,
-            status: payload.status,
+            status: rowHasSystemAccount ? payload.status : 'Inactive',
+            isActive: rowHasSystemAccount ? String(payload.status || 'Active').toLowerCase() !== 'inactive' : false,
+            hasUserAccount: rowHasSystemAccount,
+            isSystemUser: rowHasSystemAccount,
+            source: rowHasSystemAccount ? 'linked' : 'employee_only',
             dateOfBirth: returnedDob,
             isLevel1Approver: effectiveL1,
             isLevel2Approver: effectiveL2,
@@ -5253,9 +5277,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                       Employment Status
                     </label>
                     <select
-                      value={empForm.status}
+                      value={!editingEmployee || !empForm.has_user_account ? 'Inactive' : empForm.status}
+                      disabled={!editingEmployee || !empForm.has_user_account}
                       onChange={(e) => setEmpForm((p) => ({ ...p, status: e.target.value }))}
-                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none disabled:opacity-70 disabled:bg-slate-100 dark:disabled:bg-slate-800/70"
                     >
                       {EMPLOYEE_STATUSES.map((st) => (
                         <option key={st} value={st}>
@@ -5263,6 +5288,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                         </option>
                       ))}
                     </select>
+                    {(!editingEmployee || !empForm.has_user_account) && (
+                      <p className="mt-1 text-[10px] text-violet-700 dark:text-violet-300">
+                        Non-system employees default to Inactive until provisioned as a System User.
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -5302,7 +5332,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                         <input
                           type="checkbox"
                           checked={empForm.has_user_account}
-                          onChange={(e) => setEmpForm((p) => ({ ...p, has_user_account: e.target.checked }))}
+                          onChange={(e) => {
+                            const nextHasAccount = e.target.checked;
+                            setEmpForm((p) => ({
+                              ...p,
+                              has_user_account: nextHasAccount,
+                              status: nextHasAccount ? 'Active' : 'Inactive',
+                            }));
+                          }}
                           className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600 shrink-0"
                         />
                         <div className="min-w-0">

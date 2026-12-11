@@ -161,6 +161,7 @@ export interface UnifiedStaffMember {
   branch: string;
   department: string;
   status: string;
+  isActive?: boolean;
   isEmployee: boolean;
   hasUserAccount: boolean;
   isSystemUser: boolean;
@@ -908,6 +909,9 @@ export function mergeUnifiedStaffRecords(
     const empHasStatus = String(e.status || '').trim() !== '';
 
     const isSuspended = (() => {
+      if (!hasAccountFlag) {
+        return false;
+      }
       if (ovHasSuspended && ovUpdatedMs >= Math.max(userUpdatedMs, empUpdatedMs) - 5000) {
         return ov.is_suspended !== undefined || ov.isSuspended !== undefined
           ? Boolean(ov.is_suspended ?? ov.isSuspended)
@@ -923,11 +927,15 @@ export function mergeUnifiedStaffRecords(
         String(ov.status || e.status || '').trim().toLowerCase() === 'inactive';
     })();
 
-    const status = isSuspended
+    const status = !hasAccountFlag
+      ? 'Inactive'
+      : isSuspended
       ? 'Inactive'
       : String(e.status || '').trim().toLowerCase() === 'inactive'
       ? 'Active'
       : String(ov.status || e.status || '').trim() || 'Active';
+
+    const isActive = hasAccountFlag && !isSuspended && String(status).trim().toLowerCase() !== 'inactive';
 
     const source: UnifiedStaffMember['source'] =
       employeeId && hasAccountFlag
@@ -1064,6 +1072,7 @@ export function mergeUnifiedStaffRecords(
       branch: branchMeta.name,
       department,
       status,
+      isActive,
       isEmployee: isEmployeeFlag,
       hasUserAccount: hasAccountFlag,
       isSystemUser: hasAccountFlag,
@@ -1121,6 +1130,10 @@ export function unifiedMemberToUser(member: UnifiedStaffMember): User {
     canImportMortgages: member.canImportMortgages,
     isSuspended: member.isSuspended,
     suspendedReason: member.suspendedReason,
+    status: member.status,
+    isActive: member.isActive ?? (member.isSystemUser && !member.isSuspended),
+    is_active: member.isActive ?? (member.isSystemUser && !member.isSuspended),
+    source: member.source,
     advocateRollNo: member.advocateRollNo,
     avatarUrl: member.avatarUrl,
     mustChangePassword: member.mustChangePassword,

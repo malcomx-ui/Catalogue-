@@ -37,6 +37,8 @@ import {
   X,
   Copy,
   Ban,
+  UserPlus,
+  UserCheck,
 } from 'lucide-react';
 import { CustomRole, RolePermissions, User, Branch, AuditLog, getUserRoleLabel, getUserRoleBadge, resolveRoleDisplayTitle } from '../../types';
 import {
@@ -45,7 +47,11 @@ import {
   saveStaffInitialLeaveAllocations,
   type LeaveTypePolicy,
 } from '../../utils/leavePolicy';
-import { isPlaceholderFirmStaffRecord } from '../../lib/staffEmployeeLink';
+import {
+  isPlaceholderFirmStaffRecord,
+  STAFF_EMPLOYEES_UPDATED_EVENT,
+} from '../../lib/staffEmployeeLink';
+import { loadUnifiedDirectory, type UnifiedStaffMember } from '../../lib/staffDirectory';
 import { StaffWelcomeModal } from './StaffWelcomeModal';
 import { EditStaffModal } from './EditStaffModal';
 import { StatusBadge } from '../common/StatusBadge';
@@ -172,8 +178,11 @@ export const AccessRolesManager: React.FC = () => {
   const [userIsLevel1Approver, setUserIsLevel1Approver] = useState(false);
   const [userIsLevel2Approver, setUserIsLevel2Approver] = useState(false);
   const [userIsFinalApprover, setUserIsFinalApprover] = useState(false);
+  const [provisioningEmployeeId, setProvisioningEmployeeId] = useState<string | null>(null);
   const [userError, setUserError] = useState<string | null>(null);
   const [isSubmittingUser, setIsSubmittingUser] = useState(false);
+  const [unifiedDirectoryStaff, setUnifiedDirectoryStaff] = useState<UnifiedStaffMember[]>([]);
+  const [staffAccountFilter, setStaffAccountFilter] = useState<'all' | 'system' | 'non_system'>('all');
   const [activeLeaveTypes, setActiveLeaveTypes] = useState<LeaveTypePolicy[]>(() =>
     readCachedLeaveTypes().filter((t) => t.isActive)
   );
@@ -221,6 +230,94 @@ export const AccessRolesManager: React.FC = () => {
     () => availableUsers.filter((u) => u && !isPlaceholderFirmStaffRecord(u)),
     [availableUsers]
   );
+
+  const loadNonSystemDirectory = React.useCallback(
+    async (forceRefresh = false) => {
+      try {
+        const unified = await loadUnifiedDirectory({
+          fallbackUsers: availableUsers,
+          forceRefresh,
+          reconcile: false,
+        });
+        setUnifiedDirectoryStaff(Array.isArray(unified) ? unified : []);
+      } catch {
+        // non-fatal directory hydration
+      }
+    },
+    [availableUsers]
+  );
+
+  useEffect(() => {
+    void loadNonSystemDirectory(false);
+  }, [loadNonSystemDirectory]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStaffChanged = () => {
+      void loadNonSystemDirectory(true);
+    };
+    window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, onStaffChanged);
+    return () => {
+      window.removeEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, onStaffChanged);
+    };
+  }, [loadNonSystemDirectory]);
+
+  const nonSystemEmployees = React.useMemo(() => {
+    const sysEmails = new Set(
+      visibleUsers.map((u) => String(u.email || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const sysIds = new Set(
+      visibleUsers
+        .flatMap((u) => [u.id, u.userId, u.user_id, u.employeeId, u.employee_id])
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+    );
+    return unifiedDirectoryStaff.filter((m) => {
+      if (!m || isPlaceholderFirmStaffRecord(m)) return false;
+      if (m.isSystemUser || m.hasUserAccount || m.source !== 'employee_only') return false;
+      const em = String(m.email || '').trim().toLowerCase();
+      if (em && sysEmails.has(em)) return false;
+      const candidateIds = [m.id, m.employeeId, m.userId]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      if (candidateIds.some((id) => sysIds.has(id))) return false;
+      return true;
+    });
+  }, [unifiedDirectoryStaff, visibleUsers]);
+
+  const totalDirectoryStaffCount = visibleUsers.length + nonSystemEmployees.length;
+
+  const openProvisionModalForEmployee = (emp: UnifiedStaffMember) => {
+    const matchedRole =
+      roles.find((r) => r.id === emp.roleId) ||
+      roles.find(
+        (r) =>
+          r.id ===
+          resolveUserRoleMeta(emp.role, emp.roleId, false, emp.email, emp.roleTitle || emp.jobTitle).roleId
+      ) ||
+      roles.find((r) => r.id === 'role-advocate') ||
+      roles[0];
+    const matchedBranch =
+      branches.find((b) => b.id === emp.branchId) ||
+      branches.find((b) => b.name.toLowerCase() === String(emp.branchName || '').toLowerCase()) ||
+      branches.find((b) => b.id === 'kla-hq' || b.isHeadquarters) ||
+      branches[0];
+
+    setProvisioningEmployeeId(emp.employeeId || emp.id || null);
+    setUserName(emp.fullName || `${emp.firstName || ''} ${emp.lastName || ''}`.trim());
+    setUserEmail(emp.email || '');
+    setUserPassword('MK@Law2026');
+    setUserRoleId(matchedRole?.id || 'role-advocate');
+    setUserRoleTitle(emp.roleTitle || emp.jobTitle || matchedRole?.name || '');
+    setUserBranchId(matchedBranch?.id || 'kla-hq');
+    setUserRollNo(emp.advocateRollNo || '');
+    setUserIsEmployee(true);
+    setUserIsLevel1Approver(Boolean(emp.isLevel1Approver));
+    setUserIsLevel2Approver(Boolean(emp.isLevel2Approver));
+    setUserIsFinalApprover(Boolean(emp.isFinalApprover));
+    setUserError(null);
+    setIsUserModalOpen(true);
+  };
 
   if (!isSuperAdmin) {
     return (
@@ -382,6 +479,12 @@ export const AccessRolesManager: React.FC = () => {
         branchId: resolvedBranchMeta.id,
         branchName: resolvedBranchMeta.name,
         advocateRollNo: userRollNo.trim() || undefined,
+        ...(provisioningEmployeeId
+          ? {
+              employeeId: provisioningEmployeeId,
+              employee_id: provisioningEmployeeId,
+            }
+          : {}),
         isEmployee: userIsEmployee,
         is_employee: userIsEmployee,
         hasUserAccount: true,
@@ -437,6 +540,7 @@ export const AccessRolesManager: React.FC = () => {
           }
         }
         setIsUserModalOpen(false);
+        setProvisioningEmployeeId(null);
         setUserName('');
         setUserEmail('');
         setUserRollNo('');
@@ -451,6 +555,7 @@ export const AccessRolesManager: React.FC = () => {
             branches[0]?.id ||
             'kla-hq'
         );
+        void loadNonSystemDirectory(true);
         if (result.warning) {
           showToast('warning', result.warning);
         } else {
@@ -768,7 +873,7 @@ NOTIFY pgrst, 'reload schema';`;
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>Staff Directory ({visibleUsers.length})</span>
+            <span>Staff Directory ({totalDirectoryStaffCount})</span>
           </button>
           <button
             onClick={() => setActiveSubTab('roles')}
@@ -857,8 +962,11 @@ NOTIFY pgrst, 'reload schema';`;
                 onClick={async () => {
                   setIsRefreshingStaff(true);
                   try {
-                    await refreshStaffFromSupabase(true);
-                    showToast('success', 'Synchronized staff profiles from database.');
+                    await Promise.all([
+                      refreshStaffFromSupabase(true),
+                      loadNonSystemDirectory(true),
+                    ]);
+                    showToast('success', 'Synchronized staff profiles and employee records from database.');
                   } finally {
                     setTimeout(() => setIsRefreshingStaff(false), 300);
                   }
@@ -898,6 +1006,7 @@ NOTIFY pgrst, 'reload schema';`;
               <button
                 type="button"
                 onClick={() => {
+                  setProvisioningEmployeeId(null);
                   setUserError(null);
                   setUserBranchId((prev) =>
                     branches.some((b) => b.id === prev)
@@ -916,6 +1025,53 @@ NOTIFY pgrst, 'reload schema';`;
             </div>
           </div>
 
+          {/* Account Type Legend & Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setStaffAccountFilter('all')}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors tabular-nums ${
+                  staffAccountFilter === 'all'
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                All Staff ({totalDirectoryStaffCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStaffAccountFilter('system')}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors tabular-nums inline-flex items-center gap-1.5 ${
+                  staffAccountFilter === 'system'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/50'
+                }`}
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>System Users ({visibleUsers.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStaffAccountFilter('non_system')}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors tabular-nums inline-flex items-center gap-1.5 ${
+                  staffAccountFilter === 'non_system'
+                    ? 'bg-violet-600 text-white'
+                    : 'bg-violet-50 dark:bg-violet-950/60 text-violet-800 dark:text-violet-300 border border-violet-300 dark:border-violet-700 hover:bg-violet-100 dark:hover:bg-violet-900/60'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Non-System Employees ({nonSystemEmployees.length})</span>
+              </button>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-violet-500 inline-block" />
+                <span>Violet rows = Non-System Employees (Inactive — no portal login until provisioned)</span>
+              </span>
+            </div>
+          </div>
+
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs hover:shadow-md transition-shadow overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -929,143 +1085,232 @@ NOTIFY pgrst, 'reload schema';`;
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {visibleUsers.map((user) => {
-                    const isSelf = user.id === currentUser?.id;
-                    const isPrimaryOwner = user.email.toLowerCase() === 'infosightug@gmail.com';
-                    const isRowUpdating = updatingUserId === user.id;
-                    const normalizedMeta = resolveUserRoleMeta(
-                      user.role,
-                      user.roleId,
-                      user.isSuperAdmin,
-                      user.email,
-                      user.roleTitle
-                    );
-                    const resolvedRoleValue =
-                      user.roleId?.startsWith('role-custom-') && roles.some((r) => r.id === user.roleId)
-                        ? user.roleId
-                        : roles.some((r) => r.id === normalizedMeta.roleId)
-                        ? normalizedMeta.roleId
-                        : roles.some((r) => r.id === user.roleId)
-                        ? user.roleId!
-                        : 'role-advocate';
-                    const resolvedBranchValue =
-                      branches.some((b) => b.id === user.branchId)
-                        ? user.branchId
-                        : branches[0]?.id || 'kla-hq';
+                  {staffAccountFilter !== 'non_system' &&
+                    visibleUsers.map((user) => {
+                      const isSelf = user.id === currentUser?.id;
+                      const isPrimaryOwner = user.email.toLowerCase() === 'infosightug@gmail.com';
+                      const isRowUpdating = updatingUserId === user.id;
+                      const normalizedMeta = resolveUserRoleMeta(
+                        user.role,
+                        user.roleId,
+                        user.isSuperAdmin,
+                        user.email,
+                        user.roleTitle
+                      );
+                      const resolvedRoleValue =
+                        user.roleId?.startsWith('role-custom-') && roles.some((r) => r.id === user.roleId)
+                          ? user.roleId
+                          : roles.some((r) => r.id === normalizedMeta.roleId)
+                          ? normalizedMeta.roleId
+                          : roles.some((r) => r.id === user.roleId)
+                          ? user.roleId!
+                          : 'role-advocate';
+                      const resolvedBranchValue =
+                        branches.some((b) => b.id === user.branchId)
+                          ? user.branchId
+                          : branches[0]?.id || 'kla-hq';
 
-                    return (
-                      <tr key={user.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors divide-x divide-slate-100/70 dark:divide-slate-800/70">
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-1.5 flex-wrap font-semibold text-slate-900 dark:text-slate-100">
-                            <span>{user.name}</span>
-                            {isRowUpdating && <Loader2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 animate-spin" />}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">{user.email}</div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="space-y-1">
+                      return (
+                        <tr key={user.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors divide-x divide-slate-100/70 dark:divide-slate-800/70">
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-1.5 flex-wrap font-semibold text-slate-900 dark:text-slate-100">
+                              <span>{user.name}</span>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/80">
+                                System User
+                              </span>
+                              {isRowUpdating && <Loader2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 animate-spin" />}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">{user.email}</div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="space-y-1">
+                              <select
+                                disabled={isPrimaryOwner || isSelf || isRowUpdating}
+                                value={resolvedRoleValue}
+                                onChange={(e) => handleInlineRoleChange(user, e.target.value)}
+                                className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-700 dark:text-slate-200 font-medium disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-500"
+                              >
+                                {roles.map((r) => (
+                                  <option key={r.id} value={r.id}>{r.name}</option>
+                                ))}
+                              </select>
+                              <div>
+                                <span className={`inline-block text-[10px] font-medium px-2.5 py-0.5 rounded-full border ${getUserRoleBadge(resolvedRoleValue)}`}>
+                                  {resolveRoleDisplayTitle(user.role, user.roleTitle, resolvedRoleValue)}
+                                </span>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
                             <select
-                              disabled={isPrimaryOwner || isSelf || isRowUpdating}
-                              value={resolvedRoleValue}
-                              onChange={(e) => handleInlineRoleChange(user, e.target.value)}
+                              disabled={isRowUpdating}
+                              value={resolvedBranchValue}
+                              onChange={(e) => handleInlineBranchChange(user, e.target.value)}
                               className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-700 dark:text-slate-200 font-medium disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-500"
                             >
-                              {roles.map((r) => (
-                                <option key={r.id} value={r.id}>{r.name}</option>
+                              {branches.map((b) => (
+                                <option key={b.id} value={b.id}>{b.name}</option>
                               ))}
                             </select>
-                            <div>
-                              <span className={`inline-block text-[10px] font-medium px-2.5 py-0.5 rounded-full border ${getUserRoleBadge(resolvedRoleValue)}`}>
-                                {resolveRoleDisplayTitle(user.role, user.roleTitle, resolvedRoleValue)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <StatusBadge
+                              status={user.isSuspended ? 'Suspended' : 'Active'}
+                              size="xs"
+                            />
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <RowActionMenu
+                              ariaLabel={`Actions for ${user.name}`}
+                              items={[
+                                {
+                                  id: 'welcome',
+                                  label: 'Credentials & Welcome',
+                                  icon: <Mail className="w-3.5 h-3.5" />,
+                                  onClick: () => setWelcomeUser(user),
+                                },
+                                {
+                                  id: 'edit',
+                                  label: 'Edit Account & Role',
+                                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                                  onClick: () => setEditTargetUser(user),
+                                },
+                                ...(!isPrimaryOwner && !isSelf
+                                  ? [
+                                      {
+                                        id: 'suspend',
+                                        label: user.isSuspended ? 'Reactivate Account' : 'Suspend Account',
+                                        icon: user.isSuspended ? (
+                                          <CheckCircle2 className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <Ban className="w-3.5 h-3.5" />
+                                        ),
+                                        dividerBefore: true,
+                                        onClick: async () => {
+                                          if (user.isSuspended) {
+                                            if (updatingUserId) return;
+                                            setUpdatingUserId(user.id);
+                                            try {
+                                              const res = await toggleSuspendUser(user.id);
+                                              if (res.success) {
+                                                showToast('success', `${user.name} reactivated.`);
+                                              } else {
+                                                showToast('error', res.error || `Could not reactivate ${user.name}.`);
+                                              }
+                                            } catch (err: any) {
+                                              showToast('error', err?.message || `Could not reactivate ${user.name}.`);
+                                            } finally {
+                                              setUpdatingUserId(null);
+                                            }
+                                          } else {
+                                            setSuspendTargetUser(user);
+                                          }
+                                        },
+                                      },
+                                      ...(canDeleteStaff
+                                        ? [
+                                            {
+                                              id: 'delete',
+                                              label: 'Delete Account',
+                                              icon: <Trash2 className="w-3.5 h-3.5" />,
+                                              danger: true,
+                                              onClick: () => setDeleteTargetUser(user),
+                                            },
+                                          ]
+                                        : []),
+                                    ]
+                                  : []),
+                              ]}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+
+                  {staffAccountFilter !== 'system' &&
+                    nonSystemEmployees.map((emp) => {
+                      const empRoleMeta = resolveUserRoleMeta(
+                        emp.role,
+                        emp.roleId,
+                        false,
+                        emp.email,
+                        emp.roleTitle || emp.jobTitle
+                      );
+                      const empRoleBadgeKey =
+                        emp.roleId && roles.some((r) => r.id === emp.roleId)
+                          ? emp.roleId
+                          : empRoleMeta.roleId;
+                      const empBranchLabel =
+                        branches.find((b) => b.id === emp.branchId)?.name ||
+                        emp.branchName ||
+                        emp.department ||
+                        'Unassigned Station';
+
+                      return (
+                        <tr
+                          key={`non-sys-${emp.employeeId || emp.id}`}
+                          className="bg-violet-50/60 dark:bg-violet-950/25 hover:bg-violet-50/95 dark:hover:bg-violet-950/40 transition-colors border-l-4 border-l-violet-500 dark:border-l-violet-400 divide-x divide-violet-200/50 dark:divide-violet-800/40"
+                        >
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-1.5 flex-wrap font-semibold text-slate-900 dark:text-slate-100">
+                              <span>{emp.fullName}</span>
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-100 text-violet-800 border border-violet-300 dark:bg-violet-950/80 dark:text-violet-300 dark:border-violet-700"
+                                title="HR employee without system login credentials"
+                              >
+                                Non-System Employee
                               </span>
                             </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <select
-                            disabled={isRowUpdating}
-                            value={resolvedBranchValue}
-                            onChange={(e) => handleInlineBranchChange(user, e.target.value)}
-                            className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-700 dark:text-slate-200 font-medium disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-500"
-                          >
-                            {branches.map((b) => (
-                              <option key={b.id} value={b.id}>{b.name}</option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="py-3 px-4">
-                          <StatusBadge
-                            status={user.isSuspended ? 'Suspended' : 'Active'}
-                            size="xs"
-                          />
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <RowActionMenu
-                            ariaLabel={`Actions for ${user.name}`}
-                            items={[
-                              {
-                                id: 'welcome',
-                                label: 'Credentials & Welcome',
-                                icon: <Mail className="w-3.5 h-3.5" />,
-                                onClick: () => setWelcomeUser(user),
-                              },
-                              {
-                                id: 'edit',
-                                label: 'Edit Account & Role',
-                                icon: <Edit2 className="w-3.5 h-3.5" />,
-                                onClick: () => setEditTargetUser(user),
-                              },
-                              ...(!isPrimaryOwner && !isSelf
-                                ? [
-                                    {
-                                      id: 'suspend',
-                                      label: user.isSuspended ? 'Reactivate Account' : 'Suspend Account',
-                                      icon: user.isSuspended ? (
-                                        <CheckCircle2 className="w-3.5 h-3.5" />
-                                      ) : (
-                                        <Ban className="w-3.5 h-3.5" />
-                                      ),
-                                      dividerBefore: true,
-                                      onClick: async () => {
-                                        if (user.isSuspended) {
-                                          if (updatingUserId) return;
-                                          setUpdatingUserId(user.id);
-                                          try {
-                                            const res = await toggleSuspendUser(user.id);
-                                            if (res.success) {
-                                              showToast('success', `${user.name} reactivated.`);
-                                            } else {
-                                              showToast('error', res.error || `Could not reactivate ${user.name}.`);
-                                            }
-                                          } catch (err: any) {
-                                            showToast('error', err?.message || `Could not reactivate ${user.name}.`);
-                                          } finally {
-                                            setUpdatingUserId(null);
-                                          }
-                                        } else {
-                                          setSuspendTargetUser(user);
-                                        }
-                                      },
-                                    },
-                                    ...(canDeleteStaff
-                                      ? [
-                                          {
-                                            id: 'delete',
-                                            label: 'Delete Account',
-                                            icon: <Trash2 className="w-3.5 h-3.5" />,
-                                            danger: true,
-                                            onClick: () => setDeleteTargetUser(user),
-                                          },
-                                        ]
-                                      : []),
-                                  ]
-                                : []),
-                            ]}
-                          />
-                        </td>
-                      </tr>
-                    );
-                  })}
+                            <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                              {emp.email || 'No email on file'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="space-y-1">
+                              <span className={`inline-block text-[10px] font-medium px-2.5 py-0.5 rounded-full border ${getUserRoleBadge(empRoleBadgeKey)}`}>
+                                {emp.roleTitle || emp.jobTitle || resolveRoleDisplayTitle(emp.role, emp.roleTitle, empRoleBadgeKey)}
+                              </span>
+                              <div className="text-[10px] text-violet-700/80 dark:text-violet-300/80">
+                                HR Employee Only
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200">
+                              <Building2 className="w-3.5 h-3.5 text-violet-500 dark:text-violet-400 shrink-0" />
+                              <span>{empBranchLabel}</span>
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex flex-col items-start gap-1">
+                              <StatusBadge status="Inactive" size="xs" />
+                              <span className="text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                                No system access
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => openProvisionModalForEmployee(emp)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                              title="Activate and provision portal login credentials for this employee"
+                            >
+                              <UserPlus className="w-3.5 h-3.5" />
+                              <span>Grant System Access</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+
+                  {staffAccountFilter === 'non_system' && nonSystemEmployees.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                        All HR employees currently have linked system user accounts.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1477,13 +1722,22 @@ NOTIFY pgrst, 'reload schema';`;
                   <Plus className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-base font-bold">Add New Staff Account</h2>
-                  <p className="text-xs text-slate-300">Provision active portal login credentials, role, and station assignment.</p>
+                  <h2 className="text-base font-bold">
+                    {provisioningEmployeeId ? 'Grant System Access to Employee' : 'Add New Staff Account'}
+                  </h2>
+                  <p className="text-xs text-slate-300">
+                    {provisioningEmployeeId
+                      ? 'Provision portal login credentials and activate this Non-System Employee as an active System User.'
+                      : 'Provision active portal login credentials, role, and station assignment.'}
+                  </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setIsUserModalOpen(false)}
+                onClick={() => {
+                  setProvisioningEmployeeId(null);
+                  setIsUserModalOpen(false);
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -1735,7 +1989,10 @@ NOTIFY pgrst, 'reload schema';`;
                 <div className="md:col-span-2 pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => setIsUserModalOpen(false)}
+                    onClick={() => {
+                      setProvisioningEmployeeId(null);
+                      setIsUserModalOpen(false);
+                    }}
                     className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium text-center"
                   >
                     Cancel
@@ -1745,8 +2002,14 @@ NOTIFY pgrst, 'reload schema';`;
                     disabled={isSubmittingUser}
                     className="w-full px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl font-semibold flex items-center justify-center gap-1.5"
                   >
-                    {isSubmittingUser ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                    <span>{isSubmittingUser ? 'Provisioning Account...' : 'Create Staff Account'}</span>
+                    {isSubmittingUser ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : provisioningEmployeeId ? <UserPlus className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                    <span>
+                      {isSubmittingUser
+                        ? 'Provisioning Account...'
+                        : provisioningEmployeeId
+                        ? 'Activate & Grant System Access'
+                        : 'Create Staff Account'}
+                    </span>
                   </button>
                 </div>
               </div>
