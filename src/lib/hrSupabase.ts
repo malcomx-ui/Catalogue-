@@ -1559,15 +1559,25 @@ export async function syncFirmUsersToHrModule(options?: {
         const resolvedMergedActive =
           prevHasSystem &&
           !['inactive', 'terminated'].includes(String(resolvedMergedStatus).trim().toLowerCase());
+        const rowUpdatedMs = Date.parse(String((row as any).updated || (row as any).updated_at || '')) || 0;
+        const prevUpdatedMs = Date.parse(String((prev as any).updated || (prev as any).updated_at || '')) || 0;
+        const rowHasExplicitRole = Boolean(
+          sanitizeRoleInputValue(row.role_id) ||
+            (sanitizeRoleInputValue(row.role) && sanitizeRoleInputValue(row.role).toLowerCase() !== 'lawyer') ||
+            sanitizeRoleInputValue(row.role_title)
+        );
+        const preferRow = rowUpdatedMs >= prevUpdatedMs - 5000 || rowHasExplicitRole;
+
         mergedFinalList[idx] = {
           ...prev,
-          email: normalizedRowEmail || prev.email || null,
-          full_name: prev.full_name || row.full_name,
-          phone_number: prev.phone_number || row.phone_number || null,
+          ...row,
+          role: preferRow ? (row.role || prev.role) : (prev.role || row.role),
+          role_id: preferRow ? (row.role_id || prev.role_id) : (prev.role_id || row.role_id),
+          role_title: preferRow ? (row.role_title || prev.role_title) : (prev.role_title || row.role_title),
+          branch_id: preferRow ? (row.branch_id || prev.branch_id) : (prev.branch_id || row.branch_id),
+          branch_name: preferRow ? (row.branch_name || prev.branch_name) : (prev.branch_name || row.branch_name),
           job_title: row.job_title ?? prev.job_title ?? null,
           department: row.department || prev.department || null,
-          branch_id: row.branch_id || prev.branch_id || null,
-          branch_name: row.branch_name || row.branch || prev.branch_name || prev.branch || null,
           status: resolvedMergedStatus,
           is_active: resolvedMergedActive,
           date_of_birth: extractDobFromRecord(prev, row),
