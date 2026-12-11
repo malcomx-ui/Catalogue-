@@ -306,6 +306,46 @@ function resolveEmployeeDepartmentValue(
   return resolveFirmDepartment(trimmed, undefined, extraBranches);
 }
 
+function resolveEmployeeBranchValue(
+  emp: any,
+  extraBranches?: Array<{
+    id?: string | null;
+    branch_id?: string | null;
+    code?: string | null;
+    name?: string | null;
+    branch_name?: string | null;
+    city?: string | null;
+  }>
+): string {
+  if (!emp || typeof emp !== 'object') return '';
+  const nameCandidates = [emp.branch_name, emp.branch, emp.branchName];
+  let rawBranchName = '';
+  for (const candidate of nameCandidates) {
+    const trimmed = String(candidate ?? '').trim();
+    if (trimmed && !isPlaceholderRoleValue(trimmed)) {
+      rawBranchName = trimmed;
+      break;
+    }
+  }
+  const idCandidates = [emp.branch_id, emp.branchId];
+  let rawBranchId = '';
+  for (const candidate of idCandidates) {
+    const trimmed = String(candidate ?? '').trim();
+    if (trimmed && trimmed.toLowerCase() !== 'all' && !isPlaceholderRoleValue(trimmed)) {
+      rawBranchId = trimmed;
+      break;
+    }
+  }
+  if (!rawBranchName && !rawBranchId) return '';
+  const meta = resolveCanonicalBranchMeta(rawBranchId || null, rawBranchName || null);
+  const matchedOption = Array.isArray(extraBranches)
+    ? extraBranches.find((b) => String(b?.id || '').trim() === meta.id)
+    : undefined;
+  const resolved = String(rawBranchName || matchedOption?.name || meta.name || '').trim();
+  if (!resolved || isPlaceholderRoleValue(resolved)) return '';
+  return resolved;
+}
+
 function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
   const isSysUser = Boolean(member.hasUserAccount || member.isSystemUser);
   const resolvedStatus = isSysUser ? (member.status || 'Active') : 'Inactive';
@@ -970,13 +1010,15 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     email: profile.email,
   });
   const { first_name, last_name } = splitStaffName(resolvedFullName, profile.email);
-  const branchMeta = resolveCanonicalBranchMeta(
-    profile.branch_id,
+  const cleanProfileBranchId = sanitizeRoleInputValue(profile.branch_id);
+  const cleanProfileBranchName = sanitizeRoleInputValue(
     profile.branch_name || profile.branchName || profile.branch
   );
-  const branchLabel =
-    (profile.branch_name || profile.branchName || profile.branch || '').trim() ||
-    branchMeta.name;
+  const hasExplicitProfileBranch = Boolean(cleanProfileBranchId || cleanProfileBranchName);
+  const branchMeta = hasExplicitProfileBranch
+    ? resolveCanonicalBranchMeta(cleanProfileBranchId || null, cleanProfileBranchName || null)
+    : null;
+  const branchLabel = cleanProfileBranchName || branchMeta?.name || '';
   const cleanRole = sanitizeRoleInputValue(profile.role);
   const cleanRoleId = sanitizeRoleInputValue(profile.role_id);
   const cleanRoleTitle = sanitizeRoleInputValue(profile.role_title);
@@ -999,9 +1041,9 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     date_of_birth: extractDobFromRecord(profile),
     job_title: cleanJobTitle || null,
     department: resolveEmployeeDepartmentValue((profile as any).department) || null,
-    branch_id: branchMeta.id,
-    branch_name: branchLabel,
-    branch: branchLabel,
+    branch_id: branchMeta?.id || null,
+    branch_name: branchLabel || null,
+    branch: branchLabel || null,
     role: roleMeta.role,
     role_id: roleMeta.roleId,
     role_title: resolvedRoleTitle,
@@ -1400,10 +1442,10 @@ function mergeEmployeesWithFirmProfiles(
         ? overrideAny.department
         : emp.department || (matchedProfile as any)?.department
     );
-    const rawMergedBranchId = String(
+    const rawMergedBranchId = sanitizeRoleInputValue(
       overrideAny.branch_id || emp.branch_id || matchedProfile?.branch_id || ''
-    ).trim();
-    const rawMergedBranchName = String(
+    );
+    const rawMergedBranchName = sanitizeRoleInputValue(
       overrideAny.branch_name ||
         overrideAny.branch ||
         emp.branch_name ||
@@ -1411,11 +1453,20 @@ function mergeEmployeesWithFirmProfiles(
         matchedProfile?.branch_name ||
         matchedProfile?.branch ||
         ''
-    ).trim();
-    const mergedBranchMeta =
-      rawMergedBranchId || rawMergedBranchName
-        ? resolveCanonicalBranchMeta(rawMergedBranchId, rawMergedBranchName)
-        : resolveCanonicalBranchMeta(null, emp.department);
+    );
+    const legacyBranchInDept =
+      !rawMergedBranchId &&
+      !rawMergedBranchName &&
+      isOfficeBranchStationName(emp.department)
+        ? String(emp.department || '').trim()
+        : '';
+    const hasMergedBranch = Boolean(rawMergedBranchId || rawMergedBranchName || legacyBranchInDept);
+    const mergedBranchMeta = hasMergedBranch
+      ? resolveCanonicalBranchMeta(
+          rawMergedBranchId || null,
+          rawMergedBranchName || legacyBranchInDept || null
+        )
+      : null;
 
     const explicitOverrideDob = extractExplicitDobUpdate(override);
     const resolvedDob = explicitOverrideDob.present
@@ -1485,9 +1536,9 @@ function mergeEmployeesWithFirmProfiles(
       date_of_birth: resolvedDob,
       job_title: resolvedMergedJobTitle || null,
       department: resolvedMergedDepartment || null,
-      branch_id: mergedBranchMeta.id,
-      branch_name: rawMergedBranchName || mergedBranchMeta.name,
-      branch: rawMergedBranchName || mergedBranchMeta.name,
+      branch_id: mergedBranchMeta?.id || null,
+      branch_name: rawMergedBranchName || mergedBranchMeta?.name || null,
+      branch: rawMergedBranchName || mergedBranchMeta?.name || null,
       role: mergedRoleMeta.role,
       role_id: mergedRoleMeta.roleId,
       role_title: resolvedMergedRoleTitle || mergedRoleMeta.roleTitle,
@@ -2398,6 +2449,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   role_title: sanitizeRoleInputValue(u.roleTitle) || undefined,
                   job_title: resolveEmployeeJobTitleValue(u) || null,
                   department: resolveEmployeeDepartmentValue((u as any).department, canonicalBranchOptions) || null,
+                  branch_id: sanitizeRoleInputValue((u as any).branchId || (u as any).branch_id) || null,
+                  branch_name: sanitizeRoleInputValue((u as any).branchName || (u as any).branch_name || (u as any).branch) || null,
+                  branch: sanitizeRoleInputValue((u as any).branch || (u as any).branchName || (u as any).branch_name) || null,
                   status: u.isSuspended ? 'Inactive' : 'Active',
                   is_employee: true,
                   has_user_account: hasSys,
@@ -2505,6 +2559,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     role_title: sanitizeRoleInputValue(u.roleTitle) || undefined,
                     job_title: resolveEmployeeJobTitleValue(u) || null,
                     department: resolveEmployeeDepartmentValue((u as any).department, canonicalBranchOptions) || null,
+                    branch_id: sanitizeRoleInputValue((u as any).branchId || (u as any).branch_id) || null,
+                    branch_name: sanitizeRoleInputValue((u as any).branchName || (u as any).branch_name || (u as any).branch) || null,
+                    branch: sanitizeRoleInputValue((u as any).branch || (u as any).branchName || (u as any).branch_name) || null,
                     status: 'Active',
                     is_employee: true,
                     has_user_account: hasSys,
@@ -5073,7 +5130,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[11px] uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                   <tr>
                     <th className="py-3 px-4 font-semibold">Employee</th>
-                    <th className="py-3 px-4 font-semibold">Job Title / Position &amp; Department</th>
+                    <th className="py-3 px-4 font-semibold">Job Title &amp; Branch</th>
                     <th className="py-3 px-4 font-semibold">Contact</th>
                     <th className="py-3 px-4 font-semibold">Date of Birth</th>
                     <th className="py-3 px-4 font-semibold">Status</th>
@@ -5152,8 +5209,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                       <td className="py-3.5 px-4">
                         {(() => {
                           const displayJobTitle = resolveEmployeeJobTitleValue(emp);
-                          const displayDepartment = resolveEmployeeDepartmentValue(
-                            emp.department,
+                          const displayBranch = resolveEmployeeBranchValue(
+                            emp,
                             canonicalBranchOptions
                           );
                           return (
@@ -5167,10 +5224,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                                   —
                                 </div>
                               )}
-                              {displayDepartment ? (
+                              {displayBranch ? (
                                 <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
                                   <Building2 className="w-3 h-3 shrink-0" />
-                                  <span>{displayDepartment}</span>
+                                  <span>{displayBranch}</span>
                                 </div>
                               ) : null}
                             </>
