@@ -609,7 +609,7 @@ function extractEmbeddedLeaveStage(record: any): string {
   const fields = [record?.workflow_meta, record?.notes, record?.reason];
   for (const field of fields) {
     if (typeof field !== 'string') continue;
-    const markerIdx = field.indexOf('[MK_LEAVE_META]:');
+    const markerIdx = field.lastIndexOf('[MK_LEAVE_META]:');
     if (markerIdx < 0) continue;
     try {
       const rawJson = field.slice(markerIdx + '[MK_LEAVE_META]:'.length).trim();
@@ -639,7 +639,8 @@ function isProtectedApprovedRecord(collection: string, record: any): boolean {
     if (
       (statusNorm === 'approved' || statusNorm === 'active' || statusNorm === 'on leave') &&
       stageNorm !== 'level1_approved' &&
-      stageNorm !== 'awaiting_final_approval'
+      stageNorm !== 'awaiting_final_approval' &&
+      stageNorm !== 'forwarded'
     ) {
       return true;
     }

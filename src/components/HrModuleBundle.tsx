@@ -3670,10 +3670,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       employeeId: currentUser?.employeeId || currentUser?.employee_id || null,
       email: currentUser?.email || null,
       name: currentUser?.name || null,
+      role: (currentUser as any)?.role || null,
+      roleId: (currentUser as any)?.roleId || (currentUser as any)?.role_id || null,
+      roleTitle: (currentUser as any)?.roleTitle || (currentUser as any)?.role_title || null,
       isLevel1Approver: Boolean(currentUser?.isLevel1Approver ?? currentUser?.is_level1_approver),
       isLevel2Approver: Boolean(currentUser?.isLevel2Approver ?? currentUser?.is_level2_approver),
       isFinalApprover: Boolean(currentUser?.isFinalApprover ?? currentUser?.is_final_approver),
       isSuperAdmin,
+      isManagingPartner,
       isBranchAdmin: Boolean(
         (currentUser as any)?.isBranchAdmin ?? (currentUser as any)?.is_branch_admin
       ),
@@ -3695,6 +3699,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         leave: enrichedLeave,
         actor: actorIdentity,
         stage: 'final',
+        allowDirectFinal: true,
       });
 
       const updatedMeta = await decideLeaveFinal({
@@ -3702,6 +3707,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         actor: actorIdentity,
         decision,
         configuredHolidays,
+        allowDirectFinal: true,
       });
 
       const safeApproverId = await resolveSafeActorUuid(currentUser?.id);

@@ -1000,6 +1000,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                     const statusMessage = buildHrisLeaveStatusMessage({
                       statusBucket: display.statusBucket,
                       approverName,
+                      forwardedByName: isPending ? display.meta.forwardedByName || null : null,
                       projectedRemainingDays,
                       updatedRemainingDays,
                       declineReason: display.meta.rejectionReason || leave.rejection_reason || null,
@@ -1151,7 +1152,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-[11px] font-semibold transition cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>{display.stage === 'level1_approved' ? 'Route / Review' : 'Review'}</span>
+                                <span>{display.stage === 'level1_approved' ? 'Approve / Forward' : 'Review'}</span>
                               </button>
                             ) : (
                               <div className="inline-flex items-center gap-1.5">

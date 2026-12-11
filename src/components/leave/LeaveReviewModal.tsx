@@ -3,7 +3,6 @@ import {
   X,
   CheckCircle2,
   XCircle,
-  Clock,
   Send,
   CalendarDays,
   AlertTriangle,
@@ -18,6 +17,7 @@ import { useApp } from '../../context/AppContext';
 import {
   assertCanReviewLeave,
   buildHrisLeaveStatusMessage,
+  canActorActOnPendingLeave,
   canActorReviewFinal,
   canActorReviewLevel1,
   canActorRouteLevel1,
@@ -25,23 +25,29 @@ import {
   decideLeaveFinal,
   decideLeaveLevel1,
   extractCleanLeaveReason,
-  extractLevel1Identity,
+  extractFinalIdentity,
   extractRequesterIdentity,
   findLeaveRequestById,
   formatLeaveExclusionsClause,
-  getEligibleFinalApprovers,
-  getEligibleKampalaPartnerAdmins,
+  forwardLeaveRequest,
+  getEligibleForwardApprovers,
   getLeaveAssignedApproverName,
   getLeaveDisplayStatus,
   isLeaveLevel1Approver,
   isLeaveRequester,
+  isSameLeaveIdentity,
   loadUnifiedStaffDirectorySafe,
   normalizeLeaveRecord,
   resolveLeaveAttachments,
-  routeLevel1ApprovedLeave,
   type LeaveFinalRouteType,
 } from '../../lib/leaveWorkflow';
-import { formatLeaveAttachmentSize, isAdminFinanceAssistantUser } from '../../lib/hrSupabase';
+import {
+  formatLeaveAttachmentSize,
+  isAdminFinanceAssistantUser,
+  isHrManagerUser,
+  isManagingPartnerUser,
+  isSuperAdminUser,
+} from '../../lib/hrSupabase';
 import type { UnifiedStaffMember } from '../../lib/staffDirectory';
 import {
   checkLeaveBalanceWarning,
@@ -126,8 +132,11 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
   const [reviewNote, setReviewNote] = useState<string>('');
   const [rejectMode, setRejectMode] = useState<boolean>(false);
   const [withdrawReason, setWithdrawReason] = useState<string>('');
+  const [approvalActionMode, setApprovalActionMode] = useState<'final_approve' | 'forward'>(
+    'final_approve'
+  );
   const [routeType, setRouteType] = useState<LeaveFinalRouteType>('final_approver');
-  const [selectedFinalApproverId, setSelectedFinalApproverId] = useState<string>('');
+  const [selectedForwardApproverId, setSelectedForwardApproverId] = useState<string>('');
 
   useEffect(() => {
     let active = true;
@@ -182,6 +191,15 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
       employeeId: currentUser?.employeeId || currentUser?.employee_id || matched?.employeeId || null,
       email: currentUser?.email || matched?.email || null,
       name: currentUser?.name || matched?.fullName || 'Staff Member',
+      role: (currentUser as any)?.role || matched?.role || null,
+      roleId: (currentUser as any)?.roleId || (currentUser as any)?.role_id || matched?.roleId || null,
+      roleTitle:
+        (currentUser as any)?.roleTitle ||
+        (currentUser as any)?.role_title ||
+        matched?.roleTitle ||
+        matched?.jobTitle ||
+        null,
+      jobTitle: (currentUser as any)?.jobTitle || matched?.jobTitle || null,
       isLevel1Approver: Boolean(
         currentUser?.isLevel1Approver ?? currentUser?.is_level1_approver ?? matched?.isLevel1Approver
       ),
@@ -191,7 +209,9 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
       isFinalApprover: Boolean(
         currentUser?.isFinalApprover ?? currentUser?.is_final_approver ?? matched?.isFinalApprover
       ),
-      isSuperAdmin: Boolean(currentUser?.isSuperAdmin),
+      isSuperAdmin: Boolean(currentUser?.isSuperAdmin || isSuperAdminUser(currentUser as any)),
+      isManagingPartner: isManagingPartnerUser(currentUser as any),
+      isHrManager: isHrManagerUser(currentUser as any),
       isBranchAdmin: Boolean(currentUser?.isBranchAdmin),
       isAdminFinanceAssistant: isAdminFinanceAssistantUser(currentUser),
       branchId: currentUser?.branchId || matched?.branchId || null,
@@ -209,17 +229,6 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     return extractRequesterIdentity(leave, displayInfo.meta);
   }, [leave, displayInfo]);
 
-  const level1Identity = useMemo(() => {
-    if (!displayInfo) return null;
-    return extractLevel1Identity(displayInfo.meta) || {
-      id: currentActor.id,
-      userId: currentActor.userId,
-      employeeId: currentActor.employeeId,
-      email: currentActor.email,
-      name: currentActor.name,
-    };
-  }, [displayInfo, currentActor]);
-
   const isRequesterSelf = useMemo(
     () => Boolean(leave && isLeaveRequester(currentActor, leave)),
     [currentActor, leave]
@@ -229,6 +238,12 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     () => Boolean(leave && isLeaveLevel1Approver(currentActor, leave)),
     [currentActor, leave]
   );
+
+  const isCurrentAssignedFinal = useMemo(() => {
+    if (!displayInfo) return false;
+    const assignedFinal = extractFinalIdentity(displayInfo.meta);
+    return Boolean(assignedFinal && isSameLeaveIdentity(currentActor, assignedFinal));
+  }, [currentActor, displayInfo]);
 
   const canReviewL1 = useMemo(
     () => Boolean(leave && canActorReviewLevel1(currentActor, leave)),
@@ -245,27 +260,24 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     [currentActor, leave]
   );
 
-  const eligibleFinalApprovers = useMemo(
-    () => getEligibleFinalApprovers(staffDirectory, requesterIdentity, level1Identity),
-    [staffDirectory, requesterIdentity, level1Identity]
+  const canActOnPending = useMemo(
+    () => Boolean(leave && canActorActOnPendingLeave(currentActor, leave)),
+    [currentActor, leave]
   );
 
-  const eligibleKampalaAdmins = useMemo(
-    () => getEligibleKampalaPartnerAdmins(staffDirectory, requesterIdentity, level1Identity),
-    [staffDirectory, requesterIdentity, level1Identity]
+  const eligibleForwardApprovers = useMemo(
+    () => getEligibleForwardApprovers(staffDirectory, requesterIdentity, currentActor),
+    [staffDirectory, requesterIdentity, currentActor]
   );
-
-  const activeRouteOptions =
-    routeType === 'kampala_admin_partner_proxy' ? eligibleKampalaAdmins : eligibleFinalApprovers;
 
   useEffect(() => {
     if (
-      selectedFinalApproverId &&
-      !activeRouteOptions.some((opt) => opt.id === selectedFinalApproverId)
+      selectedForwardApproverId &&
+      !eligibleForwardApprovers.some((opt) => opt.id === selectedForwardApproverId)
     ) {
-      setSelectedFinalApproverId('');
+      setSelectedForwardApproverId('');
     }
-  }, [activeRouteOptions, selectedFinalApproverId]);
+  }, [eligibleForwardApprovers, selectedForwardApproverId]);
 
   const dateBreakdown = useMemo(() => {
     if (!leave) return null;
@@ -354,6 +366,8 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
       ? buildHrisLeaveStatusMessage({
           statusBucket: displayInfo.statusBucket,
           approverName: assignedApproverName,
+          forwardedByName:
+            displayInfo.statusBucket === 'Pending' ? displayInfo.meta.forwardedByName || null : null,
           projectedRemainingDays: remainingAfterApproval,
           updatedRemainingDays: updatedRemainingWhenApproved,
           declineReason: displayInfo.meta.rejectionReason || leave?.rejectionReason || null,
@@ -378,7 +392,8 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     };
   }, [leave, dateBreakdown, activeYearBreakdown, requesterIdentity, displayInfo]);
 
-  const selectedRouteOption = activeRouteOptions.find((o) => o.id === selectedFinalApproverId) || null;
+  const selectedForwardOption =
+    eligibleForwardApprovers.find((o) => o.id === selectedForwardApproverId) || null;
 
   // Read-only visual metadata for the eRequisition-style Approval Process timeline
   const approvalTimelineMeta = useMemo(() => {
@@ -416,8 +431,8 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
           name: displayInfo.meta.level1ApproverName,
         })
       : null;
-    const finalMember = selectedRouteOption?.member
-      ? selectedRouteOption.member
+    const finalMember = selectedForwardOption?.member
+      ? selectedForwardOption.member
       : displayInfo
       ? findStaff({
           id: displayInfo.meta.finalApproverId,
@@ -447,84 +462,49 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
       requesterLocation:
         requesterMember?.branchName || requesterMember?.department || requesterMember?.jobTitle || null,
       level1Role:
-        level1Member?.roleTitle || level1Member?.jobTitle || 'Designated Level 1 Approver',
+        level1Member?.roleTitle || level1Member?.jobTitle || 'Designated Approver',
       finalRole:
-        finalMember?.roleTitle || finalMember?.jobTitle || 'Final Sign-Off Approver',
+        finalMember?.roleTitle || finalMember?.jobTitle || 'Approver',
       ccPartnerName: ccPartnerMember?.fullName || 'Managing Partner (Firm Partner)',
       ccPartnerSubtitle: `${ccPartnerMember?.roleTitle || 'Firm Partner'} in Copy (CC) on leave workflow`,
     };
-  }, [staffDirectory, requesterIdentity, displayInfo, selectedRouteOption]);
+  }, [staffDirectory, requesterIdentity, displayInfo, selectedForwardOption]);
 
-  const handleLevel1Approve = async () => {
+  const handleForwardToApprover = async () => {
     if (!leave) return;
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setSubmitting(true);
-    try {
-      assertCanReviewLeave({ leave, actor: currentActor, stage: 'level1' });
-      const updatedMeta = await decideLeaveLevel1({
-        leave,
-        actor: currentActor,
-        decision: 'Approved',
-        noteOrReason: reviewNote,
-        routeType: selectedRouteOption ? routeType : null,
-        finalApprover: selectedRouteOption || null,
-      });
-      setLeave((prev) =>
-        prev
-          ? {
-              ...prev,
-              workflow_stage: updatedMeta.workflowStage,
-              level1_decision: 'Approved',
-              level1_note: updatedMeta.level1Note,
-              final_approver_name: updatedMeta.finalApproverName,
-              acting_on_behalf_of_partner: updatedMeta.actingOnBehalfOfPartner,
-            }
-          : prev
-      );
-      setSuccessMsg(
-        selectedRouteOption
-          ? `Approved and routed to ${selectedRouteOption.label}.`
-          : 'Initial approval recorded. Select a final reviewer below to route this request.'
-      );
-      onDecisionComplete?.();
-      if (selectedRouteOption) {
-        setTimeout(onClose, 700);
-      }
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to record approval.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleRouteToFinal = async () => {
-    if (!leave) return;
-    if (!selectedRouteOption) {
-      setErrorMsg('Please select a staff member to forward this request for final approval.');
+    if (!selectedForwardOption) {
+      setErrorMsg('Please select a staff member or approver to forward this leave request to.');
       return;
     }
     setErrorMsg(null);
     setSuccessMsg(null);
     setSubmitting(true);
     try {
-      const updatedMeta = await routeLevel1ApprovedLeave({
+      const updatedMeta = await forwardLeaveRequest({
         leave,
         actor: currentActor,
+        forwardTo: selectedForwardOption,
+        note: reviewNote,
         routeType,
-        finalApprover: selectedRouteOption,
       });
       setLeave((prev) =>
         prev
           ? {
               ...prev,
+              status: 'Pending',
               workflow_stage: updatedMeta.workflowStage,
               final_approver_name: updatedMeta.finalApproverName,
+              final_approver_email: updatedMeta.finalApproverEmail,
+              forwarded_by_name: updatedMeta.forwardedByName,
+              forwarded_by_email: updatedMeta.forwardedByEmail,
+              forwarded_at: updatedMeta.forwardedAt,
+              forwarded_note: updatedMeta.forwardedNote,
+              forward_history: updatedMeta.forwardHistory,
               acting_on_behalf_of_partner: updatedMeta.actingOnBehalfOfPartner,
             }
           : prev
       );
-      setSuccessMsg(`Forwarded to ${selectedRouteOption.label} for final review.`);
+      setSuccessMsg(`Forwarded to ${selectedForwardOption.label} for approval.`);
       onDecisionComplete?.();
       setTimeout(onClose, 700);
     } catch (err: any) {
@@ -534,7 +514,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     }
   };
 
-  const handleReject = async (stage: 'level1' | 'final') => {
+  const handleReject = async () => {
     if (!leave) return;
     if (!reviewNote.trim()) {
       setRejectMode(true);
@@ -545,8 +525,10 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     setSuccessMsg(null);
     setSubmitting(true);
     try {
-      assertCanReviewLeave({ leave, actor: currentActor, stage });
-      if (stage === 'level1') {
+      const useLevel1Reject =
+        displayInfo?.stage !== 'awaiting_final_approval' && canReviewL1;
+      if (useLevel1Reject) {
+        assertCanReviewLeave({ leave, actor: currentActor, stage: 'level1' });
         await decideLeaveLevel1({
           leave,
           actor: currentActor,
@@ -554,12 +536,19 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
           noteOrReason: reviewNote,
         });
       } else {
+        assertCanReviewLeave({
+          leave,
+          actor: currentActor,
+          stage: 'final',
+          allowDirectFinal: true,
+        });
         await decideLeaveFinal({
           leave,
           actor: currentActor,
           decision: 'Rejected',
           noteOrReason: reviewNote,
           configuredHolidays,
+          allowDirectFinal: true,
         });
       }
       setSuccessMsg('Leave request declined and requester notified.');
@@ -578,14 +567,34 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     setSuccessMsg(null);
     setSubmitting(true);
     try {
-      assertCanReviewLeave({ leave, actor: currentActor, stage: 'final' });
-      await decideLeaveFinal({
+      assertCanReviewLeave({
+        leave,
+        actor: currentActor,
+        stage: 'final',
+        allowDirectFinal: true,
+      });
+      const updatedMeta = await decideLeaveFinal({
         leave,
         actor: currentActor,
         decision: 'Approved',
         noteOrReason: reviewNote,
         configuredHolidays,
+        allowDirectFinal: true,
       });
+      setLeave((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'Approved',
+              workflow_stage: updatedMeta.workflowStage || 'approved',
+              final_approver_name: updatedMeta.finalApproverName,
+              final_decision: 'Approved',
+              final_note: updatedMeta.finalNote,
+              final_decided_at: updatedMeta.finalDecidedAt,
+              direct_final_approval: updatedMeta.directFinalApproval,
+            }
+          : prev
+      );
       setSuccessMsg('Final approval granted. Leave days counted and requester notified.');
       onDecisionComplete?.();
       setTimeout(onClose, 700);
@@ -843,11 +852,29 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                   </div>
                 );
               })()}
-              {displayInfo.meta.level1Note && (
+              {displayInfo.meta.forwardedByName && (
                 <p className="text-[11px] text-[#556B82] dark:text-slate-400">
-                  <span className="font-semibold">Reviewer Comment:</span> {displayInfo.meta.level1Note}
+                  <span className="font-semibold">Forwarded:</span> By {displayInfo.meta.forwardedByName}
+                  {displayInfo.meta.finalApproverName
+                    ? ` to ${displayInfo.meta.finalApproverName}`
+                    : ''}
+                  {displayInfo.meta.forwardedNote ? ` — "${displayInfo.meta.forwardedNote}"` : ''}
                 </p>
               )}
+              {displayInfo.meta.level1Note &&
+                displayInfo.meta.level1Note !== displayInfo.meta.forwardedNote && (
+                  <p className="text-[11px] text-[#556B82] dark:text-slate-400">
+                    <span className="font-semibold">Reviewer Comment:</span>{' '}
+                    {displayInfo.meta.level1Note}
+                  </p>
+                )}
+              {displayInfo.meta.finalNote &&
+                displayInfo.meta.finalNote !== displayInfo.meta.level1Note && (
+                  <p className="text-[11px] text-[#556B82] dark:text-slate-400">
+                    <span className="font-semibold">Final Decision Note:</span>{' '}
+                    {displayInfo.meta.finalNote}
+                  </p>
+                )}
             </div>
 
             {balanceCheck?.hasWarning && (
@@ -919,14 +946,24 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
               </div>
             )}
 
-            {/* Same-person L1 -> Final block notice */}
+            {/* Forwarded-away notice when this user already forwarded the request to another approver */}
             {!isRequesterSelf &&
-              isSameAsLevel1 &&
+              !canActOnPending &&
+              !isCurrentAssignedFinal &&
+              (isSameAsLevel1 ||
+                Boolean(
+                  displayInfo.meta.forwardedByEmail &&
+                    currentActor.email &&
+                    displayInfo.meta.forwardedByEmail.toLowerCase() ===
+                      currentActor.email.toLowerCase()
+                )) &&
               displayInfo.stage === 'awaiting_final_approval' && (
                 <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 flex items-start gap-2">
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
-                    You performed the initial approval on this request, so another designated approver or Kampala Admin must complete the final sign-off.
+                    You forwarded this request to{' '}
+                    <strong>{displayInfo.meta.finalApproverName || 'another approver'}</strong> for
+                    approval. It is currently awaiting their decision.
                   </span>
                 </div>
               )}
@@ -937,77 +974,29 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                 Approval Process
               </h3>
 
-              {/* Approver selector when Level 1 can review or route to Final Approver */}
-              {!isRequesterSelf && (canReviewL1 || canRouteL1) && (
-                <div className="space-y-2.5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <label className="flex items-center gap-2 p-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] cursor-pointer text-[11px] font-medium text-[#1D2D3E] dark:text-[#EAECEE]">
-                      <input
-                        type="radio"
-                        name="leave_final_route"
-                        checked={routeType === 'final_approver'}
-                        onChange={() => setRouteType('final_approver')}
-                      />
-                      <span>Final Approver</span>
-                    </label>
-                    <label className="flex items-center gap-2 p-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] cursor-pointer text-[11px] font-medium text-[#1D2D3E] dark:text-[#EAECEE]">
-                      <input
-                        type="radio"
-                        name="leave_final_route"
-                        checked={routeType === 'kampala_admin_partner_proxy'}
-                        onChange={() => setRouteType('kampala_admin_partner_proxy')}
-                      />
-                      <span>Kampala Admin (Partner Proxy)</span>
-                    </label>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="leave-review-approver"
-                      className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
-                    >
-                      <span className="text-[#AA0808] mr-0.5">*</span>
-                      {routeType === 'kampala_admin_partner_proxy'
-                        ? 'Kampala Admin (Partner Proxy)'
-                        : 'Final Approver'}
-                    </label>
-                    <select
-                      id="leave-review-approver"
-                      value={selectedFinalApproverId}
-                      onChange={(e) => setSelectedFinalApproverId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] text-sm text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-[#8A9DB2] focus:outline-none focus:ring-2 focus:ring-[#3370FF]/25 focus:border-[#3370FF] transition"
-                    >
-                      <option value="">Select staff member...</option>
-                      {activeRouteOptions.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                    {activeRouteOptions.length === 0 && (
-                      <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
-                        No eligible non-self staff found for this route.
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
-
               {/* Vertical Workflow Timeline */}
               {(() => {
                 const l1Name = displayInfo.meta.level1ApproverName || null;
                 const l1Decision = displayInfo.meta.level1Decision || null;
                 const finalName =
-                  selectedRouteOption?.label || displayInfo.meta.finalApproverName || null;
+                  (approvalActionMode === 'forward' ? selectedForwardOption?.label : null) ||
+                  displayInfo.meta.finalApproverName ||
+                  null;
                 const finalDecision = displayInfo.meta.finalDecision || null;
+                const forwardHistory = Array.isArray(displayInfo.meta.forwardHistory)
+                  ? displayInfo.meta.forwardHistory
+                  : [];
                 const showFinalRow = Boolean(
                   finalName ||
                     displayInfo.stage === 'level1_approved' ||
-                    displayInfo.stage === 'awaiting_final_approval'
+                    displayInfo.stage === 'awaiting_final_approval' ||
+                    (canActOnPending && approvalActionMode === 'forward')
                 );
                 const isProxyRoute = Boolean(
                   displayInfo.meta.actingOnBehalfOfPartner ||
-                    (selectedRouteOption && routeType === 'kampala_admin_partner_proxy')
+                    (approvalActionMode === 'forward' &&
+                      selectedForwardOption &&
+                      routeType === 'kampala_admin_partner_proxy')
                 );
 
                 return (
@@ -1035,7 +1024,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                       </div>
                     </li>
 
-                    {/* Node 2: Level 1 Approver */}
+                    {/* Node 2: Initial / Assigned Approver */}
                     {(l1Name || displayInfo.stage === 'pending_level1') && (
                       <li className="relative">
                         <span
@@ -1061,7 +1050,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                               {l1Name || 'Assigned Approver'}
                             </div>
                             <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
-                              Level 1 Review · {approvalTimelineMeta.level1Role}
+                              Initial Review · {approvalTimelineMeta.level1Role}
                             </div>
                           </div>
                           <span
@@ -1073,18 +1062,46 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                                 : 'text-[#C35500] dark:text-amber-300'
                             }`}
                           >
-                            {l1Decision === 'Approved'
-                              ? 'Level 1 Approved'
+                            {displayInfo.meta.directFinalApproval && displayInfo.stage === 'approved'
+                              ? 'Final Approved'
+                              : l1Decision === 'Approved'
+                              ? displayInfo.meta.forwardedByName
+                                ? 'Forwarded'
+                                : 'Reviewed'
                               : l1Decision === 'Rejected'
                               ? 'Declined'
-                              : 'Level 1 Approver'}
+                              : 'Assigned Approver'}
                           </span>
                         </div>
                       </li>
                     )}
 
-                    {/* Node 3: Final Approver */}
-                    {showFinalRow && (
+                    {/* Forwarding History Trail Nodes */}
+                    {forwardHistory.map((hop, idx) => (
+                      <li key={`fwd-${idx}-${hop.at}`} className="relative">
+                        <span className="absolute -left-[23px] top-0.5 w-4 h-4 rounded-full bg-[#0070F2] text-white flex items-center justify-center">
+                          <Send className="w-2.5 h-2.5" />
+                        </span>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#1D2D3E] dark:text-white">
+                              {hop.fromName} → {hop.toName}
+                            </div>
+                            {hop.note && (
+                              <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] truncate">
+                                Note: {hop.note}
+                              </div>
+                            )}
+                          </div>
+                          <span className="text-[11px] font-semibold text-[#0070F2] dark:text-[#4DB1FF] shrink-0">
+                            Forwarded
+                          </span>
+                        </div>
+                      </li>
+                    ))}
+
+                    {/* Node 3: Current / Final Approver */}
+                    {showFinalRow && !displayInfo.meta.directFinalApproval && (
                       <li className="relative">
                         <span
                           className={`absolute -left-[23px] top-0.5 w-4 h-4 rounded-full text-white flex items-center justify-center ${
@@ -1106,7 +1123,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <div>
                             <div className="font-semibold text-[#1D2D3E] dark:text-white">
-                              {finalName || 'Pending Final Approver Selection'}
+                              {finalName || 'Select Approver to Forward To'}
                             </div>
                             <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
                               {isProxyRoute
@@ -1127,7 +1144,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                               ? 'Approved'
                               : finalDecision === 'Rejected'
                               ? 'Declined'
-                              : 'Final Approver'}
+                              : 'Assigned Approver'}
                           </span>
                         </div>
                       </li>
@@ -1156,15 +1173,131 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                 );
               })()}
 
-              {/* Level 1 Review or Routing Action Controls */}
-              {!isRequesterSelf && (canReviewL1 || canRouteL1) && (
-                <div className="space-y-3 pt-1">
-                  {canReviewL1 && (
+              {/* Unified Pending Approval Decision Controls: Final Approval vs. Forward to Approver */}
+              {!isRequesterSelf &&
+                displayInfo.statusBucket === 'Pending' &&
+                (canActOnPending || canReviewL1 || canRouteL1 || canReviewFinal) && (
+                  <div className="space-y-3 pt-2 border-t border-[#E5E8EC] dark:border-[#2E3742]">
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                        Choose Approval Action
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label
+                          className={`flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer transition ${
+                            approvalActionMode === 'final_approve'
+                              ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-700'
+                              : 'border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22]'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="leave_approval_action_mode"
+                            className="mt-0.5"
+                            checked={approvalActionMode === 'final_approve'}
+                            onChange={() => {
+                              setApprovalActionMode('final_approve');
+                              setErrorMsg(null);
+                            }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
+                              Final Approval
+                            </div>
+                            <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                              Immediately approve and finalize this leave request.
+                            </div>
+                          </div>
+                        </label>
+
+                        <label
+                          className={`flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer transition ${
+                            approvalActionMode === 'forward'
+                              ? 'border-[#0070F2] bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-700'
+                              : 'border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22]'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="leave_approval_action_mode"
+                            className="mt-0.5"
+                            checked={approvalActionMode === 'forward'}
+                            onChange={() => {
+                              setApprovalActionMode('forward');
+                              setErrorMsg(null);
+                            }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[#1D2D3E] dark:text-white">
+                              Forward to Approver
+                            </div>
+                            <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+                              Route to another staff member/approver for approval.
+                            </div>
+                          </div>
+                        </label>
+                      </div>
+                    </div>
+
+                    {approvalActionMode === 'forward' && (
+                      <div className="space-y-2.5 p-3 rounded-lg bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742]">
+                        <div>
+                          <label
+                            htmlFor="leave-review-forward-approver"
+                            className="block text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1"
+                          >
+                            <span className="text-[#AA0808] mr-0.5">*</span>
+                            Forward to Staff Member / Approver
+                          </label>
+                          <select
+                            id="leave-review-forward-approver"
+                            value={selectedForwardApproverId}
+                            onChange={(e) => {
+                              setSelectedForwardApproverId(e.target.value);
+                              if (errorMsg) setErrorMsg(null);
+                            }}
+                            className="w-full px-3 py-2 rounded-md border border-[#D0D7DE] dark:border-[#394553] bg-white dark:bg-[#171C22] text-sm text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#3370FF]/25 focus:border-[#3370FF] transition"
+                          >
+                            <option value="">Select staff member or approver...</option>
+                            {eligibleForwardApprovers.map((opt) => {
+                              const roleHint =
+                                opt.member.roleTitle || opt.member.jobTitle || opt.member.branchName || '';
+                              return (
+                                <option key={opt.id} value={opt.id}>
+                                  {roleHint ? `${opt.label} — ${roleHint}` : opt.label}
+                                </option>
+                              );
+                            })}
+                          </select>
+                          {eligibleForwardApprovers.length === 0 && (
+                            <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
+                              No other active staff members or approvers were found to forward to.
+                            </p>
+                          )}
+                        </div>
+
+                        <label className="inline-flex items-center gap-2 text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={routeType === 'kampala_admin_partner_proxy'}
+                            onChange={(e) =>
+                              setRouteType(
+                                e.target.checked ? 'kampala_admin_partner_proxy' : 'final_approver'
+                              )
+                            }
+                          />
+                          <span>Mark as Kampala Admin acting on behalf of Partner (Partner Proxy)</span>
+                        </label>
+                      </div>
+                    )}
+
                     <div>
                       <label className="block text-[11px] font-semibold text-[#556B82] dark:text-slate-300 mb-1">
                         {rejectMode
                           ? 'Comment / Reason for Declining (Required) *'
-                          : 'Comment / Reason for Declining (Required if declining)'}
+                          : approvalActionMode === 'forward'
+                          ? 'Forwarding Note (Optional) / Decline Reason (Required if declining)'
+                          : 'Approval Note (Optional) / Decline Reason (Required if declining)'}
                       </label>
                       <textarea
                         rows={2}
@@ -1176,6 +1309,8 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                         placeholder={
                           rejectMode
                             ? 'Enter the reason for declining this leave request...'
+                            : approvalActionMode === 'forward'
+                            ? 'Add an optional note for the next approver...'
                             : 'Add an optional approval comment, or enter a reason if declining...'
                         }
                         className={`w-full bg-white dark:bg-slate-800 border rounded-lg px-3 py-2 text-xs text-[#1D2D3E] dark:text-white ${
@@ -1185,105 +1320,46 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
                         }`}
                       />
                     </div>
-                  )}
 
-                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                    {canReviewL1 && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() => void handleReject('level1')}
-                          className={`px-3.5 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
-                            rejectMode
-                              ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                              : 'border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                          }`}
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>{rejectMode ? 'Confirm Decline' : 'Decline'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() => void handleLevel1Approve()}
-                          className="px-4 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{selectedRouteOption ? 'Approve & Route' : 'Approve'}</span>
-                        </button>
-                      </>
-                    )}
-                    {canRouteL1 && (
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                       <button
                         type="button"
-                        disabled={submitting || !selectedRouteOption}
-                        onClick={() => void handleRouteToFinal()}
-                        className="px-4 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        disabled={submitting}
+                        onClick={() => void handleReject()}
+                        className={`px-3.5 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                          rejectMode
+                            ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                            : 'border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                        }`}
                       >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>Send for Final Decision</span>
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>{rejectMode ? 'Confirm Decline' : 'Decline'}</span>
                       </button>
-                    )}
-                  </div>
-                </div>
-              )}
 
-              {/* Final Approval Action Controls */}
-              {!isRequesterSelf && !isSameAsLevel1 && canReviewFinal && (
-                <div className="space-y-3 pt-1">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#556B82] dark:text-slate-300 mb-1">
-                      {rejectMode
-                        ? 'Comment / Reason for Declining (Required) *'
-                        : 'Comment / Reason for Declining (Required if declining)'}
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={reviewNote}
-                      onChange={(e) => {
-                        setReviewNote(e.target.value);
-                        if (errorMsg) setErrorMsg(null);
-                      }}
-                      placeholder={
-                        rejectMode
-                          ? 'Enter the reason for declining this leave request...'
-                          : 'Add an optional approval comment, or enter a reason if declining...'
-                      }
-                      className={`w-full bg-white dark:bg-slate-800 border rounded-lg px-3 py-2 text-xs text-[#1D2D3E] dark:text-white ${
-                        rejectMode && !reviewNote.trim()
-                          ? 'border-rose-400 dark:border-rose-700 focus:outline-none focus:ring-2 focus:ring-rose-500/25'
-                          : 'border-[#D9DFE6] dark:border-[#2E3742]'
-                      }`}
-                    />
+                      {approvalActionMode === 'forward' ? (
+                        <button
+                          type="button"
+                          disabled={submitting || !selectedForwardOption}
+                          onClick={() => void handleForwardToApprover()}
+                          className="px-4 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Forward for Approval</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleFinalApprove()}
+                          className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Final Approval</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-
-                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => void handleReject('final')}
-                      className={`px-3.5 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
-                        rejectMode
-                          ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                          : 'border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                      }`}
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>{rejectMode ? 'Confirm Decline' : 'Decline'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => void handleFinalApprove()}
-                      className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Approve</span>
-                    </button>
-                  </div>
-                </div>
-              )}
+                )}
             </section>
           </div>
         )}

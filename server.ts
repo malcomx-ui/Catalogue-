@@ -1160,6 +1160,93 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
   }
 }
 
+function parseServerLeaveEmbeddedMeta(record: any): Record<string, any> | null {
+  if (!record || typeof record !== 'object') return null;
+  const fields = [record.reason, record.notes, record.workflow_meta];
+  for (const field of fields) {
+    if (typeof field !== 'string') continue;
+    const idx = field.lastIndexOf('[MK_LEAVE_META]:');
+    if (idx < 0) continue;
+    try {
+      const parsed = JSON.parse(field.slice(idx + '[MK_LEAVE_META]:'.length).trim());
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, any>;
+      }
+    } catch {
+      // ignore malformed embedded meta
+    }
+  }
+  return null;
+}
+
+function getServerLeaveStageRank(record: any): number {
+  const embedded = parseServerLeaveEmbeddedMeta(record);
+  const rawStage = String(
+    record?.workflow_stage || record?.workflowStage || embedded?.st || embedded?.workflowStage || ''
+  )
+    .trim()
+    .toLowerCase();
+  const rawStatus = String(record?.status || '').trim().toLowerCase();
+  if (
+    rawStage === 'approved' ||
+    rawStage === 'final_approved' ||
+    rawStage === 'rejected' ||
+    rawStage === 'declined' ||
+    rawStage === 'cancelled' ||
+    rawStage === 'canceled' ||
+    rawStage === 'withdrawn' ||
+    rawStatus === 'rejected' ||
+    rawStatus === 'declined' ||
+    rawStatus === 'cancelled' ||
+    rawStatus === 'canceled' ||
+    ((rawStatus === 'approved' || rawStatus === 'active' || rawStatus === 'on leave') &&
+      rawStage !== 'level1_approved' &&
+      rawStage !== 'awaiting_final_approval' &&
+      rawStage !== 'forwarded')
+  ) {
+    return 4;
+  }
+  if (rawStage === 'awaiting_final_approval' || rawStage === 'forwarded') return 2;
+  if (rawStage === 'level1_approved') return 1;
+  return 0;
+}
+
+function getServerLeaveFreshnessMs(record: any): number {
+  const embedded = parseServerLeaveEmbeddedMeta(record);
+  const candidates = [
+    record?.final_decided_at,
+    embedded?.fat,
+    record?.forwarded_at,
+    embedded?.fbat,
+    record?.cancelled_at,
+    embedded?.ca,
+    record?.level1_decided_at,
+    embedded?.l1at,
+    record?.updated,
+    record?.updated_at,
+    record?.created,
+    record?.created_at,
+  ];
+  let maxMs = 0;
+  for (const c of candidates) {
+    if (!c) continue;
+    const ms = Date.parse(String(c));
+    if (Number.isFinite(ms) && ms > maxMs) maxMs = ms;
+  }
+  return maxMs;
+}
+
+function mergeTwoLeaveRecordsServer(existing: any, incoming: any): any {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
+  const exRank = getServerLeaveStageRank(existing);
+  const inRank = getServerLeaveStageRank(incoming);
+  const preferIncoming =
+    inRank > exRank ||
+    (inRank === exRank && getServerLeaveFreshnessMs(incoming) >= getServerLeaveFreshnessMs(existing));
+  return preferIncoming ? { ...existing, ...incoming } : { ...incoming, ...existing };
+}
+
 function upsertMirroredLeaveRequestsToDb(
   records: any[],
   options?: { pruneMissing?: boolean }
@@ -1179,7 +1266,7 @@ function upsertMirroredLeaveRequestsToDb(
       const id = String(r?.id || '').trim();
       if (!id) return;
       const prev = byId.get(id);
-      byId.set(id, prev ? { ...prev, ...r } : r);
+      byId.set(id, prev ? mergeTwoLeaveRecordsServer(prev, r) : r);
     });
     const next = Array.from(byId.values());
     if (JSON.stringify(next) !== JSON.stringify(existing)) {
@@ -5636,15 +5723,79 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
     }
 
     let finalLeaves = pbRes.items;
-    if (isBroadLeaveViewer && mirroredLeaves.length > 0) {
+    if (mirroredLeaves.length > 0) {
       const byId = new Map<string, any>();
-      mirroredLeaves.forEach((item: any) => {
-        const lid = String(item?.id || '').trim();
-        if (lid) byId.set(lid, item);
-      });
+      if (isBroadLeaveViewer) {
+        mirroredLeaves.forEach((item: any) => {
+          const lid = String(item?.id || '').trim();
+          if (lid) byId.set(lid, item);
+        });
+      } else {
+        const actorIds = new Set(
+          [verifiedId, matchedDbUser?.id, matchedDbEmployee?.id, matchedDbEmployee?.user_id]
+            .map((v) => String(v || '').trim().toLowerCase())
+            .filter(Boolean)
+        );
+        mirroredLeaves.forEach((item: any) => {
+          const lid = String(item?.id || '').trim();
+          if (!lid) return;
+          const emb = parseServerLeaveEmbeddedMeta(item) || {};
+          const relatedIds = [
+            item.employee_id,
+            item.user_id,
+            item.requester_user_id,
+            item.requester_employee_id,
+            item.approved_by,
+            item.level1_approver_id,
+            item.level1_approver_user_id,
+            item.level1_approver_employee_id,
+            item.final_approver_id,
+            item.final_approver_user_id,
+            item.final_approver_employee_id,
+            item.forwarded_by_id,
+            item.forwarded_by_user_id,
+            item.forwarded_by_employee_id,
+            emb.ru,
+            emb.re,
+            emb.l1i,
+            emb.l1u,
+            emb.l1e,
+            emb.fi,
+            emb.fu,
+            emb.fe,
+            emb.fbi,
+            emb.fbu,
+            emb.fbe,
+          ]
+            .map((v) => String(v || '').trim().toLowerCase())
+            .filter(Boolean);
+          const relatedEmails = [
+            item.employee_email,
+            item.requester_email,
+            item.level1_approver_email,
+            item.final_approver_email,
+            item.forwarded_by_email,
+            emb.rem,
+            emb.l1em,
+            emb.fem,
+            emb.fbem,
+          ]
+            .map((v) => String(v || '').trim().toLowerCase())
+            .filter(Boolean);
+          const isRelated =
+            relatedIds.some((rid) => actorIds.has(rid)) ||
+            (Boolean(verifiedEmail) && relatedEmails.includes(verifiedEmail));
+          if (isRelated) {
+            byId.set(lid, item);
+          }
+        });
+      }
+
       pbRes.items.forEach((item: any) => {
         const lid = String(item?.id || '').trim();
-        if (lid) byId.set(lid, { ...(byId.get(lid) || {}), ...item });
+        if (lid) {
+          byId.set(lid, mergeTwoLeaveRecordsServer(byId.get(lid), item));
+        }
       });
       finalLeaves = Array.from(byId.values());
     }
@@ -5661,6 +5812,581 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
     });
   }
 });
+
+// Authenticated backend route for Leave Final Approval, Forwarding to another Approver, and Declining
+const handleLeaveWorkflowAction = async (
+  req: Request,
+  res: Response,
+  forcedAction?: 'final_approve' | 'forward' | 'reject'
+) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (!verifiedPbActor) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required to act on leave requests.',
+      });
+    }
+
+    const leaveId = String(req.params?.id || '').trim();
+    if (!leaveId || !/^[A-Za-z0-9_-]{4,64}$/.test(leaveId)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid leave request identifier.',
+      });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const action = String(forcedAction || body.action || '').trim().toLowerCase();
+    if (action !== 'final_approve' && action !== 'forward' && action !== 'reject') {
+      return res.status(400).json({
+        success: false,
+        error: 'Unsupported leave action. Expected final_approve, forward, or reject.',
+      });
+    }
+
+    const cleanNote = String(body.note || body.reason || '').trim().slice(0, 500);
+    if (action === 'reject' && !cleanNote) {
+      return res.status(400).json({
+        success: false,
+        error: 'A comment or reason is required before declining a leave request.',
+      });
+    }
+
+    const dbSnapshot = readDatabase();
+    const verifiedEmail = String(verifiedPbActor.email || '').trim().toLowerCase();
+    const verifiedId = String(verifiedPbActor.id || '').trim();
+    const matchedDbUser: any = (dbSnapshot.users || []).find(
+      (u: any) =>
+        (verifiedId && String(u?.id || '').trim() === verifiedId) ||
+        (verifiedEmail && String(u?.email || '').trim().toLowerCase() === verifiedEmail)
+    );
+    const matchedDbEmployee: any = (Array.isArray((dbSnapshot as any).employees)
+      ? (dbSnapshot as any).employees
+      : []
+    ).find(
+      (e: any) =>
+        (verifiedId && String(e?.user_id || e?.id || '').trim() === verifiedId) ||
+        (verifiedEmail && String(e?.email || '').trim().toLowerCase() === verifiedEmail)
+    );
+
+    const actorRole = resolveCanonicalRole(
+      verifiedPbActor.role_id ||
+        verifiedPbActor.role ||
+        matchedDbUser?.roleId ||
+        matchedDbUser?.role,
+      verifiedPbActor.role_title ||
+        matchedDbUser?.roleTitle ||
+        matchedDbEmployee?.job_title,
+      verifiedPbActor.is_super_admin ?? matchedDbUser?.isSuperAdmin,
+      verifiedEmail
+    );
+    const actorName = String(
+      verifiedPbActor.full_name ||
+        verifiedPbActor.name ||
+        matchedDbUser?.name ||
+        matchedDbEmployee?.full_name ||
+        verifiedEmail ||
+        'Approver'
+    ).trim();
+    const actorEmployeeId = String(
+      matchedDbEmployee?.id || verifiedPbActor.employee_id || ''
+    ).trim() || null;
+
+    const actorIdSet = new Set(
+      [verifiedId, matchedDbUser?.id, actorEmployeeId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const matchesActorIdentity = (
+      ids: Array<string | null | undefined>,
+      emails: Array<string | null | undefined>,
+      names: Array<string | null | undefined>
+    ): boolean => {
+      for (const id of ids) {
+        const norm = String(id || '').trim().toLowerCase();
+        if (norm && actorIdSet.has(norm)) return true;
+      }
+      if (verifiedEmail) {
+        for (const em of emails) {
+          if (String(em || '').trim().toLowerCase() === verifiedEmail) return true;
+        }
+      }
+      const actorNameNorm = actorName.toLowerCase().replace(/\s+/g, ' ');
+      if (actorNameNorm && actorNameNorm.split(' ').length >= 2) {
+        for (const n of names) {
+          if (String(n || '').trim().toLowerCase().replace(/\s+/g, ' ') === actorNameNorm) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    // Load current leave record from PocketBase (preferred) or central mirror
+    const suToken = await getPbSuperuserToken();
+    const readToken = suToken || bearerToken;
+    const isPbId = /^[a-z0-9]{15}$/i.test(leaveId);
+    let existingLeave: any = null;
+    if (isPbId) {
+      const pbOne = await pbRequest<any>(
+        `/api/collections/leave_requests/records/${encodeURIComponent(leaveId)}`,
+        { method: 'GET', token: readToken }
+      );
+      if (pbOne.ok && pbOne.data) {
+        existingLeave = pbOne.data;
+      }
+    }
+    const mirroredList: any[] = Array.isArray((dbSnapshot as any).leaveRequests)
+      ? (dbSnapshot as any).leaveRequests
+      : [];
+    const mirroredRecord = mirroredList.find((r: any) => String(r?.id || '').trim() === leaveId) || null;
+    if (mirroredRecord) {
+      existingLeave = mergeTwoLeaveRecordsServer(mirroredRecord, existingLeave);
+    }
+    if (!existingLeave) {
+      return res.status(404).json({
+        success: false,
+        error: 'Leave request record not found.',
+      });
+    }
+
+    const embedded = parseServerLeaveEmbeddedMeta(existingLeave) || {};
+    const currentStage = String(
+      existingLeave.workflow_stage ||
+        existingLeave.workflowStage ||
+        embedded.st ||
+        embedded.workflowStage ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+    const currentStatus = String(existingLeave.status || '').trim().toLowerCase();
+
+    const isAlreadyApproved =
+      currentStage === 'approved' ||
+      currentStage === 'final_approved' ||
+      ((currentStatus === 'approved' || currentStatus === 'active' || currentStatus === 'on leave') &&
+        currentStage !== 'level1_approved' &&
+        currentStage !== 'awaiting_final_approval' &&
+        currentStage !== 'forwarded');
+    if (isAlreadyApproved) {
+      return res.status(403).json({
+        success: false,
+        error: 'Approved leave requests cannot be edited, withdrawn, or modified.',
+      });
+    }
+    if (
+      currentStage === 'rejected' ||
+      currentStage === 'declined' ||
+      currentStage === 'cancelled' ||
+      currentStage === 'canceled' ||
+      currentStage === 'withdrawn' ||
+      currentStatus === 'rejected' ||
+      currentStatus === 'declined' ||
+      currentStatus === 'cancelled' ||
+      currentStatus === 'canceled'
+    ) {
+      return res.status(409).json({
+        success: false,
+        error: 'Only pending leave requests can be approved, forwarded, or declined.',
+      });
+    }
+
+    // Block self-approval / self-forwarding
+    const isRequester = matchesActorIdentity(
+      [
+        existingLeave.employee_id,
+        existingLeave.user_id,
+        existingLeave.requester_user_id,
+        existingLeave.requester_employee_id,
+        embedded.ru,
+        embedded.re,
+      ],
+      [existingLeave.employee_email, existingLeave.requester_email, embedded.rem],
+      [existingLeave.employee_name, existingLeave.requester_name, embedded.rn]
+    );
+    if (isRequester) {
+      return res.status(403).json({
+        success: false,
+        error: 'Self-approval is not permitted. You cannot approve, forward, or decline your own leave request.',
+      });
+    }
+
+    const assignedL1Ids = [
+      existingLeave.level1_approver_id,
+      existingLeave.level1_approver_user_id,
+      existingLeave.level1_approver_employee_id,
+      embedded.l1i,
+      embedded.l1u,
+      embedded.l1e,
+    ].filter(Boolean);
+    const assignedL1Emails = [existingLeave.level1_approver_email, embedded.l1em].filter(Boolean);
+    const assignedL1Names = [existingLeave.level1_approver_name, embedded.l1n].filter(Boolean);
+    const hasAssignedL1 = assignedL1Ids.length > 0 || assignedL1Emails.length > 0 || assignedL1Names.length > 0;
+
+    const assignedFinalIds = [
+      existingLeave.final_approver_id,
+      existingLeave.final_approver_user_id,
+      existingLeave.final_approver_employee_id,
+      embedded.fi,
+      embedded.fu,
+      embedded.fe,
+    ].filter(Boolean);
+    const assignedFinalEmails = [existingLeave.final_approver_email, embedded.fem].filter(Boolean);
+    const assignedFinalNames = [existingLeave.final_approver_name, embedded.fn].filter(Boolean);
+    const hasAssignedFinal =
+      assignedFinalIds.length > 0 || assignedFinalEmails.length > 0 || assignedFinalNames.length > 0;
+
+    const isAuthorizedUnassignedApprover = Boolean(
+      actorRole.isSuperAdmin ||
+        verifiedPbActor.is_level1_approver ||
+        verifiedPbActor.is_level2_approver ||
+        verifiedPbActor.is_final_approver ||
+        verifiedPbActor.is_branch_admin ||
+        matchedDbUser?.isLevel1Approver ||
+        matchedDbUser?.isLevel2Approver ||
+        matchedDbUser?.isFinalApprover ||
+        verifiedEmail === 'barbaranyangoma@mkadvocates.ug' ||
+        verifiedEmail === 'janetkemigisa@mkadvocates.ug' ||
+        verifiedEmail === 'charlesmuhumuza@mkadvocates.ug' ||
+        verifiedEmail === 'infosightug@gmail.com' ||
+        ['managing_partner', 'partner', 'hr_manager', 'hr_admin', 'administration_finance', 'finance_admin', 'admin_finance_assistant', 'branch_admin', 'super_admin'].includes(
+          String(actorRole.role || '').trim().toLowerCase()
+        )
+    );
+
+    if (currentStage === 'awaiting_final_approval' || currentStage === 'forwarded') {
+      if (hasAssignedFinal) {
+        if (!matchesActorIdentity(assignedFinalIds, assignedFinalEmails, assignedFinalNames)) {
+          return res.status(403).json({
+            success: false,
+            error: `Only the assigned approver (${String(assignedFinalNames[0] || assignedFinalEmails[0] || 'assigned approver')}) can act on this leave request.`,
+          });
+        }
+      } else if (!isAuthorizedUnassignedApprover) {
+        return res.status(403).json({
+          success: false,
+          error: 'You are not authorized to act on this leave request.',
+        });
+      }
+    } else if (hasAssignedL1) {
+      if (!matchesActorIdentity(assignedL1Ids, assignedL1Emails, assignedL1Names)) {
+        return res.status(403).json({
+          success: false,
+          error: `Only the assigned approver (${String(assignedL1Names[0] || assignedL1Emails[0] || 'assigned approver')}) can act on this leave request.`,
+        });
+      }
+    } else if (!isAuthorizedUnassignedApprover) {
+      return res.status(403).json({
+        success: false,
+        error: 'You are not authorized to act on this leave request.',
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const rawExistingReason = String(existingLeave.reason || '');
+    const markerIdx = rawExistingReason.indexOf('[MK_LEAVE_META]:');
+    const cleanBaseReason = (
+      markerIdx >= 0 ? rawExistingReason.slice(0, markerIdx) : rawExistingReason
+    ).trim();
+
+    let nextCompact: Record<string, any> = {
+      v: 1,
+      ...embedded,
+    };
+
+    let nextRecordPatch: Record<string, any> = {};
+    let coreFallbackPatch: Record<string, any> = {};
+
+    if (action === 'forward') {
+      const forwardTo = body.forwardTo && typeof body.forwardTo === 'object' ? body.forwardTo : null;
+      const targetId = String(forwardTo?.id || forwardTo?.userId || forwardTo?.employeeId || '').trim() || null;
+      const targetUserId = String(forwardTo?.userId || '').trim() || null;
+      const targetEmpId = String(forwardTo?.employeeId || '').trim() || null;
+      const targetEmail = String(forwardTo?.email || '').trim().toLowerCase() || null;
+      const targetName = String(forwardTo?.name || forwardTo?.label || targetEmail || '').trim();
+      if (!targetName || (!targetId && !targetUserId && !targetEmpId && !targetEmail)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Please select a staff member or approver to forward this leave request to.',
+        });
+      }
+
+      const targetMatchesActor = matchesActorIdentity(
+        [targetId, targetUserId, targetEmpId],
+        [targetEmail],
+        [targetName]
+      );
+      if (targetMatchesActor) {
+        return res.status(400).json({
+          success: false,
+          error: 'Please select a different staff member to forward this leave request to.',
+        });
+      }
+
+      const requesterIds = new Set(
+        [
+          existingLeave.employee_id,
+          existingLeave.user_id,
+          existingLeave.requester_user_id,
+          existingLeave.requester_employee_id,
+          embedded.ru,
+          embedded.re,
+        ]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const requesterEmail = String(
+        existingLeave.requester_email || existingLeave.employee_email || embedded.rem || ''
+      )
+        .trim()
+        .toLowerCase();
+      const targetIsRequester =
+        [targetId, targetUserId, targetEmpId].some(
+          (v) => v && requesterIds.has(String(v).trim().toLowerCase())
+        ) ||
+        (Boolean(requesterEmail) && Boolean(targetEmail) && requesterEmail === targetEmail);
+      if (targetIsRequester) {
+        return res.status(400).json({
+          success: false,
+          error: 'The requester cannot be selected as the approver on their own leave request.',
+        });
+      }
+
+      const routeType =
+        body.routeType === 'kampala_admin_partner_proxy'
+          ? 'kampala_admin_partner_proxy'
+          : 'final_approver';
+      const actingProxy = routeType === 'kampala_admin_partner_proxy';
+      const prevFh = Array.isArray(embedded.fh) ? embedded.fh : [];
+      const nextFh = [
+        ...prevFh.slice(-4),
+        {
+          fn: actorName.slice(0, 80),
+          ...(verifiedEmail ? { fe: verifiedEmail.slice(0, 80) } : {}),
+          tn: targetName.slice(0, 80),
+          ...(targetEmail ? { te: targetEmail.slice(0, 80) } : {}),
+          ...(cleanNote ? { nt: cleanNote.slice(0, 160) } : {}),
+          at: nowIso,
+        },
+      ];
+
+      nextCompact = {
+        ...nextCompact,
+        v: 1,
+        st: 'awaiting_final_approval',
+        ...(currentStage === '' || currentStage === 'pending_level1'
+          ? {
+              l1i: nextCompact.l1i || verifiedId,
+              l1u: nextCompact.l1u || verifiedId,
+              ...(actorEmployeeId ? { l1e: nextCompact.l1e || actorEmployeeId } : {}),
+              l1em: nextCompact.l1em || verifiedEmail,
+              l1n: nextCompact.l1n || actorName,
+              l1d: 'Approved',
+              ...(cleanNote ? { l1nt: cleanNote.slice(0, 300) } : {}),
+              l1at: nextCompact.l1at || nowIso,
+            }
+          : {}),
+        frt: routeType,
+        fi: targetId || targetUserId || targetEmpId,
+        ...(targetUserId ? { fu: targetUserId } : {}),
+        ...(targetEmpId ? { fe: targetEmpId } : {}),
+        ...(targetEmail ? { fem: targetEmail } : {}),
+        fn: targetName,
+        ...(actingProxy ? { px: 1 } : {}),
+        fbi: verifiedId,
+        fbu: verifiedId,
+        ...(actorEmployeeId ? { fbe: actorEmployeeId } : {}),
+        fbem: verifiedEmail,
+        fbn: actorName,
+        fbat: nowIso,
+        ...(cleanNote ? { fbnt: cleanNote.slice(0, 300) } : {}),
+        fh: nextFh,
+      };
+      delete nextCompact.fd;
+      delete nextCompact.fat;
+      delete nextCompact.dfa;
+
+      const pbTargetApproverId =
+        targetUserId && /^[a-z0-9]{15}$/i.test(targetUserId)
+          ? targetUserId
+          : targetId && /^[a-z0-9]{15}$/i.test(targetId) && targetId !== targetEmpId
+          ? targetId
+          : undefined;
+
+      nextRecordPatch = {
+        status: 'Pending',
+        workflow_stage: 'awaiting_final_approval',
+        final_route_type: routeType,
+        final_approver_id: targetId,
+        final_approver_user_id: targetUserId,
+        final_approver_employee_id: targetEmpId,
+        final_approver_email: targetEmail,
+        final_approver_name: targetName,
+        acting_on_behalf_of_partner: actingProxy,
+        forwarded_by_id: verifiedId,
+        forwarded_by_user_id: verifiedId,
+        forwarded_by_employee_id: actorEmployeeId,
+        forwarded_by_email: verifiedEmail,
+        forwarded_by_name: actorName,
+        forwarded_at: nowIso,
+        forwarded_note: cleanNote || null,
+        ...(pbTargetApproverId ? { approved_by: pbTargetApproverId } : {}),
+      };
+      coreFallbackPatch = {
+        status: 'Pending',
+        ...(pbTargetApproverId ? { approved_by: pbTargetApproverId } : {}),
+      };
+    } else if (action === 'final_approve') {
+      const isDirect = currentStage === '' || currentStage === 'pending_level1' || currentStage === 'level1_approved';
+      nextCompact = {
+        ...nextCompact,
+        v: 1,
+        st: 'approved',
+        ...(isDirect && (currentStage === '' || currentStage === 'pending_level1')
+          ? {
+              l1i: nextCompact.l1i || verifiedId,
+              l1u: nextCompact.l1u || verifiedId,
+              ...(actorEmployeeId ? { l1e: nextCompact.l1e || actorEmployeeId } : {}),
+              l1em: nextCompact.l1em || verifiedEmail,
+              l1n: nextCompact.l1n || actorName,
+              l1d: 'Approved',
+              ...(cleanNote ? { l1nt: cleanNote.slice(0, 300) } : {}),
+              l1at: nextCompact.l1at || nowIso,
+            }
+          : {}),
+        fi: verifiedId,
+        fu: verifiedId,
+        ...(actorEmployeeId ? { fe: actorEmployeeId } : {}),
+        fem: verifiedEmail,
+        fn: actorName,
+        fd: 'Approved',
+        ...(cleanNote ? { fnt: cleanNote.slice(0, 300) } : {}),
+        fat: nowIso,
+        ...(isDirect ? { dfa: 1 } : {}),
+      };
+
+      const pbActorId = /^[a-z0-9]{15}$/i.test(verifiedId) ? verifiedId : undefined;
+      nextRecordPatch = {
+        status: 'Approved',
+        workflow_stage: 'approved',
+        final_approver_id: verifiedId,
+        final_approver_user_id: verifiedId,
+        final_approver_employee_id: actorEmployeeId,
+        final_approver_email: verifiedEmail,
+        final_approver_name: actorName,
+        final_decision: 'Approved',
+        final_note: cleanNote || null,
+        final_decided_at: nowIso,
+        direct_final_approval: isDirect,
+        ...(pbActorId ? { approved_by: pbActorId } : {}),
+      };
+      coreFallbackPatch = {
+        status: 'Approved',
+        ...(pbActorId ? { approved_by: pbActorId } : {}),
+      };
+    } else {
+      // reject
+      nextCompact = {
+        ...nextCompact,
+        v: 1,
+        st: 'rejected',
+        fd: 'Rejected',
+        fnt: cleanNote.slice(0, 300),
+        fat: nowIso,
+        rr: cleanNote.slice(0, 300),
+        rb: actorName,
+        rs: currentStage === 'awaiting_final_approval' ? 'final' : 'level1',
+      };
+      const pbActorId = /^[a-z0-9]{15}$/i.test(verifiedId) ? verifiedId : undefined;
+      nextRecordPatch = {
+        status: 'Rejected',
+        workflow_stage: 'rejected',
+        rejection_reason: cleanNote,
+        rejected_by: actorName,
+        rejected_stage: currentStage === 'awaiting_final_approval' ? 'final' : 'level1',
+        final_decision: 'Rejected',
+        final_note: cleanNote,
+        final_decided_at: nowIso,
+        ...(pbActorId ? { approved_by: pbActorId } : {}),
+      };
+      coreFallbackPatch = {
+        status: 'Rejected',
+        ...(pbActorId ? { approved_by: pbActorId } : {}),
+      };
+    }
+
+    const serializedMeta = JSON.stringify(nextCompact);
+    const embeddedReason = cleanBaseReason
+      ? `${cleanBaseReason}\n\n[MK_LEAVE_META]:${serializedMeta}`
+      : `[MK_LEAVE_META]:${serializedMeta}`;
+
+    let persistedToPocketBase = false;
+    let pbUpdatedRecord: any = null;
+    if (isPbId) {
+      const fullPbPayload = {
+        ...nextRecordPatch,
+        reason: embeddedReason,
+      };
+      const attemptPayloads = [
+        fullPbPayload,
+        { ...coreFallbackPatch, reason: embeddedReason },
+        { status: coreFallbackPatch.status, reason: embeddedReason },
+      ];
+      for (const payload of attemptPayloads) {
+        const patchRes = await pbRequest<any>(
+          `/api/collections/leave_requests/records/${encodeURIComponent(leaveId)}`,
+          {
+            method: 'PATCH',
+            token: readToken,
+            body: payload,
+          }
+        );
+        if (patchRes.ok && patchRes.data) {
+          persistedToPocketBase = true;
+          pbUpdatedRecord = patchRes.data;
+          break;
+        }
+        if (patchRes.status !== 400) {
+          break;
+        }
+      }
+    }
+
+    const updatedMirroredRecord = {
+      ...existingLeave,
+      ...nextRecordPatch,
+      ...(pbUpdatedRecord || {}),
+      id: leaveId,
+      reason: embeddedReason,
+      updated: nowIso,
+    };
+    upsertMirroredLeaveRequestsToDb([updatedMirroredRecord]);
+
+    return res.json({
+      success: true,
+      persistedToPocketBase,
+      data: updatedMirroredRecord,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to update leave request.',
+    });
+  }
+};
+
+app.post('/api/hr/leave-requests/:id/action', (req: Request, res: Response) =>
+  handleLeaveWorkflowAction(req, res)
+);
+app.post('/api/hr/leave-requests/:id/approve', (req: Request, res: Response) =>
+  handleLeaveWorkflowAction(req, res, 'final_approve')
+);
+app.post('/api/hr/leave-requests/:id/forward', (req: Request, res: Response) =>
+  handleLeaveWorkflowAction(req, res, 'forward')
+);
 
 app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
   try {

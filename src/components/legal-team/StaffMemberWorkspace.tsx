@@ -2821,6 +2821,10 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                     const statusMessage = buildHrisLeaveStatusMessage({
                       statusBucket: display.statusBucket,
                       approverName,
+                      forwardedByName:
+                        display.statusBucket === 'Pending'
+                          ? display.meta.forwardedByName || null
+                          : null,
                       projectedRemainingDays,
                       updatedRemainingDays,
                       declineReason: rejectionReason,
@@ -4321,6 +4325,10 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                   const statusMessage = buildHrisLeaveStatusMessage({
                     statusBucket: display.statusBucket,
                     approverName,
+                    forwardedByName:
+                      display.statusBucket === 'Pending'
+                        ? display.meta.forwardedByName || null
+                        : null,
                     declineReason: lr.rejectionReason || display.meta.rejectionReason || null,
                     cancellationReason:
                       lr.cancellationReason || display.meta.cancellationReason || null,

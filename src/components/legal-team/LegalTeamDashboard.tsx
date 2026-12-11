@@ -1531,6 +1531,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         leave: record,
         actor: currentActorIdentity || {},
         stage: 'final',
+        allowDirectFinal: true,
       });
     } catch (err: any) {
       showCleanMessage(err?.message || 'Only the assigned final approver can approve this request.', 'error');
@@ -1543,6 +1544,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         actor: currentActorIdentity || {},
         decision: 'Approved',
         configuredHolidays,
+        allowDirectFinal: true,
       });
     } catch (err: any) {
       showCleanMessage(err?.message || 'Unable to finalize leave approval.', 'warning');
@@ -2532,6 +2534,10 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                     const statusMessage = buildHrisLeaveStatusMessage({
                       statusBucket: display.statusBucket,
                       approverName,
+                      forwardedByName:
+                        display.statusBucket === 'Pending'
+                          ? display.meta.forwardedByName || null
+                          : null,
                       projectedRemainingDays,
                       updatedRemainingDays,
                       declineReason: display.meta.rejectionReason || null,
@@ -2645,7 +2651,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              {display.stage === 'level1_approved' ? 'Route / Review' : 'Review'}
+                              {display.stage === 'level1_approved' ? 'Approve / Forward' : 'Review'}
                             </button>
                           )}
                         </div>

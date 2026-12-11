@@ -46,6 +46,15 @@ export interface LeaveActorIdentity {
   isAdminFinanceAssistant?: boolean;
 }
 
+export interface LeaveForwardHistoryEntry {
+  fromName: string;
+  fromEmail?: string | null;
+  toName: string;
+  toEmail?: string | null;
+  note?: string | null;
+  at: string;
+}
+
 export interface LeaveWorkflowMetadata {
   leaveId: string;
   workflowStage: LeaveWorkflowStage;
@@ -68,6 +77,15 @@ export interface LeaveWorkflowMetadata {
   finalApproverEmail?: string | null;
   finalApproverName?: string | null;
   actingOnBehalfOfPartner?: boolean;
+  forwardedById?: string | null;
+  forwardedByUserId?: string | null;
+  forwardedByEmployeeId?: string | null;
+  forwardedByEmail?: string | null;
+  forwardedByName?: string | null;
+  forwardedAt?: string | null;
+  forwardedNote?: string | null;
+  forwardHistory?: LeaveForwardHistoryEntry[] | null;
+  directFinalApproval?: boolean;
   finalDecision?: 'Approved' | 'Rejected' | null;
   finalNote?: string | null;
   finalDecidedAt?: string | null;
@@ -398,6 +416,18 @@ function mapCompactOrFullMeta(raw: Record<string, any>): Partial<LeaveWorkflowMe
   if ('workflowStage' in raw || 'level1ApproverEmail' in raw || 'finalApproverEmail' in raw) {
     return raw as Partial<LeaveWorkflowMetadata>;
   }
+  const parsedForwardHistory: LeaveForwardHistoryEntry[] | undefined = Array.isArray(raw.fh)
+    ? raw.fh
+        .map((entry: any) => ({
+          fromName: String(entry?.fn || entry?.fromName || '').trim(),
+          fromEmail: entry?.fe ?? entry?.fromEmail ?? null,
+          toName: String(entry?.tn || entry?.toName || '').trim(),
+          toEmail: entry?.te ?? entry?.toEmail ?? null,
+          note: entry?.nt ?? entry?.note ?? null,
+          at: String(entry?.at || '').trim(),
+        }))
+        .filter((e: LeaveForwardHistoryEntry) => Boolean(e.fromName || e.toName))
+    : undefined;
   return {
     ...(raw.st ? { workflowStage: raw.st } : {}),
     ...(raw.ru !== undefined ? { requesterUserId: raw.ru } : {}),
@@ -419,6 +449,17 @@ function mapCompactOrFullMeta(raw: Record<string, any>): Partial<LeaveWorkflowMe
     ...(raw.fem !== undefined ? { finalApproverEmail: raw.fem } : {}),
     ...(raw.fn !== undefined ? { finalApproverName: raw.fn } : {}),
     ...(raw.px !== undefined ? { actingOnBehalfOfPartner: Boolean(raw.px) } : {}),
+    ...(raw.fbi !== undefined ? { forwardedById: raw.fbi } : {}),
+    ...(raw.fbu !== undefined ? { forwardedByUserId: raw.fbu } : {}),
+    ...(raw.fbe !== undefined ? { forwardedByEmployeeId: raw.fbe } : {}),
+    ...(raw.fbem !== undefined ? { forwardedByEmail: raw.fbem } : {}),
+    ...(raw.fbn !== undefined ? { forwardedByName: raw.fbn } : {}),
+    ...(raw.fbat !== undefined ? { forwardedAt: raw.fbat } : {}),
+    ...(raw.fbnt !== undefined ? { forwardedNote: raw.fbnt } : {}),
+    ...(parsedForwardHistory && parsedForwardHistory.length > 0
+      ? { forwardHistory: parsedForwardHistory }
+      : {}),
+    ...(raw.dfa !== undefined ? { directFinalApproval: Boolean(raw.dfa) } : {}),
     ...(raw.fd !== undefined ? { finalDecision: raw.fd } : {}),
     ...(raw.fnt !== undefined ? { finalNote: raw.fnt } : {}),
     ...(raw.fat !== undefined ? { finalDecidedAt: raw.fat } : {}),
@@ -434,6 +475,17 @@ function mapCompactOrFullMeta(raw: Record<string, any>): Partial<LeaveWorkflowMe
 }
 
 function serializeCompactLeaveMeta(meta: Partial<LeaveWorkflowMetadata>): string {
+  const compactForwardHistory =
+    Array.isArray(meta.forwardHistory) && meta.forwardHistory.length > 0
+      ? meta.forwardHistory.slice(-5).map((entry) => ({
+          fn: String(entry.fromName || '').slice(0, 80),
+          ...(entry.fromEmail ? { fe: String(entry.fromEmail).toLowerCase().slice(0, 80) } : {}),
+          tn: String(entry.toName || '').slice(0, 80),
+          ...(entry.toEmail ? { te: String(entry.toEmail).toLowerCase().slice(0, 80) } : {}),
+          ...(entry.note ? { nt: String(entry.note).slice(0, 160) } : {}),
+          at: entry.at,
+        }))
+      : undefined;
   const payload: Record<string, any> = {
     v: 1,
     ...(meta.workflowStage ? { st: meta.workflowStage } : {}),
@@ -456,6 +508,15 @@ function serializeCompactLeaveMeta(meta: Partial<LeaveWorkflowMetadata>): string
     ...(meta.finalApproverEmail ? { fem: String(meta.finalApproverEmail).toLowerCase() } : {}),
     ...(meta.finalApproverName ? { fn: meta.finalApproverName } : {}),
     ...(meta.actingOnBehalfOfPartner ? { px: 1 } : {}),
+    ...(meta.forwardedById ? { fbi: meta.forwardedById } : {}),
+    ...(meta.forwardedByUserId ? { fbu: meta.forwardedByUserId } : {}),
+    ...(meta.forwardedByEmployeeId ? { fbe: meta.forwardedByEmployeeId } : {}),
+    ...(meta.forwardedByEmail ? { fbem: String(meta.forwardedByEmail).toLowerCase() } : {}),
+    ...(meta.forwardedByName ? { fbn: meta.forwardedByName } : {}),
+    ...(meta.forwardedAt ? { fbat: meta.forwardedAt } : {}),
+    ...(meta.forwardedNote ? { fbnt: String(meta.forwardedNote).slice(0, 300) } : {}),
+    ...(compactForwardHistory ? { fh: compactForwardHistory } : {}),
+    ...(meta.directFinalApproval ? { dfa: 1 } : {}),
     ...(meta.finalDecision ? { fd: meta.finalDecision } : {}),
     ...(meta.finalNote ? { fnt: String(meta.finalNote).slice(0, 300) } : {}),
     ...(meta.finalDecidedAt ? { fat: meta.finalDecidedAt } : {}),
@@ -531,6 +592,15 @@ export function normalizeLeaveRecord<T extends Record<string, any>>(row: T): T {
     final_approver_name: row.final_approver_name ?? embedded.finalApproverName ?? null,
     acting_on_behalf_of_partner:
       row.acting_on_behalf_of_partner ?? embedded.actingOnBehalfOfPartner ?? false,
+    forwarded_by_id: row.forwarded_by_id ?? embedded.forwardedById ?? null,
+    forwarded_by_user_id: row.forwarded_by_user_id ?? embedded.forwardedByUserId ?? null,
+    forwarded_by_employee_id: row.forwarded_by_employee_id ?? embedded.forwardedByEmployeeId ?? null,
+    forwarded_by_email: row.forwarded_by_email ?? embedded.forwardedByEmail ?? null,
+    forwarded_by_name: row.forwarded_by_name ?? embedded.forwardedByName ?? null,
+    forwarded_at: row.forwarded_at ?? embedded.forwardedAt ?? null,
+    forwarded_note: row.forwarded_note ?? embedded.forwardedNote ?? null,
+    forward_history: row.forward_history ?? embedded.forwardHistory ?? null,
+    direct_final_approval: row.direct_final_approval ?? embedded.directFinalApproval ?? false,
     final_decision: row.final_decision ?? embedded.finalDecision ?? null,
     final_note: row.final_note ?? embedded.finalNote ?? null,
     final_decided_at: row.final_decided_at ?? embedded.finalDecidedAt ?? null,
@@ -1122,6 +1192,34 @@ export function getLeaveWorkflowMeta(
         embedded?.actingOnBehalfOfPartner ??
         stored?.actingOnBehalfOfPartner
     ),
+    forwardedById:
+      row?.forwarded_by_id ?? embedded?.forwardedById ?? stored?.forwardedById ?? null,
+    forwardedByUserId:
+      row?.forwarded_by_user_id ?? embedded?.forwardedByUserId ?? stored?.forwardedByUserId ?? null,
+    forwardedByEmployeeId:
+      row?.forwarded_by_employee_id ??
+      embedded?.forwardedByEmployeeId ??
+      stored?.forwardedByEmployeeId ??
+      null,
+    forwardedByEmail:
+      row?.forwarded_by_email ?? embedded?.forwardedByEmail ?? stored?.forwardedByEmail ?? null,
+    forwardedByName:
+      row?.forwarded_by_name ?? embedded?.forwardedByName ?? stored?.forwardedByName ?? null,
+    forwardedAt: row?.forwarded_at ?? embedded?.forwardedAt ?? stored?.forwardedAt ?? null,
+    forwardedNote: row?.forwarded_note ?? embedded?.forwardedNote ?? stored?.forwardedNote ?? null,
+    forwardHistory:
+      (Array.isArray(row?.forward_history) && row.forward_history.length > 0
+        ? row.forward_history
+        : Array.isArray(embedded?.forwardHistory) && embedded.forwardHistory.length > 0
+        ? embedded.forwardHistory
+        : Array.isArray(stored?.forwardHistory) && stored.forwardHistory.length > 0
+        ? stored.forwardHistory
+        : null) ?? null,
+    directFinalApproval: Boolean(
+      row?.direct_final_approval ??
+        embedded?.directFinalApproval ??
+        stored?.directFinalApproval
+    ),
     finalDecision: row?.final_decision ?? embedded?.finalDecision ?? stored?.finalDecision ?? null,
     finalNote: row?.final_note ?? embedded?.finalNote ?? stored?.finalNote ?? null,
     finalDecidedAt:
@@ -1405,6 +1503,7 @@ export function getLeaveAssignedApproverName(
 export interface BuildHrisLeaveStatusMessageParams {
   statusBucket: 'Approved' | 'Rejected' | 'Cancelled' | 'Pending';
   approverName?: string | null;
+  forwardedByName?: string | null;
   projectedRemainingDays?: number | null;
   updatedRemainingDays?: number | null;
   declineReason?: string | null;
@@ -1418,6 +1517,7 @@ export function buildHrisLeaveStatusMessage(params: BuildHrisLeaveStatusMessageP
   const {
     statusBucket,
     approverName,
+    forwardedByName,
     projectedRemainingDays,
     updatedRemainingDays,
     declineReason,
@@ -1428,6 +1528,7 @@ export function buildHrisLeaveStatusMessage(params: BuildHrisLeaveStatusMessageP
   } = params;
 
   const cleanApprover = String(approverName || '').trim();
+  const cleanForwardedBy = String(forwardedByName || '').trim();
   const exclusionsClause = includeExclusions
     ? formatLeaveExclusionsClause(weekendDays, excludedHolidays)
     : '';
@@ -1465,7 +1566,9 @@ export function buildHrisLeaveStatusMessage(params: BuildHrisLeaveStatusMessageP
   }
 
   const pendingParts: string[] = [
-    cleanApprover
+    cleanForwardedBy && cleanApprover
+      ? `Forwarded by ${cleanForwardedBy} to ${cleanApprover} for approval${exclusionsSuffix}.`
+      : cleanApprover
       ? `Pending approval from ${cleanApprover}${exclusionsSuffix}.`
       : `Pending approval${exclusionsSuffix}.`,
   ];
@@ -1817,11 +1920,17 @@ export function getLeaveDisplayStatus(leave: Record<string, any>): {
   }
   if (stage === 'awaiting_final_approval') {
     const approver = getLeaveAssignedApproverName(meta, leave?.finalApproverName || leave?.level1ApproverName);
+    const forwardedBy = String(meta.forwardedByName || '').trim();
     return {
       stage,
       statusBucket: 'Pending',
       badgeLabel: 'Pending Approval',
-      stageLabel: approver ? `Pending approval from ${approver}.` : 'Pending approval.',
+      stageLabel:
+        forwardedBy && approver
+          ? `Forwarded by ${forwardedBy} to ${approver} for approval.`
+          : approver
+          ? `Pending approval from ${approver}.`
+          : 'Pending approval.',
       meta,
     };
   }
@@ -2186,10 +2295,67 @@ export function getEligibleKampalaPartnerAdmins(
   return dedupeApproverOptions(raw);
 }
 
+/**
+ * Staff / approvers eligible to receive a forwarded leave request for approval.
+ * Includes active firm approvers (Managing Partner, Partners, Administration & Finance,
+ * HR Manager, Branch Admins, Level 1/2/Final Approvers, Super Admin) and active system
+ * staff members, excluding the requester and the current acting approver.
+ */
+export function getEligibleForwardApprovers(
+  staff: UnifiedStaffMember[],
+  requester?: LeaveActorIdentity | null,
+  currentActor?: LeaveActorIdentity | null
+): CleanApproverOption[] {
+  const activeCandidates = (staff || [])
+    .filter((m) => isMemberActive(m))
+    .filter((m) => !requester || !isSameLeaveIdentity(memberToIdentity(m), requester))
+    .filter((m) => !currentActor || !isSameLeaveIdentity(memberToIdentity(m), currentActor));
+
+  const systemCandidates = activeCandidates.filter(
+    (m) => Boolean(m.hasUserAccount || m.isSystemUser || m.userId)
+  );
+  const pool = systemCandidates.length > 0 ? systemCandidates : activeCandidates;
+
+  const priorityScore = (m: UnifiedStaffMember): number => {
+    if (hasSystemUserApproverAccess(m)) return 0;
+    const roleNorm = cleanToken(m.role).replace(/[\s-]+/g, '_');
+    const titleNorm = cleanToken(m.roleTitle || m.jobTitle);
+    if (
+      roleNorm === 'partner' ||
+      roleNorm === 'hr_manager' ||
+      roleNorm === 'hr_admin' ||
+      roleNorm === 'branch_admin' ||
+      roleNorm === 'team_lead' ||
+      titleNorm.includes('partner') ||
+      titleNorm.includes('hr') ||
+      titleNorm.includes('admin') ||
+      titleNorm.includes('finance') ||
+      titleNorm.includes('manager') ||
+      titleNorm.includes('head')
+    ) {
+      return 1;
+    }
+    return 2;
+  };
+
+  const raw = pool
+    .map(toCleanApproverOption)
+    .sort((a, b) => {
+      const scoreDiff = priorityScore(a.member) - priorityScore(b.member);
+      if (scoreDiff !== 0) return scoreDiff;
+      return a.label.localeCompare(b.label);
+    });
+  return dedupeApproverOptions(raw);
+}
+
 export function canActorReviewLevel1(
   rawActor: (LeaveActorIdentity & {
     isLevel1Approver?: boolean;
+    isLevel2Approver?: boolean;
+    isFinalApprover?: boolean;
     isSuperAdmin?: boolean;
+    isManagingPartner?: boolean;
+    isHrManager?: boolean;
     isBranchAdmin?: boolean;
     isAdminFinanceAssistant?: boolean;
   }) | null | undefined,
@@ -2204,13 +2370,26 @@ export function canActorReviewLevel1(
   if (assignedL1) {
     return isSameLeaveIdentity(actor, assignedL1);
   }
-  return Boolean(actor.isSuperAdmin || actor.isLevel1Approver || actor.isBranchAdmin);
+  return Boolean(
+    actor.isSuperAdmin ||
+      actor.isLevel1Approver ||
+      actor.isLevel2Approver ||
+      actor.isFinalApprover ||
+      actor.isBranchAdmin ||
+      actor.isAdminFinanceAssistant ||
+      actor.isManagingPartner ||
+      actor.isHrManager ||
+      canActorViewAllLeaveRequests(actor)
+  );
 }
 
 export function canActorRouteLevel1(
   rawActor: (LeaveActorIdentity & {
     isLevel1Approver?: boolean;
+    isFinalApprover?: boolean;
     isSuperAdmin?: boolean;
+    isManagingPartner?: boolean;
+    isHrManager?: boolean;
     isAdminFinanceAssistant?: boolean;
   }) | null | undefined,
   leave: Record<string, any>
@@ -2224,7 +2403,14 @@ export function canActorRouteLevel1(
   if (assignedL1) {
     return isSameLeaveIdentity(actor, assignedL1);
   }
-  return Boolean(actor.isSuperAdmin || actor.isLevel1Approver);
+  return Boolean(
+    actor.isSuperAdmin ||
+      actor.isLevel1Approver ||
+      actor.isFinalApprover ||
+      actor.isAdminFinanceAssistant ||
+      actor.isManagingPartner ||
+      actor.isHrManager
+  );
 }
 
 export function canActorReviewFinal(
@@ -2232,6 +2418,8 @@ export function canActorReviewFinal(
     isFinalApprover?: boolean;
     isLevel2Approver?: boolean;
     isSuperAdmin?: boolean;
+    isManagingPartner?: boolean;
+    isHrManager?: boolean;
     isBranchAdmin?: boolean;
     isAdminFinanceAssistant?: boolean;
     branchId?: string | null;
@@ -2242,7 +2430,6 @@ export function canActorReviewFinal(
   const actor = enrichLeaveActorIdentity(rawActor);
   if (!actor) return false;
   if (isLeaveRequester(actor, leave)) return false;
-  if (isLeaveLevel1Approver(actor, leave)) return false;
 
   const meta = getLeaveWorkflowMeta(String(leave?.id || ''), leave);
   if (meta.workflowStage !== 'awaiting_final_approval') return false;
@@ -2251,13 +2438,40 @@ export function canActorReviewFinal(
   if (assignedFinal) {
     return isSameLeaveIdentity(actor, assignedFinal);
   }
+  if (isLeaveLevel1Approver(actor, leave)) return false;
   return Boolean(
     actor.isSuperAdmin ||
       actor.isFinalApprover ||
       actor.isLevel2Approver ||
+      actor.isManagingPartner ||
+      actor.isAdminFinanceAssistant ||
+      actor.isHrManager ||
       (actor.isBranchAdmin &&
         (cleanToken(actor.branchId) === 'kla-hq' ||
           cleanToken(actor.branchName).includes('kampala')))
+  );
+}
+
+export function canActorActOnPendingLeave(
+  rawActor: (LeaveActorIdentity & {
+    isLevel1Approver?: boolean;
+    isLevel2Approver?: boolean;
+    isFinalApprover?: boolean;
+    isSuperAdmin?: boolean;
+    isManagingPartner?: boolean;
+    isHrManager?: boolean;
+    isBranchAdmin?: boolean;
+    isAdminFinanceAssistant?: boolean;
+    branchId?: string | null;
+    branchName?: string | null;
+  }) | null | undefined,
+  leave: Record<string, any>
+): boolean {
+  if (!rawActor || !leave) return false;
+  return Boolean(
+    canActorReviewLevel1(rawActor, leave) ||
+      canActorRouteLevel1(rawActor, leave) ||
+      canActorReviewFinal(rawActor, leave)
   );
 }
 
@@ -2443,9 +2657,10 @@ export function isLeaveRoutedToOrVisibleToActor(
 export function assertCanReviewLeave(params: {
   leave: Record<string, any>;
   actor: LeaveActorIdentity;
-  stage: 'level1' | 'final';
+  stage: 'level1' | 'final' | 'any';
+  allowDirectFinal?: boolean;
 }): void {
-  const { leave, stage } = params;
+  const { leave, stage, allowDirectFinal = false } = params;
   const actor = enrichLeaveActorIdentity(params.actor) || params.actor;
   const display = getLeaveDisplayStatus(leave);
   if (display.statusBucket === 'Approved') {
@@ -2457,8 +2672,32 @@ export function assertCanReviewLeave(params: {
   if (isLeaveRequester(actor, leave)) {
     throw new Error('Self-approval is not permitted. You cannot approve or decline your own leave request.');
   }
+
+  const currentStage = display.meta.workflowStage;
+  const assignedL1 = extractLevel1Identity(display.meta);
+  const assignedFinal = extractFinalIdentity(display.meta);
+
+  if (stage === 'any') {
+    if (currentStage === 'awaiting_final_approval') {
+      if (assignedFinal && !isSameLeaveIdentity(actor, assignedFinal)) {
+        throw new Error(
+          `Only the assigned approver (${assignedFinal.name || assignedFinal.email || 'assigned approver'}) can act on this leave request.`
+        );
+      }
+      if (!assignedFinal && isLeaveLevel1Approver(actor, leave)) {
+        throw new Error('Please forward this request to another approver or wait for the assigned approver.');
+      }
+      return;
+    }
+    if (assignedL1 && !isSameLeaveIdentity(actor, assignedL1)) {
+      throw new Error(
+        `Only the assigned approver (${assignedL1.name || assignedL1.email || 'assigned approver'}) can act on this leave request.`
+      );
+    }
+    return;
+  }
+
   if (stage === 'level1') {
-    const assignedL1 = extractLevel1Identity(display.meta);
     if (assignedL1 && !isSameLeaveIdentity(actor, assignedL1)) {
       throw new Error(
         `Only the assigned Level 1 approver (${assignedL1.name || assignedL1.email || 'assigned approver'}) can review or route this leave request.`
@@ -2466,17 +2705,25 @@ export function assertCanReviewLeave(params: {
     }
   }
   if (stage === 'final') {
-    if (isLeaveLevel1Approver(actor, leave)) {
-      throw new Error('The Level 1 approver cannot also perform Final approval on the same leave request.');
+    if (allowDirectFinal && (currentStage === 'pending_level1' || currentStage === 'level1_approved')) {
+      if (assignedL1 && !isSameLeaveIdentity(actor, assignedL1)) {
+        throw new Error(
+          `Only the assigned approver (${assignedL1.name || assignedL1.email || 'assigned approver'}) can finalize this leave request.`
+        );
+      }
+      return;
     }
-    if (display.meta.workflowStage !== 'awaiting_final_approval') {
+    if (currentStage !== 'awaiting_final_approval') {
       throw new Error('Please complete Level 1 review and route this request to a Final Approver before granting Final approval.');
     }
-    const assignedFinal = extractFinalIdentity(display.meta);
-    if (assignedFinal && !isSameLeaveIdentity(actor, assignedFinal)) {
-      throw new Error(
-        `Only the assigned Final Approver (${assignedFinal.name || assignedFinal.email || 'assigned approver'}) can grant final decision on this leave request.`
-      );
+    if (assignedFinal) {
+      if (!isSameLeaveIdentity(actor, assignedFinal)) {
+        throw new Error(
+          `Only the assigned Final Approver (${assignedFinal.name || assignedFinal.email || 'assigned approver'}) can grant final decision on this leave request.`
+        );
+      }
+    } else if (isLeaveLevel1Approver(actor, leave)) {
+      throw new Error('The Level 1 approver cannot also perform Final approval on an unassigned forwarded request.');
     }
   }
 }
@@ -2741,6 +2988,15 @@ const OPTIONAL_STRIPPABLE_LEAVE_FIELDS = [
   'final_approver_email',
   'final_approver_name',
   'acting_on_behalf_of_partner',
+  'forwarded_by_id',
+  'forwarded_by_user_id',
+  'forwarded_by_employee_id',
+  'forwarded_by_email',
+  'forwarded_by_name',
+  'forwarded_at',
+  'forwarded_note',
+  'forward_history',
+  'direct_final_approval',
   'final_decision',
   'final_note',
   'final_decided_at',
@@ -2946,6 +3202,66 @@ async function persistLeaveFieldsToPocketBase(
   }
   invalidatePbCache('pb:list:leave_requests');
   invalidatePbCache('pb:page:leave_requests');
+}
+
+async function syncLeaveActionToBackend(params: {
+  leaveId: string;
+  action: 'final_approve' | 'forward' | 'reject';
+  note?: string;
+  routeType?: LeaveFinalRouteType | null;
+  forwardTo?: LeaveActorIdentity | null;
+  meta?: LeaveWorkflowMetadata | null;
+  cleanReason?: string;
+  leaveSnapshot?: Record<string, any> | null;
+}): Promise<{ synced: boolean; persistedToPocketBase: boolean }> {
+  if (typeof window === 'undefined') {
+    return { synced: false, persistedToPocketBase: false };
+  }
+  const token = pb.authStore.token || '';
+  if (!token || !params.leaveId) {
+    return { synced: false, persistedToPocketBase: false };
+  }
+  try {
+    const res = await fetch(
+      `/api/hr/leave-requests/${encodeURIComponent(params.leaveId)}/action`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: params.action,
+          note: params.note || '',
+          routeType: params.routeType || 'final_approver',
+          forwardTo: params.forwardTo || null,
+          compactMeta: params.meta ? serializeCompactLeaveMeta(params.meta) : null,
+          cleanReason: params.cleanReason ?? '',
+          leaveSnapshot: params.leaveSnapshot || null,
+        }),
+      }
+    );
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/json')) {
+      return { synced: false, persistedToPocketBase: false };
+    }
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      if (res.status === 400 || res.status === 403 || res.status === 409) {
+        throw new Error(json?.error || 'Action rejected by server leave approval policy.');
+      }
+      return { synced: false, persistedToPocketBase: false };
+    }
+    return {
+      synced: Boolean(json?.success),
+      persistedToPocketBase: Boolean(json?.persistedToPocketBase),
+    };
+  } catch (err: any) {
+    if (err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)) {
+      throw err;
+    }
+    return { synced: false, persistedToPocketBase: false };
+  }
 }
 
 export async function submitLeaveWorkflowSubmission(params: {
@@ -3526,26 +3842,247 @@ export async function routeLevel1ApprovedLeave(params: {
   return meta;
 }
 
+/**
+ * Forwards a pending/in-flight leave request (from pending_level1, level1_approved,
+ * or awaiting_final_approval) to another staff member/approver with an optional note.
+ * Keeps the request in Pending (`awaiting_final_approval`) assigned to the next approver
+ * and records who forwarded it, to whom, when, and the forwarding audit history.
+ */
+export async function forwardLeaveRequest(params: {
+  leave: Record<string, any>;
+  actor: LeaveActorIdentity;
+  forwardTo: CleanApproverOption | UnifiedStaffMember | LeaveActorIdentity;
+  note?: string;
+  routeType?: LeaveFinalRouteType;
+}): Promise<LeaveWorkflowMetadata> {
+  const { leave, actor, forwardTo, note, routeType = 'final_approver' } = params;
+  assertCanReviewLeave({ leave, actor, stage: 'any' });
+
+  const leaveId = String(leave?.id || '').trim();
+  const existingMeta = getLeaveWorkflowMeta(leaveId, leave);
+  const requester = extractRequesterIdentity(leave, existingMeta);
+  const enrichedActor = enrichLeaveActorIdentity(actor) || actor;
+
+  const targetMember = 'member' in forwardTo ? forwardTo.member : null;
+  const rawTarget: LeaveActorIdentity = {
+    id: targetMember?.id || ('id' in forwardTo ? forwardTo.id : null),
+    userId: targetMember?.userId || ('userId' in forwardTo ? forwardTo.userId : null),
+    employeeId:
+      targetMember?.employeeId || ('employeeId' in forwardTo ? forwardTo.employeeId : null),
+    email: targetMember?.email || ('email' in forwardTo ? forwardTo.email : null),
+    name:
+      targetMember?.fullName ||
+      ('label' in forwardTo ? forwardTo.label : null) ||
+      ('name' in forwardTo ? forwardTo.name : null) ||
+      'Approver',
+  };
+  const nextApprover = enrichLeaveActorIdentity(rawTarget) || rawTarget;
+
+  if (isSameLeaveIdentity(nextApprover, requester)) {
+    throw new Error('The requester cannot be selected as the approver on their own leave request.');
+  }
+  if (isSameLeaveIdentity(nextApprover, enrichedActor)) {
+    throw new Error('Please select a different staff member to forward this leave request to.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const actorName = String(enrichedActor.name || enrichedActor.email || 'Approver').trim();
+  const nextApproverName = String(nextApprover.name || nextApprover.email || 'Approver').trim();
+  const cleanNote = String(note || '').trim().slice(0, 500);
+  const actingProxy = routeType === 'kampala_admin_partner_proxy';
+  const prevHistory = Array.isArray(existingMeta.forwardHistory) ? existingMeta.forwardHistory : [];
+  const nextHistory: LeaveForwardHistoryEntry[] = [
+    ...prevHistory.slice(-4),
+    {
+      fromName: actorName,
+      fromEmail: enrichedActor.email || null,
+      toName: nextApproverName,
+      toEmail: nextApprover.email || null,
+      note: cleanNote || null,
+      at: nowIso,
+    },
+  ];
+
+  const wasPendingLevel1 = existingMeta.workflowStage === 'pending_level1';
+  const meta = saveLeaveWorkflowMeta(leaveId, {
+    ...existingMeta,
+    workflowStage: 'awaiting_final_approval',
+    ...(wasPendingLevel1
+      ? {
+          level1ApproverId: existingMeta.level1ApproverId || enrichedActor.id || null,
+          level1ApproverUserId: existingMeta.level1ApproverUserId || enrichedActor.userId || null,
+          level1ApproverEmployeeId:
+            existingMeta.level1ApproverEmployeeId || enrichedActor.employeeId || null,
+          level1ApproverEmail: existingMeta.level1ApproverEmail || enrichedActor.email || null,
+          level1ApproverName: existingMeta.level1ApproverName || actorName,
+          level1Decision: 'Approved',
+          level1Note: cleanNote || existingMeta.level1Note || null,
+          level1DecidedAt: existingMeta.level1DecidedAt || nowIso,
+        }
+      : {}),
+    finalRouteType: routeType,
+    finalApproverId: nextApprover.id || null,
+    finalApproverUserId: nextApprover.userId || null,
+    finalApproverEmployeeId: nextApprover.employeeId || null,
+    finalApproverEmail: nextApprover.email || null,
+    finalApproverName: nextApproverName,
+    actingOnBehalfOfPartner: actingProxy,
+    forwardedById: enrichedActor.id || null,
+    forwardedByUserId: enrichedActor.userId || null,
+    forwardedByEmployeeId: enrichedActor.employeeId || null,
+    forwardedByEmail: enrichedActor.email || null,
+    forwardedByName: actorName,
+    forwardedAt: nowIso,
+    forwardedNote: cleanNote || null,
+    forwardHistory: nextHistory,
+    directFinalApproval: false,
+    finalDecision: null,
+    finalDecidedAt: null,
+  });
+
+  const routedApproverPbId =
+    meta.finalApproverUserId && isValidPocketBaseId(String(meta.finalApproverUserId))
+      ? String(meta.finalApproverUserId)
+      : meta.finalApproverId &&
+        isValidPocketBaseId(String(meta.finalApproverId)) &&
+        meta.finalApproverId !== meta.finalApproverEmployeeId
+      ? String(meta.finalApproverId)
+      : undefined;
+
+  const cleanReason = extractCleanLeaveReason(leave.reason);
+  const backendSync = await syncLeaveActionToBackend({
+    leaveId,
+    action: 'forward',
+    note: cleanNote,
+    routeType,
+    forwardTo: nextApprover,
+    meta,
+    cleanReason,
+    leaveSnapshot: { ...leave, reason: cleanReason },
+  });
+
+  if (!backendSync.persistedToPocketBase) {
+    await persistLeaveFieldsToPocketBase(
+      leaveId,
+      {
+        status: 'Pending',
+        workflow_stage: 'awaiting_final_approval',
+        ...(wasPendingLevel1
+          ? {
+              level1_approver_id: meta.level1ApproverId,
+              level1_approver_user_id: meta.level1ApproverUserId,
+              level1_approver_employee_id: meta.level1ApproverEmployeeId,
+              level1_approver_email: meta.level1ApproverEmail,
+              level1_approver_name: meta.level1ApproverName,
+              level1_decision: 'Approved',
+              level1_note: meta.level1Note,
+              level1_decided_at: meta.level1DecidedAt,
+            }
+          : {}),
+        final_route_type: routeType,
+        final_approver_id: meta.finalApproverId,
+        final_approver_user_id: meta.finalApproverUserId,
+        final_approver_employee_id: meta.finalApproverEmployeeId,
+        final_approver_email: meta.finalApproverEmail,
+        final_approver_name: meta.finalApproverName,
+        acting_on_behalf_of_partner: actingProxy,
+        forwarded_by_id: meta.forwardedById,
+        forwarded_by_user_id: meta.forwardedByUserId,
+        forwarded_by_employee_id: meta.forwardedByEmployeeId,
+        forwarded_by_email: meta.forwardedByEmail,
+        forwarded_by_name: meta.forwardedByName,
+        forwarded_at: meta.forwardedAt,
+        forwarded_note: meta.forwardedNote,
+        forward_history: meta.forwardHistory,
+        ...(routedApproverPbId ? { approved_by: routedApproverPbId } : {}),
+      },
+      {
+        status: 'Pending',
+        ...(routedApproverPbId ? { approved_by: routedApproverPbId } : {}),
+      },
+      undefined,
+      meta,
+      cleanReason
+    );
+  } else {
+    invalidatePbCache('pb:list:leave_requests');
+    invalidatePbCache('pb:page:leave_requests');
+  }
+
+  const requesterName = String(requester.name || 'Firm Staff').trim();
+  const leaveType = String(leave.leave_type || leave.leaveType || 'Leave').trim();
+  const startDate = String(leave.start_date || leave.startDate || '').slice(0, 10);
+  const endDate = String(leave.end_date || leave.endDate || '').slice(0, 10);
+
+  pushLeaveNotification({
+    type: 'final_review_requested',
+    leaveRequestId: leaveId,
+    employeeId: requester.employeeId,
+    employeeName: requesterName,
+    leaveType,
+    startDate,
+    endDate,
+    title: `Leave Approval Forwarded: ${requesterName}`,
+    subtitle: `${leaveType} · ${startDate} to ${endDate}${actingProxy ? ' · Partner Proxy' : ''}`,
+    body: `${actorName} forwarded ${requesterName}'s ${leaveType} request to you${
+      actingProxy ? ' as Kampala Admin acting on behalf of the partner' : ''
+    } for approval.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+    badgeLabel: 'Pending Approval',
+    badgeTone: 'gold',
+    audience: 'targeted',
+    ...buildRecipientFields(nextApprover),
+    actorName,
+    dedupeKey: `fwd_req::${leaveId}::${nextApprover.email || nextApprover.id}::${nowIso}`,
+  });
+
+  pushLeaveNotification({
+    type: 'level1_approved',
+    leaveRequestId: leaveId,
+    employeeId: requester.employeeId,
+    employeeName: requesterName,
+    leaveType,
+    startDate,
+    endDate,
+    title: `Leave Request Forwarded: ${leaveType}`,
+    subtitle: `Forwarded by ${actorName} to ${nextApproverName} · ${startDate} to ${endDate}`,
+    body: `${actorName} forwarded your ${leaveType} request to ${nextApproverName}${
+      actingProxy ? ' (acting on behalf of the partner)' : ''
+    } for approval.`,
+    badgeLabel: 'Pending Approval',
+    badgeTone: 'navy',
+    audience: 'targeted',
+    ...buildRecipientFields(requester),
+    actorName,
+    dedupeKey: `fwd_requester::${leaveId}::${nextApprover.email || nextApprover.id}::${nowIso}`,
+  });
+
+  emitLeaveWorkflowUpdated({ source: 'leave_forwarded', leaveId });
+  return meta;
+}
+
 export async function decideLeaveFinal(params: {
   leave: Record<string, any>;
   actor: LeaveActorIdentity;
   decision: 'Approved' | 'Rejected';
   noteOrReason?: string;
   configuredHolidays?: PublicHolidayConfig[];
+  allowDirectFinal?: boolean;
 }): Promise<LeaveWorkflowMetadata> {
-  const { leave, actor, decision, noteOrReason, configuredHolidays } = params;
-  assertCanReviewLeave({ leave, actor, stage: 'final' });
+  const { leave, actor, decision, noteOrReason, configuredHolidays, allowDirectFinal = false } = params;
+  assertCanReviewLeave({ leave, actor, stage: 'final', allowDirectFinal });
 
   const leaveId = String(leave?.id || '').trim();
   const existingMeta = getLeaveWorkflowMeta(leaveId, leave);
+  const enrichedActor = enrichLeaveActorIdentity(actor) || actor;
   const requester = extractRequesterIdentity(leave, existingMeta);
   const requesterName = String(requester.name || 'Firm Staff').trim();
   const leaveType = String(leave.leave_type || leave.leaveType || 'Leave').trim();
   const startDate = String(leave.start_date || leave.startDate || '').slice(0, 10);
   const endDate = String(leave.end_date || leave.endDate || '').slice(0, 10);
   const nowIso = new Date().toISOString();
-  const actorName = String(actor.name || actor.email || 'Final Approver').trim();
-  const cleanNote = String(noteOrReason || '').trim();
+  const actorName = String(enrichedActor.name || enrichedActor.email || 'Final Approver').trim();
+  const cleanNote = String(noteOrReason || '').trim().slice(0, 500);
+  const cleanReason = extractCleanLeaveReason(leave.reason);
 
   if (decision === 'Rejected') {
     if (!cleanNote) {
@@ -3554,11 +4091,12 @@ export async function decideLeaveFinal(params: {
     const meta = saveLeaveWorkflowMeta(leaveId, {
       ...existingMeta,
       workflowStage: 'rejected',
-      finalApproverId: existingMeta.finalApproverId || actor.id || null,
-      finalApproverUserId: existingMeta.finalApproverUserId || actor.userId || null,
-      finalApproverEmployeeId: existingMeta.finalApproverEmployeeId || actor.employeeId || null,
-      finalApproverEmail: existingMeta.finalApproverEmail || actor.email || null,
-      finalApproverName: existingMeta.finalApproverName || actorName,
+      finalApproverId: enrichedActor.id || existingMeta.finalApproverId || null,
+      finalApproverUserId: enrichedActor.userId || existingMeta.finalApproverUserId || null,
+      finalApproverEmployeeId:
+        enrichedActor.employeeId || existingMeta.finalApproverEmployeeId || null,
+      finalApproverEmail: enrichedActor.email || existingMeta.finalApproverEmail || null,
+      finalApproverName: actorName || existingMeta.finalApproverName || null,
       finalDecision: 'Rejected',
       finalNote: cleanNote,
       finalDecidedAt: nowIso,
@@ -3567,27 +4105,41 @@ export async function decideLeaveFinal(params: {
       rejectedStage: 'final',
     });
 
-    await persistLeaveFieldsToPocketBase(
+    const backendSync = await syncLeaveActionToBackend({
       leaveId,
-      {
-        status: 'Rejected',
-        workflow_stage: 'rejected',
-        approved_by: actor.userId || actor.id || null,
-        final_decision: 'Rejected',
-        final_note: cleanNote,
-        final_decided_at: nowIso,
-        rejection_reason: cleanNote,
-        rejected_by: actorName,
-        rejected_stage: 'final',
-      },
-      {
-        status: 'Rejected',
-        approved_by: actor.userId || actor.id || undefined,
-      },
-      undefined,
+      action: 'reject',
+      note: cleanNote,
       meta,
-      extractCleanLeaveReason(leave.reason)
-    );
+      cleanReason,
+      leaveSnapshot: { ...leave, reason: cleanReason },
+    });
+
+    if (!backendSync.persistedToPocketBase) {
+      await persistLeaveFieldsToPocketBase(
+        leaveId,
+        {
+          status: 'Rejected',
+          workflow_stage: 'rejected',
+          approved_by: enrichedActor.userId || enrichedActor.id || null,
+          final_decision: 'Rejected',
+          final_note: cleanNote,
+          final_decided_at: nowIso,
+          rejection_reason: cleanNote,
+          rejected_by: actorName,
+          rejected_stage: 'final',
+        },
+        {
+          status: 'Rejected',
+          approved_by: enrichedActor.userId || enrichedActor.id || undefined,
+        },
+        undefined,
+        meta,
+        cleanReason
+      );
+    } else {
+      invalidatePbCache('pb:list:leave_requests');
+      invalidatePbCache('pb:page:leave_requests');
+    }
 
     pushLeaveNotification({
       type: 'leave_rejected',
@@ -3612,49 +4164,96 @@ export async function decideLeaveFinal(params: {
     return meta;
   }
 
-  // Final Approval: count leave days accurately in EAT
+  // Final Approval (either after forwarding or directly from pending_level1 / level1_approved)
   const countedWorkingDays = calculateUgandaWorkingDays(startDate, endDate, configuredHolidays);
   const actingProxy = Boolean(existingMeta.actingOnBehalfOfPartner);
+  const isDirectFinal = Boolean(
+    allowDirectFinal &&
+      (existingMeta.workflowStage === 'pending_level1' ||
+        existingMeta.workflowStage === 'level1_approved')
+  );
 
   const meta = saveLeaveWorkflowMeta(leaveId, {
     ...existingMeta,
     workflowStage: 'approved',
-    finalApproverId: existingMeta.finalApproverId || actor.id || null,
-    finalApproverUserId: existingMeta.finalApproverUserId || actor.userId || null,
-    finalApproverEmployeeId: existingMeta.finalApproverEmployeeId || actor.employeeId || null,
-    finalApproverEmail: existingMeta.finalApproverEmail || actor.email || null,
-    finalApproverName: existingMeta.finalApproverName || actorName,
+    ...(isDirectFinal && existingMeta.workflowStage === 'pending_level1'
+      ? {
+          level1ApproverId: existingMeta.level1ApproverId || enrichedActor.id || null,
+          level1ApproverUserId: existingMeta.level1ApproverUserId || enrichedActor.userId || null,
+          level1ApproverEmployeeId:
+            existingMeta.level1ApproverEmployeeId || enrichedActor.employeeId || null,
+          level1ApproverEmail: existingMeta.level1ApproverEmail || enrichedActor.email || null,
+          level1ApproverName: existingMeta.level1ApproverName || actorName,
+          level1Decision: 'Approved',
+          level1Note: cleanNote || existingMeta.level1Note || null,
+          level1DecidedAt: existingMeta.level1DecidedAt || nowIso,
+        }
+      : {}),
+    finalApproverId: enrichedActor.id || existingMeta.finalApproverId || null,
+    finalApproverUserId: enrichedActor.userId || existingMeta.finalApproverUserId || null,
+    finalApproverEmployeeId:
+      enrichedActor.employeeId || existingMeta.finalApproverEmployeeId || null,
+    finalApproverEmail: enrichedActor.email || existingMeta.finalApproverEmail || null,
+    finalApproverName: actorName || existingMeta.finalApproverName || null,
+    directFinalApproval: isDirectFinal || Boolean(existingMeta.directFinalApproval),
     finalDecision: 'Approved',
     finalNote: cleanNote || null,
     finalDecidedAt: nowIso,
     countedWorkingDays,
   });
 
-  await persistLeaveFieldsToPocketBase(
+  const backendSync = await syncLeaveActionToBackend({
     leaveId,
-    {
-      status: 'Approved',
-      workflow_stage: 'approved',
-      approved_by: actor.userId || actor.id || null,
-      final_approver_id: meta.finalApproverId,
-      final_approver_user_id: meta.finalApproverUserId,
-      final_approver_employee_id: meta.finalApproverEmployeeId,
-      final_approver_email: meta.finalApproverEmail,
-      final_approver_name: meta.finalApproverName,
-      acting_on_behalf_of_partner: actingProxy,
-      final_decision: 'Approved',
-      final_note: meta.finalNote,
-      final_decided_at: nowIso,
-      counted_working_days: countedWorkingDays,
-    },
-    {
-      status: 'Approved',
-      approved_by: actor.userId || actor.id || undefined,
-    },
-    undefined,
+    action: 'final_approve',
+    note: cleanNote,
     meta,
-    extractCleanLeaveReason(leave.reason)
-  );
+    cleanReason,
+    leaveSnapshot: { ...leave, reason: cleanReason },
+  });
+
+  if (!backendSync.persistedToPocketBase) {
+    await persistLeaveFieldsToPocketBase(
+      leaveId,
+      {
+        status: 'Approved',
+        workflow_stage: 'approved',
+        approved_by: enrichedActor.userId || enrichedActor.id || null,
+        ...(isDirectFinal && existingMeta.workflowStage === 'pending_level1'
+          ? {
+              level1_approver_id: meta.level1ApproverId,
+              level1_approver_user_id: meta.level1ApproverUserId,
+              level1_approver_employee_id: meta.level1ApproverEmployeeId,
+              level1_approver_email: meta.level1ApproverEmail,
+              level1_approver_name: meta.level1ApproverName,
+              level1_decision: 'Approved',
+              level1_note: meta.level1Note,
+              level1_decided_at: meta.level1DecidedAt,
+            }
+          : {}),
+        final_approver_id: meta.finalApproverId,
+        final_approver_user_id: meta.finalApproverUserId,
+        final_approver_employee_id: meta.finalApproverEmployeeId,
+        final_approver_email: meta.finalApproverEmail,
+        final_approver_name: meta.finalApproverName,
+        acting_on_behalf_of_partner: actingProxy,
+        direct_final_approval: Boolean(meta.directFinalApproval),
+        final_decision: 'Approved',
+        final_note: meta.finalNote,
+        final_decided_at: nowIso,
+        counted_working_days: countedWorkingDays,
+      },
+      {
+        status: 'Approved',
+        approved_by: enrichedActor.userId || enrichedActor.id || undefined,
+      },
+      undefined,
+      meta,
+      cleanReason
+    );
+  } else {
+    invalidatePbCache('pb:list:leave_requests');
+    invalidatePbCache('pb:page:leave_requests');
+  }
 
   pushLeaveNotification({
     type: 'final_approved',
@@ -3690,6 +4289,22 @@ export async function decideLeaveFinal(params: {
 
   emitLeaveWorkflowUpdated({ source: 'final_approved', leaveId });
   return meta;
+}
+
+export async function approveLeaveDirectly(params: {
+  leave: Record<string, any>;
+  actor: LeaveActorIdentity;
+  noteOrReason?: string;
+  configuredHolidays?: PublicHolidayConfig[];
+}): Promise<LeaveWorkflowMetadata> {
+  return decideLeaveFinal({
+    leave: params.leave,
+    actor: params.actor,
+    decision: 'Approved',
+    noteOrReason: params.noteOrReason,
+    configuredHolidays: params.configuredHolidays,
+    allowDirectFinal: true,
+  });
 }
 
 /**
@@ -3904,6 +4519,26 @@ function getLeaveRecordSortTimestamp(row: Record<string, any>): number {
   return 0;
 }
 
+function getLeaveRecordFreshnessTimestamp(row: Record<string, any>): number {
+  const candidates = [
+    row?.final_decided_at,
+    row?.forwarded_at,
+    row?.cancelled_at,
+    row?.level1_decided_at,
+    row?.updated_at,
+    row?.updated,
+    row?.created_at,
+    row?.created,
+  ];
+  let maxMs = 0;
+  for (const val of candidates) {
+    if (!val) continue;
+    const ms = Date.parse(String(val));
+    if (Number.isFinite(ms) && ms > maxMs) maxMs = ms;
+  }
+  return maxMs;
+}
+
 export async function fetchLiveLeaveRequests(options?: {
   forceRefresh?: boolean;
   pageSize?: number;
@@ -3929,9 +4564,13 @@ export async function fetchLiveLeaveRequests(options?: {
     }
     const existingStage = getLeaveDisplayStatus(existing).stage;
     const incomingStage = getLeaveDisplayStatus(normalized).stage;
+    const incomingRank = getStageProgressionRank(incomingStage);
+    const existingRank = getStageProgressionRank(existingStage);
     const preferIncoming =
-      getStageProgressionRank(incomingStage) > getStageProgressionRank(existingStage) ||
-      getLeaveRecordSortTimestamp(normalized) > getLeaveRecordSortTimestamp(existing);
+      incomingRank > existingRank ||
+      (incomingRank === existingRank &&
+        getLeaveRecordFreshnessTimestamp(normalized) >=
+          getLeaveRecordFreshnessTimestamp(existing));
     byId.set(
       id,
       normalizeLeaveRecord(
@@ -4082,6 +4721,15 @@ export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false):
       final_approver_name: row.final_approver_name ?? meta.finalApproverName,
       final_approver_email: row.final_approver_email ?? meta.finalApproverEmail,
       acting_on_behalf_of_partner: row.acting_on_behalf_of_partner ?? meta.actingOnBehalfOfPartner,
+      forwarded_by_id: row.forwarded_by_id ?? meta.forwardedById,
+      forwarded_by_user_id: row.forwarded_by_user_id ?? meta.forwardedByUserId,
+      forwarded_by_employee_id: row.forwarded_by_employee_id ?? meta.forwardedByEmployeeId,
+      forwarded_by_email: row.forwarded_by_email ?? meta.forwardedByEmail,
+      forwarded_by_name: row.forwarded_by_name ?? meta.forwardedByName,
+      forwarded_at: row.forwarded_at ?? meta.forwardedAt,
+      forwarded_note: row.forwarded_note ?? meta.forwardedNote,
+      forward_history: row.forward_history ?? meta.forwardHistory,
+      direct_final_approval: row.direct_final_approval ?? meta.directFinalApproval,
       rejection_reason: row.rejection_reason ?? meta.rejectionReason,
       rejected_by: row.rejected_by ?? meta.rejectedBy,
       cancellation_reason: row.cancellation_reason ?? meta.cancellationReason,
@@ -4345,18 +4993,21 @@ export function buildApproverAndRequesterLeaveNotifications(params: {
     } else if (display.stage === 'awaiting_final_approval') {
       if (isSelfRequester) continue;
       const finalTarget = extractFinalIdentity(meta);
-      if (currentActor && isLeaveLevel1Approver(currentActor, leave)) {
-        continue;
-      }
       const isDirectTarget = Boolean(
         currentActor && finalTarget && isSameLeaveIdentity(currentActor, finalTarget)
       );
+      if (!finalTarget && currentActor && isLeaveLevel1Approver(currentActor, leave)) {
+        continue;
+      }
       if (!finalTarget && !actorCanUnassignedFallback) continue;
       if (finalTarget && currentActor && !isDirectTarget) continue;
       const targetRecipient = finalTarget || currentActor;
       if (!targetRecipient) continue;
       const actingProxy = Boolean(meta.actingOnBehalfOfPartner);
-      const actorName = String(meta.level1ApproverName || 'Level 1 Approver').trim();
+      const actorName = String(
+        meta.forwardedByName || meta.level1ApproverName || 'Approver'
+      ).trim();
+      const fwdNote = String(meta.forwardedNote || '').trim();
       const dedupeKey = `final_req::${leaveId}::${targetRecipient.email || targetRecipient.id || 'final'}`;
       const candidate: LeaveNotificationItem = {
         id: `sync_${dedupeKey}`,
@@ -4368,11 +5019,11 @@ export function buildApproverAndRequesterLeaveNotifications(params: {
         startDate,
         endDate,
         workingDays,
-        title: `Final Leave Approval Needed: ${requesterName}`,
+        title: `Leave Approval Forwarded: ${requesterName}`,
         subtitle: `${leaveType} · ${startDate} to ${endDate}${actingProxy ? ' · Partner Proxy' : ''}`,
-        body: `${actorName} approved initial review and forwarded ${requesterName}'s ${leaveType} request to you${
+        body: `${actorName} forwarded ${requesterName}'s ${leaveType} request to you${
           actingProxy ? ' as Kampala Admin acting on behalf of the partner' : ''
-        } for final sign-off.`,
+        } for approval.${fwdNote ? ` Note: ${fwdNote}` : ''}`,
         badgeLabel: 'Pending Approval',
         badgeTone: 'gold',
         audience: 'targeted',
