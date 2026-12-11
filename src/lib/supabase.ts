@@ -341,6 +341,11 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
     const isLevel1ApproverFlag = resolveBoolFlag('isLevel1Approver', 'is_level1_approver', false);
     const isLevel2ApproverFlag = resolveBoolFlag('isLevel2Approver', 'is_level2_approver', false);
     const isFinalApproverFlag = resolveBoolFlag('isFinalApprover', 'is_final_approver', false);
+    const canApproveLeaveFlag = resolveBoolFlag(
+      'canApproveLeave',
+      'can_approve_leave',
+      Boolean(isLevel1ApproverFlag || isLevel2ApproverFlag || isFinalApproverFlag)
+    );
 
     return {
       ...(source || {}),
@@ -374,6 +379,8 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
       is_level2_approver: isLevel2ApproverFlag,
       isFinalApprover: isFinalApproverFlag,
       is_final_approver: isFinalApproverFlag,
+      canApproveLeave: canApproveLeaveFlag,
+      can_approve_leave: canApproveLeaveFlag,
     };
   }
 
@@ -518,6 +525,8 @@ export function stripProtectedSystemFlagsForNonSuperAdmin<T extends Record<strin
   delete sanitized.isLevel2Approver;
   delete sanitized.is_final_approver;
   delete sanitized.isFinalApprover;
+  delete sanitized.can_approve_leave;
+  delete sanitized.canApproveLeave;
 
   // Non-super-admin may only clear must_change_password on their own account
   if (!(isSelf && sanitized.must_change_password === false && sanitized.mustChangePassword !== true)) {
@@ -3063,11 +3072,17 @@ export const PocketBaseService = {
                   const prevRow = empRows[matchIdx];
                   const serverFlagMs = Date.parse(String(item.approverFlagsUpdatedAt || '')) || 0;
                   const prevFlagMs = Date.parse(String(prevRow?.approverFlagsUpdatedAt || '')) || 0;
+                  const prevUpdatedMs = Date.parse(String(prevRow?.updated || prevRow?.updated_at || '')) || 0;
+                  const prevHasExplicitCan = typeof prevRow?.can_approve_leave === 'boolean';
                   const prevMissing =
+                    !prevHasExplicitCan &&
                     prevRow?.is_level1_approver === undefined &&
                     prevRow?.is_level2_approver === undefined &&
                     prevRow?.is_final_approver === undefined;
                   if (serverFlagMs >= prevFlagMs && (serverFlagMs > 0 || prevMissing)) {
+                    const preservePrevCan =
+                      prevHasExplicitCan &&
+                      !(serverFlagMs > 0 && serverFlagMs >= prevUpdatedMs - 5000);
                     empRows[matchIdx] = {
                       ...prevRow,
                       ...(item.is_level1_approver !== undefined
@@ -3078,6 +3093,10 @@ export const PocketBaseService = {
                         : {}),
                       ...(item.is_final_approver !== undefined
                         ? { is_final_approver: Boolean(item.is_final_approver) }
+                        : {}),
+                      ...(!preservePrevCan &&
+                      (item.can_approve_leave !== undefined || item.canApproveLeave !== undefined)
+                        ? { can_approve_leave: Boolean(item.can_approve_leave ?? item.canApproveLeave) }
                         : {}),
                       ...(item.approverFlagsUpdatedAt
                         ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
@@ -3367,9 +3386,53 @@ export const PocketBaseService = {
         return Boolean((u as any)[camelKey] ?? (u as any)[snakeKey]);
       };
 
-      const isL1 = resolveFlag('is_level1_approver', 'isLevel1Approver');
-      const isL2 = resolveFlag('is_level2_approver', 'isLevel2Approver');
-      const isFinal = resolveFlag('is_final_approver', 'isFinalApprover');
+      const rawIsL1 = resolveFlag('is_level1_approver', 'isLevel1Approver');
+      const rawIsL2 = resolveFlag('is_level2_approver', 'isLevel2Approver');
+      const rawIsFinal = resolveFlag('is_final_approver', 'isFinalApprover');
+      const explicitCanApprove: boolean | undefined = (() => {
+        if (ov && (ov.can_approve_leave !== undefined || ov.canApproveLeave !== undefined)) {
+          return Boolean(ov.can_approve_leave ?? ov.canApproveLeave);
+        }
+        const serverFlagMs = Date.parse(String(serverProf?.approverFlagsUpdatedAt || '')) || 0;
+        const empFlagMs = Date.parse(String(matchedEmp?.approverFlagsUpdatedAt || '')) || 0;
+        const empUpdatedMs = Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || '')) || 0;
+        const hasEmpCan = Boolean(
+          matchedEmp &&
+            (typeof matchedEmp.can_approve_leave === 'boolean' || typeof matchedEmp.canApproveLeave === 'boolean')
+        );
+        const hasServerCan = Boolean(
+          serverProf &&
+            (typeof serverProf.can_approve_leave === 'boolean' || typeof serverProf.canApproveLeave === 'boolean')
+        );
+        const hasRawPbCan = Boolean(
+          rawPb && (typeof rawPb.can_approve_leave === 'boolean' || typeof rawPb.canApproveLeave === 'boolean')
+        );
+        if (hasEmpCan) {
+          if (serverFlagMs > empFlagMs && serverFlagMs >= empUpdatedMs - 5000 && hasServerCan) {
+            return Boolean(serverProf.can_approve_leave ?? serverProf.canApproveLeave);
+          }
+          return Boolean(matchedEmp.can_approve_leave ?? matchedEmp.canApproveLeave);
+        }
+        if (hasServerCan && serverFlagMs > 0) {
+          return Boolean(serverProf.can_approve_leave ?? serverProf.canApproveLeave);
+        }
+        if (hasRawPbCan) {
+          return Boolean(rawPb.can_approve_leave ?? rawPb.canApproveLeave);
+        }
+        if (hasServerCan) {
+          return Boolean(serverProf.can_approve_leave ?? serverProf.canApproveLeave);
+        }
+        return undefined;
+      })();
+      const canApproveLeave =
+        explicitCanApprove !== undefined
+          ? explicitCanApprove
+          : Boolean(rawIsL1 || rawIsL2 || rawIsFinal);
+      const hydrateAllFromCanApprove =
+        explicitCanApprove === true && !rawIsL1 && !rawIsL2 && !rawIsFinal;
+      const isL1 = explicitCanApprove === false ? false : hydrateAllFromCanApprove ? true : rawIsL1;
+      const isL2 = explicitCanApprove === false ? false : hydrateAllFromCanApprove ? true : rawIsL2;
+      const isFinal = explicitCanApprove === false ? false : hydrateAllFromCanApprove ? true : rawIsFinal;
       const resolvedEmpId = matchedEmp?.id ? String(matchedEmp.id) : u.employeeId || u.employee_id || null;
 
       // Re-hydrate role, roleTitle, branch & suspension using timestamp-aware precedence across
@@ -3580,6 +3643,8 @@ export const PocketBaseService = {
         is_level2_approver: isL2,
         isFinalApprover: isFinal,
         is_final_approver: isFinal,
+        canApproveLeave,
+        can_approve_leave: canApproveLeave,
         isSuspended: resolvedIsSuspended,
         suspendedReason: resolvedSuspendedReason,
         dateOfBirth: resolvedDob,
@@ -3678,7 +3743,9 @@ export const PocketBaseService = {
       updates.isLevel2Approver !== undefined ||
       updates.is_level2_approver !== undefined ||
       updates.isFinalApprover !== undefined ||
-      updates.is_final_approver !== undefined;
+      updates.is_final_approver !== undefined ||
+      updates.canApproveLeave !== undefined ||
+      updates.can_approve_leave !== undefined;
 
     if (updates.isLevel1Approver !== undefined || updates.is_level1_approver !== undefined) {
       payload.is_level1_approver = Boolean(updates.isLevel1Approver ?? updates.is_level1_approver);
@@ -3688,6 +3755,13 @@ export const PocketBaseService = {
     }
     if (updates.isFinalApprover !== undefined || updates.is_final_approver !== undefined) {
       payload.is_final_approver = Boolean(updates.isFinalApprover ?? updates.is_final_approver);
+    }
+    if (updates.canApproveLeave !== undefined || updates.can_approve_leave !== undefined) {
+      payload.can_approve_leave = Boolean(updates.canApproveLeave ?? updates.can_approve_leave);
+    } else if (hasApproverFlagUpdate) {
+      payload.can_approve_leave = Boolean(
+        payload.is_level1_approver || payload.is_level2_approver || payload.is_final_approver
+      );
     }
 
     const dobUpdate = extractExplicitDobUpdate(updates as any);
@@ -3884,6 +3958,7 @@ export const PocketBaseService = {
           ...(protectedPayload.is_level1_approver !== undefined ? { is_level1_approver: Boolean(protectedPayload.is_level1_approver) } : {}),
           ...(protectedPayload.is_level2_approver !== undefined ? { is_level2_approver: Boolean(protectedPayload.is_level2_approver) } : {}),
           ...(protectedPayload.is_final_approver !== undefined ? { is_final_approver: Boolean(protectedPayload.is_final_approver) } : {}),
+          ...(protectedPayload.can_approve_leave !== undefined ? { can_approve_leave: Boolean(protectedPayload.can_approve_leave) } : {}),
         };
       }
 
@@ -3909,6 +3984,7 @@ export const PocketBaseService = {
         ...(protectedPayload.is_level1_approver !== undefined ? { is_level1_approver: protectedPayload.is_level1_approver } : {}),
         ...(protectedPayload.is_level2_approver !== undefined ? { is_level2_approver: protectedPayload.is_level2_approver } : {}),
         ...(protectedPayload.is_final_approver !== undefined ? { is_final_approver: protectedPayload.is_final_approver } : {}),
+        ...(protectedPayload.can_approve_leave !== undefined ? { can_approve_leave: Boolean(protectedPayload.can_approve_leave) } : {}),
         ...(protectedPayload.is_suspended !== undefined ? { is_suspended: Boolean(protectedPayload.is_suspended) } : {}),
         ...(protectedPayload.suspended_reason !== undefined ? { suspended_reason: protectedPayload.suspended_reason } : {}),
       };
@@ -4047,6 +4123,7 @@ export const PocketBaseService = {
         if (payload.is_level1_approver !== undefined) approverOverride.is_level1_approver = payload.is_level1_approver;
         if (payload.is_level2_approver !== undefined) approverOverride.is_level2_approver = payload.is_level2_approver;
         if (payload.is_final_approver !== undefined) approverOverride.is_final_approver = payload.is_final_approver;
+        if (payload.can_approve_leave !== undefined) approverOverride.can_approve_leave = Boolean(payload.can_approve_leave);
         const ovEmail = cleanEmail || lookupEmail || String(updated?.email || '').trim().toLowerCase();
         if (ovEmail) writeLocalHrOverride(ovEmail, approverOverride);
         if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, approverOverride);
@@ -4057,6 +4134,7 @@ export const PocketBaseService = {
             ...(payload.is_level1_approver !== undefined ? { isLevel1Approver: Boolean(payload.is_level1_approver) } : {}),
             ...(payload.is_level2_approver !== undefined ? { isLevel2Approver: Boolean(payload.is_level2_approver) } : {}),
             ...(payload.is_final_approver !== undefined ? { isFinalApprover: Boolean(payload.is_final_approver) } : {}),
+            ...(payload.can_approve_leave !== undefined ? { canApproveLeave: Boolean(payload.can_approve_leave) } : {}),
           }
         );
       }
@@ -4118,6 +4196,9 @@ export const PocketBaseService = {
           ...(payload.is_level1_approver !== undefined ? { is_level1_approver: payload.is_level1_approver } : {}),
           ...(payload.is_level2_approver !== undefined ? { is_level2_approver: payload.is_level2_approver } : {}),
           ...(payload.is_final_approver !== undefined ? { is_final_approver: payload.is_final_approver } : {}),
+          ...(payload.can_approve_leave !== undefined
+            ? { can_approve_leave: Boolean(payload.can_approve_leave), canApproveLeave: Boolean(payload.can_approve_leave) }
+            : {}),
         },
       };
     } catch (err: any) {
@@ -4670,6 +4751,9 @@ export const PocketBaseService = {
       const isL1 = Boolean(u.isLevel1Approver ?? u.is_level1_approver);
       const isL2 = Boolean(u.isLevel2Approver ?? u.is_level2_approver);
       const isFinal = Boolean(u.isFinalApprover ?? u.is_final_approver);
+      const canApproveLeave = Boolean(
+        u.canApproveLeave ?? u.can_approve_leave ?? (isL1 || isL2 || isFinal)
+      );
 
       const resolvedRoleTitle = roleMeta.isCustom
         ? (u.roleTitle || (u as any).role_title || roleMeta.roleTitle)
@@ -4691,6 +4775,7 @@ export const PocketBaseService = {
         is_level1_approver: isL1,
         is_level2_approver: isL2,
         is_final_approver: isFinal,
+        can_approve_leave: canApproveLeave,
         can_import_mortgages: Boolean(u.can_import_mortgages ?? u.canImportMortgages),
         must_change_password: Boolean(u.mustChangePassword),
         is_suspended: Boolean(u.isSuspended),
@@ -4737,6 +4822,7 @@ export const PocketBaseService = {
           is_level1_approver: isL1,
           is_level2_approver: isL2,
           is_final_approver: isFinal,
+          can_approve_leave: canApproveLeave,
         },
         {
           isEmployee: true,
@@ -4753,7 +4839,7 @@ export const PocketBaseService = {
         linkWarning = `User saved, HR employee link notice: ${empSync.error}`;
       }
 
-      if (savedRecord?.id && (isL1 || isL2 || isFinal)) {
+      if (savedRecord?.id && (canApproveLeave || isL1 || isL2 || isFinal)) {
         try {
           const authToken = String(pb.authStore.token || '').trim();
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -4775,6 +4861,8 @@ export const PocketBaseService = {
               is_level2_approver: isL2,
               isFinalApprover: isFinal,
               is_final_approver: isFinal,
+              canApproveLeave,
+              can_approve_leave: canApproveLeave,
             }),
           });
         } catch {
@@ -4802,6 +4890,7 @@ export const PocketBaseService = {
         is_level1_approver: isL1,
         is_level2_approver: isL2,
         is_final_approver: isFinal,
+        can_approve_leave: canApproveLeave,
       };
       clearDeletedUserLocally({
         id: savedRecord?.id ? String(savedRecord.id) : undefined,
@@ -4836,6 +4925,8 @@ export const PocketBaseService = {
           is_level1_approver: isL1,
           is_level2_approver: isL2,
           is_final_approver: isFinal,
+          can_approve_leave: canApproveLeave,
+          canApproveLeave,
         },
       };
     } catch (err: any) {
@@ -5630,6 +5721,26 @@ export function mapRowToUser(u: any): User {
     is_level2_approver: Boolean(u.is_level2_approver ?? u.isLevel2Approver),
     isFinalApprover: Boolean(u.is_final_approver ?? u.isFinalApprover),
     is_final_approver: Boolean(u.is_final_approver ?? u.isFinalApprover),
+    canApproveLeave: Boolean(
+      u.can_approve_leave ??
+        u.canApproveLeave ??
+        (u.is_level1_approver ||
+          u.isLevel1Approver ||
+          u.is_level2_approver ||
+          u.isLevel2Approver ||
+          u.is_final_approver ||
+          u.isFinalApprover)
+    ),
+    can_approve_leave: Boolean(
+      u.can_approve_leave ??
+        u.canApproveLeave ??
+        (u.is_level1_approver ||
+          u.isLevel1Approver ||
+          u.is_level2_approver ||
+          u.isLevel2Approver ||
+          u.is_final_approver ||
+          u.isFinalApprover)
+    ),
   };
 }
 

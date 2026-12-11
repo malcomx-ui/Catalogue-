@@ -872,24 +872,36 @@ export function enrichLeaveActorIdentity<T extends LeaveActorIdentity>(
       null,
   };
 
-  if ('isLevel1Approver' in enriched || matched?.isLevel1Approver) {
+  const hasCanApprove = Boolean(
+    (actor as any).canApproveLeave ||
+      (actor as any).can_approve_leave ||
+      matched?.canApproveLeave ||
+      (isCurrentSessionUser && (pbRecord?.can_approve_leave || pbRecord?.canApproveLeave))
+  );
+  if ('canApproveLeave' in enriched || matched?.canApproveLeave || hasCanApprove) {
+    enriched.canApproveLeave = hasCanApprove;
+  }
+  if ('isLevel1Approver' in enriched || matched?.isLevel1Approver || hasCanApprove) {
     enriched.isLevel1Approver = Boolean(
       (actor as any).isLevel1Approver ||
         matched?.isLevel1Approver ||
+        hasCanApprove ||
         (isCurrentSessionUser && (pbRecord?.is_level1_approver || pbRecord?.isLevel1Approver))
     );
   }
-  if ('isLevel2Approver' in enriched || matched?.isLevel2Approver) {
+  if ('isLevel2Approver' in enriched || matched?.isLevel2Approver || hasCanApprove) {
     enriched.isLevel2Approver = Boolean(
       (actor as any).isLevel2Approver ||
         matched?.isLevel2Approver ||
+        hasCanApprove ||
         (isCurrentSessionUser && (pbRecord?.is_level2_approver || pbRecord?.isLevel2Approver))
     );
   }
-  if ('isFinalApprover' in enriched || matched?.isFinalApprover) {
+  if ('isFinalApprover' in enriched || matched?.isFinalApprover || hasCanApprove) {
     enriched.isFinalApprover = Boolean(
       (actor as any).isFinalApprover ||
         matched?.isFinalApprover ||
+        hasCanApprove ||
         (isCurrentSessionUser && (pbRecord?.is_final_approver || pbRecord?.isFinalApprover))
     );
   }
@@ -2155,6 +2167,7 @@ function hasSystemUserApproverAccess(member: UnifiedStaffMember): boolean {
   const emailNorm = cleanToken(member.email);
   return Boolean(
     isAdminFinanceAssistantMember(member) ||
+      member.canApproveLeave ||
       member.isLevel1Approver ||
       member.isLevel2Approver ||
       member.isFinalApprover ||
@@ -4865,6 +4878,8 @@ export function buildApproverAndRequesterLeaveNotifications(params: {
 
   const actorCanUnassignedFallback = Boolean(
     currentActor?.isSuperAdmin ||
+      (currentActor as any)?.canApproveLeave ||
+      (currentActor as any)?.can_approve_leave ||
       currentActor?.isLevel1Approver ||
       currentActor?.isLevel2Approver ||
       currentActor?.isFinalApprover

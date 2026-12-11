@@ -892,6 +892,8 @@ export interface User {
   is_level2_approver?: boolean;
   isFinalApprover?: boolean;
   is_final_approver?: boolean;
+  canApproveLeave?: boolean;
+  can_approve_leave?: boolean;
 }
 
 export interface BranchStaffMember {
@@ -908,6 +910,8 @@ export interface BranchStaffMember {
   isLevel1Approver?: boolean;
   isLevel2Approver?: boolean;
   isFinalApprover?: boolean;
+  canApproveLeave?: boolean;
+  can_approve_leave?: boolean;
 }
 
 export interface Branch {

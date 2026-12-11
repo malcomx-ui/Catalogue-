@@ -773,6 +773,24 @@ export async function ensureEmployeeForUser(
     if (userRecord?.is_final_approver !== undefined || userRecord?.isFinalApprover !== undefined) {
       updatePayload.is_final_approver = Boolean(userRecord.is_final_approver ?? userRecord.isFinalApprover);
     }
+    if (
+      userRecord?.can_approve_leave !== undefined ||
+      userRecord?.canApproveLeave !== undefined
+    ) {
+      updatePayload.can_approve_leave = Boolean(
+        userRecord.can_approve_leave ?? userRecord.canApproveLeave
+      );
+    } else if (
+      updatePayload.is_level1_approver !== undefined ||
+      updatePayload.is_level2_approver !== undefined ||
+      updatePayload.is_final_approver !== undefined
+    ) {
+      updatePayload.can_approve_leave = Boolean(
+        updatePayload.is_level1_approver ||
+          updatePayload.is_level2_approver ||
+          updatePayload.is_final_approver
+      );
+    }
 
     const upd = await safePbUpdate<any>('employees', String(matched.id), updatePayload);
     const resultingEmp = upd.data || { ...matched, ...updatePayload };
@@ -833,6 +851,25 @@ export async function ensureEmployeeForUser(
       : {}),
     ...(userRecord?.is_final_approver !== undefined || userRecord?.isFinalApprover !== undefined
       ? { is_final_approver: Boolean(userRecord.is_final_approver ?? userRecord.isFinalApprover) }
+      : {}),
+    ...(userRecord?.can_approve_leave !== undefined || userRecord?.canApproveLeave !== undefined
+      ? { can_approve_leave: Boolean(userRecord.can_approve_leave ?? userRecord.canApproveLeave) }
+      : userRecord?.is_level1_approver !== undefined ||
+        userRecord?.isLevel1Approver !== undefined ||
+        userRecord?.is_level2_approver !== undefined ||
+        userRecord?.isLevel2Approver !== undefined ||
+        userRecord?.is_final_approver !== undefined ||
+        userRecord?.isFinalApprover !== undefined
+      ? {
+          can_approve_leave: Boolean(
+            userRecord.is_level1_approver ||
+              userRecord.isLevel1Approver ||
+              userRecord.is_level2_approver ||
+              userRecord.isLevel2Approver ||
+              userRecord.is_final_approver ||
+              userRecord.isFinalApprover
+          ),
+        }
       : {}),
   };
 
@@ -1153,6 +1190,19 @@ export async function ensureUserForEmployee(
     if (employeeRecord?.is_final_approver !== undefined || employeeRecord?.isFinalApprover !== undefined) {
       updatePayload.is_final_approver = Boolean(employeeRecord.is_final_approver ?? employeeRecord.isFinalApprover);
     }
+    if (employeeRecord?.can_approve_leave !== undefined || employeeRecord?.canApproveLeave !== undefined) {
+      updatePayload.can_approve_leave = Boolean(employeeRecord.can_approve_leave ?? employeeRecord.canApproveLeave);
+    } else if (
+      updatePayload.is_level1_approver !== undefined ||
+      updatePayload.is_level2_approver !== undefined ||
+      updatePayload.is_final_approver !== undefined
+    ) {
+      updatePayload.can_approve_leave = Boolean(
+        updatePayload.is_level1_approver ||
+          updatePayload.is_level2_approver ||
+          updatePayload.is_final_approver
+      );
+    }
 
     try {
       const updatedUser = await writePocketBaseUserRecord(
@@ -1298,6 +1348,25 @@ export async function ensureUserForEmployee(
         : {}),
       ...(employeeRecord?.is_final_approver !== undefined || employeeRecord?.isFinalApprover !== undefined
         ? { is_final_approver: Boolean(employeeRecord.is_final_approver ?? employeeRecord.isFinalApprover) }
+        : {}),
+      ...(employeeRecord?.can_approve_leave !== undefined || employeeRecord?.canApproveLeave !== undefined
+        ? { can_approve_leave: Boolean(employeeRecord.can_approve_leave ?? employeeRecord.canApproveLeave) }
+        : employeeRecord?.is_level1_approver !== undefined ||
+          employeeRecord?.isLevel1Approver !== undefined ||
+          employeeRecord?.is_level2_approver !== undefined ||
+          employeeRecord?.isLevel2Approver !== undefined ||
+          employeeRecord?.is_final_approver !== undefined ||
+          employeeRecord?.isFinalApprover !== undefined
+        ? {
+            can_approve_leave: Boolean(
+              employeeRecord.is_level1_approver ||
+                employeeRecord.isLevel1Approver ||
+                employeeRecord.is_level2_approver ||
+                employeeRecord.isLevel2Approver ||
+                employeeRecord.is_final_approver ||
+                employeeRecord.isFinalApprover
+            ),
+          }
         : {}),
       ...(validEmployeeId ? { employee_id: validEmployeeId } : {}),
     };

@@ -129,6 +129,7 @@ function formatServerPbError(res: { status: number; data: any; error?: string },
 }
 
 const SERVER_OPTIONAL_USER_FIELDS = [
+  'can_approve_leave',
   'is_level1_approver',
   'is_level2_approver',
   'is_final_approver',
@@ -208,6 +209,7 @@ async function pbPatchUserWithFallback(
             ...(payload.is_branch_admin !== undefined ? { is_branch_admin: payload.is_branch_admin } : {}),
             ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
             ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
+            ...(payload.can_approve_leave !== undefined ? { can_approve_leave: Boolean(payload.can_approve_leave) } : {}),
             ...(payload.is_level1_approver !== undefined ? { is_level1_approver: payload.is_level1_approver } : {}),
             ...(payload.is_level2_approver !== undefined ? { is_level2_approver: payload.is_level2_approver } : {}),
             ...(payload.is_final_approver !== undefined ? { is_final_approver: payload.is_final_approver } : {}),
@@ -274,6 +276,7 @@ async function pbPatchUserWithFallback(
                 is_branch_admin: payload.is_branch_admin ?? lastRes.data.is_branch_admin,
                 ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
                 ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
+                ...(payload.can_approve_leave !== undefined ? { can_approve_leave: Boolean(payload.can_approve_leave) } : {}),
                 ...(payload.is_level1_approver !== undefined ? { is_level1_approver: Boolean(payload.is_level1_approver) } : {}),
                 ...(payload.is_level2_approver !== undefined ? { is_level2_approver: Boolean(payload.is_level2_approver) } : {}),
                 ...(payload.is_final_approver !== undefined ? { is_final_approver: Boolean(payload.is_final_approver) } : {}),
@@ -309,6 +312,7 @@ async function pbPatchUserWithFallback(
         is_branch_admin: payload.is_branch_admin ?? finalRes.data.is_branch_admin,
         ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
         ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
+        ...(payload.can_approve_leave !== undefined ? { can_approve_leave: Boolean(payload.can_approve_leave) } : {}),
         ...(payload.is_level1_approver !== undefined ? { is_level1_approver: Boolean(payload.is_level1_approver) } : {}),
         ...(payload.is_level2_approver !== undefined ? { is_level2_approver: Boolean(payload.is_level2_approver) } : {}),
         ...(payload.is_final_approver !== undefined ? { is_final_approver: Boolean(payload.is_final_approver) } : {}),
@@ -1010,6 +1014,7 @@ function mergeApproverFlagsServer(
   prev: any,
   incoming: any
 ): {
+  can_approve_leave?: boolean;
   is_level1_approver?: boolean;
   is_level2_approver?: boolean;
   is_final_approver?: boolean;
@@ -1022,35 +1027,39 @@ function mergeApproverFlagsServer(
 
   const hasPrevFlags =
     prev &&
-    (prev.is_level1_approver !== undefined ||
+    (prev.can_approve_leave !== undefined ||
+      prev.canApproveLeave !== undefined ||
+      prev.is_level1_approver !== undefined ||
       prev.isLevel1Approver !== undefined ||
       prev.is_level2_approver !== undefined ||
       prev.isLevel2Approver !== undefined ||
       prev.is_final_approver !== undefined ||
       prev.isFinalApprover !== undefined);
 
+  const incomingHasExplicitCan =
+    typeof incoming?.can_approve_leave === 'boolean' || typeof incoming?.canApproveLeave === 'boolean';
+  const prevHasExplicitCan =
+    typeof prev?.can_approve_leave === 'boolean' || typeof prev?.canApproveLeave === 'boolean';
   const incomingHasExplicitFlagWrite = incomingFlagMs > 0 && incomingFlagMs >= prevFlagMs;
+  const incomingMissingGranular =
+    incoming?.is_level1_approver === undefined &&
+    incoming?.isLevel1Approver === undefined &&
+    incoming?.is_level2_approver === undefined &&
+    incoming?.isLevel2Approver === undefined &&
+    incoming?.is_final_approver === undefined &&
+    incoming?.isFinalApprover === undefined;
+
   const preferPrevFlags = Boolean(
     hasPrevFlags &&
       !incomingHasExplicitFlagWrite &&
-      (prevFlagMs > 0 ||
-        (incoming?.is_level1_approver === undefined &&
-          incoming?.isLevel1Approver === undefined &&
-          incoming?.is_level2_approver === undefined &&
-          incoming?.isLevel2Approver === undefined &&
-          incoming?.is_final_approver === undefined &&
-          incoming?.isFinalApprover === undefined)) &&
+      (prevFlagMs > 0 || (incomingMissingGranular && !incomingHasExplicitCan)) &&
       (prevFlagMs >= incomingUpdatedMs - 5000 ||
-        (incoming?.is_level1_approver === undefined &&
-          incoming?.isLevel1Approver === undefined &&
-          incoming?.is_level2_approver === undefined &&
-          incoming?.isLevel2Approver === undefined &&
-          incoming?.is_final_approver === undefined &&
-          incoming?.isFinalApprover === undefined) ||
-        // If PocketBase collection does not persist approver columns, PB records return false/undefined
+        (incomingMissingGranular && !incomingHasExplicitCan) ||
+        // If PocketBase collection does not persist granular approver columns, PB records return false/undefined
         // even after later edits to unrelated fields (e.g. phone/birthday); preserve server-saved flags
-        // unless PB explicitly shows a true flag or incoming explicitly saved flags.
+        // unless PB explicitly updated can_approve_leave or shows a true flag or incoming explicitly saved flags.
         (prevFlagMs > 0 &&
+          !incomingHasExplicitCan &&
           !Boolean(incoming?.is_level1_approver ?? incoming?.isLevel1Approver) &&
           !Boolean(incoming?.is_level2_approver ?? incoming?.isLevel2Approver) &&
           !Boolean(incoming?.is_final_approver ?? incoming?.isFinalApprover)))
@@ -1068,15 +1077,48 @@ function mergeApproverFlagsServer(
     return undefined;
   };
 
-  const l1 = pick('is_level1_approver', 'isLevel1Approver');
-  const l2 = pick('is_level2_approver', 'isLevel2Approver');
-  const lf = pick('is_final_approver', 'isFinalApprover');
+  const rawL1 = pick('is_level1_approver', 'isLevel1Approver');
+  const rawL2 = pick('is_level2_approver', 'isLevel2Approver');
+  const rawFinal = pick('is_final_approver', 'isFinalApprover');
+
+  const prevCan =
+    typeof prev?.can_approve_leave === 'boolean'
+      ? prev.can_approve_leave
+      : typeof prev?.canApproveLeave === 'boolean'
+      ? prev.canApproveLeave
+      : undefined;
+  const incCan =
+    typeof incoming?.can_approve_leave === 'boolean'
+      ? incoming.can_approve_leave
+      : typeof incoming?.canApproveLeave === 'boolean'
+      ? incoming.canApproveLeave
+      : undefined;
+
+  let resolvedCan: boolean | undefined;
+  if (incomingHasExplicitFlagWrite && incCan !== undefined) {
+    resolvedCan = incCan;
+  } else if (preferPrevFlags && prevCan !== undefined) {
+    resolvedCan = prevCan;
+  } else if (incCan !== undefined) {
+    resolvedCan = incCan;
+  } else if (prevCan !== undefined) {
+    resolvedCan = prevCan;
+  } else if (rawL1 !== undefined || rawL2 !== undefined || rawFinal !== undefined) {
+    resolvedCan = Boolean(rawL1 || rawL2 || rawFinal);
+  }
+
+  const hydrateAllTrue = resolvedCan === true && !rawL1 && !rawL2 && !rawFinal;
+  const l1 = resolvedCan === false ? false : hydrateAllTrue ? true : rawL1;
+  const l2 = resolvedCan === false ? false : hydrateAllTrue ? true : rawL2;
+  const lf = resolvedCan === false ? false : hydrateAllTrue ? true : rawFinal;
+
   const bestFlagAt =
     incomingFlagMs >= prevFlagMs
       ? incoming?.approverFlagsUpdatedAt || prev?.approverFlagsUpdatedAt
       : prev?.approverFlagsUpdatedAt || incoming?.approverFlagsUpdatedAt;
 
   return {
+    ...(resolvedCan !== undefined ? { can_approve_leave: resolvedCan } : {}),
     ...(l1 !== undefined ? { is_level1_approver: l1 } : {}),
     ...(l2 !== undefined ? { is_level2_approver: l2 } : {}),
     ...(lf !== undefined ? { is_final_approver: lf } : {}),
@@ -1217,6 +1259,10 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           mergedUserFlags.is_final_approver !== undefined
             ? Boolean(mergedUserFlags.is_final_approver)
             : Boolean(prev.isFinalApprover ?? prev.is_final_approver);
+        const nextCanApprove =
+          mergedUserFlags.can_approve_leave !== undefined
+            ? Boolean(mergedUserFlags.can_approve_leave)
+            : Boolean(prev.canApproveLeave ?? prev.can_approve_leave ?? (nextL1 || nextL2 || nextFinal));
         const nextUser = {
           ...prev,
           id: prev.id === 'user-admin' ? prev.id : pid || prev.id,
@@ -1237,6 +1283,8 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           is_level2_approver: nextL2,
           isFinalApprover: nextFinal,
           is_final_approver: nextFinal,
+          canApproveLeave: nextCanApprove,
+          can_approve_leave: nextCanApprove,
           ...(mergedUserFlags.approverFlagsUpdatedAt
             ? { approverFlagsUpdatedAt: mergedUserFlags.approverFlagsUpdatedAt }
             : {}),
@@ -1250,6 +1298,12 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           changed = true;
         }
       } else {
+        const initL1 = Boolean(p.is_level1_approver);
+        const initL2 = Boolean(p.is_level2_approver);
+        const initFinal = Boolean(p.is_final_approver);
+        const initCan = Boolean(
+          p.can_approve_leave ?? p.canApproveLeave ?? (initL1 || initL2 || initFinal)
+        );
         existing.push({
           id: pid || `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: fullName,
@@ -1262,9 +1316,14 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           branchName: bMeta.name,
           isSuperAdmin: rMeta.isSuperAdmin,
           isBranchAdmin: Boolean(p.is_branch_admin ?? rMeta.isBranchAdmin),
-          isLevel1Approver: Boolean(p.is_level1_approver),
-          isLevel2Approver: Boolean(p.is_level2_approver),
-          isFinalApprover: Boolean(p.is_final_approver),
+          isLevel1Approver: initL1,
+          is_level1_approver: initL1,
+          isLevel2Approver: initL2,
+          is_level2_approver: initL2,
+          isFinalApprover: initFinal,
+          is_final_approver: initFinal,
+          canApproveLeave: initCan,
+          can_approve_leave: initCan,
           isSuspended: Boolean(p.is_suspended),
           ...(p.employee_id ? { employee_id: p.employee_id, employeeId: p.employee_id } : {}),
           ...(dob ? { date_of_birth: dob, dateOfBirth: dob } : {}),
@@ -2885,6 +2944,8 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       is_level2_approver,
       isFinalApprover,
       is_final_approver,
+      canApproveLeave,
+      can_approve_leave,
     } = req.body;
 
     const resolvedEmail = (email || '').trim().toLowerCase();
@@ -3051,6 +3112,12 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           : is_final_approver !== undefined
           ? Boolean(is_final_approver)
           : undefined;
+      const requestedCanApprove =
+        canApproveLeave !== undefined
+          ? Boolean(canApproveLeave)
+          : can_approve_leave !== undefined
+          ? Boolean(can_approve_leave)
+          : undefined;
       const existingDbUserAny = existingDbUser as any;
       const existingTargetL1 = Boolean(
         existingProfile?.is_level1_approver ?? existingDbUserAny?.isLevel1Approver ?? existingDbUserAny?.is_level1_approver ?? false
@@ -3060,6 +3127,12 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       );
       const existingTargetFinal = Boolean(
         existingProfile?.is_final_approver ?? existingDbUserAny?.isFinalApprover ?? existingDbUserAny?.is_final_approver ?? false
+      );
+      const existingTargetCanApprove = Boolean(
+        existingProfile?.can_approve_leave ??
+          existingDbUserAny?.canApproveLeave ??
+          existingDbUserAny?.can_approve_leave ??
+          (existingTargetL1 || existingTargetL2 || existingTargetFinal)
       );
 
       const selfClearingMustChange =
@@ -3074,6 +3147,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         (requestedL1 !== undefined && requestedL1 !== existingTargetL1) ||
         (requestedL2 !== undefined && requestedL2 !== existingTargetL2) ||
         (requestedFinal !== undefined && requestedFinal !== existingTargetFinal) ||
+        (requestedCanApprove !== undefined && requestedCanApprove !== existingTargetCanApprove) ||
         (requestedMustChange !== undefined &&
           !selfClearingMustChange &&
           requestedMustChange !== existingTargetMustChange);
@@ -3182,6 +3256,19 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       if (isFinalApprover !== undefined || is_final_approver !== undefined) {
         pbUserPayload.is_final_approver = Boolean(isFinalApprover ?? is_final_approver);
       }
+      if (canApproveLeave !== undefined || can_approve_leave !== undefined) {
+        pbUserPayload.can_approve_leave = Boolean(canApproveLeave ?? can_approve_leave);
+      } else if (
+        pbUserPayload.is_level1_approver !== undefined ||
+        pbUserPayload.is_level2_approver !== undefined ||
+        pbUserPayload.is_final_approver !== undefined
+      ) {
+        pbUserPayload.can_approve_leave = Boolean(
+          pbUserPayload.is_level1_approver ||
+            pbUserPayload.is_level2_approver ||
+            pbUserPayload.is_final_approver
+        );
+      }
     } else if (isSelfTarget && (mustChangePassword === false || must_change_password === false)) {
       pbUserPayload.must_change_password = false;
     }
@@ -3259,8 +3346,19 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           isLevel2Approver !== undefined ||
           is_level2_approver !== undefined ||
           isFinalApprover !== undefined ||
-          is_final_approver !== undefined)
+          is_final_approver !== undefined ||
+          canApproveLeave !== undefined ||
+          can_approve_leave !== undefined)
     );
+    const computedCanApproveLeave = hasApproverFlagWrite
+      ? canApproveLeave !== undefined || can_approve_leave !== undefined
+        ? Boolean(canApproveLeave ?? can_approve_leave)
+        : Boolean(
+            (isLevel1Approver ?? is_level1_approver) ||
+              (isLevel2Approver ?? is_level2_approver) ||
+              (isFinalApprover ?? is_final_approver)
+          )
+      : undefined;
     const nextApproverFlagsPatch: Record<string, any> = hasApproverFlagWrite
       ? {
           ...(isLevel1Approver !== undefined || is_level1_approver !== undefined
@@ -3279,6 +3377,12 @@ const handleUserUpdate = async (req: Request, res: Response) => {
             ? {
                 isFinalApprover: Boolean(isFinalApprover ?? is_final_approver),
                 is_final_approver: Boolean(isFinalApprover ?? is_final_approver),
+              }
+            : {}),
+          ...(computedCanApproveLeave !== undefined
+            ? {
+                canApproveLeave: computedCanApproveLeave,
+                can_approve_leave: computedCanApproveLeave,
               }
             : {}),
           approverFlagsUpdatedAt: nowIso,
@@ -3345,8 +3449,16 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       } as any);
     }
 
-    // Keep server-mirrored HR employees in sync when approver flags are updated via Super Admin user edit
+    // Keep server-mirrored HR employees AND PocketBase `employees.can_approve_leave` in sync when approver flags are updated via Super Admin user edit
     if (hasApproverFlagWrite) {
+      let pbEmpTargetId = String(
+        req.body?.employeeId ||
+          req.body?.employee_id ||
+          existingProfile?.employee_id ||
+          (existingDbUser as any)?.employeeId ||
+          (existingDbUser as any)?.employee_id ||
+          ''
+      ).trim();
       const mirroredEmps: any[] = Array.isArray((db as any).employees) ? [...(db as any).employees] : [];
       let matchedEmpInDb = false;
       const updatedMirroredEmps = mirroredEmps.map((emp: any) => {
@@ -3356,12 +3468,19 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         const isMatch =
           (finalRecordId && (empUid === finalRecordId || empId === finalRecordId)) ||
           (targetId && (empUid === targetId || empId === targetId)) ||
+          (pbEmpTargetId && empId === pbEmpTargetId) ||
           (finalEmail && empEmail === finalEmail) ||
           (lookupPreviousEmail && empEmail === lookupPreviousEmail);
         if (!isMatch) return emp;
         matchedEmpInDb = true;
+        if (!pbEmpTargetId && /^[a-zA-Z0-9]{15}$/.test(empId)) {
+          pbEmpTargetId = empId;
+        }
         return {
           ...emp,
+          ...(nextApproverFlagsPatch.can_approve_leave !== undefined
+            ? { can_approve_leave: Boolean(nextApproverFlagsPatch.can_approve_leave) }
+            : {}),
           ...(nextApproverFlagsPatch.is_level1_approver !== undefined
             ? { is_level1_approver: nextApproverFlagsPatch.is_level1_approver }
             : {}),
@@ -3377,6 +3496,53 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       });
       if (matchedEmpInDb) {
         (db as any).employees = updatedMirroredEmps;
+      }
+
+      if (effectivePbToken) {
+        try {
+          if (!/^[a-zA-Z0-9]{15}$/.test(pbEmpTargetId)) {
+            const pbEmpsList = await pbListCollection<any>('employees', effectivePbToken);
+            const matchedPbEmp = pbEmpsList.find((e: any) => {
+              const eid = String(e?.id || '').trim();
+              const euid = String(e?.user_id || '').trim();
+              const eem = String(e?.email || '').trim().toLowerCase();
+              return Boolean(
+                (finalRecordId && (euid === finalRecordId || eid === finalRecordId)) ||
+                  (targetId && (euid === targetId || eid === targetId)) ||
+                  (finalEmail && eem === finalEmail) ||
+                  (lookupPreviousEmail && eem === lookupPreviousEmail)
+              );
+            });
+            if (matchedPbEmp?.id && /^[a-zA-Z0-9]{15}$/.test(String(matchedPbEmp.id))) {
+              pbEmpTargetId = String(matchedPbEmp.id);
+            }
+          }
+          if (/^[a-zA-Z0-9]{15}$/.test(pbEmpTargetId)) {
+            await pbRequest<any>(
+              `/api/collections/employees/records/${encodeURIComponent(pbEmpTargetId)}`,
+              {
+                method: 'PATCH',
+                token: effectivePbToken,
+                body: {
+                  ...(nextApproverFlagsPatch.can_approve_leave !== undefined
+                    ? { can_approve_leave: Boolean(nextApproverFlagsPatch.can_approve_leave) }
+                    : {}),
+                  ...(nextApproverFlagsPatch.is_level1_approver !== undefined
+                    ? { is_level1_approver: Boolean(nextApproverFlagsPatch.is_level1_approver) }
+                    : {}),
+                  ...(nextApproverFlagsPatch.is_level2_approver !== undefined
+                    ? { is_level2_approver: Boolean(nextApproverFlagsPatch.is_level2_approver) }
+                    : {}),
+                  ...(nextApproverFlagsPatch.is_final_approver !== undefined
+                    ? { is_final_approver: Boolean(nextApproverFlagsPatch.is_final_approver) }
+                    : {}),
+                },
+              }
+            ).catch(() => null);
+          }
+        } catch {
+          // non-fatal PB employees sync
+        }
       }
     }
     writeDatabase(db);
@@ -5251,12 +5417,22 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
           is_employee: emp?.is_employee !== undefined ? Boolean(emp.is_employee) : true,
           has_user_account: true,
           is_system_user: true,
-          is_level1_approver: Boolean(emp?.is_level1_approver ?? emp?.isLevel1Approver),
-          isLevel1Approver: Boolean(emp?.is_level1_approver ?? emp?.isLevel1Approver),
-          is_level2_approver: Boolean(emp?.is_level2_approver ?? emp?.isLevel2Approver),
-          isLevel2Approver: Boolean(emp?.is_level2_approver ?? emp?.isLevel2Approver),
-          is_final_approver: Boolean(emp?.is_final_approver ?? emp?.isFinalApprover),
-          isFinalApprover: Boolean(emp?.is_final_approver ?? emp?.isFinalApprover),
+          is_level1_approver: Boolean(emp?.is_level1_approver ?? emp?.isLevel1Approver ?? (emp?.can_approve_leave === true && !emp?.is_level2_approver && !emp?.is_final_approver)),
+          isLevel1Approver: Boolean(emp?.is_level1_approver ?? emp?.isLevel1Approver ?? (emp?.can_approve_leave === true && !emp?.is_level2_approver && !emp?.is_final_approver)),
+          is_level2_approver: Boolean(emp?.is_level2_approver ?? emp?.isLevel2Approver ?? (emp?.can_approve_leave === true && !emp?.is_level1_approver && !emp?.is_final_approver)),
+          isLevel2Approver: Boolean(emp?.is_level2_approver ?? emp?.isLevel2Approver ?? (emp?.can_approve_leave === true && !emp?.is_level1_approver && !emp?.is_final_approver)),
+          is_final_approver: Boolean(emp?.is_final_approver ?? emp?.isFinalApprover ?? (emp?.can_approve_leave === true && !emp?.is_level1_approver && !emp?.is_level2_approver)),
+          isFinalApprover: Boolean(emp?.is_final_approver ?? emp?.isFinalApprover ?? (emp?.can_approve_leave === true && !emp?.is_level1_approver && !emp?.is_level2_approver)),
+          can_approve_leave: Boolean(
+            emp?.can_approve_leave ??
+              emp?.canApproveLeave ??
+              (emp?.is_level1_approver || emp?.is_level2_approver || emp?.is_final_approver)
+          ),
+          canApproveLeave: Boolean(
+            emp?.can_approve_leave ??
+              emp?.canApproveLeave ??
+              (emp?.is_level1_approver || emp?.is_level2_approver || emp?.is_final_approver)
+          ),
           ...(emp?.approverFlagsUpdatedAt ? { approverFlagsUpdatedAt: String(emp.approverFlagsUpdatedAt) } : {}),
           date_of_birth:
             emp?.date_of_birth || emp?.birth_date || emp?.dob || emp?.birthday || undefined,
@@ -5359,6 +5535,10 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       const resolvedL1 = Boolean(mergedUserFlags.is_level1_approver);
       const resolvedL2 = Boolean(mergedUserFlags.is_level2_approver);
       const resolvedFinal = Boolean(mergedUserFlags.is_final_approver);
+      const resolvedCanApprove =
+        mergedUserFlags.can_approve_leave !== undefined
+          ? Boolean(mergedUserFlags.can_approve_leave)
+          : Boolean(resolvedL1 || resolvedL2 || resolvedFinal);
 
       mergedByEmail.set(em, {
         ...prev,
@@ -5396,6 +5576,8 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         isLevel2Approver: resolvedL2,
         is_final_approver: resolvedFinal,
         isFinalApprover: resolvedFinal,
+        can_approve_leave: resolvedCanApprove,
+        canApproveLeave: resolvedCanApprove,
         ...(mergedUserFlags.approverFlagsUpdatedAt
           ? { approverFlagsUpdatedAt: mergedUserFlags.approverFlagsUpdatedAt }
           : {}),
@@ -5919,9 +6101,12 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
         actorTitleNorm.includes('administration') ||
         actorTitleNorm.includes('executive') ||
         Boolean(
-          verifiedPbActor.is_level1_approver ||
+          verifiedPbActor.can_approve_leave ||
+            verifiedPbActor.is_level1_approver ||
             verifiedPbActor.is_level2_approver ||
             verifiedPbActor.is_final_approver ||
+            matchedDbUser?.canApproveLeave ||
+            matchedDbUser?.can_approve_leave ||
             matchedDbUser?.isLevel1Approver ||
             matchedDbUser?.isLevel2Approver ||
             matchedDbUser?.isFinalApprover
@@ -6287,10 +6472,13 @@ const handleLeaveWorkflowAction = async (
 
     const isAuthorizedUnassignedApprover = Boolean(
       actorRole.isSuperAdmin ||
+        verifiedPbActor.can_approve_leave ||
         verifiedPbActor.is_level1_approver ||
         verifiedPbActor.is_level2_approver ||
         verifiedPbActor.is_final_approver ||
         verifiedPbActor.is_branch_admin ||
+        matchedDbUser?.canApproveLeave ||
+        matchedDbUser?.can_approve_leave ||
         matchedDbUser?.isLevel1Approver ||
         matchedDbUser?.isLevel2Approver ||
         matchedDbUser?.isFinalApprover ||
@@ -6704,6 +6892,8 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         : {}),
     };
     if (isAssistantActor) {
+      delete sanitizedPayload.can_approve_leave;
+      delete sanitizedPayload.canApproveLeave;
       delete sanitizedPayload.is_level1_approver;
       delete sanitizedPayload.is_level2_approver;
       delete sanitizedPayload.is_final_approver;
@@ -6720,12 +6910,30 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
     const canSyncApproverFlags = !isAssistantActor;
     const hasExplicitApproverFlags = Boolean(
       canSyncApproverFlags &&
-        (sanitizedPayload.is_level1_approver !== undefined ||
+        (sanitizedPayload.can_approve_leave !== undefined ||
+          sanitizedPayload.canApproveLeave !== undefined ||
+          sanitizedPayload.is_level1_approver !== undefined ||
           sanitizedPayload.is_level2_approver !== undefined ||
           sanitizedPayload.is_final_approver !== undefined)
     );
+    const resolvedCanApproveForSave = hasExplicitApproverFlags
+      ? sanitizedPayload.can_approve_leave !== undefined || sanitizedPayload.canApproveLeave !== undefined
+        ? Boolean(sanitizedPayload.can_approve_leave ?? sanitizedPayload.canApproveLeave)
+        : Boolean(
+            sanitizedPayload.is_level1_approver ||
+              sanitizedPayload.is_level2_approver ||
+              sanitizedPayload.is_final_approver
+          )
+      : undefined;
+    if (hasExplicitApproverFlags && resolvedCanApproveForSave !== undefined) {
+      sanitizedPayload.can_approve_leave = resolvedCanApproveForSave;
+      delete sanitizedPayload.canApproveLeave;
+    }
     const authoritativeEmployeeFlagOverlay: Record<string, any> = hasExplicitApproverFlags
       ? {
+          ...(resolvedCanApproveForSave !== undefined
+            ? { can_approve_leave: resolvedCanApproveForSave }
+            : {}),
           ...(sanitizedPayload.is_level1_approver !== undefined
             ? { is_level1_approver: Boolean(sanitizedPayload.is_level1_approver) }
             : {}),
@@ -6976,6 +7184,9 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       }
     }
     if (canSyncApproverFlags) {
+      if (resolvedCanApproveForSave !== undefined) {
+        userSyncPatch.can_approve_leave = resolvedCanApproveForSave;
+      }
       if (sanitizedPayload.is_level1_approver !== undefined) {
         userSyncPatch.is_level1_approver = Boolean(sanitizedPayload.is_level1_approver);
       }
@@ -7029,6 +7240,9 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
                   is_suspended: String(sanitizedPayload.status).trim().toLowerCase() === 'inactive',
                 }
               : {}),
+            ...(canSyncApproverFlags && resolvedCanApproveForSave !== undefined
+              ? { canApproveLeave: resolvedCanApproveForSave, can_approve_leave: resolvedCanApproveForSave }
+              : {}),
             ...(canSyncApproverFlags && sanitizedPayload.is_level1_approver !== undefined
               ? { isLevel1Approver: Boolean(sanitizedPayload.is_level1_approver), is_level1_approver: Boolean(sanitizedPayload.is_level1_approver) }
               : {}),
@@ -7072,6 +7286,9 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
             ...(finalEmpId ? { employeeId: finalEmpId, employee_id: finalEmpId } : {}),
             ...(sanitizedPayload.date_of_birth !== undefined
               ? { date_of_birth: sanitizedPayload.date_of_birth, dateOfBirth: sanitizedPayload.date_of_birth }
+              : {}),
+            ...(canSyncApproverFlags && resolvedCanApproveForSave !== undefined
+              ? { canApproveLeave: resolvedCanApproveForSave, can_approve_leave: resolvedCanApproveForSave }
               : {}),
             ...(canSyncApproverFlags && sanitizedPayload.is_level1_approver !== undefined
               ? { isLevel1Approver: Boolean(sanitizedPayload.is_level1_approver), is_level1_approver: Boolean(sanitizedPayload.is_level1_approver) }
@@ -8015,6 +8232,8 @@ function hasBroadRequisitionRelayVisibility(
   const boolFlags = [
     pbUser?.is_super_admin,
     pbUser?.isSuperAdmin,
+    pbUser?.can_approve_leave,
+    pbUser?.canApproveLeave,
     pbUser?.is_level1_approver,
     pbUser?.isLevel1Approver,
     pbUser?.is_level2_approver,
@@ -8025,12 +8244,15 @@ function hasBroadRequisitionRelayVisibility(
     pbUser?.isBranchAdmin,
     matchedDbUser?.isSuperAdmin,
     matchedDbUser?.is_super_admin,
+    matchedDbUser?.canApproveLeave,
+    matchedDbUser?.can_approve_leave,
     matchedDbUser?.isLevel1Approver,
     matchedDbUser?.isLevel2Approver,
     matchedDbUser?.isFinalApprover,
     matchedDbUser?.isBranchAdmin,
     matchedPbEmployee?.is_super_admin,
     matchedPbEmployee?.isSuperAdmin,
+    matchedPbEmployee?.can_approve_leave,
     matchedPbEmployee?.is_level1_approver,
     matchedPbEmployee?.is_level2_approver,
     matchedPbEmployee?.is_final_approver,
@@ -8897,14 +9119,18 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
 
     const isAnyApprover = Boolean(
       broadVisibility ||
+        verifiedUser?.can_approve_leave ||
         verifiedUser?.is_final_approver ||
         verifiedUser?.is_level1_approver ||
         verifiedUser?.is_level2_approver ||
         verifiedUser?.is_branch_admin ||
+        matchedDbUser?.canApproveLeave ||
+        matchedDbUser?.can_approve_leave ||
         matchedDbUser?.isFinalApprover ||
         matchedDbUser?.isLevel1Approver ||
         matchedDbUser?.isLevel2Approver ||
         matchedDbUser?.isBranchAdmin ||
+        matchedPbEmployee?.can_approve_leave ||
         matchedPbEmployee?.is_final_approver ||
         matchedPbEmployee?.is_level1_approver ||
         matchedPbEmployee?.is_level2_approver ||

@@ -169,6 +169,7 @@ export interface UnifiedStaffMember {
   isLevel1Approver: boolean;
   isLevel2Approver: boolean;
   isFinalApprover: boolean;
+  canApproveLeave?: boolean;
   canImportMortgages: boolean;
   mustChangePassword: boolean;
   isSuspended: boolean;
@@ -974,9 +975,65 @@ export function mergeUnifiedStaffRecords(
       return false;
     };
 
-    const isLevel1Approver = resolveApproverBoolean('is_level1_approver', 'isLevel1Approver');
-    const isLevel2Approver = resolveApproverBoolean('is_level2_approver', 'isLevel2Approver');
-    const isFinalApprover = resolveApproverBoolean('is_final_approver', 'isFinalApprover');
+    const rawL1 = resolveApproverBoolean('is_level1_approver', 'isLevel1Approver');
+    const rawL2 = resolveApproverBoolean('is_level2_approver', 'isLevel2Approver');
+    const rawFinal = resolveApproverBoolean('is_final_approver', 'isFinalApprover');
+    const resolveCanApproveLeave = (): boolean | undefined => {
+      if (ov.can_approve_leave !== undefined || ov.canApproveLeave !== undefined) {
+        return Boolean(ov.can_approve_leave ?? ov.canApproveLeave);
+      }
+      const empFlagMs = Date.parse(String(e?.approverFlagsUpdatedAt || '')) || 0;
+      const userFlagMs = Date.parse(String(u?.approverFlagsUpdatedAt || '')) || 0;
+      const empUpdatedMs = Date.parse(String(e?.updated || e?.updated_at || '')) || 0;
+      const hasEmpCan = typeof e.can_approve_leave === 'boolean' || typeof e.canApproveLeave === 'boolean';
+      const hasUserCan = typeof u.can_approve_leave === 'boolean' || typeof u.canApproveLeave === 'boolean';
+      if (hasEmpCan && hasUserCan) {
+        if (userFlagMs > empFlagMs && userFlagMs >= empUpdatedMs - 5000) {
+          return Boolean(u.can_approve_leave ?? u.canApproveLeave);
+        }
+        return Boolean(e.can_approve_leave ?? e.canApproveLeave);
+      }
+      if (hasEmpCan) {
+        if (userFlagMs > empFlagMs && userFlagMs > empUpdatedMs + 5000 && (rawL1 || rawL2 || rawFinal)) {
+          return true;
+        }
+        return Boolean(e.can_approve_leave ?? e.canApproveLeave);
+      }
+      if (hasUserCan) {
+        return Boolean(u.can_approve_leave ?? u.canApproveLeave);
+      }
+      if (
+        cluster.fallbackRow &&
+        (typeof cluster.fallbackRow.can_approve_leave === 'boolean' ||
+          typeof cluster.fallbackRow.canApproveLeave === 'boolean')
+      ) {
+        return Boolean(cluster.fallbackRow.can_approve_leave ?? cluster.fallbackRow.canApproveLeave);
+      }
+      return undefined;
+    };
+    const explicitCanApprove = resolveCanApproveLeave();
+    const canApproveLeave =
+      explicitCanApprove !== undefined
+        ? explicitCanApprove
+        : Boolean(rawL1 || rawL2 || rawFinal);
+    const isLevel1Approver =
+      explicitCanApprove === false
+        ? false
+        : explicitCanApprove === true && !rawL1 && !rawL2 && !rawFinal
+        ? true
+        : rawL1;
+    const isLevel2Approver =
+      explicitCanApprove === false
+        ? false
+        : explicitCanApprove === true && !rawL1 && !rawL2 && !rawFinal
+        ? true
+        : rawL2;
+    const isFinalApprover =
+      explicitCanApprove === false
+        ? false
+        : explicitCanApprove === true && !rawL1 && !rawL2 && !rawFinal
+        ? true
+        : rawFinal;
 
     return {
       key: uniqueKey,
@@ -1008,6 +1065,7 @@ export function mergeUnifiedStaffRecords(
       isLevel1Approver,
       isLevel2Approver,
       isFinalApprover,
+      canApproveLeave,
       canImportMortgages: Boolean(
         roleMeta.isSuperAdmin || u.can_import_mortgages || u.canImportMortgages
       ),
@@ -1046,6 +1104,12 @@ export function unifiedMemberToUser(member: UnifiedStaffMember): User {
     is_level2_approver: member.isLevel2Approver,
     isFinalApprover: member.isFinalApprover,
     is_final_approver: member.isFinalApprover,
+    canApproveLeave: Boolean(
+      member.canApproveLeave ?? (member.isLevel1Approver || member.isLevel2Approver || member.isFinalApprover)
+    ),
+    can_approve_leave: Boolean(
+      member.canApproveLeave ?? (member.isLevel1Approver || member.isLevel2Approver || member.isFinalApprover)
+    ),
     can_import_mortgages: member.canImportMortgages,
     canImportMortgages: member.canImportMortgages,
     isSuspended: member.isSuspended,
@@ -1083,6 +1147,12 @@ export function unifiedMemberToBranchStaff(member: UnifiedStaffMember): BranchSt
     isLevel1Approver: member.isLevel1Approver,
     isLevel2Approver: member.isLevel2Approver,
     isFinalApprover: member.isFinalApprover,
+    canApproveLeave: Boolean(
+      member.canApproveLeave ?? (member.isLevel1Approver || member.isLevel2Approver || member.isFinalApprover)
+    ),
+    can_approve_leave: Boolean(
+      member.canApproveLeave ?? (member.isLevel1Approver || member.isLevel2Approver || member.isFinalApprover)
+    ),
   };
 }
 
@@ -1177,11 +1247,23 @@ export async function loadUnifiedDirectory(options?: {
                     const existingRow = rows[matchIdx];
                     const serverFlagMs = Date.parse(String(item.approverFlagsUpdatedAt || '')) || 0;
                     const existingFlagMs = Date.parse(String(existingRow?.approverFlagsUpdatedAt || '')) || 0;
+                    const existingUpdatedMs = Date.parse(String(existingRow?.updated || existingRow?.updated_at || '')) || 0;
+                    const existingHasExplicitCan = typeof existingRow?.can_approve_leave === 'boolean';
                     const existingMissingFlags =
+                      !existingHasExplicitCan &&
                       existingRow?.is_level1_approver === undefined &&
                       existingRow?.is_level2_approver === undefined &&
                       existingRow?.is_final_approver === undefined;
+                    const serverCanApprove =
+                      item.can_approve_leave !== undefined
+                        ? Boolean(item.can_approve_leave)
+                        : item.canApproveLeave !== undefined
+                        ? Boolean(item.canApproveLeave)
+                        : undefined;
                     if (serverFlagMs >= existingFlagMs && (serverFlagMs > 0 || existingMissingFlags)) {
+                      const preserveExistingCan =
+                        existingHasExplicitCan &&
+                        !(serverFlagMs > 0 && serverFlagMs >= existingUpdatedMs - 5000);
                       rows[matchIdx] = {
                         ...existingRow,
                         ...(item.is_level1_approver !== undefined
@@ -1192,6 +1274,9 @@ export async function loadUnifiedDirectory(options?: {
                           : {}),
                         ...(item.is_final_approver !== undefined
                           ? { is_final_approver: Boolean(item.is_final_approver) }
+                          : {}),
+                        ...(!preserveExistingCan && serverCanApprove !== undefined
+                          ? { can_approve_leave: serverCanApprove }
                           : {}),
                         ...(item.approverFlagsUpdatedAt
                           ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
@@ -1323,6 +1408,13 @@ export async function loadUnifiedDirectory(options?: {
                         is_final_approver: preferServerApproverFlags
                           ? (p.is_final_approver ?? p.isFinalApprover ?? existingPb.is_final_approver)
                           : (existingPb.is_final_approver ?? p.is_final_approver),
+                        ...(p.can_approve_leave !== undefined || p.canApproveLeave !== undefined || existingPb.can_approve_leave !== undefined
+                          ? {
+                              can_approve_leave: preferServerApproverFlags
+                                ? (p.can_approve_leave ?? p.canApproveLeave ?? existingPb.can_approve_leave)
+                                : (existingPb.can_approve_leave ?? p.can_approve_leave ?? p.canApproveLeave),
+                            }
+                          : {}),
                         ...(p.approverFlagsUpdatedAt
                           ? { approverFlagsUpdatedAt: p.approverFlagsUpdatedAt }
                           : {}),
@@ -1475,6 +1567,9 @@ export async function loadUnifiedDirectory(options?: {
           is_level1_approver: m.isLevel1Approver,
           is_level2_approver: m.isLevel2Approver,
           is_final_approver: m.isFinalApprover,
+          can_approve_leave: Boolean(
+            m.canApproveLeave ?? (m.isLevel1Approver || m.isLevel2Approver || m.isFinalApprover)
+          ),
         }));
       const reMerged = mergeUnifiedStaffRecords(baseUsers, baseEmps, {
         fallbackUsers: activeFallbackUsers,

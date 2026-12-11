@@ -755,6 +755,7 @@ export async function safePbDelete(
 }
 
 const OPTIONAL_USER_EXTRA_FIELDS = [
+  'can_approve_leave',
   'is_level1_approver',
   'is_level2_approver',
   'is_final_approver',
@@ -785,6 +786,9 @@ function normalizeReturnedUserRoleRecord(record: any, requestedPayload: Record<s
       : {}),
     ...(requestedPayload?.suspended_reason !== undefined
       ? { suspended_reason: requestedPayload.suspended_reason }
+      : {}),
+    ...(requestedPayload?.can_approve_leave !== undefined
+      ? { can_approve_leave: Boolean(requestedPayload.can_approve_leave) }
       : {}),
     ...(requestedPayload?.is_level1_approver !== undefined
       ? { is_level1_approver: Boolean(requestedPayload.is_level1_approver) }

@@ -394,6 +394,8 @@ export const AccessRolesManager: React.FC = () => {
         is_level2_approver: userIsLevel2Approver,
         isFinalApprover: userIsFinalApprover,
         is_final_approver: userIsFinalApprover,
+        canApproveLeave: Boolean(userIsLevel1Approver || userIsLevel2Approver || userIsFinalApprover),
+        can_approve_leave: Boolean(userIsLevel1Approver || userIsLevel2Approver || userIsFinalApprover),
       });
 
       if (result.success) {

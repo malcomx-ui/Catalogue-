@@ -187,6 +187,7 @@ export interface HrEmployee {
   is_level1_approver?: boolean;
   is_level2_approver?: boolean;
   is_final_approver?: boolean;
+  can_approve_leave?: boolean;
   approverFlagsUpdatedAt?: string | null;
   /** Client-only connection metadata */
   source?: 'hr_synced' | 'hr_only' | 'firm_profile';
@@ -887,6 +888,7 @@ interface RawFirmUserProfile {
   is_level1_approver?: boolean | null;
   is_level2_approver?: boolean | null;
   is_final_approver?: boolean | null;
+  can_approve_leave?: boolean | null;
   approverFlagsUpdatedAt?: string | null;
 }
 
@@ -1035,6 +1037,9 @@ async function fetchConnectedFirmProfiles(
                     ...(item.is_final_approver !== undefined || item.isFinalApprover !== undefined
                       ? { is_final_approver: Boolean(item.is_final_approver ?? item.isFinalApprover) }
                       : {}),
+                    ...(item.can_approve_leave !== undefined || item.canApproveLeave !== undefined
+                      ? { can_approve_leave: Boolean(item.can_approve_leave ?? item.canApproveLeave) }
+                      : {}),
                     ...(item.approverFlagsUpdatedAt
                       ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
                       : {}),
@@ -1087,6 +1092,9 @@ async function fetchConnectedFirmProfiles(
           is_level1_approver: Boolean(row.is_level1_approver ?? row.isLevel1Approver),
           is_level2_approver: Boolean(row.is_level2_approver ?? row.isLevel2Approver),
           is_final_approver: Boolean(row.is_final_approver ?? row.isFinalApprover),
+          ...(row.can_approve_leave !== undefined || row.canApproveLeave !== undefined
+            ? { can_approve_leave: Boolean(row.can_approve_leave ?? row.canApproveLeave) }
+            : {}),
           approverFlagsUpdatedAt: row.approverFlagsUpdatedAt || null,
         };
         const emailKey = String(mapped.email || '').trim().toLowerCase();
@@ -1131,6 +1139,9 @@ async function fetchConnectedFirmProfiles(
           is_level1_approver: Boolean(u.isLevel1Approver ?? u.is_level1_approver),
           is_level2_approver: Boolean(u.isLevel2Approver ?? u.is_level2_approver),
           is_final_approver: Boolean(u.isFinalApprover ?? u.is_final_approver),
+          ...(u.canApproveLeave !== undefined || u.can_approve_leave !== undefined
+            ? { can_approve_leave: Boolean(u.canApproveLeave ?? u.can_approve_leave) }
+            : {}),
         });
       }
     });
@@ -1249,6 +1260,34 @@ function mergeEmployeesWithFirmProfiles(
         ? matchedProfile?.approverFlagsUpdatedAt || emp.approverFlagsUpdatedAt || null
         : emp.approverFlagsUpdatedAt || matchedProfile?.approverFlagsUpdatedAt || null;
 
+    const rawMergedL1 = pickMergedFlag('is_level1_approver');
+    const rawMergedL2 = pickMergedFlag('is_level2_approver');
+    const rawMergedFinal = pickMergedFlag('is_final_approver');
+    const explicitMergedCanApprove: boolean | undefined =
+      typeof (override as any).can_approve_leave === 'boolean'
+        ? (override as any).can_approve_leave
+        : typeof emp.can_approve_leave === 'boolean'
+        ? profileFlagMs > empFlagMs &&
+          profileFlagMs >= empUpdatedMs - 5000 &&
+          typeof matchedProfile?.can_approve_leave === 'boolean'
+          ? matchedProfile.can_approve_leave
+          : emp.can_approve_leave
+        : typeof matchedProfile?.can_approve_leave === 'boolean'
+        ? matchedProfile.can_approve_leave
+        : undefined;
+    const mergedCanApproveLeave =
+      explicitMergedCanApprove !== undefined
+        ? explicitMergedCanApprove
+        : Boolean(rawMergedL1 || rawMergedL2 || rawMergedFinal);
+    const hydrateAllMergedFromCan =
+      explicitMergedCanApprove === true && !rawMergedL1 && !rawMergedL2 && !rawMergedFinal;
+    const mergedL1 =
+      explicitMergedCanApprove === false ? false : hydrateAllMergedFromCan ? true : rawMergedL1;
+    const mergedL2 =
+      explicitMergedCanApprove === false ? false : hydrateAllMergedFromCan ? true : rawMergedL2;
+    const mergedFinal =
+      explicitMergedCanApprove === false ? false : hydrateAllMergedFromCan ? true : rawMergedFinal;
+
     const mergedRow: HrEmployee = {
       ...emp,
       ...override,
@@ -1259,9 +1298,10 @@ function mergeEmployeesWithFirmProfiles(
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasSystemAccount,
       is_system_user: hasSystemAccount,
-      is_level1_approver: pickMergedFlag('is_level1_approver'),
-      is_level2_approver: pickMergedFlag('is_level2_approver'),
-      is_final_approver: pickMergedFlag('is_final_approver'),
+      can_approve_leave: mergedCanApproveLeave,
+      is_level1_approver: mergedL1,
+      is_level2_approver: mergedL2,
+      is_final_approver: mergedFinal,
       approverFlagsUpdatedAt: mergedFlagUpdatedAt,
       source: hasSystemAccount ? 'hr_synced' : 'hr_only',
       linked_profile_id: hasSystemAccount ? (matchedProfile?.id || linkedUid) : null,
@@ -1353,6 +1393,16 @@ function mergeEmployeesWithFirmProfiles(
           is_level1_approver: Boolean(override.is_level1_approver ?? profile.is_level1_approver),
           is_level2_approver: Boolean(override.is_level2_approver ?? profile.is_level2_approver),
           is_final_approver: Boolean(override.is_final_approver ?? profile.is_final_approver),
+          can_approve_leave: Boolean(
+            (override as any).can_approve_leave ??
+              profile.can_approve_leave ??
+              (override.is_level1_approver ||
+                override.is_level2_approver ||
+                override.is_final_approver ||
+                profile.is_level1_approver ||
+                profile.is_level2_approver ||
+                profile.is_final_approver)
+          ),
           source: 'firm_profile',
           linked_profile_id: profile.id,
         });
@@ -2120,6 +2170,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   is_level1_approver: Boolean(u.isLevel1Approver ?? u.is_level1_approver),
                   is_level2_approver: Boolean(u.isLevel2Approver ?? u.is_level2_approver),
                   is_final_approver: Boolean(u.isFinalApprover ?? u.is_final_approver),
+                  can_approve_leave: Boolean(
+                    u.canApproveLeave ??
+                      u.can_approve_leave ??
+                      (u.isLevel1Approver ||
+                        u.is_level1_approver ||
+                        u.isLevel2Approver ||
+                        u.is_level2_approver ||
+                        u.isFinalApprover ||
+                        u.is_final_approver)
+                  ),
                   source: hasSys ? ('hr_synced' as const) : ('hr_only' as const),
                 };
               });
@@ -2214,6 +2274,16 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     is_level1_approver: Boolean(u.isLevel1Approver ?? u.is_level1_approver),
                     is_level2_approver: Boolean(u.isLevel2Approver ?? u.is_level2_approver),
                     is_final_approver: Boolean(u.isFinalApprover ?? u.is_final_approver),
+                    can_approve_leave: Boolean(
+                      u.canApproveLeave ??
+                        u.can_approve_leave ??
+                        (u.isLevel1Approver ||
+                          u.is_level1_approver ||
+                          u.isLevel2Approver ||
+                          u.is_level2_approver ||
+                          u.isFinalApprover ||
+                          u.is_final_approver)
+                    ),
                     source: hasSys ? ('hr_synced' as const) : ('hr_only' as const),
                   };
                 })
@@ -2599,21 +2669,50 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         branches[0]?.id ||
         'kla-hq',
       user_password: 'MK@Law2026',
-      is_level1_approver: Boolean(
-        emp.approverFlagsUpdatedAt
-          ? emp.is_level1_approver
-          : (emp.is_level1_approver || matchedUser?.isLevel1Approver || matchedUser?.is_level1_approver)
-      ),
-      is_level2_approver: Boolean(
-        emp.approverFlagsUpdatedAt
-          ? emp.is_level2_approver
-          : (emp.is_level2_approver || matchedUser?.isLevel2Approver || matchedUser?.is_level2_approver)
-      ),
-      is_final_approver: Boolean(
-        emp.approverFlagsUpdatedAt
-          ? emp.is_final_approver
-          : (emp.is_final_approver || matchedUser?.isFinalApprover || matchedUser?.is_final_approver)
-      ),
+      ...(() => {
+        const rawL1 = Boolean(
+          emp.approverFlagsUpdatedAt
+            ? emp.is_level1_approver
+            : (emp.is_level1_approver || matchedUser?.isLevel1Approver || matchedUser?.is_level1_approver)
+        );
+        const rawL2 = Boolean(
+          emp.approverFlagsUpdatedAt
+            ? emp.is_level2_approver
+            : (emp.is_level2_approver || matchedUser?.isLevel2Approver || matchedUser?.is_level2_approver)
+        );
+        const rawFinal = Boolean(
+          emp.approverFlagsUpdatedAt
+            ? emp.is_final_approver
+            : (emp.is_final_approver || matchedUser?.isFinalApprover || matchedUser?.is_final_approver)
+        );
+        const explicitCanApprove =
+          typeof emp.can_approve_leave === 'boolean'
+            ? emp.can_approve_leave
+            : typeof matchedUser?.can_approve_leave === 'boolean'
+            ? matchedUser.can_approve_leave
+            : typeof matchedUser?.canApproveLeave === 'boolean'
+            ? matchedUser.canApproveLeave
+            : undefined;
+        if (explicitCanApprove === false) {
+          return {
+            is_level1_approver: false,
+            is_level2_approver: false,
+            is_final_approver: false,
+          };
+        }
+        if (explicitCanApprove === true && !rawL1 && !rawL2 && !rawFinal) {
+          return {
+            is_level1_approver: true,
+            is_level2_approver: true,
+            is_final_approver: true,
+          };
+        }
+        return {
+          is_level1_approver: rawL1,
+          is_level2_approver: rawL2,
+          is_final_approver: rawFinal,
+        };
+      })(),
     });
     const cachedInitAllocs = readCachedInitialLeaveAllocations();
     const candidateKeys = [
@@ -2783,6 +2882,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const effectiveFinal = isFinanceAssistant && editingEmployee
       ? Boolean(editingEmployee.is_final_approver)
       : Boolean(empForm.is_final_approver);
+    const effectiveCanApproveLeave = isFinanceAssistant && editingEmployee
+      ? Boolean(
+          editingEmployee.can_approve_leave ??
+            (editingEmployee.is_level1_approver ||
+              editingEmployee.is_level2_approver ||
+              editingEmployee.is_final_approver)
+        )
+      : Boolean(effectiveL1 || effectiveL2 || effectiveFinal);
 
     const payload: Record<string, any> = {
       full_name: resolvedFullName,
@@ -2810,6 +2917,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       ...(isFinanceAssistant
         ? {}
         : {
+            can_approve_leave: effectiveCanApproveLeave,
             is_level1_approver: effectiveL1,
             is_level2_approver: effectiveL2,
             is_final_approver: effectiveFinal,
@@ -2845,7 +2953,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       Boolean(empForm.has_user_account) === Boolean(editingEmployee.has_user_account) &&
       Boolean(empForm.is_level1_approver) === Boolean(editingEmployee.is_level1_approver) &&
       Boolean(empForm.is_level2_approver) === Boolean(editingEmployee.is_level2_approver) &&
-      Boolean(empForm.is_final_approver) === Boolean(editingEmployee.is_final_approver)
+      Boolean(empForm.is_final_approver) === Boolean(editingEmployee.is_final_approver) &&
+      effectiveCanApproveLeave ===
+        Boolean(
+          editingEmployee.can_approve_leave ??
+            (editingEmployee.is_level1_approver ||
+              editingEmployee.is_level2_approver ||
+              editingEmployee.is_final_approver)
+        )
     );
 
     if (isBirthdayOnlyChange && editingEmployee) {
@@ -3112,6 +3227,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           ...(nextDobInput !== previousDobInput ? dobPersistencePayload : {}),
           ...(!isFinanceAssistant
             ? {
+                can_approve_leave: effectiveCanApproveLeave,
                 is_level1_approver: effectiveL1,
                 is_level2_approver: effectiveL2,
                 is_final_approver: effectiveFinal,
@@ -3137,6 +3253,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             date_of_birth: returnedDob,
             ...(!isFinanceAssistant
               ? {
+                  can_approve_leave: effectiveCanApproveLeave,
                   is_level1_approver: effectiveL1,
                   is_level2_approver: effectiveL2,
                   is_final_approver: effectiveFinal,
@@ -3154,14 +3271,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         }
       }
 
-      const pbEchoedApproverFlags = Boolean(
+      const pbEchoedCanApproveLeave = Boolean(
         persistedRecord &&
-          persistedRecord.is_level1_approver !== undefined &&
-          persistedRecord.is_level2_approver !== undefined &&
-          persistedRecord.is_final_approver !== undefined &&
-          Boolean(persistedRecord.is_level1_approver) === effectiveL1 &&
-          Boolean(persistedRecord.is_level2_approver) === effectiveL2 &&
-          Boolean(persistedRecord.is_final_approver) === effectiveFinal
+          typeof persistedRecord.can_approve_leave === 'boolean' &&
+          persistedRecord.can_approve_leave === effectiveCanApproveLeave
+      );
+      const pbEchoedApproverFlags = Boolean(
+        pbEchoedCanApproveLeave ||
+          (persistedRecord &&
+            persistedRecord.is_level1_approver !== undefined &&
+            persistedRecord.is_level2_approver !== undefined &&
+            persistedRecord.is_final_approver !== undefined &&
+            Boolean(persistedRecord.is_level1_approver) === effectiveL1 &&
+            Boolean(persistedRecord.is_level2_approver) === effectiveL2 &&
+            Boolean(persistedRecord.is_final_approver) === effectiveFinal)
       );
       const savedFlagTimestamp = !isFinanceAssistant ? new Date().toISOString() : (editingEmployee?.approverFlagsUpdatedAt || null);
 
@@ -3200,6 +3323,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         is_system_user: rowHasSystemAccount,
         user_id: rowHasSystemAccount ? linkedUserId : null,
         linked_profile_id: rowHasSystemAccount ? linkedUserId : null,
+        can_approve_leave: effectiveCanApproveLeave,
         is_level1_approver: effectiveL1,
         is_level2_approver: effectiveL2,
         is_final_approver: effectiveFinal,
@@ -3258,6 +3382,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       ]);
       if (!isFinanceAssistant && !pbEchoedApproverFlags && !serverMirrorSynced) {
         const flagFallbackOverride = {
+          can_approve_leave: effectiveCanApproveLeave,
           is_level1_approver: effectiveL1,
           is_level2_approver: effectiveL2,
           is_final_approver: effectiveFinal,
@@ -3300,6 +3425,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         isLevel1Approver: Boolean(updatedRow.is_level1_approver),
         isLevel2Approver: Boolean(updatedRow.is_level2_approver),
         isFinalApprover: Boolean(updatedRow.is_final_approver),
+        canApproveLeave: effectiveCanApproveLeave,
         canImportMortgages: Boolean(resolvedLinkRoleMeta?.isSuperAdmin),
         mustChangePassword: false,
         isSuspended: String(updatedRow.status || '').toLowerCase() === 'inactive',
@@ -3338,6 +3464,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             isLevel1Approver: effectiveL1,
             isLevel2Approver: effectiveL2,
             isFinalApprover: effectiveFinal,
+            canApproveLeave: effectiveCanApproveLeave,
           }
         );
       }

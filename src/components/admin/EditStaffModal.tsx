@@ -73,21 +73,37 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     Boolean(user.can_import_mortgages ?? user.canImportMortgages)
   );
   const [isEmployeeFlag, setIsEmployeeFlag] = useState<boolean>(true);
-  const [isLevel1Approver, setIsLevel1Approver] = useState<boolean>(
-    Boolean(user.isLevel1Approver ?? user.is_level1_approver)
-  );
-  const [isLevel2Approver, setIsLevel2Approver] = useState<boolean>(
-    Boolean(user.isLevel2Approver ?? user.is_level2_approver)
-  );
-  const [isFinalApprover, setIsFinalApprover] = useState<boolean>(
-    Boolean(user.isFinalApprover ?? user.is_final_approver)
-  );
+  const resolveInitialApproverFlags = (target: User) => {
+    const rawL1 = Boolean(target.isLevel1Approver ?? target.is_level1_approver);
+    const rawL2 = Boolean(target.isLevel2Approver ?? target.is_level2_approver);
+    const rawFinal = Boolean(target.isFinalApprover ?? target.is_final_approver);
+    const explicitCanApprove =
+      typeof target.can_approve_leave === 'boolean'
+        ? target.can_approve_leave
+        : typeof target.canApproveLeave === 'boolean'
+        ? target.canApproveLeave
+        : undefined;
+    if (explicitCanApprove === false) {
+      return { l1: false, l2: false, final: false };
+    }
+    if (explicitCanApprove === true && !rawL1 && !rawL2 && !rawFinal) {
+      return { l1: true, l2: true, final: true };
+    }
+    return { l1: rawL1, l2: rawL2, final: rawFinal };
+  };
+  const initialApprovers = resolveInitialApproverFlags(user);
+  const [isLevel1Approver, setIsLevel1Approver] = useState<boolean>(initialApprovers.l1);
+  const [isLevel2Approver, setIsLevel2Approver] = useState<boolean>(initialApprovers.l2);
+  const [isFinalApprover, setIsFinalApprover] = useState<boolean>(initialApprovers.final);
   useEffect(() => {
-    setIsLevel1Approver(Boolean(user.isLevel1Approver ?? user.is_level1_approver));
-    setIsLevel2Approver(Boolean(user.isLevel2Approver ?? user.is_level2_approver));
-    setIsFinalApprover(Boolean(user.isFinalApprover ?? user.is_final_approver));
+    const nextFlags = resolveInitialApproverFlags(user);
+    setIsLevel1Approver(nextFlags.l1);
+    setIsLevel2Approver(nextFlags.l2);
+    setIsFinalApprover(nextFlags.final);
   }, [
     user.id,
+    user.can_approve_leave,
+    user.canApproveLeave,
     user.isLevel1Approver,
     user.is_level1_approver,
     user.isLevel2Approver,
@@ -180,6 +196,8 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
           is_level2_approver: isLevel2Approver,
           isFinalApprover,
           is_final_approver: isFinalApprover,
+          canApproveLeave: Boolean(isLevel1Approver || isLevel2Approver || isFinalApprover),
+          can_approve_leave: Boolean(isLevel1Approver || isLevel2Approver || isFinalApprover),
         };
 
     if (password.trim() !== '') {
