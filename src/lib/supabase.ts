@@ -8,6 +8,7 @@ import {
   CaseAuditLog,
   resolveCanonicalRoleMeta,
   resolveRoleDisplayTitle,
+  sanitizeRoleInputValue,
   isJanetKemigisaUser,
   isBarbaraNyangomaUser,
   isKampalaCaseEditAdminUser,
@@ -3229,10 +3230,10 @@ export const PocketBaseService = {
             (emp?.id && u.employeeId === emp.id)
         );
         if (!alreadyPresent) {
-          const rawEmpTitle = String(emp.job_title || emp.role_title || '').trim();
+          const rawEmpTitle = sanitizeRoleInputValue(emp.role_title || emp.job_title);
           const empRoleMeta = resolveUserRoleMeta(
-            emp.role,
-            emp.role_id || emp.roleId,
+            sanitizeRoleInputValue(emp.role),
+            sanitizeRoleInputValue(emp.role_id || emp.roleId),
             undefined,
             em,
             rawEmpTitle
@@ -3453,30 +3454,33 @@ export const PocketBaseService = {
       const pbUpdatedMs = Date.parse(String(rawPb?.updated || rawPb?.updated_at || '')) || 0;
       const empUpdatedMs = Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || matchedEmp?.updatedAt || '')) || 0;
 
-      const rawPbRole = String(rawPb?.role || '').trim();
-      const rawPbRoleId = String(rawPb?.role_id || rawPb?.roleId || '').trim();
-      const rawPbRoleTitle = String(rawPb?.role_title || rawPb?.roleTitle || '').trim();
-      const serverRole = String(serverProf?.role || '').trim();
-      const serverRoleId = String(serverProf?.role_id || serverProf?.roleId || '').trim();
-      const serverRoleTitle = String(serverProf?.role_title || serverProf?.roleTitle || '').trim();
-      const empJobTitle = String(matchedEmp?.job_title || '').trim();
-      const empRole = String(matchedEmp?.role || '').trim();
-      const empRoleId = String(matchedEmp?.role_id || '').trim();
-      const ovRole = String(ov?.role || '').trim();
-      const ovRoleId = String(ov?.role_id || ov?.roleId || '').trim();
-      const ovRoleTitle = String(ov?.role_title || ov?.roleTitle || ov?.job_title || '').trim();
+      const rawPbRole = sanitizeRoleInputValue(rawPb?.role);
+      const rawPbRoleId = sanitizeRoleInputValue(rawPb?.role_id || rawPb?.roleId);
+      const rawPbRoleTitle = sanitizeRoleInputValue(rawPb?.role_title || rawPb?.roleTitle);
+      const serverRole = sanitizeRoleInputValue(serverProf?.role);
+      const serverRoleId = sanitizeRoleInputValue(serverProf?.role_id || serverProf?.roleId);
+      const serverRoleTitle = sanitizeRoleInputValue(serverProf?.role_title || serverProf?.roleTitle);
+      const empJobTitle = sanitizeRoleInputValue(matchedEmp?.role_title || matchedEmp?.job_title);
+      const empRole = sanitizeRoleInputValue(matchedEmp?.role);
+      const empRoleId = sanitizeRoleInputValue(matchedEmp?.role_id || matchedEmp?.roleId);
+      const ovRole = sanitizeRoleInputValue(ov?.role);
+      const ovRoleId = sanitizeRoleInputValue(ov?.role_id || ov?.roleId);
+      const ovRoleTitle = sanitizeRoleInputValue(ov?.role_title || ov?.roleTitle || ov?.job_title);
 
       const pbHasExplicitNonFallbackRole = Boolean(
         rawPbRoleId ||
+          rawPbRoleTitle ||
           (rawPbRole &&
             rawPbRole.toLowerCase() !== 'lawyer' &&
             rawPbRole.toLowerCase() !== 'staff' &&
             rawPbRole.toLowerCase() !== 'user')
       );
       const ovHasRole = Boolean(ovRole || ovRoleId || ovRoleTitle);
+      const empHasRole = Boolean(empRole || empRoleId || empJobTitle);
       const serverHasRole = Boolean(serverRole || serverRoleId || serverRoleTitle);
       const serverHasExplicitNonFallbackRole = Boolean(
         serverRoleId ||
+          serverRoleTitle ||
           (serverRole &&
             serverRole.toLowerCase() !== 'lawyer' &&
             serverRole.toLowerCase() !== 'staff' &&
@@ -3485,29 +3489,41 @@ export const PocketBaseService = {
 
       const preferOvRole =
         ovHasRole &&
-        (ovUpdatedMs >= Math.max(pbUpdatedMs, serverUpdatedMs) - 5000 ||
-          (!pbHasExplicitNonFallbackRole && !rawPbRoleTitle && !serverHasExplicitNonFallbackRole));
+        (ovUpdatedMs >= Math.max(pbUpdatedMs, serverUpdatedMs, empUpdatedMs) - 5000 ||
+          (!pbHasExplicitNonFallbackRole && !serverHasExplicitNonFallbackRole && !empHasRole));
+      const preferEmpRole =
+        !preferOvRole &&
+        empHasRole &&
+        ((empUpdatedMs > 0 && empUpdatedMs > Math.max(pbUpdatedMs, serverUpdatedMs) + 2000) ||
+          (!pbHasExplicitNonFallbackRole && !serverHasExplicitNonFallbackRole));
       const preferServerRole =
         !preferOvRole &&
+        !preferEmpRole &&
         serverHasRole &&
         (serverUpdatedMs >= pbUpdatedMs - 5000 ||
-          (!pbHasExplicitNonFallbackRole && !rawPbRoleTitle) ||
+          !pbHasExplicitNonFallbackRole ||
           (serverHasExplicitNonFallbackRole && !pbHasExplicitNonFallbackRole));
 
       const effectiveRawRole = preferOvRole
-        ? (ovRole || serverRole || rawPbRole || u.role)
+        ? (ovRole || (preferEmpRole ? empRole : serverRole) || serverRole || rawPbRole || empRole || u.role)
+        : preferEmpRole
+        ? (empRole || serverRole || rawPbRole || ovRole || u.role)
         : preferServerRole
-        ? (serverRole || rawPbRole || ovRole || u.role)
+        ? (serverRole || rawPbRole || empRole || ovRole || u.role)
         : pbHasExplicitNonFallbackRole
         ? rawPbRole
-        : (ovRole || serverRole || empRole || rawPbRole || u.role);
+        : (ovRole || empRole || serverRole || rawPbRole || u.role);
       const effectiveRawRoleId = preferOvRole
         ? (ovRoleId || serverRoleId || rawPbRoleId || empRoleId || '')
+        : preferEmpRole
+        ? (empRoleId || serverRoleId || rawPbRoleId || ovRoleId || '')
         : preferServerRole
         ? (serverRoleId || rawPbRoleId || ovRoleId || empRoleId || '')
         : (rawPbRoleId || ovRoleId || serverRoleId || empRoleId || (pbHasExplicitNonFallbackRole ? u.roleId : ''));
       const effectiveExplicitTitle = preferOvRole
         ? (ovRoleTitle || serverRoleTitle || rawPbRoleTitle || empJobTitle || u.roleTitle || '')
+        : preferEmpRole
+        ? (empJobTitle || serverRoleTitle || rawPbRoleTitle || ovRoleTitle || u.roleTitle || '')
         : preferServerRole
         ? (serverRoleTitle || rawPbRoleTitle || ovRoleTitle || empJobTitle || u.roleTitle || '')
         : (rawPbRoleTitle || serverRoleTitle || ovRoleTitle || empJobTitle || u.roleTitle || '');
@@ -3683,14 +3699,17 @@ export const PocketBaseService = {
     const prevEmail = updates.previousEmail ? updates.previousEmail.trim().toLowerCase() : undefined;
     const lookupEmail = prevEmail || cleanEmail;
 
-    const hasRoleChange = updates.roleId !== undefined || updates.role !== undefined || updates.roleTitle !== undefined;
+    const cleanRoleInput = sanitizeRoleInputValue(updates.role);
+    const cleanRoleIdInput = sanitizeRoleInputValue(updates.roleId || (updates as any).role_id);
+    const cleanRoleTitleInput = sanitizeRoleInputValue(updates.roleTitle || (updates as any).role_title);
+    const hasRoleChange = Boolean(cleanRoleInput || cleanRoleIdInput || cleanRoleTitleInput);
     const roleMeta = hasRoleChange
       ? resolveUserRoleMeta(
-          updates.role,
-          updates.roleId,
+          cleanRoleInput,
+          cleanRoleIdInput,
           updates.isSuperAdmin,
           cleanEmail || prevEmail,
-          updates.roleTitle || (updates as any).role_title
+          cleanRoleTitleInput
         )
       : null;
 
@@ -3715,16 +3734,15 @@ export const PocketBaseService = {
       payload.emailVisibility = true;
     }
     if (roleMeta) {
-      const requestedRoleTitle = String(updates.roleTitle || (updates as any).role_title || '').trim();
       payload.role = roleMeta.role;
       payload.role_id = roleMeta.roleId;
       payload.role_title = roleMeta.isCustom
-        ? (requestedRoleTitle || roleMeta.roleTitle)
-        : resolveRoleDisplayTitle(roleMeta.role, requestedRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
+        ? (cleanRoleTitleInput || roleMeta.roleTitle)
+        : resolveRoleDisplayTitle(roleMeta.role, cleanRoleTitleInput || roleMeta.roleTitle, roleMeta.roleId);
       payload.is_super_admin = roleMeta.isSuperAdmin;
       payload.is_branch_admin = roleMeta.isBranchAdmin;
     } else {
-      if (updates.roleTitle !== undefined) payload.role_title = updates.roleTitle;
+      if (cleanRoleTitleInput) payload.role_title = cleanRoleTitleInput;
       if (updates.isSuperAdmin !== undefined) payload.is_super_admin = Boolean(updates.isSuperAdmin);
       if (updates.isBranchAdmin !== undefined) payload.is_branch_admin = Boolean(updates.isBranchAdmin);
     }
@@ -4751,12 +4769,15 @@ export const PocketBaseService = {
       u.branchId || (u as any).branch_id,
       u.branchName || (u as any).branch_name || (u as any).branch
     );
+      const cleanInsertRole = sanitizeRoleInputValue(u.role);
+      const cleanInsertRoleId = sanitizeRoleInputValue(u.roleId || (u as any).role_id);
+      const cleanInsertRoleTitle = sanitizeRoleInputValue(u.roleTitle || (u as any).role_title);
       const roleMeta = resolveUserRoleMeta(
-      u.role,
-      u.roleId || (u as any).role_id,
+      cleanInsertRole,
+      cleanInsertRoleId,
       u.isSuperAdmin ?? (u as any).is_super_admin,
       cleanEmail,
-      u.roleTitle || (u as any).role_title
+      cleanInsertRoleTitle
     );
     const baseRoll = String(u.advocateRollNo || (u as any).advocate_roll_no || '').split(':::[PW]:')[0].trim();
     const cleanPass = String(u.password || u.temporaryPassword || '').trim();
@@ -4780,8 +4801,8 @@ export const PocketBaseService = {
       );
 
       const resolvedRoleTitle = roleMeta.isCustom
-        ? (u.roleTitle || (u as any).role_title || roleMeta.roleTitle)
-        : roleMeta.roleTitle;
+        ? (cleanInsertRoleTitle || roleMeta.roleTitle)
+        : resolveRoleDisplayTitle(roleMeta.role, cleanInsertRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
 
       const userPayload: Record<string, any> = {
         email: cleanEmail,
@@ -5657,11 +5678,11 @@ export function mapRowToUser(u: any): User {
   const email = (u.email || '').trim().toLowerCase();
 
   const roleMeta = resolveUserRoleMeta(
-    u.role,
-    u.role_id || u.roleId,
+    sanitizeRoleInputValue(u.role),
+    sanitizeRoleInputValue(u.role_id || u.roleId),
     Boolean(u.is_super_admin ?? u.isSuperAdmin),
     email,
-    u.role_title || u.roleTitle || u.job_title
+    sanitizeRoleInputValue(u.role_title || u.roleTitle || u.job_title)
   );
 
   const branchMeta = resolveBranchMeta(
@@ -5712,7 +5733,7 @@ export function mapRowToUser(u: any): User {
     role_id: roleMeta.roleId,
     roleTitle: resolveRoleDisplayTitle(
       roleMeta.role,
-      u.role_title || u.roleTitle || u.job_title || roleMeta.roleTitle,
+      sanitizeRoleInputValue(u.role_title || u.roleTitle || u.job_title) || roleMeta.roleTitle,
       roleMeta.roleId
     ),
     branchId,
@@ -5781,13 +5802,16 @@ export function mapUserToFirmUserRow(u: Partial<User>): any {
     row.full_name = safeName;
   }
   if (u.email !== undefined) row.email = u.email.trim().toLowerCase();
-  if (u.role !== undefined || u.roleId !== undefined || u.roleTitle !== undefined) {
-    const meta = resolveUserRoleMeta(u.role, u.roleId, u.isSuperAdmin, u.email, u.roleTitle);
+  const cleanMapRole = sanitizeRoleInputValue(u.role);
+  const cleanMapRoleId = sanitizeRoleInputValue(u.roleId);
+  const cleanMapRoleTitle = sanitizeRoleInputValue(u.roleTitle);
+  if (cleanMapRole || cleanMapRoleId || cleanMapRoleTitle) {
+    const meta = resolveUserRoleMeta(cleanMapRole, cleanMapRoleId, u.isSuperAdmin, u.email, cleanMapRoleTitle);
     row.role = meta.role;
     row.role_id = meta.roleId;
     row.role_title = meta.isCustom
-      ? (u.roleTitle || meta.roleTitle)
-      : resolveRoleDisplayTitle(meta.role, u.roleTitle || meta.roleTitle, meta.roleId);
+      ? (cleanMapRoleTitle || meta.roleTitle)
+      : resolveRoleDisplayTitle(meta.role, cleanMapRoleTitle || meta.roleTitle, meta.roleId);
   }
   if (u.branchId !== undefined) row.branch_id = resolveBranchId(u.branchId, u.branchName);
   if (u.branchName !== undefined) {

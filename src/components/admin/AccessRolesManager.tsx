@@ -40,7 +40,7 @@ import {
   UserPlus,
   UserCheck,
 } from 'lucide-react';
-import { CustomRole, RolePermissions, User, Branch, AuditLog, getUserRoleLabel, getUserRoleBadge, resolveRoleDisplayTitle } from '../../types';
+import { CustomRole, RolePermissions, User, Branch, AuditLog, getUserRoleLabel, getUserRoleBadge, resolveRoleDisplayTitle, sanitizeRoleInputValue } from '../../types';
 import {
   getCurrentEatYear,
   readCachedLeaveTypes,
@@ -308,7 +308,7 @@ export const AccessRolesManager: React.FC = () => {
     setUserEmail(emp.email || '');
     setUserPassword('MK@Law2026');
     setUserRoleId(matchedRole?.id || 'role-advocate');
-    setUserRoleTitle(emp.roleTitle || emp.jobTitle || matchedRole?.name || '');
+    setUserRoleTitle(sanitizeRoleInputValue(emp.roleTitle || emp.jobTitle) || matchedRole?.name || '');
     setUserBranchId(matchedBranch?.id || 'kla-hq');
     setUserRollNo(emp.advocateRollNo || '');
     setUserIsEmployee(true);
@@ -457,12 +457,13 @@ export const AccessRolesManager: React.FC = () => {
     try {
       const selectedRole = roles.find((r) => r.id === userRoleId);
       const isCustomRole = userRoleId.startsWith('role-custom-');
+      const cleanUserRoleTitle = sanitizeRoleInputValue(userRoleTitle);
       const roleMeta = resolveUserRoleMeta(
         userRoleId,
         userRoleId,
         selectedRole?.isSuperAdmin,
         userEmail,
-        userRoleTitle || undefined
+        cleanUserRoleTitle || undefined
       );
       const result = await addUser({
         name: userName.trim(),
@@ -473,7 +474,7 @@ export const AccessRolesManager: React.FC = () => {
         role: (isCustomRole ? userRoleId : roleMeta.role) as any,
         roleTitle: isCustomRole
           ? selectedRole?.name || roleMeta.roleTitle
-          : userRoleTitle.trim() || roleMeta.roleTitle,
+          : cleanUserRoleTitle || roleMeta.roleTitle,
         isSuperAdmin: isCustomRole ? false : roleMeta.isSuperAdmin,
         isBranchAdmin: isCustomRole ? false : roleMeta.isBranchAdmin,
         branchId: resolvedBranchMeta.id,

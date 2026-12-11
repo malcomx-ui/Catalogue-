@@ -208,16 +208,48 @@ const LEGACY_NON_CANONICAL_TITLES = new Set([
 
 const GENERIC_FALLBACK_ROLES = new Set([
   '',
+  'n/a',
+  'na',
+  'n.a.',
+  'none',
+  'null',
+  'undefined',
+  '-',
+  '--',
+  'tbd',
+  'unassigned',
+  'unassigned role',
   'staff',
   'user',
   'employee',
   'member',
   'branch_staff',
+  'branch-staff',
+  'branch staff',
   'firm_staff',
+  'firm-staff',
+  'firm staff',
+  'staff_member',
+  'staff-member',
+  'staff member',
 ]);
 
+export function isPlaceholderRoleValue(raw?: string | null): boolean {
+  const clean = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  return GENERIC_FALLBACK_ROLES.has(clean);
+}
+
+export function sanitizeRoleInputValue(raw?: string | null): string {
+  const clean = String(raw || '').trim();
+  if (!clean || isPlaceholderRoleValue(clean)) return '';
+  return clean;
+}
+
 export function resolveCanonicalRoleFromTitle(rawRoleTitle?: string | null): CanonicalUserRole | null {
-  const rTitle = String(rawRoleTitle || '').toLowerCase().trim();
+  const rTitle = sanitizeRoleInputValue(rawRoleTitle).toLowerCase();
   if (!rTitle) return null;
   if (KNOWN_TITLE_OWNER_ROLE[rTitle]) {
     return KNOWN_TITLE_OWNER_ROLE[rTitle];
@@ -294,9 +326,9 @@ export function resolveCanonicalRoleKey(
   rawRoleId?: string | null,
   rawRoleTitle?: string | null
 ): CanonicalUserRole | null {
-  const rId = String(rawRoleId || '').toLowerCase().trim();
-  const rRaw = String(rawRole || '').toLowerCase().trim();
-  const rTitle = String(rawRoleTitle || '').toLowerCase().trim();
+  const rId = sanitizeRoleInputValue(rawRoleId).toLowerCase();
+  const rRaw = sanitizeRoleInputValue(rawRole).toLowerCase();
+  const rTitle = sanitizeRoleInputValue(rawRoleTitle).toLowerCase();
   if (rId.startsWith('role-custom-') || rRaw.startsWith('role-custom-')) {
     return null;
   }
@@ -434,15 +466,15 @@ export function resolveCanonicalRoleMeta(
   email?: string | null,
   rawRoleTitle?: string | null
 ): ResolvedRoleMeta {
-  const rId = String(rawRoleId || '').toLowerCase().trim();
-  const rRaw = String(rawRole || '').toLowerCase().trim();
-  const trimmedTitle = String(rawRoleTitle || '').trim();
+  const rId = sanitizeRoleInputValue(rawRoleId).toLowerCase();
+  const rRaw = sanitizeRoleInputValue(rawRole).toLowerCase();
+  const trimmedTitle = sanitizeRoleInputValue(rawRoleTitle);
   const rTitle = trimmedTitle.toLowerCase();
   const r = rId || rRaw;
   const cleanEmail = String(email || '').toLowerCase().trim();
 
   if (rId.startsWith('role-custom-') || rRaw.startsWith('role-custom-')) {
-    const customId = String(rawRoleId || rawRole || r).trim();
+    const customId = sanitizeRoleInputValue(rawRoleId) || sanitizeRoleInputValue(rawRole) || r;
     return {
       roleId: customId,
       role: customId,
@@ -718,8 +750,7 @@ export function resolveCanonicalRoleMeta(
   // Preserve explicit custom role title if present (do not silently erase it to 'Litigation Advocate')
   const customOrLawyerTitle =
     trimmedTitle &&
-    rTitle !== 'staff member' &&
-    rTitle !== 'firm staff' &&
+    !isPlaceholderRoleValue(trimmedTitle) &&
     !LEGACY_NON_CANONICAL_TITLES.has(rTitle) &&
     !KNOWN_TITLE_OWNER_ROLE[rTitle]
       ? trimmedTitle
@@ -747,12 +778,14 @@ export function resolveRoleDisplayTitle(
   roleId?: string | null,
   fallbackLabel: string = 'Staff Member'
 ): string {
-  const explicitRoleKey = resolveCanonicalRoleKey(role, roleId, undefined);
-  const canonicalRole = resolveCanonicalRoleKey(role, roleId, explicitRoleTitle);
-  const trimmedTitle = String(explicitRoleTitle || '').trim();
+  const cleanRole = sanitizeRoleInputValue(role);
+  const cleanRoleId = sanitizeRoleInputValue(roleId);
+  const trimmedTitle = sanitizeRoleInputValue(explicitRoleTitle);
+  const explicitRoleKey = resolveCanonicalRoleKey(cleanRole, cleanRoleId, undefined);
+  const canonicalRole = resolveCanonicalRoleKey(cleanRole, cleanRoleId, trimmedTitle);
   const normTitle = trimmedTitle.toLowerCase();
 
-  if (!trimmedTitle || normTitle === 'staff member' || normTitle === 'firm staff') {
+  if (!trimmedTitle || isPlaceholderRoleValue(trimmedTitle)) {
     return canonicalRole ? CANONICAL_ROLE_TITLES[canonicalRole] : fallbackLabel;
   }
 

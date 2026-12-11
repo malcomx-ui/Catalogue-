@@ -16,6 +16,7 @@ import {
   StaffDiaryEntry,
   StaffDiaryEntryType,
   resolveRoleDisplayTitle,
+  sanitizeRoleInputValue,
 } from '../types';
 import {
   INITIAL_BRANCHES,
@@ -2373,25 +2374,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             .getFirstListItem(`email="${escapePbFilterValue(em)}"`)
             .catch(() => null);
         }
-        const linkedEmpJobTitle = String(matchedEmp?.job_title || '').trim();
+        const linkedEmpJobTitle = sanitizeRoleInputValue(matchedEmp?.role_title || matchedEmp?.job_title);
+        const linkedEmpRole = sanitizeRoleInputValue(matchedEmp?.role);
+        const linkedEmpRoleId = sanitizeRoleInputValue(matchedEmp?.role_id || matchedEmp?.roleId);
         const ovUpdatedMs = Date.parse(String(ov?.updated_at || ov?.updatedAt || '')) || 0;
         const pbUpdatedMs = Date.parse(String(freshProfile.updated || freshProfile.updated_at || '')) || 0;
-        const rawPbRole = String(freshProfile.role || '').trim();
-        const rawPbRoleId = String(freshProfile.role_id || '').trim();
-        const rawPbRoleTitle = String(freshProfile.role_title || '').trim();
-        const ovRole = String(ov?.role || '').trim();
-        const ovRoleId = String(ov?.role_id || ov?.roleId || '').trim();
-        const ovRoleTitle = String(ov?.role_title || ov?.roleTitle || ov?.job_title || '').trim();
+        const empUpdatedMsForProfile =
+          Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || '')) || 0;
+        const rawPbRole = sanitizeRoleInputValue(freshProfile.role);
+        const rawPbRoleId = sanitizeRoleInputValue(freshProfile.role_id);
+        const rawPbRoleTitle = sanitizeRoleInputValue(freshProfile.role_title);
+        const ovRole = sanitizeRoleInputValue(ov?.role);
+        const ovRoleId = sanitizeRoleInputValue(ov?.role_id || ov?.roleId);
+        const ovRoleTitle = sanitizeRoleInputValue(ov?.role_title || ov?.roleTitle || ov?.job_title);
         const pbHasExplicitRole = Boolean(
           rawPbRoleId ||
+            rawPbRoleTitle ||
             (rawPbRole &&
               rawPbRole.toLowerCase() !== 'lawyer' &&
               rawPbRole.toLowerCase() !== 'staff' &&
               rawPbRole.toLowerCase() !== 'user')
         );
+        const empHasExplicitRole = Boolean(linkedEmpRole || linkedEmpRoleId || linkedEmpJobTitle);
         const preferOvRole =
           Boolean(ovRole || ovRoleId || ovRoleTitle) &&
-          (ovUpdatedMs >= pbUpdatedMs - 5000 || (!pbHasExplicitRole && !rawPbRoleTitle));
+          (ovUpdatedMs >= Math.max(pbUpdatedMs, empUpdatedMsForProfile) - 5000 ||
+            (!pbHasExplicitRole && !empHasExplicitRole));
+        const preferEmpRole = Boolean(
+          !preferOvRole &&
+            empHasExplicitRole &&
+            ((empUpdatedMsForProfile > 0 && empUpdatedMsForProfile > pbUpdatedMs + 2000) ||
+              !pbHasExplicitRole)
+        );
         const preferOvBranch =
           Boolean(ov?.branch_id || ov?.branch_name) &&
           ovUpdatedMs >= pbUpdatedMs - 5000;
@@ -2426,8 +2440,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const rawProfileL1 = resolveProfileBool('is_level1_approver', 'isLevel1Approver', false);
         const rawProfileL2 = resolveProfileBool('is_level2_approver', 'isLevel2Approver', false);
         const rawProfileFinal = resolveProfileBool('is_final_approver', 'isFinalApprover', false);
-        const empUpdatedMsForProfile =
-          Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || '')) || 0;
         const explicitProfileCanApprove: boolean | undefined =
           typeof matchedEmp?.can_approve_leave === 'boolean' &&
           !(ov && typeof ov.can_approve_leave === 'boolean' && ovUpdatedMs >= empUpdatedMsForProfile - 5000)
@@ -2449,10 +2461,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           explicitProfileCanApprove === true && !rawProfileL1 && !rawProfileL2 && !rawProfileFinal;
         const enrichedProfile = {
           ...freshProfile,
-          role: preferOvRole ? (ovRole || rawPbRole) : pbHasExplicitRole ? rawPbRole : (ovRole || rawPbRole),
-          role_id: preferOvRole ? (ovRoleId || rawPbRoleId || undefined) : (rawPbRoleId || ovRoleId || undefined),
+          role: preferOvRole
+            ? (ovRole || (preferEmpRole ? linkedEmpRole : rawPbRole) || rawPbRole || linkedEmpRole)
+            : preferEmpRole
+            ? (linkedEmpRole || rawPbRole || ovRole)
+            : pbHasExplicitRole
+            ? rawPbRole
+            : (ovRole || linkedEmpRole || rawPbRole),
+          role_id: preferOvRole
+            ? (ovRoleId || rawPbRoleId || linkedEmpRoleId || undefined)
+            : preferEmpRole
+            ? (linkedEmpRoleId || rawPbRoleId || ovRoleId || undefined)
+            : (rawPbRoleId || ovRoleId || linkedEmpRoleId || undefined),
           role_title: preferOvRole
             ? (ovRoleTitle || rawPbRoleTitle || linkedEmpJobTitle || undefined)
+            : preferEmpRole
+            ? (linkedEmpJobTitle || rawPbRoleTitle || ovRoleTitle || undefined)
             : (rawPbRoleTitle || ovRoleTitle || linkedEmpJobTitle || undefined),
           ...(preferOvRole && ov?.is_super_admin !== undefined ? { is_super_admin: Boolean(ov.is_super_admin) } : {}),
           ...(preferOvBranch
@@ -2462,7 +2486,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 branch: ov.branch_name || freshProfile.branch,
               }
             : {}),
-          job_title: (preferOvRole ? ovRoleTitle : '') || linkedEmpJobTitle || String(ov.job_title || '').trim() || undefined,
+          job_title: (preferOvRole ? ovRoleTitle : '') || linkedEmpJobTitle || sanitizeRoleInputValue(ov.job_title) || undefined,
           has_user_account: hasAccountFlag,
           is_system_user: isSysFlag,
           can_approve_leave: resolvedProfileCanApprove,
@@ -2550,7 +2574,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       roleId: isCustomAssigned ? assignedRole.id : roleMeta.roleId,
       roleTitle: isCustomAssigned
         ? assignedRole.name
-        : String(userData.roleTitle || '').trim() || roleMeta.roleTitle,
+        : sanitizeRoleInputValue(userData.roleTitle) || roleMeta.roleTitle,
       branchId: branchMeta.id,
       branchName: branchMeta.name,
       isSuperAdmin: isCustomAssigned ? false : roleMeta.isSuperAdmin,
@@ -2697,8 +2721,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           String(actorEffective.email).toLowerCase() === String(target.email).toLowerCase())
     );
 
-    const hasRoleUpdate = actorCanEditSystemFlags && (updates.roleId !== undefined || updates.role !== undefined || updates.roleTitle !== undefined);
-    const resolvedRoleId = updates.roleId || (typeof updates.role === 'string' && updates.role.startsWith('role-') ? updates.role : undefined);
+    const cleanRequestedRole = sanitizeRoleInputValue(updates.role);
+    const cleanRequestedRoleId = sanitizeRoleInputValue(updates.roleId || (updates as any).role_id);
+    const cleanRequestedRoleTitle = sanitizeRoleInputValue(updates.roleTitle || (updates as any).role_title);
+    const hasRoleUpdate = actorCanEditSystemFlags && Boolean(cleanRequestedRoleId || cleanRequestedRole || cleanRequestedRoleTitle);
+    const resolvedRoleId = cleanRequestedRoleId || (cleanRequestedRole.startsWith('role-') ? cleanRequestedRole : undefined);
     const roleObj = resolvedRoleId ? roles.find((r) => r.id === resolvedRoleId) : undefined;
     const roleMeta = hasRoleUpdate
       ? (roleObj && roleObj.id.startsWith('role-custom-')
@@ -2710,11 +2737,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             isBranchAdmin: false,
           }
         : resolveUserRoleMeta(
-            updates.role,
-            resolvedRoleId || updates.role,
+            cleanRequestedRole,
+            resolvedRoleId || cleanRequestedRole,
             roleObj ? roleObj.isSuperAdmin : updates.isSuperAdmin,
             cleanUpdatedEmail,
-            updates.roleTitle || (updates as any).role_title || roleObj?.name
+            cleanRequestedRoleTitle || roleObj?.name
           ))
       : null;
 
@@ -2749,13 +2776,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       role: (roleMeta ? roleMeta.role : target.role) as any,
       roleTitle: roleMeta
         ? (roleMeta.roleId.startsWith('role-custom-')
-            ? (updates.roleTitle || roleObj?.name || roleMeta.roleTitle)
+            ? (cleanRequestedRoleTitle || roleObj?.name || roleMeta.roleTitle)
             : resolveRoleDisplayTitle(
                 roleMeta.role,
-                updates.roleTitle || (updates as any).role_title || roleObj?.name || roleMeta.roleTitle,
+                cleanRequestedRoleTitle || roleObj?.name || roleMeta.roleTitle,
                 roleMeta.roleId
               ))
-        : resolveRoleDisplayTitle(target.role, actorCanEditSystemFlags ? (updates.roleTitle ?? target.roleTitle) : target.roleTitle, target.roleId),
+        : resolveRoleDisplayTitle(target.role, actorCanEditSystemFlags ? (cleanRequestedRoleTitle || target.roleTitle) : target.roleTitle, target.roleId),
       branchId: branchMeta.id,
       branchName: branchMeta.name,
       isSuperAdmin: actorCanEditSystemFlags

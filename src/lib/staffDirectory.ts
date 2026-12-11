@@ -3,6 +3,7 @@ import {
   User,
   resolveCanonicalRoleMeta,
   resolveRoleDisplayTitle,
+  sanitizeRoleInputValue,
 } from '../types';
 import {
   pb,
@@ -796,47 +797,58 @@ export function mergeUnifiedStaffRecords(
     const userUpdatedMs = Date.parse(String(u.updatedAt || u.updated || u.updated_at || '')) || 0;
     const empRowUpdatedMs = Date.parse(String(e.updated || e.updated_at || e.updatedAt || '')) || 0;
 
-    const rawUserRole = String(u.role || '').trim();
-    const rawUserRoleId = String(u.role_id || u.roleId || '').trim();
-    const rawUserTitle = String(u.role_title || u.roleTitle || '').trim();
-    const rawOvRole = String(ov.role || '').trim();
-    const rawOvRoleId = String(ov.role_id || ov.roleId || '').trim();
-    const rawOvTitle = String(ov.role_title || ov.roleTitle || ov.job_title || '').trim();
-    const rawEmpTitle = String(e.role_title || e.job_title || '').trim();
+    const rawUserRole = sanitizeRoleInputValue(u.role);
+    const rawUserRoleId = sanitizeRoleInputValue(u.role_id || u.roleId);
+    const rawUserTitle = sanitizeRoleInputValue(u.role_title || u.roleTitle);
+    const rawOvRole = sanitizeRoleInputValue(ov.role);
+    const rawOvRoleId = sanitizeRoleInputValue(ov.role_id || ov.roleId);
+    const rawOvTitle = sanitizeRoleInputValue(ov.role_title || ov.roleTitle || ov.job_title);
+    const rawEmpRole = sanitizeRoleInputValue(e.role);
+    const rawEmpRoleId = sanitizeRoleInputValue(e.role_id || e.roleId);
+    const rawEmpTitle = sanitizeRoleInputValue(e.role_title || e.job_title);
 
     const userHasExplicitNonFallbackRole = Boolean(
       rawUserRoleId ||
+        rawUserTitle ||
         (rawUserRole &&
           rawUserRole.toLowerCase() !== 'lawyer' &&
           rawUserRole.toLowerCase() !== 'staff' &&
           rawUserRole.toLowerCase() !== 'user')
     );
 
+    const empHasExplicitRole = Boolean(rawEmpRole || rawEmpRoleId || rawEmpTitle);
     const ovHasRole = Boolean(rawOvRole || rawOvRoleId || rawOvTitle);
     const preferOvRole =
       ovHasRole &&
       (ovUpdatedMs >= Math.max(userUpdatedMs, empRowUpdatedMs) - 5000 ||
-        (!userHasExplicitNonFallbackRole && !rawUserTitle && !rawEmpTitle));
-    const preferEmpTitle = Boolean(
-      rawEmpTitle && empRowUpdatedMs > 0 && empRowUpdatedMs > userUpdatedMs + 2000
+        (!userHasExplicitNonFallbackRole && !rawUserTitle && !empHasExplicitRole));
+    const preferEmpRole = Boolean(
+      !preferOvRole &&
+        empHasExplicitRole &&
+        ((empRowUpdatedMs > 0 && empRowUpdatedMs > userUpdatedMs + 2000) ||
+          (!userHasExplicitNonFallbackRole && !rawUserTitle))
     );
 
     const explicitRoleTitleHint = String(
       preferOvRole
-        ? (rawOvTitle || rawUserTitle || rawEmpTitle)
-        : preferEmpTitle
+        ? (rawOvTitle || (preferEmpRole ? rawEmpTitle : rawUserTitle) || rawUserTitle || rawEmpTitle)
+        : preferEmpRole
         ? (rawEmpTitle || rawUserTitle || rawOvTitle || '')
         : (rawUserTitle || rawOvTitle || rawEmpTitle || '')
     ).trim();
 
     const effectiveRawRole = preferOvRole
-      ? (rawOvRole || rawUserRole)
+      ? (rawOvRole || (preferEmpRole ? rawEmpRole : rawUserRole) || rawUserRole || rawEmpRole)
+      : preferEmpRole
+      ? (rawEmpRole || rawUserRole || rawOvRole)
       : userHasExplicitNonFallbackRole
       ? rawUserRole
-      : (rawOvRole || e.role || rawUserRole);
+      : (rawOvRole || rawEmpRole || rawUserRole);
     const effectiveRawRoleId = preferOvRole
-      ? (rawOvRoleId || rawUserRoleId || e.role_id)
-      : (rawUserRoleId || rawOvRoleId || e.role_id);
+      ? (rawOvRoleId || (preferEmpRole ? rawEmpRoleId : rawUserRoleId) || rawUserRoleId || rawEmpRoleId)
+      : preferEmpRole
+      ? (rawEmpRoleId || rawUserRoleId || rawOvRoleId)
+      : (rawUserRoleId || rawOvRoleId || rawEmpRoleId);
     const effectiveIsSuperAdmin = preferOvRole
       ? Boolean(ov.is_super_admin ?? u.is_super_admin ?? u.isSuperAdmin)
       : Boolean(u.is_super_admin ?? u.isSuperAdmin ?? ov.is_super_admin);
@@ -859,11 +871,10 @@ export function mergeUnifiedStaffRecords(
           preferredCustomTitle || explicitRoleTitleHint || roleMeta.roleTitle,
           roleMeta.roleId
         )
-      : String(rawEmpTitle || rawOvTitle || '').trim() ||
-        resolveRoleDisplayTitle(
-          e.role || ov.role,
-          e.role_title || e.job_title || ov.role_title || ov.job_title,
-          e.role_id || ov.role_id,
+      : resolveRoleDisplayTitle(
+          rawEmpRole || rawOvRole || roleMeta.role,
+          rawEmpTitle || rawOvTitle || roleMeta.roleTitle,
+          rawEmpRoleId || rawOvRoleId || roleMeta.roleId,
           'Unassigned Role'
         );
 

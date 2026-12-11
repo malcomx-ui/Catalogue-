@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { User, Branch, CustomRole } from '../../types';
+import { User, Branch, CustomRole, sanitizeRoleInputValue } from '../../types';
 import {
   resolveUserRoleMeta,
   resolveBranchMeta,
@@ -59,7 +59,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   })();
   const [roleId, setRoleId] = useState(initialRoleId);
   const [roleTitle, setRoleTitle] = useState(() => {
-    const existing = String(user.roleTitle || '').trim();
+    const existing = sanitizeRoleInputValue(user.roleTitle);
     if (existing) return existing;
     const matchedRole = roles.find((r) => r.id === initialRoleId);
     return matchedRole?.name || '';
@@ -152,7 +152,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
 
     const selectedRole = roles.find((r) => r.id === roleId);
     const isCustomRole = roleId.startsWith('role-custom-');
-    const trimmedRoleTitle = roleTitle.trim();
+    const trimmedRoleTitle = sanitizeRoleInputValue(roleTitle);
     const roleMeta = resolveUserRoleMeta(
       roleId,
       roleId,
@@ -163,7 +163,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     const resolvedRoleId = isCustomRole ? roleId : roleMeta.roleId;
     const resolvedRole = (isCustomRole ? roleId : roleMeta.role) as any;
     const resolvedRoleTitle = trimmedRoleTitle || (isCustomRole
-      ? (selectedRole?.name || user.roleTitle || roleMeta.roleTitle)
+      ? (selectedRole?.name || sanitizeRoleInputValue(user.roleTitle) || roleMeta.roleTitle)
       : roleMeta.roleTitle);
     const resolvedIsSuperAdmin = isCustomRole ? false : roleMeta.isSuperAdmin;
     const resolvedIsBranchAdmin = isCustomRole ? false : roleMeta.isBranchAdmin;

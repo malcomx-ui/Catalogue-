@@ -3,9 +3,12 @@ import {
   isValidPocketBaseId,
   escapePbFilterValue,
   safePbGetFullList,
+  safePbCreate,
+  safePbUpdate,
   invalidatePbCache,
   isMissingCollectionError,
   formatPocketBaseError,
+  writePocketBaseUserRecord,
 } from './pocketbase';
 import {
   findCanonicalLiveEmployee,
@@ -26,7 +29,12 @@ import {
   calculateUgandaWorkingDays,
   type PublicHolidayConfig,
 } from '../utils/ugandaHolidays';
-import { resolveCanonicalRoleMeta, resolveRoleDisplayTitle } from '../types';
+import {
+  isPlaceholderRoleValue,
+  resolveCanonicalRoleMeta,
+  resolveRoleDisplayTitle,
+  sanitizeRoleInputValue,
+} from '../types';
 import {
   isSystemUserAccount,
   canAccessApprovalsModule,
@@ -105,6 +113,9 @@ export interface HrSyncedEmployee {
   email: string | null;
   phone_number: string | null;
   date_of_birth: string | null;
+  role?: string | null;
+  role_id?: string | null;
+  role_title?: string | null;
   job_title: string | null;
   department: string | null;
   status: string;
@@ -118,6 +129,48 @@ export interface HrSyncedEmployee {
   is_final_approver?: boolean;
   can_approve_leave?: boolean;
   approverFlagsUpdatedAt?: string | null;
+}
+
+async function createHrEmployeeWithPruning(payload: Record<string, any>): Promise<any> {
+  let attemptBody = { ...payload };
+  let res = await safePbCreate<any>('employees', attemptBody);
+  for (let i = 0; i < 3; i += 1) {
+    if (!res.error || Number((res.error as any)?.status ?? (res.error as any)?.response?.code ?? 0) !== 400) {
+      break;
+    }
+    const fieldErrors = (res.error as any)?.response?.data || (res.error as any)?.data?.data;
+    if (!fieldErrors || typeof fieldErrors !== 'object') break;
+    const rejectedKeys = Object.keys(fieldErrors).filter(
+      (k) => k && !['full_name', 'first_name', 'last_name', 'email', 'can_approve_leave'].includes(k)
+    );
+    if (rejectedKeys.length === 0) break;
+    const nextBody = { ...attemptBody };
+    rejectedKeys.forEach((k) => delete nextBody[k]);
+    attemptBody = nextBody;
+    res = await safePbCreate<any>('employees', attemptBody);
+  }
+  if (res.error) throw res.error;
+  return res.data;
+}
+
+async function updateHrEmployeeWithPruning(recordId: string, payload: Record<string, any>): Promise<any> {
+  let attemptBody = { ...payload };
+  let res = await safePbUpdate<any>('employees', recordId, attemptBody);
+  for (let i = 0; i < 3; i += 1) {
+    if (!res.error || Number((res.error as any)?.status ?? (res.error as any)?.response?.code ?? 0) !== 400) {
+      break;
+    }
+    const fieldErrors = (res.error as any)?.response?.data || (res.error as any)?.data?.data;
+    if (!fieldErrors || typeof fieldErrors !== 'object') break;
+    const rejectedKeys = Object.keys(fieldErrors).filter((k) => k && k !== 'can_approve_leave');
+    if (rejectedKeys.length === 0) break;
+    const nextBody = { ...attemptBody };
+    rejectedKeys.forEach((k) => delete nextBody[k]);
+    attemptBody = nextBody;
+    res = await safePbUpdate<any>('employees', recordId, attemptBody);
+  }
+  if (res.error) throw res.error;
+  return res.data;
 }
 
 export interface SyncFirmUserDebugTraceItem {
@@ -824,24 +877,53 @@ export async function syncFirmUsersToHrModule(options?: {
         {};
       const ovUpdatedMs = Date.parse(String(ov?.updated_at || ov?.updatedAt || '')) || 0;
       const pbUpdatedMs = Date.parse(String(u?.updatedAt || u?.updated || u?.updated_at || '')) || 0;
-      const rawUserRole = String(u?.role || '').trim();
-      const rawUserRoleId = String(u?.role_id || u?.roleId || '').trim();
-      const rawUserRoleTitle = String(u?.role_title || u?.roleTitle || u?.title || '').trim();
+      const existingUpdatedMs =
+        Date.parse(String((existing as any)?.updated || (existing as any)?.updated_at || '')) || 0;
+
+      const rawUserRole = sanitizeRoleInputValue(u?.role);
+      const rawUserRoleId = sanitizeRoleInputValue(u?.role_id || u?.roleId);
+      const rawUserRoleTitle = sanitizeRoleInputValue(u?.role_title || u?.roleTitle || u?.title);
+      const rawOvRole = sanitizeRoleInputValue(ov?.role);
+      const rawOvRoleId = sanitizeRoleInputValue(ov?.role_id || ov?.roleId);
+      const rawOvTitle = sanitizeRoleInputValue(ov?.role_title || ov?.roleTitle || ov?.job_title);
+      const rawEmpRole = sanitizeRoleInputValue((existing as any)?.role);
+      const rawEmpRoleId = sanitizeRoleInputValue((existing as any)?.role_id || (existing as any)?.roleId);
+      const rawEmpTitle = sanitizeRoleInputValue((existing as any)?.role_title || existing?.job_title);
+
       const userHasExplicitRole = Boolean(
         rawUserRoleId ||
-          (rawUserRole && !['lawyer', 'staff', 'user'].includes(rawUserRole.toLowerCase()))
+          rawUserRoleTitle ||
+          (rawUserRole && !['lawyer'].includes(rawUserRole.toLowerCase()))
       );
-      const ovHasRole = Boolean(ov?.role || ov?.role_id || ov?.roleId || ov?.role_title || ov?.roleTitle || ov?.job_title);
+      const empHasExplicitRole = Boolean(rawEmpRoleId || rawEmpRole || rawEmpTitle);
+      const ovHasRole = Boolean(rawOvRole || rawOvRoleId || rawOvTitle);
       const preferOvRole =
-        ovHasRole && (ovUpdatedMs >= pbUpdatedMs - 5000 || (!userHasExplicitRole && !rawUserRoleTitle));
+        ovHasRole &&
+        (ovUpdatedMs >= Math.max(pbUpdatedMs, existingUpdatedMs) - 5000 ||
+          (!userHasExplicitRole && !empHasExplicitRole));
+      const preferExistingEmpRole = Boolean(
+        !preferOvRole &&
+          existing &&
+          empHasExplicitRole &&
+          ((existingUpdatedMs > 0 && existingUpdatedMs > pbUpdatedMs + 2000) ||
+            (!userHasExplicitRole && !rawUserRole))
+      );
 
-      const effectiveRole = preferOvRole ? (ov.role || rawUserRole) : (rawUserRole || ov.role);
+      const effectiveRole = preferOvRole
+        ? (rawOvRole || (preferExistingEmpRole ? rawEmpRole : rawUserRole) || rawUserRole)
+        : preferExistingEmpRole
+        ? (rawEmpRole || rawUserRole || rawOvRole)
+        : (rawUserRole || rawEmpRole || rawOvRole);
       const effectiveRoleId = preferOvRole
-        ? (ov.role_id || ov.roleId || rawUserRoleId)
-        : (rawUserRoleId || ov.role_id || ov.roleId);
+        ? (rawOvRoleId || (preferExistingEmpRole ? rawEmpRoleId : rawUserRoleId) || rawUserRoleId)
+        : preferExistingEmpRole
+        ? (rawEmpRoleId || rawUserRoleId || rawOvRoleId)
+        : (rawUserRoleId || rawEmpRoleId || rawOvRoleId);
       const effectiveRoleTitle = preferOvRole
-        ? String(ov.role_title || ov.roleTitle || ov.job_title || rawUserRoleTitle || '').trim()
-        : String(rawUserRoleTitle || ov.role_title || ov.roleTitle || ov.job_title || '').trim();
+        ? (rawOvTitle || (preferExistingEmpRole ? rawEmpTitle : rawUserRoleTitle) || rawUserRoleTitle)
+        : preferExistingEmpRole
+        ? (rawEmpTitle || rawUserRoleTitle || rawOvTitle)
+        : (rawUserRoleTitle || rawOvTitle || rawEmpTitle);
       const effectiveIsSuper = preferOvRole
         ? Boolean(ov.is_super_admin ?? u.is_super_admin)
         : Boolean(u.is_super_admin ?? ov.is_super_admin);
@@ -853,24 +935,12 @@ export async function syncFirmUsersToHrModule(options?: {
         emailKey,
         effectiveRoleTitle
       );
-      const canonicalUserJobTitle = roleMeta.isCustom
+      const resolvedJobTitle = roleMeta.isCustom
         ? formatHrJobTitle(roleMeta.role, effectiveRoleTitle, roleMeta.roleId)
         : resolveRoleDisplayTitle(roleMeta.role, effectiveRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
-      const existingJobTrimmed = String(existing?.job_title || '').trim();
-      const existingUpdatedMs =
-        Date.parse(String((existing as any)?.updated || (existing as any)?.updated_at || '')) || 0;
       const preferExistingEmpFields = Boolean(
         existing && existingUpdatedMs > 0 && existingUpdatedMs >= pbUpdatedMs - 5000
       );
-      const hasAuthoritativeUserTitle = Boolean(effectiveRoleTitle || userHasExplicitRole || preferOvRole);
-      const resolvedJobTitle =
-        preferExistingEmpFields && existingJobTrimmed && !preferOvRole
-          ? resolveRoleDisplayTitle(roleMeta.role, existingJobTrimmed, roleMeta.roleId, existingJobTrimmed)
-          : hasAuthoritativeUserTitle
-          ? canonicalUserJobTitle
-          : existingJobTrimmed
-          ? resolveRoleDisplayTitle(roleMeta.role, existingJobTrimmed, roleMeta.roleId, 'Unassigned Role')
-          : canonicalUserJobTitle;
 
       const preferOvBranch = Boolean(ov?.branch_id || ov?.branch_name) && ovUpdatedMs >= pbUpdatedMs - 5000;
       const effectiveBranchId = preferOvBranch
@@ -892,6 +962,9 @@ export async function syncFirmUsersToHrModule(options?: {
         email: email || existing?.email || null,
         phone_number: existing?.phone_number || (u.phone ? String(u.phone).trim() : null),
         date_of_birth: extractDobFromRecord(existing, u),
+        role: roleMeta.role,
+        role_id: roleMeta.roleId,
+        role_title: resolvedJobTitle,
         job_title: resolvedJobTitle,
         department: resolveCanonicalBranchMeta(
           effectiveBranchId,
@@ -1002,6 +1075,9 @@ export async function syncFirmUsersToHrModule(options?: {
           email: emailKey || null,
           phone_number: row.phone_number,
           ...buildDobPersistencePayload(row.date_of_birth),
+          role: roleMeta.role,
+          role_id: roleMeta.roleId,
+          role_title: row.job_title,
           job_title: row.job_title,
           department: row.department,
           status: row.status,
@@ -1039,13 +1115,17 @@ export async function syncFirmUsersToHrModule(options?: {
                 full_name: String(matchedLive.full_name || '').trim() || finalFullName,
                 first_name: String(matchedLive.first_name || '').trim() || row.first_name,
                 last_name: String(matchedLive.last_name || '').trim() || row.last_name,
+                role: roleMeta.role,
+                role_id: roleMeta.roleId,
+                role_title: row.job_title,
+                job_title: row.job_title,
                 is_employee: true,
                 has_user_account: true,
                 is_system_user: true,
                 ...(validUserId ? { user_id: validUserId } : {}),
                 ...(emailKey ? { email: emailKey } : {}),
               };
-              await pb.collection('employees').update(matchedLiveId, linkPatch).catch(() => null);
+              await updateHrEmployeeWithPruning(matchedLiveId, linkPatch).catch(() => null);
               row.id = matchedLiveId;
               row.email = emailKey || matchedLive.email || row.email || null;
               createOutcome = 'updated_link';
@@ -1054,20 +1134,20 @@ export async function syncFirmUsersToHrModule(options?: {
               if (validUserId) existingByUserId.set(validUserId, row);
               if (emailKey) existingByEmail.set(emailKey, row);
               if (validUserId && String(u?.employee_id || '') !== row.id) {
-                await pb
-                  .collection('users')
-                  .update(validUserId, {
+                await writePocketBaseUserRecord(
+                  (p) => pb.collection('users').update(validUserId, p),
+                  {
                     employee_id: row.id,
                     is_employee: true,
                     has_user_account: true,
                     is_system_user: true,
-                  })
-                  .catch(() => null);
+                  }
+                ).catch(() => null);
               }
               return;
             }
 
-            const created = await pb.collection('employees').create(finalCreatePayload!);
+            const created = await createHrEmployeeWithPruning(finalCreatePayload!);
             createOutcome = 'created';
             console.log('[HR Sync Debug] Step 5b - pb.collection("employees").create SUCCEEDED:', {
               id: created?.id,
@@ -1085,15 +1165,15 @@ export async function syncFirmUsersToHrModule(options?: {
               if (validUserId) existingByUserId.set(validUserId, row);
               if (emailKey) existingByEmail.set(emailKey, row);
               if (validUserId && String(u?.employee_id || '') !== row.id) {
-                await pb
-                  .collection('users')
-                  .update(validUserId, {
+                await writePocketBaseUserRecord(
+                  (p) => pb.collection('users').update(validUserId, p),
+                  {
                     employee_id: row.id,
                     is_employee: true,
                     has_user_account: true,
                     is_system_user: true,
-                  })
-                  .catch(() => null);
+                  }
+                ).catch(() => null);
               }
             }
           });
@@ -1117,9 +1197,20 @@ export async function syncFirmUsersToHrModule(options?: {
         }
       } else if (!readOnly && existing && !employeesCollectionMissing) {
         // Idempotently repair/ensure bidirectional link, normalized email, non-blank full_name, and aligned fields on existing employee
-        const existingJobTitleTrimmed = String(existing.job_title || '').trim();
+        const existingJobTitleTrimmed = sanitizeRoleInputValue(existing.job_title);
+        const existingRoleTrimmed = sanitizeRoleInputValue((existing as any).role);
+        const existingRoleIdTrimmed = sanitizeRoleInputValue((existing as any).role_id || (existing as any).roleId);
+        const existingRoleTitleTrimmed = sanitizeRoleInputValue((existing as any).role_title);
+        const targetRoleTitleTrimmed = String(row.job_title || '').trim();
         const jobTitleNeedsRepair =
-          !existingJobTitleTrimmed || existingJobTitleTrimmed !== String(row.job_title || '').trim();
+          !existingJobTitleTrimmed ||
+          existingJobTitleTrimmed !== targetRoleTitleTrimmed ||
+          existingRoleTrimmed !== roleMeta.role ||
+          existingRoleIdTrimmed !== roleMeta.roleId ||
+          existingRoleTitleTrimmed !== targetRoleTitleTrimmed ||
+          isPlaceholderRoleValue(existing.job_title) ||
+          isPlaceholderRoleValue((existing as any).role) ||
+          isPlaceholderRoleValue((existing as any).role_title);
         const existingEmailRaw = String(existing.email || '').trim();
         const emailNeedsRepair = Boolean(emailKey && existingEmailRaw !== emailKey);
         const phoneNeedsRepair = Boolean(!String(existing.phone_number || '').trim() && row.phone_number);
@@ -1143,6 +1234,9 @@ export async function syncFirmUsersToHrModule(options?: {
               full_name: finalFullName,
               first_name: row.first_name,
               last_name: row.last_name,
+              role: roleMeta.role,
+              role_id: roleMeta.roleId,
+              role_title: row.job_title,
               job_title: row.job_title,
               is_employee: true,
               has_user_account: true,
@@ -1153,28 +1247,47 @@ export async function syncFirmUsersToHrModule(options?: {
               ...(dobNeedsRepair ? buildDobPersistencePayload(row.date_of_birth, existing) : {}),
               ...(deptNeedsRepair ? { department: row.department } : {}),
             };
-            await pb.collection('employees').update(existing.id, linkUpdatePayload);
+            await updateHrEmployeeWithPruning(existing.id, linkUpdatePayload);
             createOutcome = 'updated_link';
             upsertedCount += 1;
           } catch {
             // keep existing record intact if update blocked
           }
         }
+        const userRoleNeedsRepair = Boolean(
+          validUserId &&
+            (preferExistingEmpRole || preferOvRole || !rawUserRole || !rawUserRoleId || !rawUserRoleTitle) &&
+            (rawUserRole !== roleMeta.role ||
+              rawUserRoleId !== roleMeta.roleId ||
+              rawUserRoleTitle !== targetRoleTitleTrimmed)
+        );
         if (
           validUserId &&
           (String(u?.employee_id || u?.employeeId || '') !== existing.id ||
             u?.is_employee === false ||
             !u?.has_user_account ||
-            !u?.is_system_user)
+            !u?.is_system_user ||
+            userRoleNeedsRepair)
         ) {
-          await pb
-            .collection('users')
-            .update(validUserId, {
-              employee_id: existing.id,
-              is_employee: true,
-              has_user_account: true,
-              is_system_user: true,
-            })
+          const userRepairPayload: Record<string, any> = {
+            employee_id: existing.id,
+            is_employee: true,
+            has_user_account: true,
+            is_system_user: true,
+          };
+          if (userRoleNeedsRepair) {
+            userRepairPayload.role = roleMeta.role;
+            userRepairPayload.role_id = roleMeta.roleId;
+            userRepairPayload.role_title = targetRoleTitleTrimmed;
+            if (!roleMeta.isSuperAdmin || Boolean(u?.is_super_admin)) {
+              userRepairPayload.is_super_admin = roleMeta.isSuperAdmin;
+            }
+            userRepairPayload.is_branch_admin = roleMeta.isBranchAdmin;
+          }
+          await writePocketBaseUserRecord(
+            (p) => pb.collection('users').update(validUserId, p),
+            userRepairPayload
+          )
             .then(() => {
               upsertedCount += 1;
             })

@@ -34,6 +34,7 @@ import {
   safePbDelete,
   invalidatePbCache,
   formatPocketBaseError,
+  writePocketBaseUserRecord,
 } from '../lib/pocketbase';
 import {
   ensureUserForEmployee,
@@ -50,9 +51,11 @@ import { SupabaseService } from '../lib/supabase';
 import {
   CANONICAL_ROLE_IDS,
   CANONICAL_ROLE_TITLES,
+  isPlaceholderRoleValue,
   resolveCanonicalRoleFromTitle,
   resolveCanonicalRoleMeta,
   resolveRoleDisplayTitle,
+  sanitizeRoleInputValue,
   type CanonicalUserRole,
 } from '../types';
 import {
@@ -948,14 +951,17 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
   const branchLabel =
     (profile.branch_name || profile.branchName || profile.branch || '').trim() ||
     branchMeta.name;
+  const cleanRole = sanitizeRoleInputValue(profile.role);
+  const cleanRoleId = sanitizeRoleInputValue(profile.role_id);
+  const cleanRoleTitle = sanitizeRoleInputValue(profile.role_title || profile.title);
   const roleMeta = resolveCanonicalRoleMeta(
-    profile.role,
-    profile.role_id,
+    cleanRole,
+    cleanRoleId,
     undefined,
     profile.email,
-    profile.role_title || profile.title
+    cleanRoleTitle
   );
-  const resolvedTitle = formatFirmRoleTitle(profile.role, profile.role_title || profile.title, profile.role_id);
+  const resolvedTitle = formatFirmRoleTitle(roleMeta.role, cleanRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
   return {
     id: profile.id,
     full_name: resolvedFullName,
@@ -1070,26 +1076,60 @@ async function fetchConnectedFirmProfiles(
                   existingRow?.is_level1_approver === undefined &&
                   existingRow?.is_level2_approver === undefined &&
                   existingRow?.is_final_approver === undefined;
-                if (serverFlagMs >= existingFlagMs && (serverFlagMs > 0 || existingMissingFlags)) {
-                  data[matchIdx] = {
-                    ...existingRow,
-                    ...(item.is_level1_approver !== undefined || item.isLevel1Approver !== undefined
-                      ? { is_level1_approver: Boolean(item.is_level1_approver ?? item.isLevel1Approver) }
-                      : {}),
-                    ...(item.is_level2_approver !== undefined || item.isLevel2Approver !== undefined
-                      ? { is_level2_approver: Boolean(item.is_level2_approver ?? item.isLevel2Approver) }
-                      : {}),
-                    ...(item.is_final_approver !== undefined || item.isFinalApprover !== undefined
-                      ? { is_final_approver: Boolean(item.is_final_approver ?? item.isFinalApprover) }
-                      : {}),
-                    ...(item.can_approve_leave !== undefined || item.canApproveLeave !== undefined
-                      ? { can_approve_leave: Boolean(item.can_approve_leave ?? item.canApproveLeave) }
-                      : {}),
-                    ...(item.approverFlagsUpdatedAt
-                      ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
-                      : {}),
-                  };
+                const serverUpdatedMs = Date.parse(String(item.updated || item.updated_at || item.updatedAt || '')) || 0;
+                const existingUpdatedMs = Date.parse(String(existingRow?.updated || existingRow?.updated_at || existingRow?.updatedAt || '')) || 0;
+                const srvRole = sanitizeRoleInputValue(item.role);
+                const srvRoleId = sanitizeRoleInputValue(item.role_id || item.roleId);
+                const srvRoleTitle = sanitizeRoleInputValue(item.role_title || item.roleTitle || item.title);
+                const exRole = sanitizeRoleInputValue(existingRow?.role);
+                const exRoleId = sanitizeRoleInputValue(existingRow?.role_id || existingRow?.roleId);
+                const exRoleTitle = sanitizeRoleInputValue(existingRow?.role_title || existingRow?.roleTitle || existingRow?.title);
+                const exHasExplicit = Boolean(
+                  exRoleId || exRoleTitle || (exRole && !['lawyer'].includes(exRole.toLowerCase()))
+                );
+                const srvHasExplicit = Boolean(
+                  srvRoleId || srvRoleTitle || (srvRole && !['lawyer'].includes(srvRole.toLowerCase()))
+                );
+                const preferServerRole = Boolean(
+                  (srvRole || srvRoleId || srvRoleTitle) &&
+                    (serverUpdatedMs >= existingUpdatedMs - 5000 ||
+                      !exHasExplicit ||
+                      (srvHasExplicit && !exHasExplicit))
+                );
+                const mergedProfileRow = { ...existingRow };
+                if (preferServerRole) {
+                  if (srvRole) mergedProfileRow.role = srvRole;
+                  if (srvRoleId) mergedProfileRow.role_id = srvRoleId;
+                  if (srvRoleTitle) mergedProfileRow.role_title = srvRoleTitle;
+                  if (item.is_super_admin !== undefined) mergedProfileRow.is_super_admin = Boolean(item.is_super_admin);
+                  if (item.is_branch_admin !== undefined) mergedProfileRow.is_branch_admin = Boolean(item.is_branch_admin);
+                  if (item.branch_id) mergedProfileRow.branch_id = item.branch_id;
+                  if (item.branch_name || item.branch) {
+                    mergedProfileRow.branch_name = item.branch_name || item.branch;
+                    mergedProfileRow.branch = item.branch || item.branch_name;
+                  }
+                  if (item.updated || item.updated_at || item.updatedAt) {
+                    mergedProfileRow.updated_at = item.updated_at || item.updated || item.updatedAt;
+                  }
                 }
+                if (serverFlagMs >= existingFlagMs && (serverFlagMs > 0 || existingMissingFlags)) {
+                  if (item.is_level1_approver !== undefined || item.isLevel1Approver !== undefined) {
+                    mergedProfileRow.is_level1_approver = Boolean(item.is_level1_approver ?? item.isLevel1Approver);
+                  }
+                  if (item.is_level2_approver !== undefined || item.isLevel2Approver !== undefined) {
+                    mergedProfileRow.is_level2_approver = Boolean(item.is_level2_approver ?? item.isLevel2Approver);
+                  }
+                  if (item.is_final_approver !== undefined || item.isFinalApprover !== undefined) {
+                    mergedProfileRow.is_final_approver = Boolean(item.is_final_approver ?? item.isFinalApprover);
+                  }
+                  if (item.can_approve_leave !== undefined || item.canApproveLeave !== undefined) {
+                    mergedProfileRow.can_approve_leave = Boolean(item.can_approve_leave ?? item.canApproveLeave);
+                  }
+                  if (item.approverFlagsUpdatedAt) {
+                    mergedProfileRow.approverFlagsUpdatedAt = item.approverFlagsUpdatedAt;
+                  }
+                }
+                data[matchIdx] = mergedProfileRow;
                 return;
               }
               data.push(item);
@@ -1260,36 +1300,68 @@ function mergeEmployeesWithFirmProfiles(
     const overrideUpdatedMs = Date.parse(String(overrideAny.updated_at || overrideAny.updatedAt || '')) || 0;
     const empUpdatedMs = Date.parse(String((emp as any).updated || (emp as any).updated_at || '')) || 0;
     const profileUpdatedMs = Date.parse(String(matchedProfile?.updated_at || '')) || 0;
-    const preferOverrideTitle = Boolean(
-      (overrideAny.role_title || overrideAny.job_title) && overrideUpdatedMs >= empUpdatedMs - 5000
+
+    const ovRole = sanitizeRoleInputValue(overrideAny.role);
+    const ovRoleId = sanitizeRoleInputValue(overrideAny.role_id || overrideAny.roleId);
+    const ovTitle = sanitizeRoleInputValue(overrideAny.role_title || overrideAny.job_title);
+    const empRole = sanitizeRoleInputValue(emp.role);
+    const empRoleId = sanitizeRoleInputValue(emp.role_id || (emp as any).roleId);
+    const empTitle = sanitizeRoleInputValue(emp.role_title || emp.job_title);
+    const profRole = sanitizeRoleInputValue(matchedProfile?.role);
+    const profRoleId = sanitizeRoleInputValue(matchedProfile?.role_id);
+    const profTitle = sanitizeRoleInputValue(matchedProfile?.role_title || matchedProfile?.title);
+
+    const empHasExplicitRole = Boolean(
+      empRoleId || empTitle || (empRole && !['lawyer'].includes(empRole.toLowerCase()))
     );
-    const rawEmpJobTitle = String(emp.job_title || '').trim();
-    const preferEmpTitle = Boolean(
-      rawEmpJobTitle &&
-        (!matchedProfile ||
-          (empUpdatedMs > 0 && (profileUpdatedMs === 0 || empUpdatedMs >= profileUpdatedMs - 5000)))
+    const profHasExplicitRole = Boolean(
+      profRoleId || profTitle || (profRole && !['lawyer'].includes(profRole.toLowerCase()))
     );
-    const mergedRoleTitleCandidate = preferOverrideTitle
-      ? overrideAny.role_title || overrideAny.job_title || emp.job_title || matchedProfile?.role_title || matchedProfile?.title || ''
-      : preferEmpTitle
-        ? rawEmpJobTitle
-        : matchedProfile?.role_title || matchedProfile?.title || emp.job_title || overrideAny.role_title || overrideAny.job_title || '';
-    const resolvedMergedJobTitle = matchedProfile
-      ? formatFirmRoleTitle(
-          overrideAny.role || emp.role || matchedProfile.role,
-          mergedRoleTitleCandidate,
-          overrideAny.role_id || emp.role_id || matchedProfile.role_id
-        )
-      : String(mergedRoleTitleCandidate || '').trim() ||
-        formatFirmRoleTitle(overrideAny.role || emp.role, emp.role_title || emp.job_title, overrideAny.role_id || emp.role_id);
+    const ovHasRole = Boolean(ovRole || ovRoleId || ovTitle);
+    const preferOverrideRole = Boolean(
+      ovHasRole &&
+        (overrideUpdatedMs >= Math.max(empUpdatedMs, profileUpdatedMs) - 5000 ||
+          (!empHasExplicitRole && !profHasExplicitRole))
+    );
+    const preferProfileRole = Boolean(
+      !preferOverrideRole &&
+        matchedProfile &&
+        (profRole || profRoleId || profTitle) &&
+        ((profileUpdatedMs > 0 && profileUpdatedMs > empUpdatedMs + 2000) ||
+          (!empHasExplicitRole && profHasExplicitRole))
+    );
+
+    const winningRawRole = preferOverrideRole
+      ? (ovRole || (preferProfileRole ? profRole : empRole) || empRole || profRole)
+      : preferProfileRole
+      ? (profRole || empRole || ovRole)
+      : (empRole || profRole || ovRole);
+    const winningRawRoleId = preferOverrideRole
+      ? (ovRoleId || (preferProfileRole ? profRoleId : empRoleId) || empRoleId || profRoleId)
+      : preferProfileRole
+      ? (profRoleId || empRoleId || ovRoleId)
+      : (empRoleId || profRoleId || ovRoleId);
+    const mergedRoleTitleCandidate = preferOverrideRole
+      ? (ovTitle || (preferProfileRole ? profTitle : empTitle) || empTitle || profTitle)
+      : preferProfileRole
+      ? (profTitle || empTitle || ovTitle)
+      : (empTitle || profTitle || ovTitle);
 
     const mergedRoleMeta = resolveCanonicalRoleMeta(
-      overrideAny.role || emp.role || matchedProfile?.role,
-      overrideAny.role_id || emp.role_id || matchedProfile?.role_id,
+      winningRawRole,
+      winningRawRoleId,
       undefined,
       emp.email || matchedProfile?.email,
-      resolvedMergedJobTitle
+      mergedRoleTitleCandidate
     );
+    const resolvedMergedJobTitle = matchedProfile
+      ? formatFirmRoleTitle(
+          mergedRoleMeta.role,
+          mergedRoleTitleCandidate || mergedRoleMeta.roleTitle,
+          mergedRoleMeta.roleId
+        )
+      : mergedRoleTitleCandidate ||
+        formatFirmRoleTitle(mergedRoleMeta.role, empTitle || mergedRoleMeta.roleTitle, mergedRoleMeta.roleId);
     const rawMergedBranchId = String(
       overrideAny.branch_id || emp.branch_id || matchedProfile?.branch_id || ''
     ).trim();
@@ -1469,10 +1541,29 @@ function mergeEmployeesWithFirmProfiles(
           )
       );
       if (!alreadyInMap) {
+        const unsyncedOvRole = sanitizeRoleInputValue((override as any).role);
+        const unsyncedOvRoleId = sanitizeRoleInputValue((override as any).role_id);
+        const unsyncedOvTitle = sanitizeRoleInputValue((override as any).role_title || (override as any).job_title);
+        const unsyncedRoleMeta = resolveCanonicalRoleMeta(
+          unsyncedOvRole || baseEmp.role,
+          unsyncedOvRoleId || baseEmp.role_id,
+          undefined,
+          profile.email,
+          unsyncedOvTitle || baseEmp.role_title || baseEmp.job_title
+        );
+        const unsyncedTitle = formatFirmRoleTitle(
+          unsyncedRoleMeta.role,
+          unsyncedOvTitle || baseEmp.role_title || baseEmp.job_title || unsyncedRoleMeta.roleTitle,
+          unsyncedRoleMeta.roleId
+        );
         dedupedMap.set(uidKey || emailDedupeKey || `id:${profile.id}`, {
           ...baseEmp,
           ...override,
           id: baseEmp.id,
+          role: unsyncedRoleMeta.role,
+          role_id: unsyncedRoleMeta.roleId,
+          role_title: unsyncedTitle,
+          job_title: unsyncedTitle,
           date_of_birth: resolvedDob,
           user_id: isValidPocketBaseId(profile.id) ? profile.id : null,
           is_employee: true,
@@ -2249,7 +2340,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   email: u.email,
                   phone_number: (u as any).phone || (u as any).phone_number || null,
                   date_of_birth: extractDobFromRecord(u),
-                  job_title: u.roleTitle || u.role,
+                  role: sanitizeRoleInputValue(u.role) || 'lawyer',
+                  role_id: sanitizeRoleInputValue(u.roleId || u.role_id) || undefined,
+                  role_title: sanitizeRoleInputValue(u.roleTitle) || undefined,
+                  job_title: sanitizeRoleInputValue(u.roleTitle || u.role) || 'Unassigned Role',
                   department: u.branchName || 'Kampala HQ',
                   status: u.isSuspended ? 'Inactive' : 'Active',
                   is_employee: true,
@@ -2353,7 +2447,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     email: u.email,
                     phone_number: (u as any).phone || (u as any).phone_number || null,
                     date_of_birth: extractDobFromRecord(u),
-                    job_title: u.roleTitle || u.role,
+                    role: sanitizeRoleInputValue(u.role) || 'lawyer',
+                    role_id: sanitizeRoleInputValue(u.roleId || u.role_id) || undefined,
+                    role_title: sanitizeRoleInputValue(u.roleTitle) || undefined,
+                    job_title: sanitizeRoleInputValue(u.roleTitle || u.role) || 'Unassigned Role',
                     department: u.branchName || 'Kampala HQ',
                     status: 'Active',
                     is_employee: true,
@@ -2800,12 +2897,18 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         isValidPocketBaseId(emp.linked_profile_id || emp.user_id) ||
         matchedActiveSystemUser
     );
+    const cleanEmpRole = sanitizeRoleInputValue(emp.role);
+    const cleanEmpRoleId = sanitizeRoleInputValue(emp.role_id);
+    const cleanEmpRoleTitle = sanitizeRoleInputValue(emp.role_title || emp.job_title);
+    const cleanUserRole = sanitizeRoleInputValue(matchedUser?.role);
+    const cleanUserRoleId = sanitizeRoleInputValue(matchedUser?.roleId);
+    const cleanUserRoleTitle = sanitizeRoleInputValue(matchedUser?.roleTitle);
     const inferredRoleMeta = resolveCanonicalRoleMeta(
-      emp.role || matchedUser?.role,
-      emp.role_id || matchedUser?.roleId,
+      cleanEmpRole || cleanUserRole,
+      cleanEmpRoleId || cleanUserRoleId,
       matchedUser?.isSuperAdmin,
       emp.email || matchedUser?.email,
-      emp.role_title || emp.job_title || matchedUser?.roleTitle
+      cleanEmpRoleTitle || cleanUserRoleTitle
     );
     const resolvedBranchMetaForEdit = resolveCanonicalBranchMeta(
       emp.branch_id || matchedUser?.branchId,
@@ -2816,8 +2919,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       canonicalBranchOptions.find((b) => b.name === (emp.branch_name || emp.branch || emp.department)) ||
       canonicalBranchOptions[0];
     const matchedRoleOption =
-      canonicalRoleOptions.find((r) => r.id === (emp.role_id || inferredRoleMeta.roleId)) ||
-      canonicalRoleOptions.find((r) => r.id === matchedUser?.roleId) ||
+      canonicalRoleOptions.find((r) => r.id === (cleanEmpRoleId || inferredRoleMeta.roleId)) ||
+      canonicalRoleOptions.find((r) => r.id === cleanUserRoleId) ||
       canonicalRoleOptions.find((r) => r.id === 'role-advocate') ||
       canonicalRoleOptions[0];
     setEditingEmployee(emp);
@@ -2827,10 +2930,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       email: emp.email || '',
       phone_number: emp.phone_number || '',
       date_of_birth: toDobInputValue(extractDobFromRecord(emp)),
-      job_title: emp.job_title || emp.role_title || '',
+      job_title: cleanEmpRoleTitle || cleanUserRoleTitle || inferredRoleMeta.roleTitle || '',
       department: resolveFirmDepartment(
         emp.department,
-        emp.role_title || emp.job_title || emp.role,
+        cleanEmpRoleTitle || cleanEmpRole || cleanUserRoleTitle || cleanUserRole,
         canonicalBranchOptions
       ),
       status: hasLinkedAccount ? (emp.status || 'Active') : 'Inactive',
@@ -2923,6 +3026,18 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       last_name: emp.last_name,
       email: cleanEmail,
     });
+    const persistRoleMeta = resolveCanonicalRoleMeta(
+      sanitizeRoleInputValue(emp.role),
+      sanitizeRoleInputValue(emp.role_id),
+      undefined,
+      cleanEmail,
+      sanitizeRoleInputValue(emp.role_title || emp.job_title)
+    );
+    const persistRoleTitle = resolveRoleDisplayTitle(
+      persistRoleMeta.role,
+      sanitizeRoleInputValue(emp.role_title || emp.job_title) || persistRoleMeta.roleTitle,
+      persistRoleMeta.roleId
+    );
     const row: Record<string, any> = {
       full_name: resolvedFullName,
       first_name: emp.first_name,
@@ -2930,7 +3045,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       email: cleanEmail,
       phone_number: emp.phone_number || null,
       ...buildDobPersistencePayload(extractDobFromRecord(emp), emp),
-      job_title: emp.job_title || null,
+      role: persistRoleMeta.role,
+      role_id: persistRoleMeta.roleId,
+      role_title: persistRoleTitle,
+      job_title: persistRoleTitle,
       department: emp.department || null,
       status: emp.status || 'Active',
       user_id: linkedUid,
@@ -2950,13 +3068,39 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       }
       if (liveLookup.match?.id) {
         const existingCanonicalId = String(liveLookup.match.id);
-        const upd = await safePbUpdate<any>('employees', existingCanonicalId, row);
+        let attemptBody = { ...row };
+        let upd = await safePbUpdate<any>('employees', existingCanonicalId, attemptBody);
+        for (let i = 0; i < 3; i += 1) {
+          if (!upd.error || Number((upd.error as any)?.status ?? (upd.error as any)?.response?.code ?? 0) !== 400) break;
+          const fieldErrors = (upd.error as any)?.response?.data || (upd.error as any)?.data?.data;
+          if (!fieldErrors || typeof fieldErrors !== 'object') break;
+          const rejectedKeys = Object.keys(fieldErrors).filter((k) => k && k !== 'can_approve_leave');
+          if (rejectedKeys.length === 0) break;
+          const nextBody = { ...attemptBody };
+          rejectedKeys.forEach((k) => delete nextBody[k]);
+          attemptBody = nextBody;
+          upd = await safePbUpdate<any>('employees', existingCanonicalId, attemptBody);
+        }
         invalidatePbCache('pb:list:employees');
         invalidatePbCache('pb:page:employees');
         return String(upd.data?.id || existingCanonicalId);
       }
 
-      const ins = await safePbCreate<any>('employees', row);
+      let attemptCreate = { ...row };
+      let ins = await safePbCreate<any>('employees', attemptCreate);
+      for (let i = 0; i < 3; i += 1) {
+        if (!ins.error || Number((ins.error as any)?.status ?? (ins.error as any)?.response?.code ?? 0) !== 400) break;
+        const fieldErrors = (ins.error as any)?.response?.data || (ins.error as any)?.data?.data;
+        if (!fieldErrors || typeof fieldErrors !== 'object') break;
+        const rejectedKeys = Object.keys(fieldErrors).filter(
+          (k) => k && !['full_name', 'first_name', 'last_name', 'email', 'can_approve_leave'].includes(k)
+        );
+        if (rejectedKeys.length === 0) break;
+        const nextBody = { ...attemptCreate };
+        rejectedKeys.forEach((k) => delete nextBody[k]);
+        attemptCreate = nextBody;
+        ins = await safePbCreate<any>('employees', attemptCreate);
+      }
       if (!ins.error && ins.data?.id) {
         invalidatePbCache('pb:list:employees');
         invalidatePbCache('pb:page:employees');
@@ -3007,10 +3151,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const selectedRoleObj = canonicalRoleOptions.find(
       (r) => r.id === String(empForm.user_role_id || '').trim()
     );
-    const explicitJobTitleInput = empForm.job_title.trim();
+    const explicitJobTitleInput = sanitizeRoleInputValue(empForm.job_title);
     const selectedRoleMeta = resolveCanonicalRoleMeta(
-      selectedRoleObj?.role || empForm.user_role_id || 'lawyer',
-      selectedRoleObj?.id || empForm.user_role_id || 'role-advocate',
+      selectedRoleObj?.role || sanitizeRoleInputValue(empForm.user_role_id) || 'lawyer',
+      selectedRoleObj?.id || sanitizeRoleInputValue(empForm.user_role_id) || 'role-advocate',
       Boolean(selectedRoleObj?.isSuperAdmin),
       cleanEmail || undefined,
       explicitJobTitleInput || selectedRoleObj?.name
@@ -3093,17 +3237,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         )
       : Boolean(effectiveL1 || effectiveL2 || effectiveFinal);
 
+    const existingEmpRoleClean = sanitizeRoleInputValue(editingEmployee?.role);
+    const existingEmpRoleIdClean = sanitizeRoleInputValue(editingEmployee?.role_id);
+    const existingEmpRoleTitleClean = sanitizeRoleInputValue(editingEmployee?.role_title || editingEmployee?.job_title);
     const effectiveRoleForSave =
       isFinanceAssistant && editingEmployee
-        ? (editingEmployee.role || selectedRoleMeta.role)
+        ? (existingEmpRoleClean || selectedRoleMeta.role)
         : selectedRoleMeta.role;
     const effectiveRoleIdForSave =
       isFinanceAssistant && editingEmployee
-        ? (editingEmployee.role_id || selectedRoleMeta.roleId)
+        ? (existingEmpRoleIdClean || selectedRoleMeta.roleId)
         : selectedRoleMeta.roleId;
     const effectiveRoleTitleForSave =
       isFinanceAssistant && editingEmployee
-        ? (explicitJobTitleInput || editingEmployee.role_title || editingEmployee.job_title || resolvedAssignedRoleTitle)
+        ? (explicitJobTitleInput || existingEmpRoleTitleClean || resolvedAssignedRoleTitle)
         : resolvedAssignedRoleTitle;
 
     const effectiveStatusForSave =
@@ -3480,18 +3627,28 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       }
 
       if (!isCreatingNewEmployee && canAddEmployees && linkedUserId && isValidPocketBaseId(linkedUserId)) {
+        const verifiedLinkedUserId = linkedUserId;
+        const targetIsSuperAdmin = Boolean(
+          existingMatchedUser?.isSuperAdmin ||
+            sanitizeRoleInputValue(editingEmployee?.role) === 'super_admin' ||
+            String(editingEmployee?.email || '').trim().toLowerCase() === 'infosightug@gmail.com'
+        );
+        const canSyncRoleToLinkedUser = Boolean(
+          !isFinanceAssistant &&
+            (isSuperAdmin || (!selectedRoleMeta.isSuperAdmin && !targetIsSuperAdmin))
+        );
         const directUserSyncPatch: Record<string, any> = {
           ...(nextDobInput !== previousDobInput ? dobPersistencePayload : {}),
           branch_id: resolvedBranchMeta.id,
           branch_name: canonicalBranchName,
           branch: canonicalBranchName,
-          ...(isSuperAdmin
+          ...(canSyncRoleToLinkedUser
             ? {
                 role: effectiveRoleForSave,
                 role_id: effectiveRoleIdForSave,
                 role_title: effectiveRoleTitleForSave,
-                is_super_admin: selectedRoleMeta.isSuperAdmin,
                 is_branch_admin: selectedRoleMeta.isBranchAdmin,
+                ...(isSuperAdmin ? { is_super_admin: selectedRoleMeta.isSuperAdmin } : {}),
               }
             : {}),
           ...(!isFinanceAssistant
@@ -3504,7 +3661,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             : {}),
         };
         if (Object.keys(directUserSyncPatch).length > 0) {
-          await pb.collection('users').update(linkedUserId, directUserSyncPatch).catch(() => null);
+          await writePocketBaseUserRecord(
+            (p) => pb.collection('users').update(verifiedLinkedUserId, p),
+            directUserSyncPatch
+          ).catch(() => null);
         }
       }
 
