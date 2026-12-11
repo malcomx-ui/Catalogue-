@@ -1,6 +1,7 @@
 import {
   BranchStaffMember,
   User,
+  isPlaceholderRoleValue,
   resolveCanonicalRoleMeta,
   resolveRoleDisplayTitle,
   sanitizeRoleInputValue,
@@ -188,6 +189,8 @@ import {
   resolveCanonicalBranchId,
   resolveCanonicalBranchMeta,
   isFirmBranchName as isFirmOfficeBranchName,
+  isOfficeBranchStationName,
+  resolveFirmDepartment,
 } from './branchRegistry';
 
 export { resolveCanonicalBranchId, resolveCanonicalBranchMeta, isFirmOfficeBranchName };
@@ -878,15 +881,26 @@ export function mergeUnifiedStaffRecords(
           'Unassigned Role'
         );
 
-    const preferOvBranch = Boolean(ov.branch_id || ov.branch_name) && ovUpdatedMs >= userUpdatedMs - 5000;
+    const preferOvBranch =
+      Boolean(ov.branch_id || ov.branch_name) &&
+      ovUpdatedMs >= Math.max(userUpdatedMs, empRowUpdatedMs) - 5000;
+    const preferEmpBranch =
+      !preferOvBranch &&
+      Boolean(e.branch_id || e.branch_name || e.branch) &&
+      (empRowUpdatedMs > userUpdatedMs + 2000 ||
+        (!u.branch_id && !u.branchId && !u.branch_name && !u.branchName && !u.branch));
     const rawBranchId = String(
       preferOvBranch
         ? (ov.branch_id || ov.branchId || u.branch_id || u.branchId || e.branch_id || '')
+        : preferEmpBranch
+        ? (e.branch_id || u.branch_id || u.branchId || ov.branch_id || '')
         : (u.branch_id || u.branchId || ov.branch_id || e.branch_id || '')
     ).trim();
     const rawBranchName = String(
       preferOvBranch
         ? (ov.branch_name || ov.branchName || u.branch_name || u.branchName || u.branch || e.branch_name || '')
+        : preferEmpBranch
+        ? (e.branch_name || e.branch || u.branch_name || u.branchName || u.branch || ov.branch_name || '')
         : (u.branch_name ||
             u.branchName ||
             u.branch ||
@@ -897,8 +911,16 @@ export function mergeUnifiedStaffRecords(
     ).trim();
 
     const branchMeta = resolveCanonicalBranchMeta(rawBranchId, rawBranchName);
+    const rawDeptCandidate = String(
+      ov.department !== undefined ? ov.department : (e.department || u.department || '')
+    ).trim();
     const department =
-      String(ov.department || e.department || '').trim() || branchMeta.name;
+      rawDeptCandidate &&
+      !isPlaceholderRoleValue(rawDeptCandidate) &&
+      !isFirmOfficeBranchName(rawDeptCandidate) &&
+      !isOfficeBranchStationName(rawDeptCandidate)
+        ? resolveFirmDepartment(rawDeptCandidate)
+        : '';
 
     const serverDob = extractDobFromRecord(e, u, cluster.fallbackRow);
     const empUpdatedMs = Date.parse(String(e.updated || e.updated_at || e.updatedAt || '')) || 0;
@@ -1077,9 +1099,26 @@ export function mergeUnifiedStaffRecords(
       role: (roleMeta.role || 'lawyer') as User['role'],
       roleId: roleMeta.roleId,
       roleTitle: resolvedRoleTitle,
-      jobTitle:
-        sanitizeRoleInputValue(ov.job_title || e.job_title || e.title || u.job_title || u.jobTitle) ||
-        '',
+      jobTitle: (() => {
+        if (
+          ov &&
+          ('job_title' in ov || 'jobTitle' in ov) &&
+          ovUpdatedMs >= Math.max(userUpdatedMs, empRowUpdatedMs) - 5000
+        ) {
+          return sanitizeRoleInputValue(ov.job_title ?? ov.jobTitle) || '';
+        }
+        if (cluster.empRow && empRowUpdatedMs > userUpdatedMs + 2000 && 'job_title' in e) {
+          return sanitizeRoleInputValue(e.job_title ?? e.title ?? e.position) || '';
+        }
+        if (cluster.userRow && userUpdatedMs > empRowUpdatedMs + 2000 && ('job_title' in u || 'jobTitle' in u)) {
+          return sanitizeRoleInputValue(u.job_title ?? u.jobTitle) || '';
+        }
+        return (
+          sanitizeRoleInputValue(
+            ov.job_title || e.job_title || e.title || e.position || u.job_title || u.jobTitle
+          ) || ''
+        );
+      })(),
       branchId: branchMeta.id,
       branchName: branchMeta.name,
       branch: branchMeta.name,
@@ -1280,28 +1319,74 @@ export async function loadUnifiedDirectory(options?: {
                   );
                   if (matchIdx >= 0) {
                     const existingRow = rows[matchIdx];
+                    const itemUpdatedMs = Date.parse(String(item.updated || item.updated_at || '')) || 0;
+                    const existingUpdatedMs = Date.parse(String(existingRow?.updated || existingRow?.updated_at || '')) || 0;
+                    const preferServerItem = itemUpdatedMs > 0 && itemUpdatedMs >= existingUpdatedMs - 5000;
                     const branchRoleFill: Record<string, any> = {};
-                    if (!String(existingRow?.branch_id || '').trim() && String(item.branch_id || '').trim()) {
-                      branchRoleFill.branch_id = String(item.branch_id).trim();
-                    }
-                    if (!String(existingRow?.branch_name || '').trim() && String(item.branch_name || '').trim()) {
-                      branchRoleFill.branch_name = String(item.branch_name).trim();
-                    }
-                    if (!String(existingRow?.branch || '').trim() && String(item.branch || '').trim()) {
-                      branchRoleFill.branch = String(item.branch).trim();
-                    }
-                    if (!String(existingRow?.role || '').trim() && String(item.role || '').trim()) {
-                      branchRoleFill.role = String(item.role).trim();
-                    }
-                    if (!String(existingRow?.role_id || '').trim() && String(item.role_id || '').trim()) {
-                      branchRoleFill.role_id = String(item.role_id).trim();
-                    }
-                    if (!String(existingRow?.role_title || '').trim() && String(item.role_title || '').trim()) {
-                      branchRoleFill.role_title = String(item.role_title).trim();
+                    const cleanItemJobTitle = sanitizeRoleInputValue(item.job_title);
+                    const cleanExistingJobTitle = sanitizeRoleInputValue(existingRow?.job_title);
+                    if (preferServerItem) {
+                      if ('job_title' in item) {
+                        branchRoleFill.job_title = cleanItemJobTitle;
+                      }
+                      if (
+                        item.department &&
+                        !isPlaceholderRoleValue(item.department) &&
+                        !isOfficeBranchStationName(item.department)
+                      ) {
+                        branchRoleFill.department = String(item.department).trim();
+                      }
+                      if (String(item.branch_id || '').trim()) branchRoleFill.branch_id = String(item.branch_id).trim();
+                      if (String(item.branch_name || '').trim()) branchRoleFill.branch_name = String(item.branch_name).trim();
+                      if (String(item.branch || '').trim()) branchRoleFill.branch = String(item.branch).trim();
+                      if (sanitizeRoleInputValue(item.role)) branchRoleFill.role = sanitizeRoleInputValue(item.role);
+                      if (sanitizeRoleInputValue(item.role_id)) branchRoleFill.role_id = sanitizeRoleInputValue(item.role_id);
+                      if (sanitizeRoleInputValue(item.role_title)) branchRoleFill.role_title = sanitizeRoleInputValue(item.role_title);
+                      if (String(item.status || '').trim()) branchRoleFill.status = String(item.status).trim();
+                      if (item.is_active !== undefined) branchRoleFill.is_active = Boolean(item.is_active);
+                      if (item.phone_number !== undefined) branchRoleFill.phone_number = item.phone_number;
+                      if (item.date_of_birth !== undefined) branchRoleFill.date_of_birth = item.date_of_birth;
+                      if (item.has_user_account !== undefined) branchRoleFill.has_user_account = Boolean(item.has_user_account);
+                      if (item.is_system_user !== undefined) branchRoleFill.is_system_user = Boolean(item.is_system_user);
+                      if (item.full_name) branchRoleFill.full_name = item.full_name;
+                      if (item.first_name) branchRoleFill.first_name = item.first_name;
+                      if (item.last_name) branchRoleFill.last_name = item.last_name;
+                      if (item.updated || item.updated_at) branchRoleFill.updated = item.updated || item.updated_at;
+                    } else {
+                      if (!cleanExistingJobTitle && cleanItemJobTitle) {
+                        branchRoleFill.job_title = cleanItemJobTitle;
+                      }
+                      if (
+                        (!String(existingRow?.department || '').trim() ||
+                          isPlaceholderRoleValue(existingRow?.department) ||
+                          isOfficeBranchStationName(existingRow?.department)) &&
+                        item.department &&
+                        !isPlaceholderRoleValue(item.department) &&
+                        !isOfficeBranchStationName(item.department)
+                      ) {
+                        branchRoleFill.department = String(item.department).trim();
+                      }
+                      if (!String(existingRow?.branch_id || '').trim() && String(item.branch_id || '').trim()) {
+                        branchRoleFill.branch_id = String(item.branch_id).trim();
+                      }
+                      if (!String(existingRow?.branch_name || '').trim() && String(item.branch_name || '').trim()) {
+                        branchRoleFill.branch_name = String(item.branch_name).trim();
+                      }
+                      if (!String(existingRow?.branch || '').trim() && String(item.branch || '').trim()) {
+                        branchRoleFill.branch = String(item.branch).trim();
+                      }
+                      if (!sanitizeRoleInputValue(existingRow?.role) && sanitizeRoleInputValue(item.role)) {
+                        branchRoleFill.role = sanitizeRoleInputValue(item.role);
+                      }
+                      if (!sanitizeRoleInputValue(existingRow?.role_id) && sanitizeRoleInputValue(item.role_id)) {
+                        branchRoleFill.role_id = sanitizeRoleInputValue(item.role_id);
+                      }
+                      if (!sanitizeRoleInputValue(existingRow?.role_title) && sanitizeRoleInputValue(item.role_title)) {
+                        branchRoleFill.role_title = sanitizeRoleInputValue(item.role_title);
+                      }
                     }
                     const serverFlagMs = Date.parse(String(item.approverFlagsUpdatedAt || '')) || 0;
                     const existingFlagMs = Date.parse(String(existingRow?.approverFlagsUpdatedAt || '')) || 0;
-                    const existingUpdatedMs = Date.parse(String(existingRow?.updated || existingRow?.updated_at || '')) || 0;
                     const existingHasExplicitCan = typeof existingRow?.can_approve_leave === 'boolean';
                     const existingMissingFlags =
                       !existingHasExplicitCan &&
@@ -1445,6 +1530,15 @@ export async function loadUnifiedDirectory(options?: {
                         serverMs >= pbMs - 5000 ||
                         (!existingPb?.role_id && p.role_id) ||
                         (!existingPb?.role_title && p.role_title);
+                      const mergedJobTitle =
+                        serverMs >= pbMs - 5000 && ('job_title' in p || 'jobTitle' in p)
+                          ? sanitizeRoleInputValue(p.job_title ?? p.jobTitle)
+                          : sanitizeRoleInputValue(p.job_title ?? p.jobTitle) ||
+                            sanitizeRoleInputValue(existingPb?.job_title ?? existingPb?.jobTitle);
+                      const mergedDepartment =
+                        p.department && !isPlaceholderRoleValue(p.department) && !isOfficeBranchStationName(p.department)
+                          ? String(p.department).trim()
+                          : existingPb?.department;
                       pbUsers[matchIdx] = {
                         ...existingPb,
                         ...(preferServerRole
@@ -1459,6 +1553,10 @@ export async function loadUnifiedDirectory(options?: {
                               branch: p.branch || existingPb.branch,
                             }
                           : {}),
+                        ...(mergedJobTitle || (serverMs >= pbMs - 5000 && ('job_title' in p || 'jobTitle' in p))
+                          ? { job_title: mergedJobTitle, jobTitle: mergedJobTitle }
+                          : {}),
+                        ...(mergedDepartment ? { department: mergedDepartment } : {}),
                         is_level1_approver: preferServerApproverFlags
                           ? (p.is_level1_approver ?? p.isLevel1Approver ?? existingPb.is_level1_approver)
                           : (existingPb.is_level1_approver ?? p.is_level1_approver),

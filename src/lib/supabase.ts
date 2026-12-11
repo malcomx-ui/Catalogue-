@@ -6,6 +6,7 @@ import {
   User,
   AuditLog,
   CaseAuditLog,
+  isPlaceholderRoleValue,
   resolveCanonicalRoleMeta,
   resolveRoleDisplayTitle,
   sanitizeRoleInputValue,
@@ -146,6 +147,7 @@ import {
   resolveCanonicalBranchId as resolveBranchId,
   resolveCanonicalBranchMeta as resolveBranchMeta,
   isFirmBranchName,
+  isOfficeBranchStationName,
   CANONICAL_FIRM_BRANCH_SEEDS,
   CANONICAL_FIRM_BRANCH_SEED_MAP,
   getCanonicalBranchMatchKey,
@@ -3074,33 +3076,87 @@ export const PocketBaseService = {
                   const serverFlagMs = Date.parse(String(item.approverFlagsUpdatedAt || '')) || 0;
                   const prevFlagMs = Date.parse(String(prevRow?.approverFlagsUpdatedAt || '')) || 0;
                   const prevUpdatedMs = Date.parse(String(prevRow?.updated || prevRow?.updated_at || '')) || 0;
+                  const itemUpdatedMs = Date.parse(String(item.updated || item.updated_at || '')) || 0;
+                  const preferServerEmpFields = itemUpdatedMs > 0 && itemUpdatedMs >= prevUpdatedMs - 5000;
+                  const cleanItemJobTitle = sanitizeRoleInputValue(item.job_title);
+                  const cleanPrevJobTitle = sanitizeRoleInputValue(prevRow?.job_title);
+                  const nextFieldPatch: Record<string, any> = {};
+                  if (preferServerEmpFields) {
+                    if ('job_title' in item) {
+                      nextFieldPatch.job_title = cleanItemJobTitle;
+                    }
+                    if (
+                      item.department &&
+                      !isPlaceholderRoleValue(item.department) &&
+                      !isOfficeBranchStationName(item.department)
+                    ) {
+                      nextFieldPatch.department = String(item.department).trim();
+                    }
+                    if (item.branch_id) nextFieldPatch.branch_id = String(item.branch_id).trim();
+                    if (item.branch_name) nextFieldPatch.branch_name = String(item.branch_name).trim();
+                    if (item.branch) nextFieldPatch.branch = String(item.branch).trim();
+                    if (sanitizeRoleInputValue(item.role)) nextFieldPatch.role = sanitizeRoleInputValue(item.role);
+                    if (sanitizeRoleInputValue(item.role_id)) nextFieldPatch.role_id = sanitizeRoleInputValue(item.role_id);
+                    if (sanitizeRoleInputValue(item.role_title)) nextFieldPatch.role_title = sanitizeRoleInputValue(item.role_title);
+                    if (item.status) nextFieldPatch.status = String(item.status).trim();
+                    if (item.is_active !== undefined) nextFieldPatch.is_active = Boolean(item.is_active);
+                    if (item.phone_number !== undefined) nextFieldPatch.phone_number = item.phone_number;
+                    if (item.date_of_birth !== undefined) nextFieldPatch.date_of_birth = item.date_of_birth;
+                    if (item.has_user_account !== undefined) nextFieldPatch.has_user_account = Boolean(item.has_user_account);
+                    if (item.is_system_user !== undefined) nextFieldPatch.is_system_user = Boolean(item.is_system_user);
+                    if (item.full_name) nextFieldPatch.full_name = item.full_name;
+                    if (item.first_name) nextFieldPatch.first_name = item.first_name;
+                    if (item.last_name) nextFieldPatch.last_name = item.last_name;
+                    if (item.updated || item.updated_at) nextFieldPatch.updated = item.updated || item.updated_at;
+                  } else {
+                    if (!cleanPrevJobTitle && cleanItemJobTitle) nextFieldPatch.job_title = cleanItemJobTitle;
+                    if (
+                      (!prevRow?.department ||
+                        isPlaceholderRoleValue(prevRow.department) ||
+                        isOfficeBranchStationName(prevRow.department)) &&
+                      item.department &&
+                      !isPlaceholderRoleValue(item.department) &&
+                      !isOfficeBranchStationName(item.department)
+                    ) {
+                      nextFieldPatch.department = String(item.department).trim();
+                    }
+                    if (!String(prevRow?.branch_id || '').trim() && item.branch_id) nextFieldPatch.branch_id = String(item.branch_id).trim();
+                    if (!String(prevRow?.branch_name || '').trim() && item.branch_name) nextFieldPatch.branch_name = String(item.branch_name).trim();
+                    if (!String(prevRow?.branch || '').trim() && item.branch) nextFieldPatch.branch = String(item.branch).trim();
+                  }
                   const prevHasExplicitCan = typeof prevRow?.can_approve_leave === 'boolean';
                   const prevMissing =
                     !prevHasExplicitCan &&
                     prevRow?.is_level1_approver === undefined &&
                     prevRow?.is_level2_approver === undefined &&
                     prevRow?.is_final_approver === undefined;
-                  if (serverFlagMs >= prevFlagMs && (serverFlagMs > 0 || prevMissing)) {
-                    const preservePrevCan =
-                      prevHasExplicitCan &&
-                      !(serverFlagMs > 0 && serverFlagMs >= prevUpdatedMs - 5000);
+                  const shouldOverlayFlags = serverFlagMs >= prevFlagMs && (serverFlagMs > 0 || prevMissing);
+                  const preservePrevCan =
+                    prevHasExplicitCan &&
+                    !(serverFlagMs > 0 && serverFlagMs >= prevUpdatedMs - 5000);
+                  if (shouldOverlayFlags || Object.keys(nextFieldPatch).length > 0) {
                     empRows[matchIdx] = {
                       ...prevRow,
-                      ...(item.is_level1_approver !== undefined
-                        ? { is_level1_approver: Boolean(item.is_level1_approver) }
-                        : {}),
-                      ...(item.is_level2_approver !== undefined
-                        ? { is_level2_approver: Boolean(item.is_level2_approver) }
-                        : {}),
-                      ...(item.is_final_approver !== undefined
-                        ? { is_final_approver: Boolean(item.is_final_approver) }
-                        : {}),
-                      ...(!preservePrevCan &&
-                      (item.can_approve_leave !== undefined || item.canApproveLeave !== undefined)
-                        ? { can_approve_leave: Boolean(item.can_approve_leave ?? item.canApproveLeave) }
-                        : {}),
-                      ...(item.approverFlagsUpdatedAt
-                        ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
+                      ...nextFieldPatch,
+                      ...(shouldOverlayFlags
+                        ? {
+                            ...(item.is_level1_approver !== undefined
+                              ? { is_level1_approver: Boolean(item.is_level1_approver) }
+                              : {}),
+                            ...(item.is_level2_approver !== undefined
+                              ? { is_level2_approver: Boolean(item.is_level2_approver) }
+                              : {}),
+                            ...(item.is_final_approver !== undefined
+                              ? { is_final_approver: Boolean(item.is_final_approver) }
+                              : {}),
+                            ...(!preservePrevCan &&
+                            (item.can_approve_leave !== undefined || item.canApproveLeave !== undefined)
+                              ? { can_approve_leave: Boolean(item.can_approve_leave ?? item.canApproveLeave) }
+                              : {}),
+                            ...(item.approverFlagsUpdatedAt
+                              ? { approverFlagsUpdatedAt: item.approverFlagsUpdatedAt }
+                              : {}),
+                          }
                         : {}),
                     };
                   }
@@ -3647,15 +3703,31 @@ export const PocketBaseService = {
           ).trim() || undefined
         : undefined;
 
-      const resolvedJobTitle =
-        sanitizeRoleInputValue(
-          ov?.job_title ||
-            matchedEmp?.job_title ||
-            rawPb?.job_title ||
-            serverProf?.job_title ||
-            u.jobTitle ||
-            u.job_title
-        ) || undefined;
+      const resolvedJobTitle = (() => {
+        if (ov && ('job_title' in ov || 'jobTitle' in ov) && ovUpdatedMs >= Math.max(pbUpdatedMs, serverUpdatedMs, empUpdatedMs) - 5000) {
+          return sanitizeRoleInputValue(ov.job_title ?? ov.jobTitle) || undefined;
+        }
+        if (matchedEmp && empUpdatedMs > Math.max(pbUpdatedMs, serverUpdatedMs) + 2000 && 'job_title' in matchedEmp) {
+          return sanitizeRoleInputValue(matchedEmp.job_title) || undefined;
+        }
+        if (serverProf && serverUpdatedMs >= pbUpdatedMs - 5000 && ('job_title' in serverProf || 'jobTitle' in serverProf)) {
+          return (
+            sanitizeRoleInputValue(serverProf.job_title ?? serverProf.jobTitle) ||
+            sanitizeRoleInputValue(matchedEmp?.job_title) ||
+            undefined
+          );
+        }
+        return (
+          sanitizeRoleInputValue(
+            ov?.job_title ||
+              matchedEmp?.job_title ||
+              rawPb?.job_title ||
+              serverProf?.job_title ||
+              u.jobTitle ||
+              u.job_title
+          ) || undefined
+        );
+      })();
 
       staffList[idx] = {
         ...u,
@@ -3917,7 +3989,10 @@ export const PocketBaseService = {
             updates.isSuspended !== undefined ||
             updates.name !== undefined ||
             (updates as any).full_name !== undefined ||
-            updates.roleTitle !== undefined)
+            updates.roleTitle !== undefined ||
+            updates.jobTitle !== undefined ||
+            updates.job_title !== undefined ||
+            updates.advocateRollNo !== undefined)
       );
 
       let updated: any = null;
@@ -4132,7 +4207,6 @@ export const PocketBaseService = {
                   branchId: bMeta.id,
                   branchName: bMeta.name,
                   branch: bMeta.name,
-                  department: bMeta.name,
                 }
               : {}),
           }

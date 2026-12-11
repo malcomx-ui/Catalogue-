@@ -122,6 +122,9 @@ export interface HrSyncedEmployee {
   role_title?: string | null;
   job_title: string | null;
   department: string | null;
+  branch_id?: string | null;
+  branch_name?: string | null;
+  branch?: string | null;
   status: string;
   created_at?: string;
   user_id?: string | null;
@@ -138,7 +141,7 @@ export interface HrSyncedEmployee {
 async function createHrEmployeeWithPruning(payload: Record<string, any>): Promise<any> {
   let attemptBody = { ...payload };
   let res = await safePbCreate<any>('employees', attemptBody);
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 8; i += 1) {
     if (!res.error || Number((res.error as any)?.status ?? (res.error as any)?.response?.code ?? 0) !== 400) {
       break;
     }
@@ -160,7 +163,7 @@ async function createHrEmployeeWithPruning(payload: Record<string, any>): Promis
 async function updateHrEmployeeWithPruning(recordId: string, payload: Record<string, any>): Promise<any> {
   let attemptBody = { ...payload };
   let res = await safePbUpdate<any>('employees', recordId, attemptBody);
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 8; i += 1) {
     if (!res.error || Number((res.error as any)?.status ?? (res.error as any)?.response?.code ?? 0) !== 400) {
       break;
     }
@@ -550,28 +553,74 @@ export async function syncFirmUsersToHrModule(options?: {
               );
               if (matchIdx >= 0) {
                 const existingRow: any = currentRows[matchIdx];
+                const itemUpdatedMs = Date.parse(String(item.updated || item.updated_at || '')) || 0;
+                const existingUpdatedMs = Date.parse(String(existingRow?.updated || existingRow?.updated_at || '')) || 0;
+                const preferServerItem = itemUpdatedMs > 0 && itemUpdatedMs >= existingUpdatedMs - 5000;
+                const cleanItemJobTitle = sanitizeRoleInputValue(item.job_title);
+                const cleanExistingJobTitle = sanitizeRoleInputValue(existingRow?.job_title);
                 const branchRoleFill: Record<string, any> = {};
-                if (!String(existingRow?.branch_id || '').trim() && String(item.branch_id || '').trim()) {
-                  branchRoleFill.branch_id = String(item.branch_id).trim();
-                }
-                if (!String(existingRow?.branch_name || '').trim() && String(item.branch_name || '').trim()) {
-                  branchRoleFill.branch_name = String(item.branch_name).trim();
-                }
-                if (!String(existingRow?.branch || '').trim() && String(item.branch || '').trim()) {
-                  branchRoleFill.branch = String(item.branch).trim();
-                }
-                if (!String(existingRow?.role || '').trim() && String(item.role || '').trim()) {
-                  branchRoleFill.role = String(item.role).trim();
-                }
-                if (!String(existingRow?.role_id || '').trim() && String(item.role_id || '').trim()) {
-                  branchRoleFill.role_id = String(item.role_id).trim();
-                }
-                if (!String(existingRow?.role_title || '').trim() && String(item.role_title || '').trim()) {
-                  branchRoleFill.role_title = String(item.role_title).trim();
+                if (preferServerItem) {
+                  if ('job_title' in item) {
+                    branchRoleFill.job_title = cleanItemJobTitle;
+                  }
+                  if (
+                    item.department &&
+                    !isPlaceholderRoleValue(item.department) &&
+                    !isOfficeBranchStationName(item.department)
+                  ) {
+                    branchRoleFill.department = String(item.department).trim();
+                  }
+                  if (String(item.branch_id || '').trim()) branchRoleFill.branch_id = String(item.branch_id).trim();
+                  if (String(item.branch_name || '').trim()) branchRoleFill.branch_name = String(item.branch_name).trim();
+                  if (String(item.branch || '').trim()) branchRoleFill.branch = String(item.branch).trim();
+                  if (sanitizeRoleInputValue(item.role)) branchRoleFill.role = sanitizeRoleInputValue(item.role);
+                  if (sanitizeRoleInputValue(item.role_id)) branchRoleFill.role_id = sanitizeRoleInputValue(item.role_id);
+                  if (sanitizeRoleInputValue(item.role_title)) branchRoleFill.role_title = sanitizeRoleInputValue(item.role_title);
+                  if (String(item.status || '').trim()) branchRoleFill.status = String(item.status).trim();
+                  if (item.is_active !== undefined) branchRoleFill.is_active = Boolean(item.is_active);
+                  if (item.phone_number !== undefined) branchRoleFill.phone_number = item.phone_number;
+                  if (item.date_of_birth !== undefined) branchRoleFill.date_of_birth = item.date_of_birth;
+                  if (item.has_user_account !== undefined) branchRoleFill.has_user_account = Boolean(item.has_user_account);
+                  if (item.is_system_user !== undefined) branchRoleFill.is_system_user = Boolean(item.is_system_user);
+                  if (item.full_name) branchRoleFill.full_name = item.full_name;
+                  if (item.first_name) branchRoleFill.first_name = item.first_name;
+                  if (item.last_name) branchRoleFill.last_name = item.last_name;
+                  if (item.updated || item.updated_at) branchRoleFill.updated = item.updated || item.updated_at;
+                } else {
+                  if (!cleanExistingJobTitle && cleanItemJobTitle) {
+                    branchRoleFill.job_title = cleanItemJobTitle;
+                  }
+                  if (
+                    (!String(existingRow?.department || '').trim() ||
+                      isPlaceholderRoleValue(existingRow?.department) ||
+                      isOfficeBranchStationName(existingRow?.department)) &&
+                    item.department &&
+                    !isPlaceholderRoleValue(item.department) &&
+                    !isOfficeBranchStationName(item.department)
+                  ) {
+                    branchRoleFill.department = String(item.department).trim();
+                  }
+                  if (!String(existingRow?.branch_id || '').trim() && String(item.branch_id || '').trim()) {
+                    branchRoleFill.branch_id = String(item.branch_id).trim();
+                  }
+                  if (!String(existingRow?.branch_name || '').trim() && String(item.branch_name || '').trim()) {
+                    branchRoleFill.branch_name = String(item.branch_name).trim();
+                  }
+                  if (!String(existingRow?.branch || '').trim() && String(item.branch || '').trim()) {
+                    branchRoleFill.branch = String(item.branch).trim();
+                  }
+                  if (!sanitizeRoleInputValue(existingRow?.role) && sanitizeRoleInputValue(item.role)) {
+                    branchRoleFill.role = sanitizeRoleInputValue(item.role);
+                  }
+                  if (!sanitizeRoleInputValue(existingRow?.role_id) && sanitizeRoleInputValue(item.role_id)) {
+                    branchRoleFill.role_id = sanitizeRoleInputValue(item.role_id);
+                  }
+                  if (!sanitizeRoleInputValue(existingRow?.role_title) && sanitizeRoleInputValue(item.role_title)) {
+                    branchRoleFill.role_title = sanitizeRoleInputValue(item.role_title);
+                  }
                 }
                 const serverFlagMs = Date.parse(String(item.approverFlagsUpdatedAt || '')) || 0;
                 const existingFlagMs = Date.parse(String(existingRow?.approverFlagsUpdatedAt || '')) || 0;
-                const existingUpdatedMs = Date.parse(String(existingRow?.updated || existingRow?.updated_at || '')) || 0;
                 const existingHasExplicitCan = typeof existingRow?.can_approve_leave === 'boolean';
                 const existingMissingFlags =
                   !existingHasExplicitCan &&
@@ -942,22 +991,36 @@ export async function syncFirmUsersToHrModule(options?: {
       const resolvedRoleLabel = roleMeta.isCustom
         ? formatHrJobTitle(roleMeta.role, effectiveRoleTitle, roleMeta.roleId)
         : resolveRoleDisplayTitle(roleMeta.role, effectiveRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
-      const preservedJobTitle =
-        sanitizeRoleInputValue(
-          ov?.job_title ||
-            (ov as any)?.title ||
-            (ov as any)?.position ||
-            existing?.job_title ||
-            (existing as any)?.jobTitle ||
-            (existing as any)?.title ||
-            (existing as any)?.position ||
-            u?.job_title ||
-            u?.jobTitle ||
-            u?.title ||
-            u?.position
-        ) || '';
+      const preservedJobTitle = (() => {
+        if (ov && ('job_title' in ov || 'jobTitle' in ov) && ovUpdatedMs >= Math.max(pbUpdatedMs, existingUpdatedMs) - 5000) {
+          return sanitizeRoleInputValue(ov.job_title ?? (ov as any).jobTitle) || '';
+        }
+        if (existing && existingUpdatedMs > pbUpdatedMs + 2000 && 'job_title' in existing) {
+          return sanitizeRoleInputValue(existing.job_title ?? (existing as any).title ?? (existing as any).position) || '';
+        }
+        if (pbUpdatedMs > existingUpdatedMs + 2000 && ('job_title' in u || 'jobTitle' in u)) {
+          return sanitizeRoleInputValue(u.job_title ?? u.jobTitle) || '';
+        }
+        return (
+          sanitizeRoleInputValue(
+            ov?.job_title ||
+              (ov as any)?.title ||
+              (ov as any)?.position ||
+              existing?.job_title ||
+              (existing as any)?.jobTitle ||
+              (existing as any)?.title ||
+              (existing as any)?.position ||
+              u?.job_title ||
+              u?.jobTitle ||
+              u?.title ||
+              u?.position
+          ) || ''
+        );
+      })();
       const rawSyncedDeptCandidate = String(
-        (ov as any)?.department ?? existing?.department ?? (u as any)?.department ?? ''
+        (ov as any)?.department !== undefined
+          ? (ov as any).department
+          : (existing?.department ?? (u as any)?.department ?? '')
       ).trim();
       const resolvedSyncedDept =
         rawSyncedDeptCandidate &&
@@ -970,16 +1033,22 @@ export async function syncFirmUsersToHrModule(options?: {
       );
 
       const preferOvBranch = Boolean(ov?.branch_id || ov?.branch_name) && ovUpdatedMs >= pbUpdatedMs - 5000;
-      const effectiveBranchId = preferOvBranch
+      const legacyExistingDeptBranch =
+        isOfficeBranchStationName(existing?.department) ? String(existing?.department || '').trim() : '';
+      const rawEffectiveBranchId = preferOvBranch
         ? (ov.branch_id || ov.branchId || u.branch_id || u.branchId || (existing as any)?.branch_id)
-        : preferExistingEmpFields && existing?.department
+        : preferExistingEmpFields && ((existing as any)?.branch_id || (existing as any)?.branch_name || (existing as any)?.branch)
         ? ((existing as any)?.branch_id || u.branch_id || u.branchId || ov.branch_id)
         : (u.branch_id || u.branchId || ov.branch_id || (existing as any)?.branch_id);
-      const effectiveBranchName = preferOvBranch
-        ? (ov.branch_name || ov.branchName || ov.department || u.branch_name || u.branch || existing?.department || 'Kampala Central (Head Office)')
-        : preferExistingEmpFields && existing?.department
-        ? existing.department
-        : (u.branch_name || u.branch || existing?.department || ov.branch_name || 'Kampala Central (Head Office)');
+      const rawEffectiveBranchName = preferOvBranch
+        ? (ov.branch_name || ov.branchName || u.branch_name || u.branch || (existing as any)?.branch_name || (existing as any)?.branch || legacyExistingDeptBranch || '')
+        : preferExistingEmpFields && ((existing as any)?.branch_name || (existing as any)?.branch || legacyExistingDeptBranch)
+        ? ((existing as any)?.branch_name || (existing as any)?.branch || legacyExistingDeptBranch)
+        : (u.branch_name || u.branch || (existing as any)?.branch_name || (existing as any)?.branch || ov.branch_name || legacyExistingDeptBranch || '');
+      const effectiveBranchMeta = resolveCanonicalBranchMeta(
+        rawEffectiveBranchId || null,
+        rawEffectiveBranchName || null
+      );
 
       const row: HrSyncedEmployee = {
         id: String(existing?.id || u.id || `hr-${emailKey || Date.now()}`),
@@ -994,6 +1063,9 @@ export async function syncFirmUsersToHrModule(options?: {
         role_title: resolvedRoleLabel,
         job_title: preservedJobTitle || null,
         department: resolvedSyncedDept,
+        branch_id: effectiveBranchMeta.id,
+        branch_name: effectiveBranchMeta.name,
+        branch: effectiveBranchMeta.name,
         status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
         created_at: existing?.created_at || u.created,
         user_id: validUserId || existing?.user_id || null,
@@ -1103,6 +1175,8 @@ export async function syncFirmUsersToHrModule(options?: {
           role_id: roleMeta.roleId,
           role_title: resolvedRoleLabel,
           ...(row.job_title ? { job_title: row.job_title } : {}),
+          ...(row.branch_id ? { branch_id: row.branch_id } : {}),
+          ...(row.branch_name ? { branch_name: row.branch_name, branch: row.branch_name } : {}),
           department: row.department,
           status: row.status,
           user_id: validUserId,
@@ -1441,8 +1515,11 @@ export async function syncFirmUsersToHrModule(options?: {
           email: normalizedRowEmail || prev.email || null,
           full_name: prev.full_name || row.full_name,
           phone_number: prev.phone_number || row.phone_number || null,
-          job_title: row.job_title || prev.job_title || null,
+          job_title: row.job_title ?? prev.job_title ?? null,
           department: row.department || prev.department || null,
+          branch_id: row.branch_id || prev.branch_id || null,
+          branch_name: row.branch_name || prev.branch_name || null,
+          branch: row.branch || row.branch_name || prev.branch || prev.branch_name || null,
           status: prev.status || row.status || 'Active',
           date_of_birth: extractDobFromRecord(prev, row),
           user_id: row.user_id || prev.user_id || null,

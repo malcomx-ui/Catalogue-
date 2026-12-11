@@ -609,7 +609,7 @@ async function upsertCanonicalPocketBaseEmployee(input: {
     ) => {
       let workingBody = { ...initialBody };
       let res = await op(workingBody);
-      for (let attempt = 0; attempt < 5; attempt += 1) {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
         if (!res.error || Number(res.error?.status ?? res.error?.response?.code ?? 0) !== 400) {
           break;
         }
@@ -966,6 +966,9 @@ interface RawFirmUserProfile {
   role?: string | null;
   role_id?: string | null;
   role_title?: string | null;
+  job_title?: string | null;
+  jobTitle?: string | null;
+  department?: string | null;
   title?: string | null;
   branch_id?: string | null;
   branch?: string | null;
@@ -1181,6 +1184,24 @@ async function fetchConnectedFirmProfiles(
                     mergedProfileRow.updated_at = item.updated_at || item.updated || item.updatedAt;
                   }
                 }
+                const preferServerMeta = serverUpdatedMs >= existingUpdatedMs - 5000;
+                const cleanSrvJobTitle = sanitizeRoleInputValue(item.job_title ?? item.jobTitle);
+                if (preferServerMeta && ('job_title' in item || 'jobTitle' in item)) {
+                  mergedProfileRow.job_title = cleanSrvJobTitle;
+                } else if (!sanitizeRoleInputValue(mergedProfileRow.job_title ?? mergedProfileRow.jobTitle) && cleanSrvJobTitle) {
+                  mergedProfileRow.job_title = cleanSrvJobTitle;
+                }
+                const cleanSrvDept = resolveEmployeeDepartmentValue(item.department);
+                if (cleanSrvDept && (preferServerMeta || !resolveEmployeeDepartmentValue(mergedProfileRow.department))) {
+                  mergedProfileRow.department = cleanSrvDept;
+                }
+                if (preferServerMeta && item.is_suspended !== undefined) {
+                  mergedProfileRow.is_suspended = Boolean(item.is_suspended);
+                }
+                if (preferServerMeta && (item.full_name || item.name)) {
+                  mergedProfileRow.full_name = item.full_name || item.name;
+                  mergedProfileRow.name = item.name || item.full_name;
+                }
                 if (serverFlagMs >= existingFlagMs && (serverFlagMs > 0 || existingMissingFlags)) {
                   if (item.is_level1_approver !== undefined || item.isLevel1Approver !== undefined) {
                     mergedProfileRow.is_level1_approver = Boolean(item.is_level1_approver ?? item.isLevel1Approver);
@@ -1235,6 +1256,8 @@ async function fetchConnectedFirmProfiles(
           role: row.role || null,
           role_id: row.role_id || row.roleId || null,
           role_title: row.role_title || row.roleTitle || null,
+          job_title: sanitizeRoleInputValue(row.job_title || row.jobTitle) || null,
+          department: resolveEmployeeDepartmentValue(row.department) || null,
           branch_id: row.branch_id || row.branchId || null,
           branch: row.branch || row.branch_name || null,
           branch_name: row.branch_name || row.branch || null,
@@ -1284,7 +1307,9 @@ async function fetchConnectedFirmProfiles(
           phone: u.phone || null,
           role: u.role,
           role_id: u.roleId || u.role_id || null,
-          role_title: u.roleTitle || u.title || null,
+          role_title: u.roleTitle || null,
+          job_title: sanitizeRoleInputValue(u.jobTitle || u.job_title) || null,
+          department: resolveEmployeeDepartmentValue(u.department) || null,
           branch_id: u.branchId || u.branch_id || null,
           branch_name: u.branchName || u.branch || null,
           is_suspended: u.isSuspended || u.isActive === false,
@@ -1431,28 +1456,44 @@ function mergeEmployeesWithFirmProfiles(
       mergedRoleTitleCandidate || mergedRoleMeta.roleTitle,
       mergedRoleMeta.roleId
     );
-    const resolvedMergedJobTitle =
-      (preferOverrideRole ? ovJobTitle : '') ||
-      empJobTitle ||
-      ovJobTitle ||
-      profJobTitle ||
-      '';
+    const resolvedMergedJobTitle = (() => {
+      if (
+        ('job_title' in overrideAny || 'jobTitle' in overrideAny) &&
+        overrideUpdatedMs >= Math.max(empUpdatedMs, profileUpdatedMs) - 5000
+      ) {
+        return ovJobTitle;
+      }
+      if (matchedProfile && profileUpdatedMs > empUpdatedMs + 2000 && ('job_title' in matchedProfile || 'jobTitle' in matchedProfile)) {
+        return profJobTitle || '';
+      }
+      if (empJobTitle) return empJobTitle;
+      return ovJobTitle || profJobTitle || '';
+    })();
     const resolvedMergedDepartment = resolveEmployeeDepartmentValue(
-      overrideAny.department !== undefined
+      overrideAny.department !== undefined && overrideUpdatedMs >= Math.max(empUpdatedMs, profileUpdatedMs) - 5000
         ? overrideAny.department
-        : emp.department || (matchedProfile as any)?.department
+        : emp.department || (matchedProfile as any)?.department || overrideAny.department
     );
+    const preferFreshOvBranch =
+      Boolean(overrideAny.branch_id || overrideAny.branch_name || overrideAny.branch) &&
+      overrideUpdatedMs >= Math.max(empUpdatedMs, profileUpdatedMs) - 5000;
+    const preferFreshProfBranch =
+      !preferFreshOvBranch &&
+      Boolean(matchedProfile?.branch_id || matchedProfile?.branch_name || matchedProfile?.branch) &&
+      profileUpdatedMs > empUpdatedMs + 2000;
     const rawMergedBranchId = sanitizeRoleInputValue(
-      overrideAny.branch_id || emp.branch_id || matchedProfile?.branch_id || ''
+      preferFreshOvBranch
+        ? (overrideAny.branch_id || emp.branch_id || matchedProfile?.branch_id || '')
+        : preferFreshProfBranch
+        ? (matchedProfile?.branch_id || emp.branch_id || overrideAny.branch_id || '')
+        : (overrideAny.branch_id || emp.branch_id || matchedProfile?.branch_id || '')
     );
     const rawMergedBranchName = sanitizeRoleInputValue(
-      overrideAny.branch_name ||
-        overrideAny.branch ||
-        emp.branch_name ||
-        emp.branch ||
-        matchedProfile?.branch_name ||
-        matchedProfile?.branch ||
-        ''
+      preferFreshOvBranch
+        ? (overrideAny.branch_name || overrideAny.branch || emp.branch_name || emp.branch || matchedProfile?.branch_name || matchedProfile?.branch || '')
+        : preferFreshProfBranch
+        ? (matchedProfile?.branch_name || matchedProfile?.branch || emp.branch_name || emp.branch || overrideAny.branch_name || overrideAny.branch || '')
+        : (overrideAny.branch_name || overrideAny.branch || emp.branch_name || emp.branch || matchedProfile?.branch_name || matchedProfile?.branch || '')
     );
     const legacyBranchInDept =
       !rawMergedBranchId &&
@@ -1527,7 +1568,24 @@ function mergeEmployeesWithFirmProfiles(
       explicitMergedCanApprove === false ? false : hydrateAllMergedFromCan ? true : rawMergedFinal;
 
     const mergedStatus = hasSystemAccount
-      ? String((override as any).status || emp.status || (matchedProfile?.is_suspended ? 'Inactive' : 'Active')).trim() || 'Active'
+      ? (() => {
+          if (overrideIsFreshForEmp && String((override as any).status || '').trim()) {
+            return String((override as any).status).trim();
+          }
+          if (matchedProfile && profileUpdatedMs > empUpdatedMs + 2000 && matchedProfile.is_suspended !== undefined) {
+            return matchedProfile.is_suspended ? 'Inactive' : 'Active';
+          }
+          return (
+            String(
+              emp.status ||
+                (matchedProfile?.is_suspended !== undefined
+                  ? matchedProfile.is_suspended
+                    ? 'Inactive'
+                    : 'Active'
+                  : 'Active')
+            ).trim() || 'Active'
+          );
+        })()
       : 'Inactive';
     const mergedRow: HrEmployee = {
       ...emp,
@@ -3753,7 +3811,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           branch_id: resolvedBranchMeta.id,
           branch_name: canonicalBranchName,
           branch: canonicalBranchName,
-          ...(payload.job_title ? { job_title: payload.job_title } : {}),
+          ...(payload.job_title !== undefined ? { job_title: payload.job_title || '' } : {}),
           ...(!isFinanceAssistant
             ? {
                 can_approve_leave: effectiveCanApproveLeave,
@@ -3920,16 +3978,26 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         editingEmployee?.id,
         linkedUserId,
       ]);
-      const pbEchoedBranchRole = Boolean(
+      const pbEchoedAll = Boolean(
         persistedRecord &&
           String(persistedRecord.branch_id || '').trim() === resolvedBranchMeta.id &&
-          (!isCreatingNewEmployee || String(persistedRecord.role_id || '').trim() === effectiveRoleIdForSave)
+          (!isCreatingNewEmployee || String(persistedRecord.role_id || '').trim() === effectiveRoleIdForSave) &&
+          (!payload.job_title || sanitizeRoleInputValue(persistedRecord.job_title) === String(payload.job_title || '')) &&
+          (!payload.department || String(persistedRecord.department || '').trim() === String(payload.department || '')) &&
+          (!rowHasSystemAccount || !payload.status || String(persistedRecord.status || '').trim() === String(payload.status))
       );
-      if (!serverMirrorSynced && ((!isFinanceAssistant && !pbEchoedApproverFlags) || !pbEchoedBranchRole)) {
+      if (!serverMirrorSynced && ((!isFinanceAssistant && !pbEchoedApproverFlags) || !pbEchoedAll)) {
         const fallbackOverride: Record<string, any> = {
+          full_name: payload.full_name,
+          first_name: payload.first_name,
+          last_name: payload.last_name,
+          phone_number: payload.phone_number,
           branch_id: resolvedBranchMeta.id,
           branch_name: canonicalBranchName,
           branch: canonicalBranchName,
+          department: payload.department || '',
+          status: rowHasSystemAccount ? payload.status : 'Inactive',
+          is_active: rowHasSystemAccount ? String(payload.status || 'Active').toLowerCase() !== 'inactive' : false,
           ...(isCreatingNewEmployee
             ? {
                 role: effectiveRoleForSave,
@@ -3937,7 +4005,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 role_title: effectiveRoleTitleForSave,
               }
             : {}),
-          job_title: effectiveJobTitleForSave || null,
+          job_title: effectiveJobTitleForSave || '',
           ...(!isFinanceAssistant
             ? {
                 can_approve_leave: effectiveCanApproveLeave,
@@ -3946,6 +4014,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 is_final_approver: effectiveFinal,
               }
             : {}),
+          updated_at: new Date().toISOString(),
         };
         if (cleanEmail) writeLocalHrOverride(cleanEmail, fallbackOverride);
         if (persistedEmployeeId) writeLocalHrOverride(persistedEmployeeId, fallbackOverride);
@@ -3969,11 +4038,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         role: (finalRoleMetaForCache.role || effectiveRoleForSave || 'lawyer') as any,
         roleId: finalRoleMetaForCache.roleId || effectiveRoleIdForSave,
         roleTitle: finalRoleTitleForCache,
-        jobTitle: updatedRow.job_title || finalRoleTitleForCache,
+        jobTitle: updatedRow.job_title || '',
         branchId: resolvedBranchMeta.id,
         branchName: canonicalBranchName,
         branch: canonicalBranchName,
-        department: updatedRow.department || canonicalBranchName,
+        department: updatedRow.department || '',
         status: rowHasSystemAccount ? (updatedRow.status || 'Active') : 'Inactive',
         isActive: rowHasSystemAccount ? String(updatedRow.status || 'Active').toLowerCase() !== 'inactive' : false,
         isEmployee: effectiveIsEmployee,
@@ -5219,11 +5288,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                                 <div className="font-semibold text-slate-800 dark:text-slate-200">
                                   {displayJobTitle}
                                 </div>
-                              ) : (
-                                <div className="text-slate-400 dark:text-slate-500 text-[11px]">
-                                  —
-                                </div>
-                              )}
+                              ) : null}
                               {displayBranch ? (
                                 <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
                                   <Building2 className="w-3 h-3 shrink-0" />

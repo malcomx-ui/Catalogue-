@@ -1680,6 +1680,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             roleId: existingItem.roleId,
             role_id: existingItem.role_id,
             roleTitle: existingItem.roleTitle,
+            jobTitle: existingItem.jobTitle,
+            job_title: existingItem.job_title,
+            employeeId: existingItem.employeeId,
+            employee_id: existingItem.employee_id,
+            dateOfBirth: existingItem.dateOfBirth,
+            date_of_birth: existingItem.date_of_birth,
             isSuperAdmin: existingItem.isSuperAdmin,
             isBranchAdmin: existingItem.isBranchAdmin,
             branchId: existingItem.branchId,
@@ -2487,11 +2493,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 branch: ov.branch_name || freshProfile.branch,
               }
             : {}),
-          job_title:
-            sanitizeRoleInputValue(ov?.job_title || ov?.jobTitle) ||
-            linkedEmpJobTitle ||
-            sanitizeRoleInputValue(freshProfile.job_title) ||
-            undefined,
+          job_title: (() => {
+            if (ov && ('job_title' in ov || 'jobTitle' in ov) && ovUpdatedMs >= Math.max(pbUpdatedMs, empUpdatedMsForProfile) - 5000) {
+              return sanitizeRoleInputValue(ov.job_title ?? ov.jobTitle) || undefined;
+            }
+            if (matchedEmp && empUpdatedMsForProfile > pbUpdatedMs + 2000 && 'job_title' in matchedEmp) {
+              return linkedEmpJobTitle || undefined;
+            }
+            return (
+              sanitizeRoleInputValue(ov?.job_title || ov?.jobTitle) ||
+              linkedEmpJobTitle ||
+              sanitizeRoleInputValue(freshProfile.job_title) ||
+              undefined
+            );
+          })(),
           has_user_account: hasAccountFlag,
           is_system_user: isSysFlag,
           can_approve_leave: resolvedProfileCanApprove,
@@ -2993,14 +3008,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : optimisticUpdatedUser.roleTitle,
             res.profileUpdated ? rMeta.roleId : optimisticUpdatedUser.roleId
           ),
-          jobTitle:
-            (hasJobTitleUpdate ? resolvedJobTitleValue : sanitizeRoleInputValue(p.job_title || p.jobTitle)) ||
-            resolvedJobTitleValue ||
-            optimisticUpdatedUser.jobTitle,
-          job_title:
-            (hasJobTitleUpdate ? resolvedJobTitleValue : sanitizeRoleInputValue(p.job_title || p.jobTitle)) ||
-            resolvedJobTitleValue ||
-            optimisticUpdatedUser.job_title,
+          jobTitle: hasJobTitleUpdate
+            ? resolvedJobTitleValue
+            : sanitizeRoleInputValue(p.job_title || p.jobTitle) ||
+              optimisticUpdatedUser.jobTitle ||
+              '',
+          job_title: hasJobTitleUpdate
+            ? resolvedJobTitleValue
+            : sanitizeRoleInputValue(p.job_title || p.jobTitle) ||
+              optimisticUpdatedUser.job_title ||
+              '',
           branchId: res.profileUpdated ? bMeta.id : optimisticUpdatedUser.branchId,
           branchName: res.profileUpdated ? bMeta.name : optimisticUpdatedUser.branchName,
           isSuperAdmin: res.profileUpdated ? rMeta.isSuperAdmin : optimisticUpdatedUser.isSuperAdmin,

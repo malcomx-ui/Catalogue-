@@ -218,7 +218,7 @@ async function safePbUpdateWithFieldPruning(
   return res;
 }
 
-import { resolveCanonicalBranchMeta, resolveFirmDepartment } from './branchRegistry';
+import { isOfficeBranchStationName, resolveCanonicalBranchMeta, resolveFirmDepartment } from './branchRegistry';
 
 function resolveCanonicalBranchFallback(branchId?: string | null, branchName?: string | null): { id: string; name: string } {
   return resolveCanonicalBranchMeta(branchId, branchName);
@@ -847,10 +847,12 @@ export async function ensureEmployeeForUser(
         existingEmpRoleId !== roleMeta.roleId ||
         existingEmpRoleTitle !== jobTitleLabel
     );
+    const hasExplicitUserJobTitle =
+      userRecord?.job_title !== undefined || userRecord?.jobTitle !== undefined;
     const shouldInitJobTitle = Boolean(
       !existingJobTitle ||
         isPlaceholderRoleValue(matched.job_title) ||
-        (explicitUserJobTitle && explicitUserJobTitle !== existingJobTitle)
+        (hasExplicitUserJobTitle && explicitUserJobTitle !== existingJobTitle)
     );
 
     const normalizedExistingEmail = matched.email ? String(matched.email).trim().toLowerCase() : null;
@@ -874,15 +876,20 @@ export async function ensureEmployeeForUser(
       updatePayload.role_id = roleMeta.roleId;
       updatePayload.role_title = jobTitleLabel;
     }
-    if (shouldInitJobTitle && explicitUserJobTitle) {
-      updatePayload.job_title = explicitUserJobTitle;
+    if (shouldInitJobTitle && (explicitUserJobTitle || hasExplicitUserJobTitle)) {
+      updatePayload.job_title = explicitUserJobTitle || '';
     }
     if (options?.forceBranchSync || !String(matched.branch_id || '').trim() || !String(matched.branch_name || '').trim()) {
       if (branchIdVal) updatePayload.branch_id = branchIdVal;
       updatePayload.branch_name = branchLabel;
       updatePayload.branch = branchLabel;
     }
-    if (!String(matched.department || '').trim()) {
+    const existingMatchedDept = String(matched.department || '').trim();
+    if (
+      !existingMatchedDept ||
+      isPlaceholderRoleValue(existingMatchedDept) ||
+      isOfficeBranchStationName(existingMatchedDept)
+    ) {
       updatePayload.department = resolveFirmDepartment(
         undefined,
         explicitUserJobTitle || jobTitleLabel
@@ -931,7 +938,7 @@ export async function ensureEmployeeForUser(
     const runEmployeePbUpdate = async (recordId: string, initialBody: Record<string, any>) => {
       let attemptBody = { ...initialBody };
       let res = await safePbUpdate<any>('employees', recordId, attemptBody);
-      for (let i = 0; i < 3; i += 1) {
+      for (let i = 0; i < 8; i += 1) {
         if (!res.error || Number((res.error as any)?.status ?? (res.error as any)?.response?.code ?? 0) !== 400) {
           break;
         }
@@ -1074,7 +1081,7 @@ export async function ensureEmployeeForUser(
 
   let attemptCreateBody: Record<string, any> = { ...createPayload };
   let ins = await safePbCreate<any>('employees', attemptCreateBody);
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < 8; i += 1) {
     if (!ins.error || Number((ins.error as any)?.status ?? (ins.error as any)?.response?.code ?? 0) !== 400) {
       break;
     }
