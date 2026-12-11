@@ -1090,24 +1090,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : user?.isSystemUser !== undefined
         ? Boolean(user.isSystemUser)
         : hasUserAccountFlag;
-    const isLevel1ApproverFlag = Boolean(
+    const rawIsLevel1ApproverFlag = Boolean(
       profile?.is_level1_approver ??
         profile?.isLevel1Approver ??
         user?.is_level1_approver ??
         user?.isLevel1Approver
     );
-    const isLevel2ApproverFlag = Boolean(
+    const rawIsLevel2ApproverFlag = Boolean(
       profile?.is_level2_approver ??
         profile?.isLevel2Approver ??
         user?.is_level2_approver ??
         user?.isLevel2Approver
     );
-    const isFinalApproverFlag = Boolean(
+    const rawIsFinalApproverFlag = Boolean(
       profile?.is_final_approver ??
         profile?.isFinalApprover ??
         user?.is_final_approver ??
         user?.isFinalApprover
     );
+    const explicitCanApproveFlag: boolean | undefined =
+      typeof profile?.can_approve_leave === 'boolean'
+        ? profile.can_approve_leave
+        : typeof profile?.canApproveLeave === 'boolean'
+        ? profile.canApproveLeave
+        : typeof user?.can_approve_leave === 'boolean'
+        ? user.can_approve_leave
+        : typeof user?.canApproveLeave === 'boolean'
+        ? user.canApproveLeave
+        : undefined;
+    const canApproveLeaveFlag =
+      explicitCanApproveFlag !== undefined
+        ? explicitCanApproveFlag
+        : Boolean(rawIsLevel1ApproverFlag || rawIsLevel2ApproverFlag || rawIsFinalApproverFlag);
+    const hydrateAllFromCanFlag =
+      explicitCanApproveFlag === true &&
+      !rawIsLevel1ApproverFlag &&
+      !rawIsLevel2ApproverFlag &&
+      !rawIsFinalApproverFlag;
+    const isLevel1ApproverFlag =
+      explicitCanApproveFlag === false ? false : hydrateAllFromCanFlag ? true : rawIsLevel1ApproverFlag;
+    const isLevel2ApproverFlag =
+      explicitCanApproveFlag === false ? false : hydrateAllFromCanFlag ? true : rawIsLevel2ApproverFlag;
+    const isFinalApproverFlag =
+      explicitCanApproveFlag === false ? false : hydrateAllFromCanFlag ? true : rawIsFinalApproverFlag;
 
     const loggedInUser: User = {
       id: user?.id || String(profile?.id || 'user-auth'),
@@ -1135,6 +1160,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       has_user_account: hasUserAccountFlag,
       isSystemUser: isSystemUserFlag,
       is_system_user: isSystemUserFlag,
+      canApproveLeave: canApproveLeaveFlag,
+      can_approve_leave: canApproveLeaveFlag,
       isLevel1Approver: isLevel1ApproverFlag,
       is_level1_approver: isLevel1ApproverFlag,
       isLevel2Approver: isLevel2ApproverFlag,
@@ -1660,6 +1687,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             branch: existingItem.branch,
             isSuspended: existingItem.isSuspended,
             suspendedReason: existingItem.suspendedReason,
+            canApproveLeave: existingItem.canApproveLeave,
+            can_approve_leave: existingItem.can_approve_leave,
+            isLevel1Approver: existingItem.isLevel1Approver,
+            is_level1_approver: existingItem.is_level1_approver,
+            isLevel2Approver: existingItem.isLevel2Approver,
+            is_level2_approver: existingItem.is_level2_approver,
+            isFinalApprover: existingItem.isFinalApprover,
+            is_final_approver: existingItem.is_final_approver,
             updatedAt: existingItem.updatedAt,
           } as User & { updatedAt?: string }
         : { ...existingItem, ...enriched };
@@ -2388,6 +2423,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
         const hasAccountFlag = resolveProfileBool('has_user_account', 'hasUserAccount', true);
         const isSysFlag = resolveProfileBool('is_system_user', 'isSystemUser', hasAccountFlag);
+        const rawProfileL1 = resolveProfileBool('is_level1_approver', 'isLevel1Approver', false);
+        const rawProfileL2 = resolveProfileBool('is_level2_approver', 'isLevel2Approver', false);
+        const rawProfileFinal = resolveProfileBool('is_final_approver', 'isFinalApprover', false);
+        const empUpdatedMsForProfile =
+          Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || '')) || 0;
+        const explicitProfileCanApprove: boolean | undefined =
+          typeof matchedEmp?.can_approve_leave === 'boolean' &&
+          !(ov && typeof ov.can_approve_leave === 'boolean' && ovUpdatedMs >= empUpdatedMsForProfile - 5000)
+            ? matchedEmp.can_approve_leave
+            : ov && (typeof ov.can_approve_leave === 'boolean' || typeof ov.canApproveLeave === 'boolean')
+            ? Boolean(ov.can_approve_leave ?? ov.canApproveLeave)
+            : typeof matchedEmp?.can_approve_leave === 'boolean'
+            ? matchedEmp.can_approve_leave
+            : typeof freshProfile?.can_approve_leave === 'boolean'
+            ? freshProfile.can_approve_leave
+            : typeof freshProfile?.canApproveLeave === 'boolean'
+            ? freshProfile.canApproveLeave
+            : undefined;
+        const resolvedProfileCanApprove =
+          explicitProfileCanApprove !== undefined
+            ? explicitProfileCanApprove
+            : Boolean(rawProfileL1 || rawProfileL2 || rawProfileFinal);
+        const hydrateProfileAllFromCan =
+          explicitProfileCanApprove === true && !rawProfileL1 && !rawProfileL2 && !rawProfileFinal;
         const enrichedProfile = {
           ...freshProfile,
           role: preferOvRole ? (ovRole || rawPbRole) : pbHasExplicitRole ? rawPbRole : (ovRole || rawPbRole),
@@ -2406,9 +2465,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           job_title: (preferOvRole ? ovRoleTitle : '') || linkedEmpJobTitle || String(ov.job_title || '').trim() || undefined,
           has_user_account: hasAccountFlag,
           is_system_user: isSysFlag,
-          is_level1_approver: resolveProfileBool('is_level1_approver', 'isLevel1Approver', false),
-          is_level2_approver: resolveProfileBool('is_level2_approver', 'isLevel2Approver', false),
-          is_final_approver: resolveProfileBool('is_final_approver', 'isFinalApprover', false),
+          can_approve_leave: resolvedProfileCanApprove,
+          canApproveLeave: resolvedProfileCanApprove,
+          is_level1_approver:
+            explicitProfileCanApprove === false ? false : hydrateProfileAllFromCan ? true : rawProfileL1,
+          is_level2_approver:
+            explicitProfileCanApprove === false ? false : hydrateProfileAllFromCan ? true : rawProfileL2,
+          is_final_approver:
+            explicitProfileCanApprove === false ? false : hydrateProfileAllFromCan ? true : rawProfileFinal,
         };
         const updatedUser = mapRowToUser(enrichedProfile);
 
@@ -2512,6 +2576,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_level2_approver: Boolean(userData.isLevel2Approver ?? userData.is_level2_approver),
       isFinalApprover: Boolean(userData.isFinalApprover ?? userData.is_final_approver),
       is_final_approver: Boolean(userData.isFinalApprover ?? userData.is_final_approver),
+      canApproveLeave: Boolean(
+        userData.canApproveLeave ??
+          userData.can_approve_leave ??
+          (userData.isLevel1Approver ||
+            userData.is_level1_approver ||
+            userData.isLevel2Approver ||
+            userData.is_level2_approver ||
+            userData.isFinalApprover ||
+            userData.is_final_approver)
+      ),
+      can_approve_leave: Boolean(
+        userData.canApproveLeave ??
+          userData.can_approve_leave ??
+          (userData.isLevel1Approver ||
+            userData.is_level1_approver ||
+            userData.isLevel2Approver ||
+            userData.is_level2_approver ||
+            userData.isFinalApprover ||
+            userData.is_final_approver)
+      ),
     };
 
     const insertRes = await SupabaseService.insertStaff(newUser);
@@ -2524,6 +2608,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const linkedEmployeeId = insertRes.data?.employee_id || requestedEmployeeId || null;
+    const provisionedCanApprove = Boolean(
+      insertRes.data?.can_approve_leave ??
+        insertRes.data?.canApproveLeave ??
+        newUser.canApproveLeave
+    );
     const provisionedUser: User = {
       ...newUser,
       id: insertRes.data?.id ? String(insertRes.data.id) : newUser.id,
@@ -2531,6 +2620,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       employee_id: linkedEmployeeId,
       userId: insertRes.data?.id ? String(insertRes.data.id) : null,
       user_id: insertRes.data?.id ? String(insertRes.data.id) : null,
+      canApproveLeave: provisionedCanApprove,
+      can_approve_leave: provisionedCanApprove,
       isLevel1Approver: Boolean(insertRes.data?.is_level1_approver ?? newUser.isLevel1Approver),
       is_level1_approver: Boolean(insertRes.data?.is_level1_approver ?? newUser.isLevel1Approver),
       isLevel2Approver: Boolean(insertRes.data?.is_level2_approver ?? newUser.isLevel2Approver),
@@ -2701,6 +2792,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_final_approver: actorCanEditSystemFlags && (updates.isFinalApprover !== undefined || updates.is_final_approver !== undefined)
         ? Boolean(updates.isFinalApprover ?? updates.is_final_approver)
         : Boolean(target.isFinalApprover ?? target.is_final_approver),
+      ...(() => {
+        const hasFlagUpdate =
+          actorCanEditSystemFlags &&
+          (updates.canApproveLeave !== undefined ||
+            updates.can_approve_leave !== undefined ||
+            updates.isLevel1Approver !== undefined ||
+            updates.is_level1_approver !== undefined ||
+            updates.isLevel2Approver !== undefined ||
+            updates.is_level2_approver !== undefined ||
+            updates.isFinalApprover !== undefined ||
+            updates.is_final_approver !== undefined);
+        const nextL1 =
+          actorCanEditSystemFlags && (updates.isLevel1Approver !== undefined || updates.is_level1_approver !== undefined)
+            ? Boolean(updates.isLevel1Approver ?? updates.is_level1_approver)
+            : Boolean(target.isLevel1Approver ?? target.is_level1_approver);
+        const nextL2 =
+          actorCanEditSystemFlags && (updates.isLevel2Approver !== undefined || updates.is_level2_approver !== undefined)
+            ? Boolean(updates.isLevel2Approver ?? updates.is_level2_approver)
+            : Boolean(target.isLevel2Approver ?? target.is_level2_approver);
+        const nextFinal =
+          actorCanEditSystemFlags && (updates.isFinalApprover !== undefined || updates.is_final_approver !== undefined)
+            ? Boolean(updates.isFinalApprover ?? updates.is_final_approver)
+            : Boolean(target.isFinalApprover ?? target.is_final_approver);
+        const nextCanApprove = hasFlagUpdate
+          ? updates.canApproveLeave !== undefined || updates.can_approve_leave !== undefined
+            ? Boolean(updates.canApproveLeave ?? updates.can_approve_leave)
+            : Boolean(nextL1 || nextL2 || nextFinal)
+          : Boolean(
+              target.canApproveLeave ??
+                target.can_approve_leave ??
+                (nextL1 || nextL2 || nextFinal)
+            );
+        return {
+          canApproveLeave: nextCanApprove,
+          can_approve_leave: nextCanApprove,
+        };
+      })(),
       password: updates.password !== undefined && updates.password.trim() !== '' ? updates.password.trim() : undefined,
       ...((updates as any).oldPassword ? { oldPassword: String((updates as any).oldPassword).trim() } : {}),
       mustChangePassword: nextMustChangePassword,
@@ -2733,6 +2861,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_system_user: true,
       employeeId: nextEmployeeId,
       employee_id: nextEmployeeId,
+      canApproveLeave: mergedUpdates.canApproveLeave,
+      can_approve_leave: mergedUpdates.can_approve_leave,
       isLevel1Approver: mergedUpdates.isLevel1Approver,
       is_level1_approver: mergedUpdates.is_level1_approver,
       isLevel2Approver: mergedUpdates.isLevel2Approver,
@@ -2822,6 +2952,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           is_system_user: true,
           employeeId: resolvedEmployeeId,
           employee_id: resolvedEmployeeId,
+          canApproveLeave:
+            p.can_approve_leave !== undefined || p.canApproveLeave !== undefined
+              ? Boolean(p.can_approve_leave ?? p.canApproveLeave)
+              : optimisticUpdatedUser.canApproveLeave,
+          can_approve_leave:
+            p.can_approve_leave !== undefined || p.canApproveLeave !== undefined
+              ? Boolean(p.can_approve_leave ?? p.canApproveLeave)
+              : optimisticUpdatedUser.can_approve_leave,
           isLevel1Approver:
             p.is_level1_approver !== undefined
               ? Boolean(p.is_level1_approver)

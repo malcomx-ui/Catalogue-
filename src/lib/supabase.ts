@@ -3347,11 +3347,16 @@ export const PocketBaseService = {
         (matchedEmp?.id ? localOverrides[String(matchedEmp.id).trim().toLowerCase()] : undefined) ||
         (u.id ? localOverrides[String(u.id).trim().toLowerCase()] : undefined);
 
+      const ovUpdatedMsEarly = Date.parse(String(ov?.updated_at || ov?.updatedAt || '')) || 0;
+      const empUpdatedMsEarly = Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || matchedEmp?.updatedAt || '')) || 0;
+      const ovIsFreshForEmp = Boolean(
+        ovUpdatedMsEarly > 0 && (empUpdatedMsEarly === 0 || ovUpdatedMsEarly >= empUpdatedMsEarly - 5000)
+      );
       const resolveFlag = (
         snakeKey: 'is_level1_approver' | 'is_level2_approver' | 'is_final_approver',
         camelKey: 'isLevel1Approver' | 'isLevel2Approver' | 'isFinalApprover'
       ): boolean => {
-        if (ov && (ov[snakeKey] !== undefined || ov[camelKey] !== undefined)) {
+        if (ov && ovIsFreshForEmp && (ov[snakeKey] !== undefined || ov[camelKey] !== undefined)) {
           return Boolean(ov[snakeKey] ?? ov[camelKey]);
         }
         const serverFlagMs = Date.parse(String(serverProf?.approverFlagsUpdatedAt || '')) || 0;
@@ -3383,6 +3388,9 @@ export const PocketBaseService = {
         if (empHasFlag) {
           return Boolean(matchedEmp[snakeKey] ?? matchedEmp[camelKey]);
         }
+        if (ov && (ov[snakeKey] !== undefined || ov[camelKey] !== undefined)) {
+          return Boolean(ov[snakeKey] ?? ov[camelKey]);
+        }
         return Boolean((u as any)[camelKey] ?? (u as any)[snakeKey]);
       };
 
@@ -3390,12 +3398,12 @@ export const PocketBaseService = {
       const rawIsL2 = resolveFlag('is_level2_approver', 'isLevel2Approver');
       const rawIsFinal = resolveFlag('is_final_approver', 'isFinalApprover');
       const explicitCanApprove: boolean | undefined = (() => {
-        if (ov && (ov.can_approve_leave !== undefined || ov.canApproveLeave !== undefined)) {
+        if (ov && ovIsFreshForEmp && (ov.can_approve_leave !== undefined || ov.canApproveLeave !== undefined)) {
           return Boolean(ov.can_approve_leave ?? ov.canApproveLeave);
         }
         const serverFlagMs = Date.parse(String(serverProf?.approverFlagsUpdatedAt || '')) || 0;
         const empFlagMs = Date.parse(String(matchedEmp?.approverFlagsUpdatedAt || '')) || 0;
-        const empUpdatedMs = Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || '')) || 0;
+        const empUpdatedMs = empUpdatedMsEarly;
         const hasEmpCan = Boolean(
           matchedEmp &&
             (typeof matchedEmp.can_approve_leave === 'boolean' || typeof matchedEmp.canApproveLeave === 'boolean')
@@ -3421,6 +3429,9 @@ export const PocketBaseService = {
         }
         if (hasServerCan) {
           return Boolean(serverProf.can_approve_leave ?? serverProf.canApproveLeave);
+        }
+        if (ov && (ov.can_approve_leave !== undefined || ov.canApproveLeave !== undefined)) {
+          return Boolean(ov.can_approve_leave ?? ov.canApproveLeave);
         }
         return undefined;
       })();
@@ -4125,9 +4136,22 @@ export const PocketBaseService = {
         if (payload.is_final_approver !== undefined) approverOverride.is_final_approver = payload.is_final_approver;
         if (payload.can_approve_leave !== undefined) approverOverride.can_approve_leave = Boolean(payload.can_approve_leave);
         const ovEmail = cleanEmail || lookupEmail || String(updated?.email || '').trim().toLowerCase();
-        if (ovEmail) writeLocalHrOverride(ovEmail, approverOverride);
-        if (linkedEmployeeId) writeLocalHrOverride(linkedEmployeeId, approverOverride);
-        if (targetId) writeLocalHrOverride(targetId, approverOverride);
+        const pbConfirmedEmpCanApprove = Boolean(
+          empSync.updated &&
+            typeof empSync.employee?.can_approve_leave === 'boolean' &&
+            payload.can_approve_leave !== undefined &&
+            empSync.employee.can_approve_leave === Boolean(payload.can_approve_leave)
+        );
+        const existingLocalOvs = readLocalHrOverrides();
+        const shouldWriteOvKey = (key?: string | null) => {
+          const norm = String(key || '').trim().toLowerCase();
+          if (!norm) return false;
+          if (!pbConfirmedEmpCanApprove && !serverRes?.ok) return true;
+          return Boolean(existingLocalOvs[norm]);
+        };
+        if (shouldWriteOvKey(ovEmail)) writeLocalHrOverride(ovEmail, approverOverride);
+        if (shouldWriteOvKey(linkedEmployeeId)) writeLocalHrOverride(linkedEmployeeId!, approverOverride);
+        if (shouldWriteOvKey(targetId)) writeLocalHrOverride(targetId, approverOverride);
         patchCachedUnifiedDirectoryEntry(
           { id: linkedEmployeeId || targetId, employeeId: linkedEmployeeId, userId: targetId, email: ovEmail },
           {
@@ -5715,32 +5739,33 @@ export function mapRowToUser(u: any): User {
     user_id: u.id ? String(u.id) : null,
     dateOfBirth: resolvedDob,
     date_of_birth: resolvedDob,
-    isLevel1Approver: Boolean(u.is_level1_approver ?? u.isLevel1Approver),
-    is_level1_approver: Boolean(u.is_level1_approver ?? u.isLevel1Approver),
-    isLevel2Approver: Boolean(u.is_level2_approver ?? u.isLevel2Approver),
-    is_level2_approver: Boolean(u.is_level2_approver ?? u.isLevel2Approver),
-    isFinalApprover: Boolean(u.is_final_approver ?? u.isFinalApprover),
-    is_final_approver: Boolean(u.is_final_approver ?? u.isFinalApprover),
-    canApproveLeave: Boolean(
-      u.can_approve_leave ??
-        u.canApproveLeave ??
-        (u.is_level1_approver ||
-          u.isLevel1Approver ||
-          u.is_level2_approver ||
-          u.isLevel2Approver ||
-          u.is_final_approver ||
-          u.isFinalApprover)
-    ),
-    can_approve_leave: Boolean(
-      u.can_approve_leave ??
-        u.canApproveLeave ??
-        (u.is_level1_approver ||
-          u.isLevel1Approver ||
-          u.is_level2_approver ||
-          u.isLevel2Approver ||
-          u.is_final_approver ||
-          u.isFinalApprover)
-    ),
+    ...(() => {
+      const rawL1 = Boolean(u.is_level1_approver ?? u.isLevel1Approver);
+      const rawL2 = Boolean(u.is_level2_approver ?? u.isLevel2Approver);
+      const rawFinal = Boolean(u.is_final_approver ?? u.isFinalApprover);
+      const explicitCan =
+        typeof u.can_approve_leave === 'boolean'
+          ? u.can_approve_leave
+          : typeof u.canApproveLeave === 'boolean'
+          ? u.canApproveLeave
+          : undefined;
+      const canApprove =
+        explicitCan !== undefined ? explicitCan : Boolean(rawL1 || rawL2 || rawFinal);
+      const hydrateAll = explicitCan === true && !rawL1 && !rawL2 && !rawFinal;
+      const l1 = explicitCan === false ? false : hydrateAll ? true : rawL1;
+      const l2 = explicitCan === false ? false : hydrateAll ? true : rawL2;
+      const lf = explicitCan === false ? false : hydrateAll ? true : rawFinal;
+      return {
+        isLevel1Approver: l1,
+        is_level1_approver: l1,
+        isLevel2Approver: l2,
+        is_level2_approver: l2,
+        isFinalApprover: lf,
+        is_final_approver: lf,
+        canApproveLeave: canApprove,
+        can_approve_leave: canApprove,
+      };
+    })(),
   };
 }
 
@@ -5779,6 +5804,17 @@ export function mapUserToFirmUserRow(u: Partial<User>): any {
   }
   if (u.isFinalApprover !== undefined || u.is_final_approver !== undefined) {
     row.is_final_approver = Boolean(u.isFinalApprover ?? u.is_final_approver);
+  }
+  if (u.canApproveLeave !== undefined || u.can_approve_leave !== undefined) {
+    row.can_approve_leave = Boolean(u.canApproveLeave ?? u.can_approve_leave);
+  } else if (
+    row.is_level1_approver !== undefined ||
+    row.is_level2_approver !== undefined ||
+    row.is_final_approver !== undefined
+  ) {
+    row.can_approve_leave = Boolean(
+      row.is_level1_approver || row.is_level2_approver || row.is_final_approver
+    );
   }
   if (u.isSuspended !== undefined) row.is_suspended = Boolean(u.isSuspended);
   if (u.advocateRollNo !== undefined) {

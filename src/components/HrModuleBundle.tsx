@@ -1242,10 +1242,13 @@ function mergeEmployeesWithFirmProfiles(
 
     const empFlagMs = Date.parse(String(emp.approverFlagsUpdatedAt || '')) || 0;
     const profileFlagMs = Date.parse(String(matchedProfile?.approverFlagsUpdatedAt || '')) || 0;
+    const overrideIsFreshForEmp = Boolean(
+      overrideUpdatedMs > 0 && (empUpdatedMs === 0 || overrideUpdatedMs >= empUpdatedMs - 5000)
+    );
     const pickMergedFlag = (
       key: 'is_level1_approver' | 'is_level2_approver' | 'is_final_approver'
     ): boolean => {
-      if (override[key] !== undefined) return Boolean(override[key]);
+      if (override[key] !== undefined && overrideIsFreshForEmp) return Boolean(override[key]);
       if (profileFlagMs > empFlagMs && matchedProfile?.[key] !== undefined && matchedProfile?.[key] !== null) {
         return Boolean(matchedProfile[key]);
       }
@@ -1253,7 +1256,7 @@ function mergeEmployeesWithFirmProfiles(
         return Boolean(emp[key]);
       }
       if (emp[key] === true || matchedProfile?.[key] === true) return true;
-      return Boolean(emp[key] ?? matchedProfile?.[key]);
+      return Boolean(emp[key] ?? matchedProfile?.[key] ?? override[key]);
     };
     const mergedFlagUpdatedAt =
       profileFlagMs > empFlagMs
@@ -1264,7 +1267,7 @@ function mergeEmployeesWithFirmProfiles(
     const rawMergedL2 = pickMergedFlag('is_level2_approver');
     const rawMergedFinal = pickMergedFlag('is_final_approver');
     const explicitMergedCanApprove: boolean | undefined =
-      typeof (override as any).can_approve_leave === 'boolean'
+      typeof (override as any).can_approve_leave === 'boolean' && overrideIsFreshForEmp
         ? (override as any).can_approve_leave
         : typeof emp.can_approve_leave === 'boolean'
         ? profileFlagMs > empFlagMs &&
@@ -1274,6 +1277,8 @@ function mergeEmployeesWithFirmProfiles(
           : emp.can_approve_leave
         : typeof matchedProfile?.can_approve_leave === 'boolean'
         ? matchedProfile.can_approve_leave
+        : typeof (override as any).can_approve_leave === 'boolean'
+        ? (override as any).can_approve_leave
         : undefined;
     const mergedCanApproveLeave =
       explicitMergedCanApprove !== undefined

@@ -792,7 +792,38 @@ export async function ensureEmployeeForUser(
       );
     }
 
-    const upd = await safePbUpdate<any>('employees', String(matched.id), updatePayload);
+    const runEmployeePbUpdate = async (recordId: string, initialBody: Record<string, any>) => {
+      let attemptBody = { ...initialBody };
+      let res = await safePbUpdate<any>('employees', recordId, attemptBody);
+      for (let i = 0; i < 2; i += 1) {
+        if (!res.error || Number((res.error as any)?.status ?? (res.error as any)?.response?.code ?? 0) !== 400) {
+          break;
+        }
+        const fieldErrors = (res.error as any)?.response?.data || (res.error as any)?.data?.data;
+        if (!fieldErrors || typeof fieldErrors !== 'object') break;
+        const rejectedKeys = Object.keys(fieldErrors).filter((k) => k && k !== 'can_approve_leave');
+        if (rejectedKeys.length === 0) break;
+        const nextBody = { ...attemptBody };
+        rejectedKeys.forEach((k) => delete nextBody[k]);
+        attemptBody = nextBody;
+        res = await safePbUpdate<any>('employees', recordId, attemptBody);
+      }
+      if (
+        res.error &&
+        attemptBody.can_approve_leave !== undefined &&
+        Number((res.error as any)?.status ?? (res.error as any)?.response?.code ?? 0) === 400
+      ) {
+        const minimalRes = await safePbUpdate<any>('employees', recordId, {
+          can_approve_leave: Boolean(attemptBody.can_approve_leave),
+        });
+        if (!minimalRes.error && minimalRes.data?.id) {
+          return minimalRes;
+        }
+      }
+      return res;
+    };
+
+    const upd = await runEmployeePbUpdate(String(matched.id), updatePayload);
     const resultingEmp = upd.data || { ...matched, ...updatePayload };
     const linkedEmployeeId = String(resultingEmp.id || matched.id);
 
@@ -873,7 +904,23 @@ export async function ensureEmployeeForUser(
       : {}),
   };
 
-  const ins = await safePbCreate<any>('employees', createPayload);
+  let ins = await safePbCreate<any>('employees', createPayload);
+  if (ins.error && Number((ins.error as any)?.status ?? (ins.error as any)?.response?.code ?? 0) === 400) {
+    const fieldErrors = (ins.error as any)?.response?.data || (ins.error as any)?.data?.data;
+    if (fieldErrors && typeof fieldErrors === 'object') {
+      const prunedCreate = { ...createPayload };
+      let removedAny = false;
+      Object.keys(fieldErrors).forEach((k) => {
+        if (k && !['full_name', 'first_name', 'last_name', 'email', 'can_approve_leave'].includes(k)) {
+          delete prunedCreate[k];
+          removedAny = true;
+        }
+      });
+      if (removedAny) {
+        ins = await safePbCreate<any>('employees', prunedCreate);
+      }
+    }
+  }
   if (ins.error || !ins.data?.id) {
     return {
       employee: null,

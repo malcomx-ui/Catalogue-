@@ -3518,27 +3518,52 @@ const handleUserUpdate = async (req: Request, res: Response) => {
             }
           }
           if (/^[a-zA-Z0-9]{15}$/.test(pbEmpTargetId)) {
-            await pbRequest<any>(
+            const empPatchBody: Record<string, any> = {
+              ...(nextApproverFlagsPatch.can_approve_leave !== undefined
+                ? { can_approve_leave: Boolean(nextApproverFlagsPatch.can_approve_leave) }
+                : {}),
+              ...(nextApproverFlagsPatch.is_level1_approver !== undefined
+                ? { is_level1_approver: Boolean(nextApproverFlagsPatch.is_level1_approver) }
+                : {}),
+              ...(nextApproverFlagsPatch.is_level2_approver !== undefined
+                ? { is_level2_approver: Boolean(nextApproverFlagsPatch.is_level2_approver) }
+                : {}),
+              ...(nextApproverFlagsPatch.is_final_approver !== undefined
+                ? { is_final_approver: Boolean(nextApproverFlagsPatch.is_final_approver) }
+                : {}),
+            };
+            let empPatchRes = await pbRequest<any>(
               `/api/collections/employees/records/${encodeURIComponent(pbEmpTargetId)}`,
               {
                 method: 'PATCH',
                 token: effectivePbToken,
-                body: {
-                  ...(nextApproverFlagsPatch.can_approve_leave !== undefined
-                    ? { can_approve_leave: Boolean(nextApproverFlagsPatch.can_approve_leave) }
-                    : {}),
-                  ...(nextApproverFlagsPatch.is_level1_approver !== undefined
-                    ? { is_level1_approver: Boolean(nextApproverFlagsPatch.is_level1_approver) }
-                    : {}),
-                  ...(nextApproverFlagsPatch.is_level2_approver !== undefined
-                    ? { is_level2_approver: Boolean(nextApproverFlagsPatch.is_level2_approver) }
-                    : {}),
-                  ...(nextApproverFlagsPatch.is_final_approver !== undefined
-                    ? { is_final_approver: Boolean(nextApproverFlagsPatch.is_final_approver) }
-                    : {}),
-                },
+                body: empPatchBody,
               }
-            ).catch(() => null);
+            ).catch(() => ({ ok: false, status: 500, data: null }));
+            if (
+              !empPatchRes.ok &&
+              empPatchRes.status === 400 &&
+              nextApproverFlagsPatch.can_approve_leave !== undefined
+            ) {
+              empPatchRes = await pbRequest<any>(
+                `/api/collections/employees/records/${encodeURIComponent(pbEmpTargetId)}`,
+                {
+                  method: 'PATCH',
+                  token: effectivePbToken,
+                  body: { can_approve_leave: Boolean(nextApproverFlagsPatch.can_approve_leave) },
+                }
+              ).catch(() => ({ ok: false, status: 500, data: null }));
+            }
+            if (!matchedEmpInDb && empPatchRes.ok && empPatchRes.data?.id) {
+              const nextDbEmps = Array.isArray((db as any).employees) ? [...(db as any).employees] : [];
+              nextDbEmps.push({
+                ...empPatchRes.data,
+                ...nextApproverFlagsPatch,
+                approverFlagsUpdatedAt: nowIso,
+                updated: nowIso,
+              });
+              (db as any).employees = nextDbEmps;
+            }
           }
         } catch {
           // non-fatal PB employees sync
