@@ -266,6 +266,7 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
         user.branchId ||
         (user as any).branch_id ||
         user.branchName ||
+        (user as any).branch_name ||
         (user as any).branch)
   );
 
@@ -365,7 +366,7 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
       branchId: branchMeta.id || 'kla-hq',
       branch_id: branchMeta.id || 'kla-hq',
       branchName: rawBranchName || branchMeta.name || 'Kampala Central (Head Office)',
-      branch: rawBranchName || branchMeta.name || 'Kampala Central (Head Office)',
+      branch_name: rawBranchName || branchMeta.name || 'Kampala Central (Head Office)',
       isSuperAdmin,
       isBranchAdmin,
       can_import_mortgages: canImportMortgagesFlag,
@@ -416,7 +417,7 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
       branchId: cachedMeta.id || 'kla-hq',
       branch_id: cachedMeta.id || 'kla-hq',
       branchName: cached.branchName || cachedMeta.name || 'Kampala Central (Head Office)',
-      branch: cached.branchName || cachedMeta.name || 'Kampala Central (Head Office)',
+      branch_name: cached.branchName || cachedMeta.name || 'Kampala Central (Head Office)',
       isSuperAdmin: roleMeta.isSuperAdmin,
       isBranchAdmin: roleMeta.isBranchAdmin,
       can_import_mortgages: canImportMortgagesFlag,
@@ -429,7 +430,7 @@ export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
     branchId: 'kla-hq',
     branch_id: 'kla-hq',
     branchName: 'Kampala Central (Head Office)',
-    branch: 'Kampala Central (Head Office)',
+    branch_name: 'Kampala Central (Head Office)',
     isSuperAdmin: false,
     isBranchAdmin: false,
   };
@@ -599,7 +600,6 @@ export async function ensureAuthUserProfileBranch(
     const updated = await pb.collection('users').update(authUser.id, {
       branch_id: branchMeta.id,
       branch_name: branchMeta.name,
-      branch: branchMeta.name,
     });
     if (updated) {
       cacheUserProfile(mapRowToUser(updated));
@@ -3093,8 +3093,8 @@ export const PocketBaseService = {
                       nextFieldPatch.department = String(item.department).trim();
                     }
                     if (item.branch_id) nextFieldPatch.branch_id = String(item.branch_id).trim();
-                    if (item.branch_name) nextFieldPatch.branch_name = String(item.branch_name).trim();
-                    if (item.branch) nextFieldPatch.branch = String(item.branch).trim();
+                    const resolvedItemBranchName = String(item.branch_name || item.branchName || item.branch || '').trim();
+                    if (resolvedItemBranchName) nextFieldPatch.branch_name = resolvedItemBranchName;
                     if (sanitizeRoleInputValue(item.role)) nextFieldPatch.role = sanitizeRoleInputValue(item.role);
                     if (sanitizeRoleInputValue(item.role_id)) nextFieldPatch.role_id = sanitizeRoleInputValue(item.role_id);
                     if (sanitizeRoleInputValue(item.role_title)) nextFieldPatch.role_title = sanitizeRoleInputValue(item.role_title);
@@ -3121,8 +3121,9 @@ export const PocketBaseService = {
                       nextFieldPatch.department = String(item.department).trim();
                     }
                     if (!String(prevRow?.branch_id || '').trim() && item.branch_id) nextFieldPatch.branch_id = String(item.branch_id).trim();
-                    if (!String(prevRow?.branch_name || '').trim() && item.branch_name) nextFieldPatch.branch_name = String(item.branch_name).trim();
-                    if (!String(prevRow?.branch || '').trim() && item.branch) nextFieldPatch.branch = String(item.branch).trim();
+                    const prevBranchName = String(prevRow?.branch_name || prevRow?.branchName || prevRow?.branch || '').trim();
+                    const itemFallbackBranchName = String(item.branch_name || item.branchName || item.branch || '').trim();
+                    if (!prevBranchName && itemFallbackBranchName) nextFieldPatch.branch_name = itemFallbackBranchName;
                   }
                   const prevHasExplicitCan = typeof prevRow?.can_approve_leave === 'boolean';
                   const prevMissing =
@@ -3618,17 +3619,26 @@ export const PocketBaseService = {
       );
 
       const preferOvBranch =
-        Boolean(ov?.branch_id || ov?.branch_name) &&
+        Boolean(ov?.branch_id || ov?.branch_name || ov?.branchName || ov?.branch) &&
         ovUpdatedMs >= Math.max(pbUpdatedMs, serverUpdatedMs) - 5000;
       const preferServerBranch =
         !preferOvBranch &&
-        Boolean(serverProf?.branch_id || serverProf?.branch_name) &&
+        Boolean(serverProf?.branch_id || serverProf?.branch_name || serverProf?.branchName || serverProf?.branch) &&
         serverUpdatedMs >= pbUpdatedMs - 5000;
       const resolvedBranchMeta = preferOvBranch
-        ? resolveBranchMeta(ov?.branch_id || ov?.branchId || u.branchId, ov?.branch_name || ov?.branchName || u.branchName)
+        ? resolveBranchMeta(
+            ov?.branch_id || ov?.branchId || u.branchId,
+            ov?.branch_name || ov?.branchName || ov?.branch || u.branchName
+          )
         : preferServerBranch
-        ? resolveBranchMeta(serverProf?.branch_id || serverProf?.branchId || u.branchId, serverProf?.branch_name || serverProf?.branchName || u.branchName)
-        : resolveBranchMeta(u.branchId || (u as any).branch_id, u.branchName || (u as any).branch_name);
+        ? resolveBranchMeta(
+            serverProf?.branch_id || serverProf?.branchId || u.branchId,
+            serverProf?.branch_name || serverProf?.branchName || serverProf?.branch || u.branchName
+          )
+        : resolveBranchMeta(
+            u.branchId || (u as any).branch_id,
+            u.branchName || (u as any).branch_name || (u as any).branch
+          );
 
       const resolveSystemFlag = (
         snakeKey: 'has_user_account' | 'is_system_user',
@@ -3769,7 +3779,7 @@ export const PocketBaseService = {
         branchId: resolvedBranchMeta.id,
         branch_id: resolvedBranchMeta.id,
         branchName: resolvedBranchMeta.name,
-        branch: resolvedBranchMeta.name,
+        branch_name: resolvedBranchMeta.name,
         isSuperAdmin: hydratedRoleMeta.isSuperAdmin,
         isBranchAdmin: hydratedRoleMeta.isBranchAdmin,
         employeeId: resolvedEmpId,
@@ -3833,8 +3843,18 @@ export const PocketBaseService = {
         )
       : null;
 
-    const hasBranchChange = updates.branchId !== undefined || updates.branchName !== undefined;
-    const bMeta = hasBranchChange ? resolveBranchMeta(updates.branchId, updates.branchName) : null;
+    const hasBranchChange =
+      updates.branchId !== undefined ||
+      (updates as any).branch_id !== undefined ||
+      updates.branchName !== undefined ||
+      (updates as any).branch_name !== undefined ||
+      (updates as any).branch !== undefined;
+    const bMeta = hasBranchChange
+      ? resolveBranchMeta(
+          updates.branchId || (updates as any).branch_id,
+          updates.branchName || (updates as any).branch_name || (updates as any).branch
+        )
+      : null;
 
     const explicitEmployeeId = updates.employeeId ?? (updates as any).employee_id;
 
@@ -3872,7 +3892,6 @@ export const PocketBaseService = {
     if (bMeta) {
       payload.branch_id = bMeta.id;
       payload.branch_name = bMeta.name;
-      payload.branch = bMeta.name;
     }
     if (updates.mustChangePassword !== undefined) {
       payload.must_change_password = Boolean(updates.mustChangePassword);
@@ -4108,7 +4127,7 @@ export const PocketBaseService = {
           ...(protectedPayload.is_super_admin !== undefined ? { is_super_admin: protectedPayload.is_super_admin } : {}),
           ...(protectedPayload.is_branch_admin !== undefined ? { is_branch_admin: protectedPayload.is_branch_admin } : {}),
           ...(protectedPayload.branch_id !== undefined ? { branch_id: protectedPayload.branch_id } : {}),
-          ...(protectedPayload.branch_name !== undefined ? { branch_name: protectedPayload.branch_name, branch: protectedPayload.branch_name } : {}),
+          ...(protectedPayload.branch_name !== undefined ? { branch_name: protectedPayload.branch_name } : {}),
           ...(protectedPayload.is_suspended !== undefined ? { is_suspended: Boolean(protectedPayload.is_suspended) } : {}),
           ...(protectedPayload.suspended_reason !== undefined ? { suspended_reason: protectedPayload.suspended_reason } : {}),
           ...(protectedPayload.is_level1_approver !== undefined ? { is_level1_approver: Boolean(protectedPayload.is_level1_approver) } : {}),
@@ -4207,7 +4226,6 @@ export const PocketBaseService = {
             ? {
                 branch_id: bMeta.id,
                 branch_name: bMeta.name,
-                branch: bMeta.name,
               }
             : {}),
         };
@@ -4240,7 +4258,6 @@ export const PocketBaseService = {
               ? {
                   branchId: bMeta.id,
                   branchName: bMeta.name,
-                  branch: bMeta.name,
                 }
               : {}),
           }
@@ -4852,7 +4869,6 @@ export const PocketBaseService = {
           role: roleMeta.role,
           role_id: roleMeta.roleId,
           role_title: effectiveRoleTitle,
-          branch: bMeta.name,
           branch_name: bMeta.name,
           branch_id: bMeta.id,
           is_super_admin: roleMeta.isSuperAdmin,
@@ -4961,7 +4977,6 @@ export const PocketBaseService = {
         role_id: roleMeta.roleId,
         role_title: resolvedRoleTitle,
         ...(cleanInsertJobTitle ? { job_title: cleanInsertJobTitle } : {}),
-        branch: bMeta.name,
         branch_name: bMeta.name,
         branch_id: bMeta.id,
         is_super_admin: roleMeta.isSuperAdmin,
@@ -5904,7 +5919,7 @@ export function mapRowToUser(u: any): User {
     branchId,
     branch_id: branchId,
     branchName,
-    branch: branchName,
+    branch_name: branchName,
     isSuperAdmin: roleMeta.isSuperAdmin,
     isBranchAdmin: roleMeta.isBranchAdmin,
     can_import_mortgages: canImportMortgagesFlag,
@@ -5984,10 +5999,12 @@ export function mapUserToFirmUserRow(u: Partial<User>): any {
   if (u.jobTitle !== undefined || u.job_title !== undefined) {
     row.job_title = sanitizeRoleInputValue(u.jobTitle ?? u.job_title) || '';
   }
-  if (u.branchId !== undefined) row.branch_id = resolveBranchId(u.branchId, u.branchName);
-  if (u.branchName !== undefined) {
-    row.branch_name = u.branchName;
-    row.branch = u.branchName;
+  if (u.branchId !== undefined || u.branch_id !== undefined) {
+    row.branch_id = resolveBranchId(u.branchId || u.branch_id, u.branchName || u.branch_name || u.branch);
+  }
+  const mappedBranchName = u.branchName ?? u.branch_name ?? u.branch;
+  if (mappedBranchName !== undefined) {
+    row.branch_name = mappedBranchName;
   }
   if (u.isSuperAdmin !== undefined) row.is_super_admin = Boolean(u.isSuperAdmin);
   if (u.isBranchAdmin !== undefined) row.is_branch_admin = Boolean(u.isBranchAdmin);

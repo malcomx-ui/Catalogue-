@@ -901,7 +901,6 @@ export async function ensureEmployeeForUser(
     if (options?.forceBranchSync || !String(matched.branch_id || '').trim() || !String(matched.branch_name || '').trim()) {
       if (branchIdVal) updatePayload.branch_id = branchIdVal;
       updatePayload.branch_name = branchLabel;
-      updatePayload.branch = branchLabel;
     }
     const existingMatchedDept = String(matched.department || '').trim();
     if (
@@ -1063,7 +1062,6 @@ export async function ensureEmployeeForUser(
     ...(explicitUserJobTitle ? { job_title: explicitUserJobTitle } : {}),
     ...(branchIdVal ? { branch_id: branchIdVal } : {}),
     branch_name: branchLabel,
-    branch: branchLabel,
     department: resolveFirmDepartment(
       userRecord?.department,
       explicitUserJobTitle || jobTitleLabel
@@ -1380,8 +1378,12 @@ export async function ensureUserForEmployee(
 
   const validEmployeeId = isValidPocketBaseId(employeeId) ? employeeId : null;
   const branchMeta = resolveCanonicalBranchFallback(
-    options?.branchId,
-    options?.branchName || employeeRecord?.department
+    options?.branchId || employeeRecord?.branch_id || employeeRecord?.branchId,
+    options?.branchName ||
+      employeeRecord?.branch_name ||
+      employeeRecord?.branchName ||
+      employeeRecord?.branch ||
+      employeeRecord?.department
   );
   const optRole = sanitizeRoleInputValue(options?.role);
   const optRoleId = sanitizeRoleInputValue(options?.roleId);
@@ -1475,7 +1477,6 @@ export async function ensureUserForEmployee(
     if (options?.branchId || options?.branchName) {
       updatePayload.branch_id = branchMeta.id;
       updatePayload.branch_name = branchMeta.name;
-      updatePayload.branch = branchMeta.name;
     }
     if (employeeRecord?.is_level1_approver !== undefined || employeeRecord?.isLevel1Approver !== undefined) {
       updatePayload.is_level1_approver = Boolean(employeeRecord.is_level1_approver ?? employeeRecord.isLevel1Approver);
@@ -1639,7 +1640,6 @@ export async function ensureUserForEmployee(
       role_id: roleMeta.roleId,
       role_title: canonicalCreatedTitle,
       ...(empJobTitle ? { job_title: empJobTitle } : {}),
-      branch: branchMeta.name,
       branch_name: branchMeta.name,
       branch_id: branchMeta.id,
       is_super_admin: roleMeta.isSuperAdmin,

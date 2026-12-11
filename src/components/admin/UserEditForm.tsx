@@ -85,7 +85,6 @@ export const UserEditForm: React.FC<UserEditFormProps> = ({ initialData, branche
         branch_name: canonicalBranchName,
         branchId: resolvedBranch.id,
         branchName: canonicalBranchName,
-        branch: canonicalBranchName,
       });
       showCleanMessage('Staff permissions updated.', 'success');
     } catch (error: any) {

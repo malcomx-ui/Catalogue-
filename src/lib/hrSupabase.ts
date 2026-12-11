@@ -441,8 +441,13 @@ export async function syncFirmUsersToHrModule(options?: {
                         is_super_admin: sp.is_super_admin ?? pbUser.is_super_admin,
                         is_branch_admin: sp.is_branch_admin ?? pbUser.is_branch_admin,
                         branch_id: sp.branch_id || pbUser.branch_id,
-                        branch_name: sp.branch_name || pbUser.branch_name,
-                        branch: sp.branch || pbUser.branch,
+                        branch_name:
+                          sp.branch_name ||
+                          sp.branchName ||
+                          sp.branch ||
+                          pbUser.branch_name ||
+                          pbUser.branchName ||
+                          pbUser.branch,
                       }
                     : {}),
                   ...(shouldMergeApproverFlags
@@ -572,8 +577,8 @@ export async function syncFirmUsersToHrModule(options?: {
                     branchRoleFill.department = String(item.department).trim();
                   }
                   if (String(item.branch_id || '').trim()) branchRoleFill.branch_id = String(item.branch_id).trim();
-                  if (String(item.branch_name || '').trim()) branchRoleFill.branch_name = String(item.branch_name).trim();
-                  if (String(item.branch || '').trim()) branchRoleFill.branch = String(item.branch).trim();
+                  const resolvedItemBranchName = String(item.branch_name || item.branchName || item.branch || '').trim();
+                  if (resolvedItemBranchName) branchRoleFill.branch_name = resolvedItemBranchName;
                   if (sanitizeRoleInputValue(item.role)) branchRoleFill.role = sanitizeRoleInputValue(item.role);
                   if (sanitizeRoleInputValue(item.role_id)) branchRoleFill.role_id = sanitizeRoleInputValue(item.role_id);
                   if (sanitizeRoleInputValue(item.role_title)) branchRoleFill.role_title = sanitizeRoleInputValue(item.role_title);
@@ -604,11 +609,14 @@ export async function syncFirmUsersToHrModule(options?: {
                   if (!String(existingRow?.branch_id || '').trim() && String(item.branch_id || '').trim()) {
                     branchRoleFill.branch_id = String(item.branch_id).trim();
                   }
-                  if (!String(existingRow?.branch_name || '').trim() && String(item.branch_name || '').trim()) {
-                    branchRoleFill.branch_name = String(item.branch_name).trim();
-                  }
-                  if (!String(existingRow?.branch || '').trim() && String(item.branch || '').trim()) {
-                    branchRoleFill.branch = String(item.branch).trim();
+                  const resolvedExistingBranchName = String(
+                    existingRow?.branch_name || existingRow?.branchName || existingRow?.branch || ''
+                  ).trim();
+                  const resolvedFallbackItemBranchName = String(
+                    item.branch_name || item.branchName || item.branch || ''
+                  ).trim();
+                  if (!resolvedExistingBranchName && resolvedFallbackItemBranchName) {
+                    branchRoleFill.branch_name = resolvedFallbackItemBranchName;
                   }
                   if (!sanitizeRoleInputValue(existingRow?.role) && sanitizeRoleInputValue(item.role)) {
                     branchRoleFill.role = sanitizeRoleInputValue(item.role);
@@ -1033,7 +1041,7 @@ export async function syncFirmUsersToHrModule(options?: {
         existing && existingUpdatedMs > 0 && existingUpdatedMs >= pbUpdatedMs - 5000
       );
 
-      const preferOvBranch = Boolean(ov?.branch_id || ov?.branch_name) && ovUpdatedMs >= pbUpdatedMs - 5000;
+      const preferOvBranch = Boolean(ov?.branch_id || ov?.branch_name || ov?.branchName || ov?.branch) && ovUpdatedMs >= pbUpdatedMs - 5000;
       const legacyExistingDeptBranch =
         isOfficeBranchStationName(existing?.department) ? String(existing?.department || '').trim() : '';
       const rawEffectiveBranchId = preferOvBranch
@@ -1042,10 +1050,10 @@ export async function syncFirmUsersToHrModule(options?: {
         ? ((existing as any)?.branch_id || u.branch_id || u.branchId || ov.branch_id)
         : (u.branch_id || u.branchId || ov.branch_id || (existing as any)?.branch_id);
       const rawEffectiveBranchName = preferOvBranch
-        ? (ov.branch_name || ov.branchName || u.branch_name || u.branch || (existing as any)?.branch_name || (existing as any)?.branch || legacyExistingDeptBranch || '')
+        ? (ov.branch_name || ov.branchName || ov.branch || u.branch_name || u.branchName || u.branch || (existing as any)?.branch_name || (existing as any)?.branch || legacyExistingDeptBranch || '')
         : preferExistingEmpFields && ((existing as any)?.branch_name || (existing as any)?.branch || legacyExistingDeptBranch)
         ? ((existing as any)?.branch_name || (existing as any)?.branch || legacyExistingDeptBranch)
-        : (u.branch_name || u.branch || (existing as any)?.branch_name || (existing as any)?.branch || ov.branch_name || legacyExistingDeptBranch || '');
+        : (u.branch_name || u.branchName || u.branch || (existing as any)?.branch_name || (existing as any)?.branch || ov.branch_name || ov.branchName || ov.branch || legacyExistingDeptBranch || '');
       const effectiveBranchMeta = resolveCanonicalBranchMeta(
         rawEffectiveBranchId || null,
         rawEffectiveBranchName || null
@@ -1066,7 +1074,6 @@ export async function syncFirmUsersToHrModule(options?: {
         department: resolvedSyncedDept,
         branch_id: effectiveBranchMeta.id,
         branch_name: effectiveBranchMeta.name,
-        branch: effectiveBranchMeta.name,
         ...(() => {
           const exStatusRaw = String(existing?.status || '').trim();
           const exStatusLower = exStatusRaw.toLowerCase();
@@ -1204,7 +1211,7 @@ export async function syncFirmUsersToHrModule(options?: {
           role_title: resolvedRoleLabel,
           ...(row.job_title ? { job_title: row.job_title } : {}),
           ...(row.branch_id ? { branch_id: row.branch_id } : {}),
-          ...(row.branch_name ? { branch_name: row.branch_name, branch: row.branch_name } : {}),
+          ...(row.branch_name ? { branch_name: row.branch_name } : {}),
           department: row.department,
           status: row.status,
           user_id: validUserId,
@@ -1560,8 +1567,7 @@ export async function syncFirmUsersToHrModule(options?: {
           job_title: row.job_title ?? prev.job_title ?? null,
           department: row.department || prev.department || null,
           branch_id: row.branch_id || prev.branch_id || null,
-          branch_name: row.branch_name || prev.branch_name || null,
-          branch: row.branch || row.branch_name || prev.branch || prev.branch_name || null,
+          branch_name: row.branch_name || row.branch || prev.branch_name || prev.branch || null,
           status: resolvedMergedStatus,
           is_active: resolvedMergedActive,
           date_of_birth: extractDobFromRecord(prev, row),

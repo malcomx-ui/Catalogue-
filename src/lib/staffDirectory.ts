@@ -160,7 +160,7 @@ export interface UnifiedStaffMember {
   jobTitle: string;
   branchId: string;
   branchName: string;
-  branch: string;
+  branch?: string;
   department: string;
   status: string;
   isActive?: boolean;
@@ -910,11 +910,11 @@ export function mergeUnifiedStaffRecords(
         );
 
     const preferOvBranch =
-      Boolean(ov.branch_id || ov.branch_name) &&
+      Boolean(ov.branch_id || ov.branch_name || ov.branchName || ov.branch) &&
       ovUpdatedMs >= Math.max(userUpdatedMs, empRowUpdatedMs) - 5000;
     const preferEmpBranch =
       !preferOvBranch &&
-      Boolean(e.branch_id || e.branch_name || e.branch) &&
+      Boolean(e.branch_id || e.branch_name || e.branchName || e.branch) &&
       (empRowUpdatedMs > userUpdatedMs + 2000 ||
         (!u.branch_id && !u.branchId && !u.branch_name && !u.branchName && !u.branch));
     const rawBranchId = String(
@@ -926,14 +926,25 @@ export function mergeUnifiedStaffRecords(
     ).trim();
     const rawBranchName = String(
       preferOvBranch
-        ? (ov.branch_name || ov.branchName || u.branch_name || u.branchName || u.branch || e.branch_name || '')
+        ? (ov.branch_name ||
+            ov.branchName ||
+            ov.branch ||
+            u.branch_name ||
+            u.branchName ||
+            u.branch ||
+            e.branch_name ||
+            e.branch ||
+            '')
         : preferEmpBranch
-        ? (e.branch_name || e.branch || u.branch_name || u.branchName || u.branch || ov.branch_name || '')
+        ? (e.branch_name || e.branchName || e.branch || u.branch_name || u.branchName || u.branch || ov.branch_name || ov.branchName || ov.branch || '')
         : (u.branch_name ||
             u.branchName ||
             u.branch ||
             ov.branch_name ||
+            ov.branchName ||
+            ov.branch ||
             e.branch_name ||
+            e.branchName ||
             e.branch ||
             (isFirmOfficeBranchName(ov.department || e.department) ? (ov.department || e.department) : ''))
     ).trim();
@@ -1176,7 +1187,6 @@ export function mergeUnifiedStaffRecords(
       })(),
       branchId: branchMeta.id,
       branchName: branchMeta.name,
-      branch: branchMeta.name,
       department,
       status,
       isActive,
@@ -1220,7 +1230,7 @@ export function unifiedMemberToUser(member: UnifiedStaffMember): User {
     branchId: member.branchId,
     branch_id: member.branchId,
     branchName: member.branchName,
-    branch: member.branchName,
+    branch_name: member.branchName,
     isSuperAdmin: member.isSuperAdmin,
     isBranchAdmin: member.isBranchAdmin,
     isLevel1Approver: member.isLevel1Approver,
@@ -1392,8 +1402,8 @@ export async function loadUnifiedDirectory(options?: {
                         branchRoleFill.department = String(item.department).trim();
                       }
                       if (String(item.branch_id || '').trim()) branchRoleFill.branch_id = String(item.branch_id).trim();
-                      if (String(item.branch_name || '').trim()) branchRoleFill.branch_name = String(item.branch_name).trim();
-                      if (String(item.branch || '').trim()) branchRoleFill.branch = String(item.branch).trim();
+                      const resolvedItemBranchName = String(item.branch_name || item.branchName || item.branch || '').trim();
+                      if (resolvedItemBranchName) branchRoleFill.branch_name = resolvedItemBranchName;
                       if (sanitizeRoleInputValue(item.role)) branchRoleFill.role = sanitizeRoleInputValue(item.role);
                       if (sanitizeRoleInputValue(item.role_id)) branchRoleFill.role_id = sanitizeRoleInputValue(item.role_id);
                       if (sanitizeRoleInputValue(item.role_title)) branchRoleFill.role_title = sanitizeRoleInputValue(item.role_title);
@@ -1424,11 +1434,14 @@ export async function loadUnifiedDirectory(options?: {
                       if (!String(existingRow?.branch_id || '').trim() && String(item.branch_id || '').trim()) {
                         branchRoleFill.branch_id = String(item.branch_id).trim();
                       }
-                      if (!String(existingRow?.branch_name || '').trim() && String(item.branch_name || '').trim()) {
-                        branchRoleFill.branch_name = String(item.branch_name).trim();
-                      }
-                      if (!String(existingRow?.branch || '').trim() && String(item.branch || '').trim()) {
-                        branchRoleFill.branch = String(item.branch).trim();
+                      const resolvedExistingBranchName = String(
+                        existingRow?.branch_name || existingRow?.branchName || existingRow?.branch || ''
+                      ).trim();
+                      const resolvedFallbackItemBranchName = String(
+                        item.branch_name || item.branchName || item.branch || ''
+                      ).trim();
+                      if (!resolvedExistingBranchName && resolvedFallbackItemBranchName) {
+                        branchRoleFill.branch_name = resolvedFallbackItemBranchName;
                       }
                       if (!sanitizeRoleInputValue(existingRow?.role) && sanitizeRoleInputValue(item.role)) {
                         branchRoleFill.role = sanitizeRoleInputValue(item.role);
@@ -1604,8 +1617,13 @@ export async function loadUnifiedDirectory(options?: {
                               is_super_admin: p.is_super_admin ?? existingPb.is_super_admin,
                               is_branch_admin: p.is_branch_admin ?? existingPb.is_branch_admin,
                               branch_id: p.branch_id || existingPb.branch_id,
-                              branch_name: p.branch_name || existingPb.branch_name,
-                              branch: p.branch || existingPb.branch,
+                              branch_name:
+                                p.branch_name ||
+                                p.branchName ||
+                                p.branch ||
+                                existingPb.branch_name ||
+                                existingPb.branchName ||
+                                existingPb.branch,
                             }
                           : {}),
                         ...(mergedJobTitle || (serverMs >= pbMs - 5000 && ('job_title' in p || 'jobTitle' in p))

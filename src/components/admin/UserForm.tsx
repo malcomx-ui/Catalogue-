@@ -18,6 +18,7 @@ export interface UserFormProps {
     jobTitle?: string;
     branch_id?: string;
     branch_name?: string;
+    branch?: string;
   };
   branches: Array<{ id: string; name: string }>;
   onSave: (userData: any) => Promise<void>;
@@ -31,7 +32,7 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
     branches[0];
   const defaultBranchMeta = resolveBranchMeta(
     defaultBranch?.id || initialData?.branch_id || 'kla-hq',
-    defaultBranch?.name || initialData?.branch_name
+    defaultBranch?.name || initialData?.branch_name || initialData?.branch
   );
 
   const [fullName, setFullName] = useState(initialData?.full_name || '');
@@ -110,7 +111,6 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
         branch_name: canonicalBranchName,
         branchId: resolvedBranch.id,
         branchName: canonicalBranchName,
-        branch: canonicalBranchName,
       };
 
       await onSave(payload);

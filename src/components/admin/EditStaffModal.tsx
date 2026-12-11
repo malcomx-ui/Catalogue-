@@ -80,8 +80,9 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     return Array.from(byId.values());
   }, [branches]);
   const [branchId, setBranchId] = useState(() => {
-    const matched = branchOptions.find((b) => b.id === user.branchId || b.name === user.branchName);
-    return matched?.id || resolveBranchMeta(user.branchId, user.branchName).id || branchOptions[0]?.id || 'kla-hq';
+    const legacyBranchLabel = user.branchName || (user as any).branch_name || (user as any).branch;
+    const matched = branchOptions.find((b) => b.id === user.branchId || b.name === legacyBranchLabel);
+    return matched?.id || resolveBranchMeta(user.branchId, legacyBranchLabel).id || branchOptions[0]?.id || 'kla-hq';
   });
   const [rollNo, setRollNo] = useState(user.advocateRollNo || '');
   const [mustChangePassword, setMustChangePassword] = useState(user.mustChangePassword ?? false);
@@ -178,8 +179,9 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
       setError('Office / Branch Station is required. Please select a firm branch before saving.');
       return;
     }
-    const resolvedBranchMeta = resolveBranchMeta(selectedBranch.id, selectedBranch.name || user.branchName);
-    const canonicalBranchName = selectedBranch.name || resolvedBranchMeta.name || user.branchName;
+    const fallbackUserBranchLabel = user.branchName || (user as any).branch_name || (user as any).branch;
+    const resolvedBranchMeta = resolveBranchMeta(selectedBranch.id, selectedBranch.name || fallbackUserBranchLabel);
+    const canonicalBranchName = selectedBranch.name || resolvedBranchMeta.name || fallbackUserBranchLabel;
     const cleanJobTitle = sanitizeRoleInputValue(jobTitle);
 
     const updates: Partial<User> = hideSystemAccessRoleFields
@@ -195,7 +197,6 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
           branchName: canonicalBranchName,
           branch_id: resolvedBranchMeta.id,
           branch_name: canonicalBranchName,
-          branch: canonicalBranchName,
           advocateRollNo: rollNo.trim() || undefined,
           employeeId: user.employeeId || user.employee_id || null,
           employee_id: user.employeeId || user.employee_id || null,
@@ -221,7 +222,6 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
           branchName: canonicalBranchName,
           branch_id: resolvedBranchMeta.id,
           branch_name: canonicalBranchName,
-          branch: canonicalBranchName,
           advocateRollNo: rollNo.trim() || undefined,
           mustChangePassword,
           isEmployee: isEmployeeFlag,

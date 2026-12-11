@@ -1345,8 +1345,10 @@ function upsertMirroredEmployeesToDb(
       const preservedBranchRole: Record<string, any> = {};
       if (prev) {
         const bId = pickNonEmpty(primary?.branch_id, secondary?.branch_id);
-        const bName = pickNonEmpty(primary?.branch_name, secondary?.branch_name);
-        const bShort = pickNonEmpty(primary?.branch, secondary?.branch);
+        const bName =
+          pickNonEmpty(primary?.branch_name, secondary?.branch_name) ??
+          pickNonEmpty(primary?.branchName, secondary?.branchName) ??
+          pickNonEmpty(primary?.branch, secondary?.branch);
         const rVal = pickNonPlaceholderRole(primary?.role, secondary?.role);
         const rId = pickNonPlaceholderRole(primary?.role_id, secondary?.role_id);
         const rTitle = pickNonPlaceholderRole(primary?.role_title, secondary?.role_title);
@@ -1375,7 +1377,6 @@ function upsertMirroredEmployeesToDb(
         const statusVal = pickNonEmpty(primary?.status, secondary?.status);
         if (bId !== undefined) preservedBranchRole.branch_id = bId;
         if (bName !== undefined) preservedBranchRole.branch_name = bName;
-        if (bShort !== undefined) preservedBranchRole.branch = bShort;
         if (rVal !== undefined) preservedBranchRole.role = rVal;
         if (rId !== undefined) preservedBranchRole.role_id = rId;
         if (rTitle !== undefined) preservedBranchRole.role_title = rTitle;
@@ -3669,7 +3670,6 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           ...(hasExplicitJobTitle ? { job_title: rawJobTitle } : {}),
           branch_id: branchMeta.id,
           branch_name: branchMeta.name,
-          branch: branchMeta.name,
           is_super_admin: roleMeta.isSuperAdmin,
           is_branch_admin: roleMeta.isBranchAdmin,
           can_import_mortgages: finalCanImportMortgages,
@@ -3677,7 +3677,6 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       : {
           branch_id: branchMeta.id,
           branch_name: branchMeta.name,
-          branch: branchMeta.name,
         };
     if (finalFullName) {
       pbUserPayload.full_name = finalFullName;
@@ -3962,7 +3961,6 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           ? {
               branch_id: branchMeta.id,
               branch_name: branchMeta.name,
-              branch: branchMeta.name,
             }
           : {}),
         ...(finalFullName
@@ -4138,7 +4136,6 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           ...(resolvedReturnedJobTitle ? { job_title: resolvedReturnedJobTitle } : {}),
           branch_id: branchMeta.id,
           branch_name: branchMeta.name,
-          branch: branchMeta.name,
           is_super_admin: roleMeta.isSuperAdmin,
           is_branch_admin: roleMeta.isBranchAdmin,
           can_import_mortgages: finalCanImportMortgages,
@@ -4315,7 +4312,6 @@ const handleUserCreate = async (req: Request, res: Response) => {
       role_id: roleMeta.roleId,
       role_title: roleMeta.roleTitle,
       ...(rawJobTitle ? { job_title: rawJobTitle } : {}),
-      branch: branchMeta.name,
       branch_name: branchMeta.name,
       branch_id: branchMeta.id,
       is_super_admin: roleMeta.isSuperAdmin,
@@ -4424,7 +4420,6 @@ const handleUserCreate = async (req: Request, res: Response) => {
       ...(rawJobTitle ? { job_title: rawJobTitle } : {}),
       branch_id: branchMeta.id,
       branch_name: branchMeta.name,
-      branch: branchMeta.name,
       has_user_account: true,
       is_system_user: true,
       status: 'Active',
@@ -4562,7 +4557,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       );
       const branchMeta = resolveCanonicalBranch(
         rec.branch_id || dbUser?.branchId,
-        rec.branch_name || rec.branch || dbUser?.branchName
+        rec.branch_name || rec.branchName || rec.branch || dbUser?.branchName || (dbUser as any)?.branch_name || (dbUser as any)?.branch
       );
       const resolvedName = String(rec.full_name || rec.name || dbUser?.name || cleanEmail.split('@')[0]);
       const canImportMortgagesFlag = Boolean(
@@ -4582,7 +4577,6 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
         branchId: branchMeta.id,
         branch_name: branchMeta.name,
         branchName: branchMeta.name,
-        branch: branchMeta.name,
         is_super_admin: roleMeta.isSuperAdmin,
         isSuperAdmin: roleMeta.isSuperAdmin,
         is_branch_admin: roleMeta.isBranchAdmin,
@@ -4635,7 +4629,10 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
     }
 
     const roleMeta = resolveCanonicalRole(dbUser?.roleId || dbUser?.role, dbUser?.roleTitle, Boolean(dbUser?.isSuperAdmin), cleanEmail);
-    const branchMeta = resolveCanonicalBranch(dbUser?.branchId, dbUser?.branchName);
+    const branchMeta = resolveCanonicalBranch(
+      dbUser?.branchId,
+      dbUser?.branchName || (dbUser as any)?.branch_name || (dbUser as any)?.branch
+    );
     const userPayload = {
       id: String(dbUser.id || randomUUID()),
       email: cleanEmail,
@@ -4650,7 +4647,6 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       branchId: branchMeta.id,
       branch_name: branchMeta.name,
       branchName: branchMeta.name,
-      branch: branchMeta.name,
       is_super_admin: roleMeta.isSuperAdmin,
       isSuperAdmin: roleMeta.isSuperAdmin,
       is_branch_admin: roleMeta.isBranchAdmin,
@@ -4861,7 +4857,6 @@ async function ensureFinanceAdminUserProvisioned(options: {
     role: spec.role,
     role_id: spec.roleId,
     role_title: spec.roleTitle,
-    branch: spec.branchName,
     branch_name: spec.branchName,
     branch_id: spec.branchId,
     is_super_admin: false,
@@ -6079,7 +6074,6 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
           branchId: bMeta.id,
           branch_name: bMeta.name,
           branchName: bMeta.name,
-          branch: bMeta.name,
           is_super_admin: rMeta.isSuperAdmin,
           isSuperAdmin: rMeta.isSuperAdmin,
           is_branch_admin: rMeta.isBranchAdmin,
@@ -6195,7 +6189,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       );
       const bMeta = preferDbBranch
         ? resolveCanonicalBranch(prev.branchId || prev.branch_id, prev.branchName || prev.branch_name || prev.branch)
-        : resolveCanonicalBranch(p.branch_id || prev.branchId, p.branch_name || p.branch || prev.branchName);
+        : resolveCanonicalBranch(p.branch_id || prev.branchId, p.branch_name || p.branchName || p.branch || prev.branchName || prev.branch_name);
 
       const matchedEmpStatusLower = String(matchedEmp?.status || '').trim().toLowerCase();
       const matchedEmpHasStatus = Boolean(
@@ -6309,7 +6303,6 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         branchId: bMeta.id,
         branch_name: bMeta.name,
         branchName: bMeta.name,
-        branch: bMeta.name,
         is_super_admin: rMeta.isSuperAdmin,
         isSuperAdmin: rMeta.isSuperAdmin,
         is_branch_admin: preferDbUserRole && prev.isBranchAdmin !== undefined ? Boolean(prev.isBranchAdmin) : rMeta.isBranchAdmin,
@@ -6681,7 +6674,6 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
               : {}),
             branch_id: uBranchMeta.id,
             branch_name: uBranchMeta.name,
-            branch: uBranchMeta.name,
             status: u?.is_suspended || u?.isSuspended ? 'Inactive' : 'Active',
             is_active: !(u?.is_suspended || u?.isSuspended),
             ...(validUid ? { user_id: validUid } : {}),
@@ -6895,11 +6887,12 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
           return bv !== undefined && bv !== null && bv !== '' ? b : undefined;
         };
         const bId = pickNonBlank(primaryObj.branch_id, secondaryObj.branch_id);
-        const bName = pickNonBlank(primaryObj.branch_name, secondaryObj.branch_name);
-        const bShort = pickNonBlank(primaryObj.branch, secondaryObj.branch);
+        const bName =
+          pickNonBlank(primaryObj.branch_name, secondaryObj.branch_name) ??
+          pickNonBlank(primaryObj.branchName, secondaryObj.branchName) ??
+          pickNonBlank(primaryObj.branch, secondaryObj.branch);
         if (bId !== undefined) baseNext.branch_id = bId;
         if (bName !== undefined) baseNext.branch_name = bName;
-        if (bShort !== undefined) baseNext.branch = bShort;
         if (rVal) baseNext.role = rVal;
         else delete baseNext.role;
         if (rId) baseNext.role_id = rId;
@@ -8239,8 +8232,9 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
 
     const rawBranchIdInput = String(sanitizedPayload.branch_id || req.body?.branchId || '').trim();
     const rawBranchNameInput = String(
-      sanitizedPayload.branch_name || sanitizedPayload.branch || ''
+      sanitizedPayload.branch_name || req.body?.branchName || sanitizedPayload.branch || ''
     ).trim();
+    delete sanitizedPayload.branch;
     const hasExplicitBranch = Boolean(rawBranchIdInput || rawBranchNameInput);
     const explicitBranchMeta = hasExplicitBranch
       ? resolveCanonicalBranch(rawBranchIdInput, rawBranchNameInput)
@@ -8248,7 +8242,6 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
     if (explicitBranchMeta) {
       sanitizedPayload.branch_id = explicitBranchMeta.id;
       sanitizedPayload.branch_name = explicitBranchMeta.name;
-      sanitizedPayload.branch = explicitBranchMeta.name;
     }
 
     const rawRoleIdInput = sanitizeRoleValueServer(sanitizedPayload.role_id || req.body?.roleId);
@@ -8328,7 +8321,6 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
         ? {
             branch_id: explicitBranchMeta.id,
             branch_name: explicitBranchMeta.name,
-            branch: explicitBranchMeta.name,
           }
         : {}),
       ...(actorRole.isSuperAdmin && explicitRoleMeta
@@ -8655,7 +8647,6 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
       if (explicitBranchMeta) {
         userSyncPatch.branch_id = explicitBranchMeta.id;
         userSyncPatch.branch_name = explicitBranchMeta.name;
-        userSyncPatch.branch = explicitBranchMeta.name;
       }
       if (sanitizedPayload.status) {
         userSyncPatch.is_suspended = String(sanitizedPayload.status).trim().toLowerCase() === 'inactive';
@@ -8723,7 +8714,7 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
               ? { jobTitle: rawJobTitleInput || '', job_title: rawJobTitleInput || '' }
               : {}),
             ...(bMeta
-              ? { branchId: bMeta.id, branch_id: bMeta.id, branchName: bMeta.name, branch_name: bMeta.name, branch: bMeta.name }
+              ? { branchId: bMeta.id, branch_id: bMeta.id, branchName: bMeta.name, branch_name: bMeta.name }
               : {}),
             ...(canSyncProfileDetails && (sanitizedPayload.status || sanitizedPayload.is_active !== undefined)
               ? (() => {
@@ -8788,7 +8779,6 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
             branch_id: bMeta.id,
             branchName: bMeta.name,
             branch_name: bMeta.name,
-            branch: bMeta.name,
             isSuperAdmin: inferredRole.isSuperAdmin,
             isBranchAdmin: inferredRole.isBranchAdmin,
             isSuspended: String(sanitizedPayload.status || '').trim().toLowerCase() === 'inactive',

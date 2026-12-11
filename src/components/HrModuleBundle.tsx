@@ -318,7 +318,7 @@ function resolveEmployeeBranchValue(
   }>
 ): string {
   if (!emp || typeof emp !== 'object') return '';
-  const nameCandidates = [emp.branch_name, emp.branch, emp.branchName];
+  const nameCandidates = [emp.branch_name, emp.branchName, emp.branch];
   let rawBranchName = '';
   for (const candidate of nameCandidates) {
     const trimmed = String(candidate ?? '').trim();
@@ -413,8 +413,7 @@ function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
     job_title: resolveEmployeeJobTitleValue(member) || null,
     department: resolveEmployeeDepartmentValue(member.department) || null,
     branch_id: member.branchId || null,
-    branch_name: member.branchName || null,
-    branch: member.branch || member.branchName || null,
+    branch_name: member.branchName || member.branch || null,
     role: member.role || null,
     role_id: member.roleId || null,
     role_title: member.roleTitle || null,
@@ -1099,7 +1098,6 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     department: resolveEmployeeDepartmentValue((profile as any).department) || null,
     branch_id: branchMeta?.id || null,
     branch_name: branchLabel || null,
-    branch: branchLabel || null,
     role: roleMeta.role,
     role_id: roleMeta.roleId,
     role_title: resolvedRoleTitle,
@@ -1231,8 +1229,7 @@ async function fetchConnectedFirmProfiles(
                   if (item.is_branch_admin !== undefined) mergedProfileRow.is_branch_admin = Boolean(item.is_branch_admin);
                   if (item.branch_id) mergedProfileRow.branch_id = item.branch_id;
                   if (item.branch_name || item.branch) {
-                    mergedProfileRow.branch_name = item.branch_name || item.branch;
-                    mergedProfileRow.branch = item.branch || item.branch_name;
+                    mergedProfileRow.branch_name = item.branch_name || item.branchName || item.branch;
                   }
                   if (item.updated || item.updated_at || item.updatedAt) {
                     mergedProfileRow.updated_at = item.updated_at || item.updated || item.updatedAt;
@@ -1313,8 +1310,7 @@ async function fetchConnectedFirmProfiles(
           job_title: sanitizeRoleInputValue(row.job_title || row.jobTitle) || null,
           department: resolveEmployeeDepartmentValue(row.department) || null,
           branch_id: row.branch_id || row.branchId || null,
-          branch: row.branch || row.branch_name || null,
-          branch_name: row.branch_name || row.branch || null,
+          branch_name: row.branch_name || row.branchName || row.branch || null,
           is_suspended: Boolean(row.is_suspended),
           created_at: row.created || row.created_at || null,
           updated_at: row.updated || row.updated_at || row.updatedAt || null,
@@ -1671,7 +1667,6 @@ function mergeEmployeesWithFirmProfiles(
       department: resolvedMergedDepartment || null,
       branch_id: mergedBranchMeta?.id || null,
       branch_name: rawMergedBranchName || mergedBranchMeta?.name || null,
-      branch: rawMergedBranchName || mergedBranchMeta?.name || null,
       role: mergedRoleMeta.role,
       role_id: mergedRoleMeta.roleId,
       role_title: resolvedMergedRoleTitle || mergedRoleMeta.roleTitle,
@@ -2609,7 +2604,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   department: resolveEmployeeDepartmentValue((u as any).department, canonicalBranchOptions) || null,
                   branch_id: sanitizeRoleInputValue((u as any).branchId || (u as any).branch_id) || null,
                   branch_name: sanitizeRoleInputValue((u as any).branchName || (u as any).branch_name || (u as any).branch) || null,
-                  branch: sanitizeRoleInputValue((u as any).branch || (u as any).branchName || (u as any).branch_name) || null,
                   status: resolvedUserDeactivated ? 'Inactive' : String(u.status || '').trim() || 'Active',
                   is_active: !resolvedUserDeactivated,
                   is_employee: true,
@@ -2727,7 +2721,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     department: resolveEmployeeDepartmentValue((u as any).department, canonicalBranchOptions) || null,
                     branch_id: sanitizeRoleInputValue((u as any).branchId || (u as any).branch_id) || null,
                     branch_name: sanitizeRoleInputValue((u as any).branchName || (u as any).branch_name || (u as any).branch) || null,
-                    branch: sanitizeRoleInputValue((u as any).branch || (u as any).branchName || (u as any).branch_name) || null,
                     status: resolvedUserDeactivated ? 'Inactive' : String(u.status || '').trim() || 'Active',
                     is_active: !resolvedUserDeactivated,
                     is_employee: true,
@@ -3198,11 +3191,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     );
     const resolvedBranchMetaForEdit = resolveCanonicalBranchMeta(
       emp.branch_id || matchedUser?.branchId,
-      emp.branch_name || emp.branch || matchedUser?.branchName || emp.department
+      emp.branch_name || (emp as any).branchName || emp.branch || matchedUser?.branchName || emp.department
     );
     const matchedBranchOption =
       canonicalBranchOptions.find((b) => b.id === resolvedBranchMetaForEdit.id) ||
-      canonicalBranchOptions.find((b) => b.name === (emp.branch_name || emp.branch || emp.department)) ||
+      canonicalBranchOptions.find((b) => b.name === (emp.branch_name || (emp as any).branchName || emp.branch || emp.department)) ||
       canonicalBranchOptions[0];
     const matchedRoleOption =
       canonicalRoleOptions.find((r) => r.id === (cleanEmpRoleId || inferredRoleMeta.roleId)) ||
@@ -3586,7 +3579,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         : {}),
       branch_id: resolvedBranchMeta.id,
       branch_name: canonicalBranchName,
-      branch: canonicalBranchName,
       department: resolveFirmDepartment(
         empForm.department,
         effectiveJobTitleForSave || effectiveRoleTitleForSave || effectiveRoleForSave,
@@ -3640,7 +3632,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const previousBranchIdForDiff = editingEmployee
       ? resolveCanonicalBranchMeta(
           editingEmployee.branch_id,
-          editingEmployee.branch_name || editingEmployee.branch || editingEmployee.department
+          editingEmployee.branch_name || (editingEmployee as any).branchName || editingEmployee.branch || editingEmployee.department
         ).id
       : '';
     const previousRoleIdForDiff = editingEmployee
@@ -3930,7 +3922,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           ...(nextDobInput !== previousDobInput ? dobPersistencePayload : {}),
           branch_id: resolvedBranchMeta.id,
           branch_name: canonicalBranchName,
-          branch: canonicalBranchName,
           ...(payload.job_title !== undefined ? { job_title: payload.job_title || '' } : {}),
           ...(!isFinanceAssistant
             ? {
@@ -4030,7 +4021,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         department: payload.department,
         branch_id: resolvedBranchMeta.id,
         branch_name: canonicalBranchName,
-        branch: canonicalBranchName,
         role: effectiveRoleForSave,
         role_id: effectiveRoleIdForSave,
         role_title: effectiveRoleTitleForSave,
@@ -4114,7 +4104,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           phone_number: payload.phone_number,
           branch_id: resolvedBranchMeta.id,
           branch_name: canonicalBranchName,
-          branch: canonicalBranchName,
           department: payload.department || '',
           status: rowHasSystemAccount ? payload.status : 'Inactive',
           is_active: rowHasSystemAccount ? String(payload.status || 'Active').toLowerCase() !== 'inactive' : false,
@@ -4161,7 +4150,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         jobTitle: updatedRow.job_title || '',
         branchId: resolvedBranchMeta.id,
         branchName: canonicalBranchName,
-        branch: canonicalBranchName,
         department: updatedRow.department || '',
         status: rowHasSystemAccount ? (updatedRow.status || 'Active') : 'Inactive',
         isActive: rowHasSystemAccount ? String(updatedRow.status || 'Active').toLowerCase() !== 'inactive' : false,
@@ -4199,7 +4187,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             jobTitle: payload.job_title,
             branchId: resolvedBranchMeta.id,
             branchName: canonicalBranchName,
-            branch: canonicalBranchName,
             department: payload.department,
             status: rowHasSystemAccount ? payload.status : 'Inactive',
             isActive: rowHasSystemAccount ? String(payload.status || 'Active').toLowerCase() !== 'inactive' : false,

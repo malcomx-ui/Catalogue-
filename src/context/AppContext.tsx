@@ -1150,7 +1150,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       branchId: branchMeta.id,
       branch_id: branchMeta.id,
       branchName: branchMeta.name,
-      branch: branchMeta.name,
+      branch_name: branchMeta.name,
       isSuperAdmin: roleMeta.isSuperAdmin,
       isBranchAdmin: roleMeta.isBranchAdmin,
       can_import_mortgages: canImportMortgagesFlag,
@@ -2489,8 +2489,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...(preferOvBranch
             ? {
                 branch_id: ov.branch_id || freshProfile.branch_id,
-                branch_name: ov.branch_name || freshProfile.branch_name,
-                branch: ov.branch_name || freshProfile.branch,
+                branch_name:
+                  ov.branch_name ||
+                  ov.branchName ||
+                  ov.branch ||
+                  freshProfile.branch_name ||
+                  freshProfile.branch,
               }
             : {}),
           job_title: (() => {
@@ -2979,7 +2983,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (res.data) {
         const p = res.data;
-        const bMeta = resolveBranchMeta(p.branch_id || branchMeta.id, p.branch_name || p.branch || branchMeta.name);
+        const bMeta = resolveBranchMeta(
+          p.branch_id || branchMeta.id,
+          p.branch_name || (p as any).branchName || p.branch || branchMeta.name
+        );
         const effectiveReturnedRole = p.role || mergedUpdates.role;
         const effectiveReturnedRoleId = p.role_id || mergedUpdates.roleId;
         const effectiveReturnedRoleTitle =
