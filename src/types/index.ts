@@ -216,6 +216,8 @@ const GENERIC_FALLBACK_ROLES = new Set([
   'undefined',
   '-',
   '--',
+  '—',
+  '–',
   'tbd',
   'unassigned',
   'unassigned role',

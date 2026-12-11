@@ -279,6 +279,33 @@ function computeDaysUntilBirthday(dob?: string | null): { daysUntil: number; isT
   };
 }
 
+function resolveEmployeeJobTitleValue(emp: any): string {
+  if (!emp || typeof emp !== 'object') return '';
+  const candidates = [emp.job_title, emp.jobTitle, emp.title, emp.position, emp.designation];
+  for (const candidate of candidates) {
+    const clean = sanitizeRoleInputValue(candidate);
+    if (clean) return clean;
+  }
+  return '';
+}
+
+function resolveEmployeeDepartmentValue(
+  rawDepartment?: string | null,
+  extraBranches?: Array<{
+    id?: string | null;
+    branch_id?: string | null;
+    code?: string | null;
+    name?: string | null;
+    branch_name?: string | null;
+    city?: string | null;
+  }>
+): string {
+  const trimmed = String(rawDepartment ?? '').trim();
+  if (!trimmed || isPlaceholderRoleValue(trimmed)) return '';
+  if (isOfficeBranchStationName(trimmed, extraBranches)) return '';
+  return resolveFirmDepartment(trimmed, undefined, extraBranches);
+}
+
 function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
   const isSysUser = Boolean(member.hasUserAccount || member.isSystemUser);
   const resolvedStatus = isSysUser ? (member.status || 'Active') : 'Inactive';
@@ -290,8 +317,8 @@ function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
     email: member.email || null,
     phone_number: member.phone || null,
     date_of_birth: member.dateOfBirth || null,
-    job_title: member.jobTitle || member.roleTitle || null,
-    department: member.department || member.branchName || null,
+    job_title: resolveEmployeeJobTitleValue(member) || null,
+    department: resolveEmployeeDepartmentValue(member.department) || null,
     branch_id: member.branchId || null,
     branch_name: member.branchName || null,
     branch: member.branch || member.branchName || null,
@@ -542,7 +569,7 @@ async function upsertCanonicalPocketBaseEmployee(input: {
     ) => {
       let workingBody = { ...initialBody };
       let res = await op(workingBody);
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
         if (!res.error || Number(res.error?.status ?? res.error?.response?.code ?? 0) !== 400) {
           break;
         }
@@ -953,7 +980,7 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
   const cleanRole = sanitizeRoleInputValue(profile.role);
   const cleanRoleId = sanitizeRoleInputValue(profile.role_id);
   const cleanRoleTitle = sanitizeRoleInputValue(profile.role_title);
-  const cleanJobTitle = sanitizeRoleInputValue((profile as any).job_title || profile.title);
+  const cleanJobTitle = resolveEmployeeJobTitleValue(profile);
   const roleMeta = resolveCanonicalRoleMeta(
     cleanRole,
     cleanRoleId,
@@ -970,12 +997,8 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     email: profile.email ? profile.email.trim() : null,
     phone_number: profile.phone ? String(profile.phone).trim() : null,
     date_of_birth: extractDobFromRecord(profile),
-    job_title: cleanJobTitle || resolvedRoleTitle,
-    department: resolveFirmDepartment(
-      (profile as any).department,
-      cleanJobTitle || resolvedRoleTitle || roleMeta.role,
-      []
-    ),
+    job_title: cleanJobTitle || null,
+    department: resolveEmployeeDepartmentValue((profile as any).department) || null,
     branch_id: branchMeta.id,
     branch_name: branchLabel,
     branch: branchLabel,
@@ -1308,15 +1331,15 @@ function mergeEmployeesWithFirmProfiles(
     const ovRole = sanitizeRoleInputValue(overrideAny.role);
     const ovRoleId = sanitizeRoleInputValue(overrideAny.role_id || overrideAny.roleId);
     const ovTitle = sanitizeRoleInputValue(overrideAny.role_title);
-    const ovJobTitle = sanitizeRoleInputValue(overrideAny.job_title);
+    const ovJobTitle = resolveEmployeeJobTitleValue(overrideAny);
     const empRole = sanitizeRoleInputValue(emp.role);
     const empRoleId = sanitizeRoleInputValue(emp.role_id || (emp as any).roleId);
     const empTitle = sanitizeRoleInputValue(emp.role_title);
-    const empJobTitle = sanitizeRoleInputValue(emp.job_title || (emp as any).title);
+    const empJobTitle = resolveEmployeeJobTitleValue(emp);
     const profRole = sanitizeRoleInputValue(matchedProfile?.role);
     const profRoleId = sanitizeRoleInputValue(matchedProfile?.role_id);
     const profTitle = sanitizeRoleInputValue(matchedProfile?.role_title);
-    const profJobTitle = sanitizeRoleInputValue((matchedProfile as any)?.job_title || matchedProfile?.title);
+    const profJobTitle = resolveEmployeeJobTitleValue(matchedProfile);
 
     const empHasExplicitRole = Boolean(
       empRoleId || empTitle || (empRole && !['lawyer'].includes(empRole.toLowerCase()))
@@ -1371,7 +1394,12 @@ function mergeEmployeesWithFirmProfiles(
       empJobTitle ||
       ovJobTitle ||
       profJobTitle ||
-      (hasSystemAccount ? resolvedMergedRoleTitle : '');
+      '';
+    const resolvedMergedDepartment = resolveEmployeeDepartmentValue(
+      overrideAny.department !== undefined
+        ? overrideAny.department
+        : emp.department || (matchedProfile as any)?.department
+    );
     const rawMergedBranchId = String(
       overrideAny.branch_id || emp.branch_id || matchedProfile?.branch_id || ''
     ).trim();
@@ -1455,7 +1483,8 @@ function mergeEmployeesWithFirmProfiles(
       ...override,
       id: emp.id,
       date_of_birth: resolvedDob,
-      job_title: resolvedMergedJobTitle,
+      job_title: resolvedMergedJobTitle || null,
+      department: resolvedMergedDepartment || null,
       branch_id: mergedBranchMeta.id,
       branch_name: rawMergedBranchName || mergedBranchMeta.name,
       branch: rawMergedBranchName || mergedBranchMeta.name,
@@ -1553,19 +1582,30 @@ function mergeEmployeesWithFirmProfiles(
       if (!alreadyInMap) {
         const unsyncedOvRole = sanitizeRoleInputValue((override as any).role);
         const unsyncedOvRoleId = sanitizeRoleInputValue((override as any).role_id);
-        const unsyncedOvTitle = sanitizeRoleInputValue((override as any).role_title || (override as any).job_title);
+        const unsyncedOvRoleTitle = sanitizeRoleInputValue((override as any).role_title);
         const unsyncedRoleMeta = resolveCanonicalRoleMeta(
           unsyncedOvRole || baseEmp.role,
           unsyncedOvRoleId || baseEmp.role_id,
           undefined,
           profile.email,
-          unsyncedOvTitle || baseEmp.role_title || baseEmp.job_title
+          unsyncedOvRoleTitle || baseEmp.role_title
         );
         const unsyncedTitle = formatFirmRoleTitle(
           unsyncedRoleMeta.role,
-          unsyncedOvTitle || baseEmp.role_title || baseEmp.job_title || unsyncedRoleMeta.roleTitle,
+          unsyncedOvRoleTitle || baseEmp.role_title || unsyncedRoleMeta.roleTitle,
           unsyncedRoleMeta.roleId
         );
+        const unsyncedJobTitle =
+          resolveEmployeeJobTitleValue(override) ||
+          resolveEmployeeJobTitleValue(baseEmp) ||
+          resolveEmployeeJobTitleValue(profile) ||
+          null;
+        const unsyncedDepartment =
+          resolveEmployeeDepartmentValue(
+            (override as any).department !== undefined
+              ? (override as any).department
+              : baseEmp.department || (profile as any).department
+          ) || null;
         dedupedMap.set(uidKey || emailDedupeKey || `id:${profile.id}`, {
           ...baseEmp,
           ...override,
@@ -1573,7 +1613,8 @@ function mergeEmployeesWithFirmProfiles(
           role: unsyncedRoleMeta.role,
           role_id: unsyncedRoleMeta.roleId,
           role_title: unsyncedTitle,
-          job_title: unsyncedTitle,
+          job_title: unsyncedJobTitle,
+          department: unsyncedDepartment,
           date_of_birth: resolvedDob,
           user_id: isValidPocketBaseId(profile.id) ? profile.id : null,
           is_employee: true,
@@ -2277,6 +2318,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   const last_name = String(e.last_name || '').trim() || fallbackNames.last_name;
                   return {
                     ...e,
+                    job_title: resolveEmployeeJobTitleValue(e) || null,
+                    department: resolveEmployeeDepartmentValue(e.department, canonicalBranchOptions) || null,
                     full_name: resolveHrFullName({
                       full_name: e.full_name,
                       name: e.name,
@@ -2353,8 +2396,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   role: sanitizeRoleInputValue(u.role) || 'lawyer',
                   role_id: sanitizeRoleInputValue(u.roleId || u.role_id) || undefined,
                   role_title: sanitizeRoleInputValue(u.roleTitle) || undefined,
-                  job_title: sanitizeRoleInputValue(u.roleTitle || u.role) || 'Unassigned Role',
-                  department: u.branchName || 'Kampala HQ',
+                  job_title: resolveEmployeeJobTitleValue(u) || null,
+                  department: resolveEmployeeDepartmentValue((u as any).department, canonicalBranchOptions) || null,
                   status: u.isSuspended ? 'Inactive' : 'Active',
                   is_employee: true,
                   has_user_account: hasSys,
@@ -2460,8 +2503,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     role: sanitizeRoleInputValue(u.role) || 'lawyer',
                     role_id: sanitizeRoleInputValue(u.roleId || u.role_id) || undefined,
                     role_title: sanitizeRoleInputValue(u.roleTitle) || undefined,
-                    job_title: sanitizeRoleInputValue(u.roleTitle || u.role) || 'Unassigned Role',
-                    department: u.branchName || 'Kampala HQ',
+                    job_title: resolveEmployeeJobTitleValue(u) || null,
+                    department: resolveEmployeeDepartmentValue((u as any).department, canonicalBranchOptions) || null,
                     status: 'Active',
                     is_employee: true,
                     has_user_account: hasSys,
@@ -3049,7 +3092,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       sanitizeRoleInputValue(emp.role_title) || persistRoleMeta.roleTitle,
       persistRoleMeta.roleId
     );
-    const persistJobTitle = sanitizeRoleInputValue(emp.job_title) || persistRoleTitle;
+    const persistJobTitle = resolveEmployeeJobTitleValue(emp) || null;
+    const persistDepartment =
+      resolveEmployeeDepartmentValue(emp.department, canonicalBranchOptions) || null;
     const row: Record<string, any> = {
       full_name: resolvedFullName,
       first_name: emp.first_name,
@@ -3061,7 +3106,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       role_id: persistRoleMeta.roleId,
       role_title: persistRoleTitle,
       job_title: persistJobTitle,
-      department: emp.department || null,
+      department: persistDepartment,
       status: emp.status || 'Active',
       user_id: linkedUid,
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
@@ -3082,7 +3127,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         const existingCanonicalId = String(liveLookup.match.id);
         let attemptBody = { ...row };
         let upd = await safePbUpdate<any>('employees', existingCanonicalId, attemptBody);
-        for (let i = 0; i < 3; i += 1) {
+        for (let i = 0; i < 5; i += 1) {
           if (!upd.error || Number((upd.error as any)?.status ?? (upd.error as any)?.response?.code ?? 0) !== 400) break;
           const fieldErrors = (upd.error as any)?.response?.data || (upd.error as any)?.data?.data;
           if (!fieldErrors || typeof fieldErrors !== 'object') break;
@@ -3100,7 +3145,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
       let attemptCreate = { ...row };
       let ins = await safePbCreate<any>('employees', attemptCreate);
-      for (let i = 0; i < 3; i += 1) {
+      for (let i = 0; i < 5; i += 1) {
         if (!ins.error || Number((ins.error as any)?.status ?? (ins.error as any)?.response?.code ?? 0) !== 400) break;
         const fieldErrors = (ins.error as any)?.response?.data || (ins.error as any)?.data?.data;
         if (!fieldErrors || typeof fieldErrors !== 'object') break;
@@ -5028,7 +5073,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[11px] uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                   <tr>
                     <th className="py-3 px-4 font-semibold">Employee</th>
-                    <th className="py-3 px-4 font-semibold">Role &amp; Department</th>
+                    <th className="py-3 px-4 font-semibold">Job Title / Position &amp; Department</th>
                     <th className="py-3 px-4 font-semibold">Contact</th>
                     <th className="py-3 px-4 font-semibold">Date of Birth</th>
                     <th className="py-3 px-4 font-semibold">Status</th>
@@ -5105,13 +5150,32 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                         </div>
                       </td>
                       <td className="py-3.5 px-4">
-                        <div className="font-semibold text-slate-800 dark:text-slate-200">
-                          {emp.job_title || 'Unassigned Role'}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
-                          <Building2 className="w-3 h-3" />
-                          <span>{emp.department || 'Unassigned'}</span>
-                        </div>
+                        {(() => {
+                          const displayJobTitle = resolveEmployeeJobTitleValue(emp);
+                          const displayDepartment = resolveEmployeeDepartmentValue(
+                            emp.department,
+                            canonicalBranchOptions
+                          );
+                          return (
+                            <>
+                              {displayJobTitle ? (
+                                <div className="font-semibold text-slate-800 dark:text-slate-200">
+                                  {displayJobTitle}
+                                </div>
+                              ) : (
+                                <div className="text-slate-400 dark:text-slate-500 text-[11px]">
+                                  —
+                                </div>
+                              )}
+                              {displayDepartment ? (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
+                                  <Building2 className="w-3 h-3 shrink-0" />
+                                  <span>{displayDepartment}</span>
+                                </div>
+                              ) : null}
+                            </>
+                          );
+                        })()}
                       </td>
                       <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600 dark:text-slate-300">
                         <span className="inline-flex items-center gap-1">

@@ -24,7 +24,11 @@ import {
   readDeletedUsersLocally,
   readLocalHrOverrides,
 } from './staffDirectory';
-import { resolveCanonicalBranchMeta, resolveFirmDepartment } from './branchRegistry';
+import {
+  isOfficeBranchStationName,
+  resolveCanonicalBranchMeta,
+  resolveFirmDepartment,
+} from './branchRegistry';
 import {
   calculateUgandaWorkingDays,
   type PublicHolidayConfig,
@@ -134,7 +138,7 @@ export interface HrSyncedEmployee {
 async function createHrEmployeeWithPruning(payload: Record<string, any>): Promise<any> {
   let attemptBody = { ...payload };
   let res = await safePbCreate<any>('employees', attemptBody);
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < 5; i += 1) {
     if (!res.error || Number((res.error as any)?.status ?? (res.error as any)?.response?.code ?? 0) !== 400) {
       break;
     }
@@ -156,7 +160,7 @@ async function createHrEmployeeWithPruning(payload: Record<string, any>): Promis
 async function updateHrEmployeeWithPruning(recordId: string, payload: Record<string, any>): Promise<any> {
   let attemptBody = { ...payload };
   let res = await safePbUpdate<any>('employees', recordId, attemptBody);
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < 5; i += 1) {
     if (!res.error || Number((res.error as any)?.status ?? (res.error as any)?.response?.code ?? 0) !== 400) {
       break;
     }
@@ -939,8 +943,28 @@ export async function syncFirmUsersToHrModule(options?: {
         ? formatHrJobTitle(roleMeta.role, effectiveRoleTitle, roleMeta.roleId)
         : resolveRoleDisplayTitle(roleMeta.role, effectiveRoleTitle || roleMeta.roleTitle, roleMeta.roleId);
       const preservedJobTitle =
-        sanitizeRoleInputValue(ov?.job_title || existing?.job_title || u?.job_title || u?.title) ||
-        '';
+        sanitizeRoleInputValue(
+          ov?.job_title ||
+            (ov as any)?.title ||
+            (ov as any)?.position ||
+            existing?.job_title ||
+            (existing as any)?.jobTitle ||
+            (existing as any)?.title ||
+            (existing as any)?.position ||
+            u?.job_title ||
+            u?.jobTitle ||
+            u?.title ||
+            u?.position
+        ) || '';
+      const rawSyncedDeptCandidate = String(
+        (ov as any)?.department ?? existing?.department ?? (u as any)?.department ?? ''
+      ).trim();
+      const resolvedSyncedDept =
+        rawSyncedDeptCandidate &&
+        !isPlaceholderRoleValue(rawSyncedDeptCandidate) &&
+        !isOfficeBranchStationName(rawSyncedDeptCandidate)
+          ? resolveFirmDepartment(rawSyncedDeptCandidate, preservedJobTitle)
+          : null;
       const preferExistingEmpFields = Boolean(
         existing && existingUpdatedMs > 0 && existingUpdatedMs >= pbUpdatedMs - 5000
       );
@@ -969,10 +993,7 @@ export async function syncFirmUsersToHrModule(options?: {
         role_id: roleMeta.roleId,
         role_title: resolvedRoleLabel,
         job_title: preservedJobTitle || null,
-        department: resolveFirmDepartment(
-          existing?.department,
-          preservedJobTitle || resolvedRoleLabel || roleMeta.role
-        ),
+        department: resolvedSyncedDept,
         status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
         created_at: existing?.created_at || u.created,
         user_id: validUserId || existing?.user_id || null,
@@ -1378,8 +1399,19 @@ export async function syncFirmUsersToHrModule(options?: {
 
     sortedExistingEmployees.forEach((emp) => {
       if (isPlaceholderFirmStaffRecord(emp)) return;
+      const rawEmpDept = String(emp.department || '').trim();
+      const cleanEmpDept =
+        rawEmpDept && !isPlaceholderRoleValue(rawEmpDept) && !isOfficeBranchStationName(rawEmpDept)
+          ? resolveFirmDepartment(rawEmpDept)
+          : null;
+      const cleanEmpJobTitle =
+        sanitizeRoleInputValue(
+          emp.job_title || (emp as any).jobTitle || (emp as any).title || (emp as any).position
+        ) || null;
       const normalizedEmp: HrSyncedEmployee = {
         ...emp,
+        job_title: cleanEmpJobTitle,
+        department: cleanEmpDept,
         email: emp.email ? String(emp.email).trim().toLowerCase() : null,
         date_of_birth: extractDobFromRecord(emp),
       };
@@ -1409,8 +1441,8 @@ export async function syncFirmUsersToHrModule(options?: {
           email: normalizedRowEmail || prev.email || null,
           full_name: prev.full_name || row.full_name,
           phone_number: prev.phone_number || row.phone_number || null,
-          job_title: row.job_title || prev.job_title,
-          department: row.department || prev.department,
+          job_title: row.job_title || prev.job_title || null,
+          department: row.department || prev.department || null,
           status: prev.status || row.status || 'Active',
           date_of_birth: extractDobFromRecord(prev, row),
           user_id: row.user_id || prev.user_id || null,

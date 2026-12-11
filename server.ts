@@ -183,6 +183,8 @@ const SERVER_PLACEHOLDER_ROLE_VALUES = new Set([
   'undefined',
   '-',
   '--',
+  '—',
+  '–',
   'tbd',
   'unassigned',
   'unassigned role',
@@ -217,7 +219,7 @@ async function pbWriteEmployeeWithFieldPruning(
 ): Promise<{ ok: boolean; status: number; data: any | null; error?: string }> {
   let attemptBody: Record<string, any> = { ...body };
   let res = await pbRequest<any>(endpoint, { method, token, body: attemptBody });
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     if (res.ok || res.status !== 400 || !res.data?.data || typeof res.data.data !== 'object') {
       break;
     }
@@ -1303,7 +1305,10 @@ function upsertMirroredEmployeesToDb(
         const rVal = pickNonPlaceholderRole(emp?.role, prev.role);
         const rId = pickNonPlaceholderRole(emp?.role_id, prev.role_id);
         const rTitle = pickNonPlaceholderRole(emp?.role_title, prev.role_title);
-        const jTitle = pickNonPlaceholderRole(emp?.job_title, prev.job_title);
+        const jTitle = pickNonPlaceholderRole(
+          emp?.job_title ?? emp?.title ?? emp?.position,
+          prev.job_title ?? prev.title ?? prev.position
+        );
         if (bId !== undefined) preservedBranchRole.branch_id = bId;
         if (bName !== undefined) preservedBranchRole.branch_name = bName;
         if (bShort !== undefined) preservedBranchRole.branch = bShort;
@@ -1315,7 +1320,7 @@ function upsertMirroredEmployeesToDb(
         const rVal = sanitizeRoleValueServer(emp?.role);
         const rId = sanitizeRoleValueServer(emp?.role_id);
         const rTitle = sanitizeRoleValueServer(emp?.role_title);
-        const jTitle = sanitizeRoleValueServer(emp?.job_title);
+        const jTitle = sanitizeRoleValueServer(emp?.job_title ?? emp?.title ?? emp?.position);
         if (rVal) preservedBranchRole.role = rVal;
         if (rId) preservedBranchRole.role_id = rId;
         if (rTitle) preservedBranchRole.role_title = rTitle;
@@ -1326,6 +1331,7 @@ function upsertMirroredEmployeesToDb(
         : { ...emp, ...preservedBranchRole, ...preservedFlags, id: empId || matchedKey };
       if (isPlaceholderRoleValueServer(merged.role_title)) delete merged.role_title;
       if (isPlaceholderRoleValueServer(merged.job_title)) delete merged.job_title;
+      if (isPlaceholderRoleValueServer(merged.department)) delete merged.department;
       const mergedHasSystemAccount = Boolean(
         merged.has_user_account === true ||
           merged.is_system_user === true ||
@@ -6624,7 +6630,10 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
         const rVal = pickCleanRoleField(primaryObj.role, secondaryObj.role);
         const rId = pickCleanRoleField(primaryObj.role_id, secondaryObj.role_id);
         const rTitle = pickCleanRoleField(primaryObj.role_title, secondaryObj.role_title);
-        const jTitle = pickCleanRoleField(primaryObj.job_title, secondaryObj.job_title);
+        const jTitle = pickCleanRoleField(
+          primaryObj.job_title ?? primaryObj.title ?? primaryObj.position,
+          secondaryObj.job_title ?? secondaryObj.title ?? secondaryObj.position
+        );
         if (rVal) baseNext.role = rVal;
         else delete baseNext.role;
         if (rId) baseNext.role_id = rId;
@@ -6692,11 +6701,16 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
       } else {
         if (isPlaceholderRoleValueServer(next.role_title)) delete next.role_title;
       }
+      const empJobTitleClean = sanitizeRoleValueServer(next.job_title ?? next.title ?? next.position);
       const userJobTitleClean = sanitizeRoleValueServer(linkedDbUser?.jobTitle || linkedDbUser?.job_title);
-      if (!sanitizeRoleValueServer(next.job_title) && userJobTitleClean) {
+      if (empJobTitleClean) {
+        next.job_title = empJobTitleClean;
+      } else if (userJobTitleClean) {
         next.job_title = userJobTitleClean;
+      } else {
+        delete next.job_title;
       }
-      if (isPlaceholderRoleValueServer(next.job_title)) delete next.job_title;
+      if (isPlaceholderRoleValueServer(next.department)) delete next.department;
       const isLinkedSystemUser = Boolean(
         next.has_user_account === true ||
           next.is_system_user === true ||
@@ -7932,15 +7946,30 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
 
     const rawRoleIdInput = sanitizeRoleValueServer(sanitizedPayload.role_id || req.body?.roleId);
     const rawRoleInput = sanitizeRoleValueServer(sanitizedPayload.role);
-    const hasJobTitleProp = sanitizedPayload.job_title !== undefined;
-    const rawJobTitleInput = sanitizeRoleValueServer(sanitizedPayload.job_title);
+    const hasJobTitleProp =
+      sanitizedPayload.job_title !== undefined ||
+      sanitizedPayload.title !== undefined ||
+      sanitizedPayload.position !== undefined;
+    const rawJobTitleInput = sanitizeRoleValueServer(
+      sanitizedPayload.job_title ?? sanitizedPayload.title ?? sanitizedPayload.position
+    );
     const rawRoleTitleInput = sanitizeRoleValueServer(sanitizedPayload.role_title);
     if (hasJobTitleProp) {
       if (rawJobTitleInput) {
         sanitizedPayload.job_title = rawJobTitleInput;
-      } else if (isPlaceholderRoleValueServer(sanitizedPayload.job_title)) {
+      } else if (
+        isPlaceholderRoleValueServer(
+          sanitizedPayload.job_title ?? sanitizedPayload.title ?? sanitizedPayload.position
+        )
+      ) {
         delete sanitizedPayload.job_title;
       }
+    }
+    if (
+      sanitizedPayload.department !== undefined &&
+      isPlaceholderRoleValueServer(sanitizedPayload.department)
+    ) {
+      delete sanitizedPayload.department;
     }
 
     const hasExplicitRole = Boolean(rawRoleIdInput || rawRoleInput || rawRoleTitleInput);
