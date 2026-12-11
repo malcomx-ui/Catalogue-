@@ -284,3 +284,120 @@ export function getCanonicalBranchMatchKey(input: {
   return rawId.toLowerCase();
 }
 
+export const FIRM_DEPARTMENTS: readonly string[] = [
+  'Litigation & Dispute Resolution',
+  'Banking & Securities',
+  'Corporate & Commercial',
+  'Real Estate & Conveyancing',
+  'Debt Recovery',
+  'Administration & Finance',
+  'Operations & Registry',
+  'Human Resources',
+];
+
+export interface BranchLabelCandidate {
+  id?: string | null;
+  branch_id?: string | null;
+  code?: string | null;
+  name?: string | null;
+  branch_name?: string | null;
+  city?: string | null;
+}
+
+export function isOfficeBranchStationName(
+  label?: string | null,
+  extraBranches?: BranchLabelCandidate[]
+): boolean {
+  const clean = String(label || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (isFirmBranchName(clean)) return true;
+  if (
+    clean === 'unassigned' ||
+    clean === 'unassigned station' ||
+    clean === 'firm-wide' ||
+    clean === 'all branches' ||
+    clean.includes('regional office') ||
+    clean.includes('head office') ||
+    clean.endsWith(' office') ||
+    clean.endsWith(' branch') ||
+    clean.endsWith(' hq')
+  ) {
+    return true;
+  }
+
+  for (const seed of CANONICAL_FIRM_BRANCH_SEEDS) {
+    const candidates = [
+      seed.id,
+      seed.branch_id,
+      seed.code,
+      seed.name,
+      seed.branch_name,
+      seed.city,
+      `${seed.city} hq`,
+      `${seed.city} central`,
+      `${seed.city} branch`,
+    ];
+    if (candidates.some((c) => c && clean === c.trim().toLowerCase())) {
+      return true;
+    }
+  }
+
+  if (Array.isArray(extraBranches)) {
+    for (const b of extraBranches) {
+      if (!b) continue;
+      const candidates = [b.id, b.branch_id, b.code, b.name, b.branch_name, b.city];
+      if (candidates.some((c) => c && clean === String(c).trim().toLowerCase())) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export function resolveFirmDepartment(
+  rawDepartment?: string | null,
+  fallbackRoleOrTitle?: string | null,
+  extraBranches?: BranchLabelCandidate[]
+): string {
+  const clean = String(rawDepartment || '').trim();
+  if (clean && !isOfficeBranchStationName(clean, extraBranches)) {
+    const lower = clean.toLowerCase();
+    const canonicalMatch = FIRM_DEPARTMENTS.find((d) => d.toLowerCase() === lower);
+    if (canonicalMatch) return canonicalMatch;
+
+    if (lower === 'litigation & debt recovery') return 'Litigation & Dispute Resolution';
+    if (lower === 'commercial & corporate') return 'Corporate & Commercial';
+    if (lower === 'finance & administration' || lower === 'admin & finance') {
+      return 'Administration & Finance';
+    }
+    if (lower === 'registry' || lower === 'operations') return 'Operations & Registry';
+    if (lower === 'hr') return 'Human Resources';
+  }
+
+  const roleHint = String(fallbackRoleOrTitle || '').toLowerCase();
+  if (roleHint.includes('finance') || roleHint.includes('administration') || roleHint.includes('account')) {
+    return 'Administration & Finance';
+  }
+  if (roleHint.includes('human resource') || /\bhr\b/.test(roleHint)) {
+    return 'Human Resources';
+  }
+  if (roleHint.includes('clerk') || roleHint.includes('registry') || roleHint.includes('operations')) {
+    return 'Operations & Registry';
+  }
+  if (roleHint.includes('debt')) {
+    return 'Debt Recovery';
+  }
+  if (roleHint.includes('real estate') || roleHint.includes('conveyanc')) {
+    return 'Real Estate & Conveyancing';
+  }
+  if (roleHint.includes('banking') || roleHint.includes('mortgage') || roleHint.includes('securities')) {
+    return 'Banking & Securities';
+  }
+  if (roleHint.includes('corporate') || roleHint.includes('commercial')) {
+    return 'Corporate & Commercial';
+  }
+  return FIRM_DEPARTMENTS[0];
+}
+
+

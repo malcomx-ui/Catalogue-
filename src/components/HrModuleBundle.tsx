@@ -55,7 +55,12 @@ import {
   resolveRoleDisplayTitle,
   type CanonicalUserRole,
 } from '../types';
-import { CANONICAL_FIRM_BRANCH_SEEDS } from '../lib/branchRegistry';
+import {
+  CANONICAL_FIRM_BRANCH_SEEDS,
+  FIRM_DEPARTMENTS,
+  isOfficeBranchStationName,
+  resolveFirmDepartment,
+} from '../lib/branchRegistry';
 import { showCleanMessage } from '../utils/notification';
 import { emitStaffBirthdaysUpdated, STAFF_BIRTHDAYS_UPDATED_EVENT } from '../utils/birthdayAlerts';
 import {
@@ -250,16 +255,7 @@ export interface UpcomingBirthdayItem {
   displayDate: string;
 }
 
-const DEPARTMENTS = [
-  'Litigation & Dispute Resolution',
-  'Banking & Securities',
-  'Corporate & Commercial',
-  'Real Estate & Conveyancing',
-  'Debt Recovery',
-  'Administration & Finance',
-  'Operations & Registry',
-  'Human Resources',
-];
+const DEPARTMENTS = [...FIRM_DEPARTMENTS];
 
 const EMPLOYEE_STATUSES = ['Active', 'On Leave', 'Probation', 'Inactive', 'Terminated'];
 
@@ -2689,13 +2685,22 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     return Array.from(byId.values());
   }, [roles]);
 
+  const employeeDepartmentOptions = useMemo(() => {
+    return DEPARTMENTS.filter(
+      (dept) => !isOfficeBranchStationName(dept, canonicalBranchOptions)
+    );
+  }, [canonicalBranchOptions]);
+
   const departmentsList = useMemo(() => {
-    const set = new Set<string>(DEPARTMENTS);
+    const set = new Set<string>(employeeDepartmentOptions);
     employees.forEach((e) => {
-      if (e.department) set.add(e.department);
+      const dept = String(e.department || '').trim();
+      if (dept && !isOfficeBranchStationName(dept, canonicalBranchOptions)) {
+        set.add(dept);
+      }
     });
     return Array.from(set);
-  }, [employees]);
+  }, [employees, employeeDepartmentOptions, canonicalBranchOptions]);
 
   const filteredEmployees = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -2823,7 +2828,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       phone_number: emp.phone_number || '',
       date_of_birth: toDobInputValue(extractDobFromRecord(emp)),
       job_title: emp.job_title || emp.role_title || '',
-      department: emp.department || DEPARTMENTS[0],
+      department: resolveFirmDepartment(
+        emp.department,
+        emp.role_title || emp.job_title || emp.role,
+        canonicalBranchOptions
+      ),
       status: hasLinkedAccount ? (emp.status || 'Active') : 'Inactive',
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasLinkedAccount,
@@ -3119,7 +3128,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       branch_id: resolvedBranchMeta.id,
       branch_name: canonicalBranchName,
       branch: canonicalBranchName,
-      department: empForm.department.trim() || canonicalBranchName,
+      department: resolveFirmDepartment(
+        empForm.department,
+        effectiveRoleTitleForSave || effectiveRoleForSave,
+        canonicalBranchOptions
+      ),
       status: effectiveStatusForSave,
       is_active: effectiveIsActiveForSave,
       is_employee: effectiveIsEmployee,
@@ -5245,15 +5258,20 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     />
                   </div>
                   <div className="min-w-0">
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Office / Department
+                    <label
+                      htmlFor="hr-employee-department-select"
+                      className="block font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Department
                     </label>
                     <select
+                      id="hr-employee-department-select"
+                      name="department"
                       value={empForm.department}
                       onChange={(e) => setEmpForm((p) => ({ ...p, department: e.target.value }))}
                       className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                     >
-                      {departmentsList.map((dept) => (
+                      {employeeDepartmentOptions.map((dept) => (
                         <option key={dept} value={dept}>
                           {dept}
                         </option>
