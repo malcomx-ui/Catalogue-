@@ -3311,7 +3311,18 @@ export const PocketBaseService = {
             ...(rawEmpJobTitle ? { job_title: rawEmpJobTitle } : {}),
             branch_id: emp.branch_id || emp.branchId,
             branch_name: emp.branch_name || emp.branchName || emp.branch || 'Kampala Central (Head Office)',
-            is_suspended: String(emp.status || '').toLowerCase() === 'inactive',
+            is_suspended:
+              emp.is_active === false ||
+              ['inactive', 'terminated'].includes(String(emp.status || '').trim().toLowerCase()),
+            status:
+              emp.is_active === false ||
+              ['inactive', 'terminated'].includes(String(emp.status || '').trim().toLowerCase())
+                ? 'Inactive'
+                : String(emp.status || '').trim() || 'Active',
+            is_active:
+              emp.is_active !== undefined
+                ? Boolean(emp.is_active)
+                : !['inactive', 'terminated'].includes(String(emp.status || '').trim().toLowerCase()),
             employee_id: emp.id,
             is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
             has_user_account: true,
@@ -3661,19 +3672,38 @@ export const PocketBaseService = {
         ov &&
         (ov.is_suspended !== undefined ||
           ov.isSuspended !== undefined ||
+          ov.is_active !== undefined ||
+          ov.isActive !== undefined ||
           String(ov.status || '').trim() !== '');
       const serverHasSusp =
         serverProf &&
         (serverProf.is_suspended !== undefined || serverProf.isSuspended !== undefined);
       const pbHasSusp =
         rawPb && (rawPb.is_suspended !== undefined || rawPb.isSuspended !== undefined);
-      const empHasStatus = Boolean(matchedEmp && String(matchedEmp.status || '').trim() !== '');
+      const empStatusLower = String(matchedEmp?.status || '').trim().toLowerCase();
+      const empHasStatus = Boolean(
+        matchedEmp && (matchedEmp.is_active !== undefined || empStatusLower !== '')
+      );
+      const empDeactivated = Boolean(
+        matchedEmp &&
+          (matchedEmp.is_active === false ||
+            empStatusLower === 'inactive' ||
+            empStatusLower === 'terminated')
+      );
 
       const resolvedIsSuspended = (() => {
+        if (!hasUserAccountFlag || !isSystemUserFlag) {
+          return false;
+        }
         if (ovHasSusp && ovUpdatedMs >= Math.max(pbUpdatedMs, serverUpdatedMs, empUpdatedMs) - 5000) {
           return ov.is_suspended !== undefined || ov.isSuspended !== undefined
             ? Boolean(ov.is_suspended ?? ov.isSuspended)
-            : String(ov.status || '').trim().toLowerCase() === 'inactive';
+            : ov.is_active !== undefined || ov.isActive !== undefined
+            ? !Boolean(ov.is_active ?? ov.isActive)
+            : ['inactive', 'terminated'].includes(String(ov.status || '').trim().toLowerCase());
+        }
+        if (empHasStatus && empUpdatedMs > Math.max(pbUpdatedMs, serverUpdatedMs) + 2000) {
+          return empDeactivated;
         }
         if (serverHasSusp && serverUpdatedMs >= pbUpdatedMs - 5000) {
           return Boolean(serverProf.is_suspended ?? serverProf.isSuspended);
@@ -3685,7 +3715,7 @@ export const PocketBaseService = {
           return Boolean(serverProf.is_suspended ?? serverProf.isSuspended);
         }
         if (empHasStatus) {
-          return String(matchedEmp.status || '').trim().toLowerCase() === 'inactive';
+          return empDeactivated;
         }
         return Boolean(u.isSuspended ?? (u as any).is_suspended);
       })();
@@ -3759,10 +3789,14 @@ export const PocketBaseService = {
         canApproveLeave,
         can_approve_leave: canApproveLeave,
         isSuspended: resolvedIsSuspended,
+        is_suspended: resolvedIsSuspended,
+        status: !hasUserAccountFlag || !isSystemUserFlag || resolvedIsSuspended ? 'Inactive' : 'Active',
+        isActive: hasUserAccountFlag && isSystemUserFlag && !resolvedIsSuspended,
+        is_active: hasUserAccountFlag && isSystemUserFlag && !resolvedIsSuspended,
         suspendedReason: resolvedSuspendedReason,
         dateOfBirth: resolvedDob,
         date_of_birth: resolvedDob,
-      };
+      } as any;
     });
 
     const filteredStaff = staffList.filter(
@@ -4225,6 +4259,10 @@ export const PocketBaseService = {
           suspended_reason: nextReason,
           suspendedReason: nextReason,
           status: nextStatus,
+          is_active: !nextSuspended,
+          isActive: !nextSuspended,
+          has_user_account: true,
+          is_system_user: true,
         };
         const ovEmail = cleanEmail || lookupEmail || String(updated?.email || '').trim().toLowerCase();
         if (ovEmail) writeLocalHrOverride(ovEmail, suspensionOverride);
@@ -4236,6 +4274,9 @@ export const PocketBaseService = {
             isSuspended: nextSuspended,
             suspendedReason: nextReason || undefined,
             status: nextStatus,
+            isActive: !nextSuspended,
+            hasUserAccount: true,
+            isSystemUser: true,
           }
         );
         patchMonthlyStaffBirthdaysCacheFromEmployee({
@@ -5832,6 +5873,21 @@ export function mapRowToUser(u: any): User {
   const linkedEmployeeId = u.employee_id || u.employeeId || null;
   const resolvedDob = extractDobFromRecord(u);
 
+  const mappedStatusLower = String(u.status || '').trim().toLowerCase();
+  const isSuspendedFlag = Boolean(
+    u.is_suspended ??
+      u.isSuspended ??
+      (u.is_active === false || u.isActive === false || mappedStatusLower === 'inactive' || mappedStatusLower === 'terminated')
+  );
+  const resolvedMappedStatus =
+    !isSystemUserFlag || isSuspendedFlag
+      ? 'Inactive'
+      : String(u.status || '').trim() || 'Active';
+  const isActiveFlag =
+    isSystemUserFlag &&
+    !isSuspendedFlag &&
+    !['inactive', 'terminated'].includes(resolvedMappedStatus.toLowerCase());
+
   return {
     id: String(u.id || ''),
     name: name || (email.includes('@') ? email.split('@')[0] : 'Unassigned Staff'),
@@ -5853,7 +5909,10 @@ export function mapRowToUser(u: any): User {
     isBranchAdmin: roleMeta.isBranchAdmin,
     can_import_mortgages: canImportMortgagesFlag,
     canImportMortgages: canImportMortgagesFlag,
-    isSuspended: Boolean(u.is_suspended ?? u.isSuspended),
+    isSuspended: isSuspendedFlag,
+    status: resolvedMappedStatus,
+    isActive: isActiveFlag,
+    is_active: isActiveFlag,
     suspendedReason: u.suspended_reason || u.suspendedReason || undefined,
     advocateRollNo: rawRollNo,
     mustChangePassword: Boolean(u.must_change_password ?? u.mustChangePassword),

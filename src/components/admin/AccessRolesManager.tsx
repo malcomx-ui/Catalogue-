@@ -228,7 +228,16 @@ export const AccessRolesManager: React.FC = () => {
   const isSuperAdmin = isStrictSuperAdmin(getEffectiveUser(currentUser)) || userPermissions.canManageRoles;
   const canDeleteStaff = isOnlySuperAdmin(getEffectiveUser(currentUser));
   const visibleUsers = React.useMemo(
-    () => availableUsers.filter((u) => u && !isPlaceholderFirmStaffRecord(u)),
+    () =>
+      availableUsers.filter(
+        (u) =>
+          u &&
+          !isPlaceholderFirmStaffRecord(u) &&
+          u.hasUserAccount !== false &&
+          u.has_user_account !== false &&
+          u.isSystemUser !== false &&
+          u.is_system_user !== false
+      ),
     [availableUsers]
   );
 
@@ -1173,7 +1182,17 @@ NOTIFY pgrst, 'reload schema';`;
                           </td>
                           <td className="py-3 px-4">
                             <StatusBadge
-                              status={user.isSuspended ? 'Suspended' : 'Active'}
+                              status={
+                                user.isSuspended
+                                  ? 'Suspended'
+                                  : user.isActive === false ||
+                                    user.is_active === false ||
+                                    ['inactive', 'terminated'].includes(
+                                      String(user.status || '').trim().toLowerCase()
+                                    )
+                                  ? 'Inactive'
+                                  : 'Active'
+                              }
                               size="xs"
                             />
                           </td>

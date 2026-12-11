@@ -1420,8 +1420,34 @@ function upsertMirroredEmployeesToDb(
         merged.is_system_user = false;
         merged.status = 'Inactive';
         merged.is_active = false;
-      } else if (merged.is_active === undefined) {
-        merged.is_active = String(merged.status || 'Active').trim().toLowerCase() !== 'inactive';
+      } else {
+        merged.has_user_account = true;
+        merged.is_system_user = true;
+        const primaryStatusLower = String(
+          (prev ? primary?.status : emp?.status) ?? merged.status ?? ''
+        )
+          .trim()
+          .toLowerCase();
+        const primaryIsActive = prev ? primary?.is_active : emp?.is_active;
+        const resolvedActive =
+          primaryIsActive === false
+            ? false
+            : primaryStatusLower === 'inactive' || primaryStatusLower === 'terminated'
+            ? primaryIsActive === true && primaryStatusLower === 'inactive'
+            : primaryIsActive !== undefined
+            ? Boolean(primaryIsActive)
+            : merged.is_active !== undefined
+            ? Boolean(merged.is_active)
+            : true;
+        merged.is_active = resolvedActive;
+        if (!resolvedActive) {
+          merged.status = primaryStatusLower === 'terminated' ? 'Terminated' : 'Inactive';
+        } else if (
+          !String(merged.status || '').trim() ||
+          ['inactive', 'terminated'].includes(String(merged.status || '').trim().toLowerCase())
+        ) {
+          merged.status = 'Active';
+        }
       }
       const finalKey = String(merged.id || matchedKey);
       if (finalKey !== matchedKey) {
@@ -1525,6 +1551,7 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           : cleanPbRoleTitleInput || resolvedRMeta.roleTitle || cleanPrevTitleInput;
         const nextJobTitle =
           cleanPbJobTitleInput || sanitizeRoleValueServer(prev.jobTitle || prev.job_title);
+        const nextSuspended = p.is_suspended !== undefined ? Boolean(p.is_suspended) : Boolean(prev.isSuspended ?? prev.is_suspended);
         const nextUser = {
           ...prev,
           id: prev.id === 'user-admin' ? prev.id : pid || prev.id,
@@ -1551,7 +1578,15 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           ...(mergedUserFlags.approverFlagsUpdatedAt
             ? { approverFlagsUpdatedAt: mergedUserFlags.approverFlagsUpdatedAt }
             : {}),
-          isSuspended: p.is_suspended !== undefined ? Boolean(p.is_suspended) : prev.isSuspended,
+          isSuspended: nextSuspended,
+          is_suspended: nextSuspended,
+          status: nextSuspended ? 'Inactive' : 'Active',
+          isActive: !nextSuspended,
+          is_active: !nextSuspended,
+          hasUserAccount: true,
+          has_user_account: true,
+          isSystemUser: true,
+          is_system_user: true,
           ...(p.employee_id ? { employee_id: p.employee_id, employeeId: p.employee_id } : {}),
           ...(dob ? { date_of_birth: dob, dateOfBirth: dob } : {}),
           updatedAt: p.updated || p.updated_at || prev.updatedAt || new Date().toISOString(),
@@ -1567,6 +1602,7 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
         const initCan = Boolean(
           p.can_approve_leave ?? p.canApproveLeave ?? (initL1 || initL2 || initFinal)
         );
+        const initSuspended = Boolean(p.is_suspended);
         existing.push({
           id: pid || `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: fullName,
@@ -1590,7 +1626,15 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           is_final_approver: initFinal,
           canApproveLeave: initCan,
           can_approve_leave: initCan,
-          isSuspended: Boolean(p.is_suspended),
+          isSuspended: initSuspended,
+          is_suspended: initSuspended,
+          status: initSuspended ? 'Inactive' : 'Active',
+          isActive: !initSuspended,
+          is_active: !initSuspended,
+          hasUserAccount: true,
+          has_user_account: true,
+          isSystemUser: true,
+          is_system_user: true,
           ...(p.employee_id ? { employee_id: p.employee_id, employeeId: p.employee_id } : {}),
           ...(dob ? { date_of_birth: dob, dateOfBirth: dob } : {}),
           updatedAt: p.updated || p.updated_at || new Date().toISOString(),
@@ -3640,9 +3684,14 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       pbUserPayload.name = finalFullName;
     }
     if (actorIsSuperAdmin) {
+      pbUserPayload.has_user_account = true;
+      pbUserPayload.is_system_user = true;
       if (finalMustChange !== undefined) pbUserPayload.must_change_password = finalMustChange;
       if (isSuspended !== undefined || is_suspended !== undefined) {
         pbUserPayload.is_suspended = Boolean(isSuspended ?? is_suspended);
+      }
+      if (suspendedReason !== undefined || suspended_reason !== undefined) {
+        pbUserPayload.suspended_reason = String(suspendedReason ?? suspended_reason ?? '');
       }
       if (isEmployee !== undefined || is_employee !== undefined) {
         pbUserPayload.is_employee = Boolean(isEmployee ?? is_employee);
@@ -3797,6 +3846,10 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         (lookupPreviousEmail && u.email?.toLowerCase() === lookupPreviousEmail)
       ) {
         foundInDb = true;
+        const nextSuspendedVal =
+          actorIsSuperAdmin && (isSuspended !== undefined || is_suspended !== undefined)
+            ? Boolean(isSuspended ?? is_suspended)
+            : Boolean(u.isSuspended ?? u.is_suspended);
         return {
           ...u,
           id: finalRecordId,
@@ -3814,7 +3867,15 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           isBranchAdmin: roleMeta.isBranchAdmin,
           can_import_mortgages: finalCanImportMortgages,
           canImportMortgages: finalCanImportMortgages,
-          isSuspended: isSuspended !== undefined ? Boolean(isSuspended) : is_suspended !== undefined ? Boolean(is_suspended) : u.isSuspended,
+          isSuspended: nextSuspendedVal,
+          is_suspended: nextSuspendedVal,
+          status: nextSuspendedVal ? 'Inactive' : 'Active',
+          isActive: !nextSuspendedVal,
+          is_active: !nextSuspendedVal,
+          hasUserAccount: true,
+          has_user_account: true,
+          isSystemUser: true,
+          is_system_user: true,
           suspendedReason: suspendedReason !== undefined ? suspendedReason : suspended_reason !== undefined ? suspended_reason : u.suspendedReason,
           password: trimmedPassword || u.password,
           temporaryPassword: trimmedPassword ? undefined : u.temporaryPassword,
@@ -3829,6 +3890,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     });
 
     if (!foundInDb && finalEmail) {
+      const initSuspendedVal = actorIsSuperAdmin ? Boolean(isSuspended ?? is_suspended) : false;
       db.users.push({
         id: finalRecordId,
         name: finalFullName || finalEmail.split('@')[0],
@@ -3845,7 +3907,15 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         isBranchAdmin: roleMeta.isBranchAdmin,
         can_import_mortgages: finalCanImportMortgages,
         canImportMortgages: finalCanImportMortgages,
-        isSuspended: Boolean(isSuspended ?? is_suspended),
+        isSuspended: initSuspendedVal,
+        is_suspended: initSuspendedVal,
+        status: initSuspendedVal ? 'Inactive' : 'Active',
+        isActive: !initSuspendedVal,
+        is_active: !initSuspendedVal,
+        hasUserAccount: true,
+        has_user_account: true,
+        isSystemUser: true,
+        is_system_user: true,
         password: trimmedPassword || defaultRolePassword(roleMeta.roleId),
         mustChangePassword: Boolean(finalMustChange),
         advocateRollNo: advocateRollNo || advocate_roll_no || '',
@@ -4049,6 +4119,11 @@ const handleUserUpdate = async (req: Request, res: Response) => {
             : {}),
           is_suspended: resolvedIsSuspended,
           isSuspended: resolvedIsSuspended,
+          status: resolvedIsSuspended ? 'Inactive' : 'Active',
+          is_active: !resolvedIsSuspended,
+          isActive: !resolvedIsSuspended,
+          has_user_account: true,
+          is_system_user: true,
           suspended_reason: resolvedSuspendedReason,
           suspendedReason: resolvedSuspendedReason,
           ...nextApproverFlagsPatch,
@@ -4069,6 +4144,11 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           can_import_mortgages: finalCanImportMortgages,
           is_suspended: resolvedIsSuspended,
           isSuspended: resolvedIsSuspended,
+          status: resolvedIsSuspended ? 'Inactive' : 'Active',
+          is_active: !resolvedIsSuspended,
+          isActive: !resolvedIsSuspended,
+          has_user_account: true,
+          is_system_user: true,
           suspended_reason: resolvedSuspendedReason,
           suspendedReason: resolvedSuspendedReason,
           ...nextApproverFlagsPatch,
@@ -4093,6 +4173,13 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       canImportMortgages: finalCanImportMortgages,
       isSuspended: resolvedIsSuspended,
       is_suspended: resolvedIsSuspended,
+      status: resolvedIsSuspended ? 'Inactive' : 'Active',
+      isActive: !resolvedIsSuspended,
+      is_active: !resolvedIsSuspended,
+      hasUserAccount: true,
+      has_user_account: true,
+      isSystemUser: true,
+      is_system_user: true,
       suspendedReason: resolvedSuspendedReason || undefined,
       suspended_reason: resolvedSuspendedReason || undefined,
       advocateRollNo: advocateRollNo || advocate_roll_no || existingDbUser?.advocateRollNo || '',
@@ -4236,6 +4323,8 @@ const handleUserCreate = async (req: Request, res: Response) => {
       can_import_mortgages: finalCanImportMortgages,
       must_change_password: Boolean(mustChangePassword ?? true),
       is_suspended: false,
+      has_user_account: true,
+      is_system_user: true,
       advocate_roll_no: baseRoll,
     };
 
@@ -4305,6 +4394,14 @@ const handleUserCreate = async (req: Request, res: Response) => {
       can_import_mortgages: finalCanImportMortgages,
       canImportMortgages: finalCanImportMortgages,
       isSuspended: false,
+      is_suspended: false,
+      status: 'Active',
+      isActive: true,
+      is_active: true,
+      hasUserAccount: true,
+      has_user_account: true,
+      isSystemUser: true,
+      is_system_user: true,
       password: rawPassword,
       temporaryPassword: rawPassword,
       mustChangePassword: Boolean(mustChangePassword ?? true),
@@ -5961,7 +6058,9 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
           emp?.branch_id || emp?.branchId,
           emp?.branch_name || emp?.branchName || emp?.branch
         );
-        const empSuspended = String(emp?.status || '').trim().toLowerCase() === 'inactive';
+        const empStatusLower = String(emp?.status || '').trim().toLowerCase();
+        const empSuspended =
+          emp?.is_active === false || empStatusLower === 'inactive' || empStatusLower === 'terminated';
 
         mergedByEmail.set(em, {
           id: linkedUid || empId,
@@ -5989,6 +6088,9 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
           canImportMortgages: Boolean(rMeta.isSuperAdmin || isExplicitMortgageImportEmail(em)),
           is_suspended: empSuspended,
           isSuspended: empSuspended,
+          status: empSuspended ? 'Inactive' : 'Active',
+          is_active: !empSuspended,
+          isActive: !empSuspended,
           is_employee: emp?.is_employee !== undefined ? Boolean(emp.is_employee) : true,
           has_user_account: true,
           is_system_user: true,
@@ -6095,16 +6197,37 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         ? resolveCanonicalBranch(prev.branchId || prev.branch_id, prev.branchName || prev.branch_name || prev.branch)
         : resolveCanonicalBranch(p.branch_id || prev.branchId, p.branch_name || p.branch || prev.branchName);
 
+      const matchedEmpStatusLower = String(matchedEmp?.status || '').trim().toLowerCase();
+      const matchedEmpHasStatus = Boolean(
+        matchedEmp &&
+          (matchedEmp.is_active !== undefined ||
+            matchedEmpStatusLower === 'inactive' ||
+            matchedEmpStatusLower === 'terminated' ||
+            matchedEmpStatusLower === 'active')
+      );
+      const matchedEmpDeactivated = Boolean(
+        matchedEmp &&
+          (matchedEmp.is_active === false ||
+            matchedEmpStatusLower === 'inactive' ||
+            matchedEmpStatusLower === 'terminated')
+      );
       const preferDbSuspension = Boolean(
         (prev.isSuspended !== undefined || prev.is_suspended !== undefined) &&
-          (prevUpdatedMs >= pbUpdatedMs - 5000 || p.is_suspended === undefined)
+          (prevUpdatedMs >= Math.max(pbUpdatedMs, empUpdatedMs) - 5000 || p.is_suspended === undefined)
+      );
+      const preferEmpSuspension = Boolean(
+        !preferDbSuspension &&
+          matchedEmpHasStatus &&
+          empUpdatedMs > pbUpdatedMs + 2000
       );
       const resolvedSuspended = preferDbSuspension
         ? Boolean(prev.isSuspended ?? prev.is_suspended)
+        : preferEmpSuspension
+        ? matchedEmpDeactivated
         : Boolean(
             p.is_suspended ??
               p.isSuspended ??
-              (matchedEmp && String(matchedEmp.status || '').trim().toLowerCase() === 'inactive' ? true : undefined) ??
+              (matchedEmpDeactivated ? true : undefined) ??
               prev.is_suspended ??
               prev.isSuspended ??
               false
@@ -6199,6 +6322,11 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         ),
         is_suspended: resolvedSuspended,
         isSuspended: resolvedSuspended,
+        status: resolvedSuspended ? 'Inactive' : 'Active',
+        is_active: !resolvedSuspended,
+        isActive: !resolvedSuspended,
+        has_user_account: true,
+        is_system_user: true,
         suspended_reason: resolvedSuspendedReason || undefined,
         suspendedReason: resolvedSuspendedReason || undefined,
         advocate_roll_no: p.advocate_roll_no || prev.advocate_roll_no || prev.advocateRollNo,
@@ -6474,6 +6602,13 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
             const derivedUserStatus = u?.is_suspended || u?.isSuspended ? 'Inactive' : 'Active';
             patch.status = derivedUserStatus;
             patch.is_active = derivedUserStatus !== 'Inactive';
+          } else {
+            const empStatusLower = String(existingEmp.status || '').trim().toLowerCase();
+            if (existingEmp.is_active === false && empStatusLower === 'active') {
+              patch.status = 'Inactive';
+            } else if (existingEmp.is_active === undefined) {
+              patch.is_active = empStatusLower !== 'inactive' && empStatusLower !== 'terminated';
+            }
           }
           if (
             String(existingEmp.role || '').trim() !== alignedRoleMeta.role ||
@@ -6868,8 +7003,34 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
         next.is_system_user = false;
         next.status = 'Inactive';
         next.is_active = false;
-      } else if (next.is_active === undefined) {
-        next.is_active = String(next.status || 'Active').trim().toLowerCase() !== 'inactive';
+      } else {
+        next.has_user_account = true;
+        next.is_system_user = true;
+        const dbUserSuspended =
+          linkedDbUser && (linkedDbUser.isSuspended !== undefined || linkedDbUser.is_suspended !== undefined)
+            ? Boolean(linkedDbUser.isSuspended ?? linkedDbUser.is_suspended)
+            : undefined;
+        const nextStatusLower = String(next.status || '').trim().toLowerCase();
+        if (dbUserSuspended !== undefined && userUpdatedMs > empUpdatedMs + 2000) {
+          next.is_active = !dbUserSuspended;
+          next.status = dbUserSuspended ? 'Inactive' : 'Active';
+        } else if (next.is_active === false) {
+          next.is_active = false;
+          next.status = nextStatusLower === 'terminated' ? 'Terminated' : 'Inactive';
+        } else if (nextStatusLower === 'inactive' || nextStatusLower === 'terminated') {
+          if (next.is_active === true && nextStatusLower === 'inactive' && !dbUserSuspended) {
+            next.is_active = true;
+            next.status = 'Active';
+          } else {
+            next.is_active = false;
+            next.status = nextStatusLower === 'terminated' ? 'Terminated' : 'Inactive';
+          }
+        } else {
+          next.is_active = next.is_active !== undefined ? Boolean(next.is_active) : true;
+          if (!String(next.status || '').trim()) {
+            next.status = 'Active';
+          }
+        }
       }
       mergedByKey.set(targetKey, next);
       if (uid) keyByUserId.set(uid, targetKey);
@@ -8284,8 +8445,12 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
           sanitizedPayload.status = 'Inactive';
           sanitizedPayload.is_active = false;
         } else if (sanitizedPayload.status !== undefined) {
-          sanitizedPayload.is_active =
-            String(sanitizedPayload.status || 'Active').trim().toLowerCase() !== 'inactive';
+          const cleanStatusLower = String(sanitizedPayload.status || 'Active').trim().toLowerCase();
+          sanitizedPayload.is_active = cleanStatusLower !== 'inactive' && cleanStatusLower !== 'terminated';
+        } else if (sanitizedPayload.is_active !== undefined) {
+          const explicitActive = Boolean(sanitizedPayload.is_active);
+          sanitizedPayload.is_active = explicitActive;
+          sanitizedPayload.status = explicitActive ? 'Active' : 'Inactive';
         }
 
         const pbWriteRes = targetEmpId
@@ -8381,7 +8546,14 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
           : sanitizedPayload.status !== undefined
           ? {
               is_active:
-                String(sanitizedPayload.status || 'Active').trim().toLowerCase() !== 'inactive',
+                !['inactive', 'terminated'].includes(
+                  String(sanitizedPayload.status || 'Active').trim().toLowerCase()
+                ),
+            }
+          : sanitizedPayload.is_active !== undefined
+          ? {
+              is_active: Boolean(sanitizedPayload.is_active),
+              status: Boolean(sanitizedPayload.is_active) ? 'Active' : 'Inactive',
             }
           : {}),
         ...(requestedEmployeeId ? { id: requestedEmployeeId } : {}),
@@ -8553,11 +8725,21 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
             ...(bMeta
               ? { branchId: bMeta.id, branch_id: bMeta.id, branchName: bMeta.name, branch_name: bMeta.name, branch: bMeta.name }
               : {}),
-            ...(canSyncProfileDetails && sanitizedPayload.status
-              ? {
-                  isSuspended: String(sanitizedPayload.status).trim().toLowerCase() === 'inactive',
-                  is_suspended: String(sanitizedPayload.status).trim().toLowerCase() === 'inactive',
-                }
+            ...(canSyncProfileDetails && (sanitizedPayload.status || sanitizedPayload.is_active !== undefined)
+              ? (() => {
+                  const statusLower = String(sanitizedPayload.status || '').trim().toLowerCase();
+                  const isDeactivated =
+                    sanitizedPayload.is_active === false ||
+                    statusLower === 'inactive' ||
+                    statusLower === 'terminated';
+                  return {
+                    isSuspended: isDeactivated,
+                    is_suspended: isDeactivated,
+                    status: isDeactivated ? 'Inactive' : 'Active',
+                    isActive: !isDeactivated,
+                    is_active: !isDeactivated,
+                  };
+                })()
               : {}),
             ...(canSyncApproverFlags && resolvedCanApproveForSave !== undefined
               ? { canApproveLeave: resolvedCanApproveForSave, can_approve_leave: resolvedCanApproveForSave }

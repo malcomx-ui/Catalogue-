@@ -544,6 +544,12 @@ export async function reconcileUserEmployeeLinks(
         isPlaceholderRoleValue(matched.role_title) ||
         isPlaceholderRoleValue(matched.role)
     );
+    const matchedStatusLower = String(matched.status || '').trim().toLowerCase();
+    const statusActiveMismatch = Boolean(
+      (matched.is_active === false && matchedStatusLower === 'active') ||
+        (matched.is_active === true && matchedStatusLower === 'inactive') ||
+        matched.is_active === undefined
+    );
     const empNeedsRepair = Boolean(
       (isValidPocketBaseId(uid) && String(matched.user_id || matched.userId || '') !== uid) ||
         matched.is_employee === false ||
@@ -551,7 +557,8 @@ export async function reconcileUserEmployeeLinks(
         !matched.has_user_account ||
         !String(matched.full_name || '').trim() ||
         matchedJobTitleIsPlaceholder ||
-        roleMismatch
+        roleMismatch ||
+        statusActiveMismatch
     );
     const userNeedsRepair = Boolean(
       isValidPocketBaseId(uid) &&
@@ -579,16 +586,20 @@ export async function reconcileUserEmployeeLinks(
       const emp = workingEmployees[empIdx];
       if (!emp?.id) continue;
       try {
-        const unlinkRes = await safePbUpdate('employees', String(emp.id), {
+        const unlinkRes = await safePbUpdateWithFieldPruning(String(emp.id), {
           user_id: null,
           has_user_account: false,
           is_system_user: false,
+          status: 'Inactive',
+          is_active: false,
         });
         workingEmployees[empIdx] = {
           ...(unlinkRes.data || emp),
           user_id: null,
           has_user_account: false,
           is_system_user: false,
+          status: 'Inactive',
+          is_active: false,
         };
         anyUpdated = true;
       } catch {
@@ -640,6 +651,13 @@ export async function reconcileUserEmployeeLinks(
             isPlaceholderRoleValue(matched.role))
       );
 
+      const matchedStatusLower = String(matched?.status || '').trim().toLowerCase();
+      const statusActiveMismatch = Boolean(
+        matched?.id &&
+          ((matched.is_active === false && matchedStatusLower === 'active') ||
+            (matched.is_active === true && matchedStatusLower === 'inactive') ||
+            matched.is_active === undefined)
+      );
       const empNeedsRepair = Boolean(
         !matched?.id ||
           (isValidPocketBaseId(uid) && String(matched.user_id || matched.userId || '') !== uid) ||
@@ -648,7 +666,8 @@ export async function reconcileUserEmployeeLinks(
           !matched.has_user_account ||
           !String(matched.full_name || '').trim() ||
           matchedJobTitleIsPlaceholder ||
-          roleMismatch
+          roleMismatch ||
+          statusActiveMismatch
       );
       const userNeedsRepair = Boolean(
         matched?.id &&
@@ -896,9 +915,15 @@ export async function ensureEmployeeForUser(
       );
     }
     const wasNonSystemEmployee = !matched.has_user_account && !matched.is_system_user;
+    const matchedStatusLower = String(matched.status || '').trim().toLowerCase();
     if (options?.forceStatusSync || wasNonSystemEmployee || !String(matched.status || '').trim()) {
       updatePayload.status = derivedStatus;
       updatePayload.is_active = derivedStatus.toLowerCase() !== 'inactive';
+    } else if (matched.is_active === false && matchedStatusLower === 'active') {
+      updatePayload.status = 'Inactive';
+      updatePayload.is_active = false;
+    } else if (matched.is_active === undefined) {
+      updatePayload.is_active = matchedStatusLower !== 'inactive' && matchedStatusLower !== 'terminated';
     }
     const userDobUpdate = extractExplicitDobUpdate(userRecord);
     const existingMatchedDob = extractDobFromRecord(matched);
@@ -1166,10 +1191,12 @@ export async function unlinkEmployeeFromUser(criteria: {
     });
 
     for (const matched of matches) {
-      await safePbUpdate('employees', String(matched.id), {
+      await safePbUpdateWithFieldPruning(String(matched.id), {
         user_id: null,
         has_user_account: false,
         is_system_user: false,
+        status: 'Inactive',
+        is_active: false,
       });
     }
     if (matches.length > 0) {
@@ -1553,6 +1580,8 @@ export async function ensureUserForEmployee(
           is_employee: effectiveIsEmployee,
           has_user_account: true,
           is_system_user: true,
+          status: updatePayload.is_suspended ? 'Inactive' : 'Active',
+          is_active: !updatePayload.is_suspended,
           role: finalRole,
           role_id: finalRoleId,
           role_title: syncedTitle,

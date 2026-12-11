@@ -656,7 +656,27 @@ export function mergeUnifiedStaffRecords(
     const uid = String(e.user_id || e.userId || e.linked_profile_id || '').trim();
     if (!email && !empId && !uid) return;
     const c = resolveOrCreateCluster(email, uid, empId);
-    c.empRow = c.empRow ? { ...c.empRow, ...e } : e;
+    if (!c.empRow) {
+      c.empRow = e;
+    } else {
+      const prevLinked = Boolean(
+        c.empRow.has_user_account === true ||
+          c.empRow.is_system_user === true ||
+          isValidPocketBaseId(c.empRow.user_id || c.empRow.userId)
+      );
+      const nextLinked = Boolean(
+        e.has_user_account === true ||
+          e.is_system_user === true ||
+          isValidPocketBaseId(e.user_id || e.userId)
+      );
+      const prevMs = Date.parse(String(c.empRow.updated || c.empRow.updated_at || c.empRow.created || '')) || 0;
+      const nextMs = Date.parse(String(e.updated || e.updated_at || e.created || '')) || 0;
+      if ((nextLinked && !prevLinked) || (nextLinked === prevLinked && nextMs >= prevMs)) {
+        c.empRow = { ...c.empRow, ...e };
+      } else {
+        c.empRow = { ...e, ...c.empRow };
+      }
+    }
   });
 
   // 3. Fallback AppContext users (skipped for deleted users when PocketBase users list is authoritative)
@@ -746,12 +766,20 @@ export function mergeUnifiedStaffRecords(
       ov.hasUserAccount !== undefined ||
       ov.is_system_user !== undefined ||
       ov.isSystemUser !== undefined;
+    const empExplicitNonSystem = Boolean(
+      cluster.empRow &&
+        e.is_system_user === false &&
+        e.has_user_account === false &&
+        !isValidPocketBaseId(e.user_id || e.userId)
+    );
     const hasAccountFlag = authoritativeUsers
       ? hasRealUserRecord
       : Boolean(
           hasRealUserRecord ||
             (hasExplicitOvSys
               ? Boolean(ov.has_user_account ?? ov.hasUserAccount ?? ov.is_system_user ?? ov.isSystemUser)
+              : empExplicitNonSystem
+              ? false
               : Boolean(
                   e.has_user_account ||
                     e.hasUserAccount ||
@@ -937,9 +965,15 @@ export function mergeUnifiedStaffRecords(
     const ovHasSuspended =
       ov.is_suspended !== undefined ||
       ov.isSuspended !== undefined ||
+      ov.is_active !== undefined ||
+      ov.isActive !== undefined ||
       String(ov.status || '').trim() !== '';
     const uHasSuspended = u.is_suspended !== undefined || u.isSuspended !== undefined;
-    const empHasStatus = String(e.status || '').trim() !== '';
+    const empStatusRaw = String(e.status || '').trim();
+    const empStatusLower = empStatusRaw.toLowerCase();
+    const empHasStatus = e.is_active !== undefined || empStatusLower !== '';
+    const empDeactivated =
+      e.is_active === false || empStatusLower === 'inactive' || empStatusLower === 'terminated';
 
     const isSuspended = (() => {
       if (!hasAccountFlag) {
@@ -948,27 +982,48 @@ export function mergeUnifiedStaffRecords(
       if (ovHasSuspended && ovUpdatedMs >= Math.max(userUpdatedMs, empUpdatedMs) - 5000) {
         return ov.is_suspended !== undefined || ov.isSuspended !== undefined
           ? Boolean(ov.is_suspended ?? ov.isSuspended)
-          : String(ov.status || '').trim().toLowerCase() === 'inactive';
+          : ov.is_active !== undefined || ov.isActive !== undefined
+          ? !Boolean(ov.is_active ?? ov.isActive)
+          : ['inactive', 'terminated'].includes(String(ov.status || '').trim().toLowerCase());
+      }
+      if (empHasStatus && empUpdatedMs > userUpdatedMs + 2000) {
+        return empDeactivated;
       }
       if (uHasSuspended && userUpdatedMs >= empUpdatedMs - 5000) {
         return Boolean(u.is_suspended ?? u.isSuspended);
       }
       if (empHasStatus) {
-        return String(e.status || '').trim().toLowerCase() === 'inactive';
+        return empDeactivated;
       }
-      return Boolean(u.is_suspended ?? u.isSuspended) ||
-        String(ov.status || e.status || '').trim().toLowerCase() === 'inactive';
+      return (
+        Boolean(u.is_suspended ?? u.isSuspended) ||
+        ov.is_active === false ||
+        ov.isActive === false ||
+        ['inactive', 'terminated'].includes(String(ov.status || '').trim().toLowerCase())
+      );
     })();
 
     const status = !hasAccountFlag
       ? 'Inactive'
       : isSuspended
-      ? 'Inactive'
-      : String(e.status || '').trim().toLowerCase() === 'inactive'
-      ? 'Active'
-      : String(ov.status || e.status || '').trim() || 'Active';
+      ? empUpdatedMs >= ovUpdatedMs && empStatusLower === 'terminated'
+        ? 'Terminated'
+        : 'Inactive'
+      : (() => {
+          const candidate = String(
+            ovUpdatedMs >= empUpdatedMs ? ov.status || empStatusRaw : empStatusRaw || ov.status || ''
+          ).trim();
+          const candidateLower = candidate.toLowerCase();
+          if (!candidate || candidateLower === 'inactive' || candidateLower === 'terminated') {
+            return 'Active';
+          }
+          return candidate;
+        })();
 
-    const isActive = hasAccountFlag && !isSuspended && String(status).trim().toLowerCase() !== 'inactive';
+    const isActive =
+      hasAccountFlag &&
+      !isSuspended &&
+      !['inactive', 'terminated'].includes(String(status).trim().toLowerCase());
 
     const source: UnifiedStaffMember['source'] =
       employeeId && hasAccountFlag

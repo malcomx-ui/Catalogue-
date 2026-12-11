@@ -2608,6 +2608,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       can_import_mortgages: Boolean(userData.can_import_mortgages ?? userData.canImportMortgages ?? assignedRole.permissions?.can_import_mortgages),
       canImportMortgages: Boolean(userData.can_import_mortgages ?? userData.canImportMortgages ?? assignedRole.permissions?.can_import_mortgages),
       isSuspended: false,
+      status: 'Active',
+      isActive: true,
+      is_active: true,
       password: initialPass,
       temporaryPassword: initialPass,
       mustChangePassword: userData.mustChangePassword !== false,
@@ -2900,6 +2903,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       advocateRollNo: updates.advocateRollNo !== undefined ? updates.advocateRollNo.trim() : target.advocateRollNo,
     };
 
+    const optimisticIsSuspended = Boolean(mergedUpdates.isSuspended);
+    const optimisticStatus = optimisticIsSuspended ? 'Inactive' : 'Active';
     const optimisticUpdatedUser: User & { updatedAt?: string } = {
       ...target,
       name: mergedUpdates.name || target.name,
@@ -2923,6 +2928,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isBranchAdmin: mergedUpdates.isBranchAdmin,
       can_import_mortgages: nextCanImportMortgages,
       canImportMortgages: nextCanImportMortgages,
+      isSuspended: optimisticIsSuspended,
+      status: optimisticStatus,
+      isActive: !optimisticIsSuspended,
+      is_active: !optimisticIsSuspended,
       isEmployee: nextIsEmployee,
       is_employee: nextIsEmployee,
       hasUserAccount: true,
@@ -3024,6 +3033,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isBranchAdmin: res.profileUpdated ? rMeta.isBranchAdmin : optimisticUpdatedUser.isBranchAdmin,
           can_import_mortgages: resolvedCanImportMortgages,
           canImportMortgages: resolvedCanImportMortgages,
+          isSuspended:
+            p.is_suspended !== undefined || p.isSuspended !== undefined
+              ? Boolean(p.is_suspended ?? p.isSuspended)
+              : optimisticIsSuspended,
+          status:
+            (p.is_suspended !== undefined || p.isSuspended !== undefined
+              ? Boolean(p.is_suspended ?? p.isSuspended)
+              : optimisticIsSuspended)
+              ? 'Inactive'
+              : 'Active',
+          isActive: !(
+            p.is_suspended !== undefined || p.isSuspended !== undefined
+              ? Boolean(p.is_suspended ?? p.isSuspended)
+              : optimisticIsSuspended
+          ),
+          is_active: !(
+            p.is_suspended !== undefined || p.isSuspended !== undefined
+              ? Boolean(p.is_suspended ?? p.isSuspended)
+              : optimisticIsSuspended
+          ),
           isEmployee: resolvedIsEmployee,
           is_employee: resolvedIsEmployee,
           hasUserAccount: true,
@@ -3309,6 +3338,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...u,
           isSuspended: willSuspend,
           is_suspended: willSuspend,
+          status: willSuspend ? 'Inactive' : 'Active',
+          isActive: !willSuspend,
+          is_active: !willSuspend,
           suspendedReason: cleanReason,
           suspended_reason: cleanReason,
           updatedAt: nowIso,
@@ -3351,6 +3383,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...u,
             isSuspended: willSuspend,
             is_suspended: willSuspend,
+            status: willSuspend ? 'Inactive' : 'Active',
+            isActive: !willSuspend,
+            is_active: !willSuspend,
             suspendedReason: cleanReason,
             suspended_reason: cleanReason,
             updatedAt: nowIso,

@@ -346,9 +346,62 @@ function resolveEmployeeBranchValue(
   return resolved;
 }
 
+function isHrEmployeeSystemUser(
+  emp: Partial<HrEmployee> | null | undefined,
+  availableUsers?: Array<{ id?: string; userId?: string | null; user_id?: string | null; employeeId?: string | null; employee_id?: string | null; email?: string | null; hasUserAccount?: boolean; has_user_account?: boolean; isSystemUser?: boolean; is_system_user?: boolean }>
+): boolean {
+  if (!emp) return false;
+  if (emp.has_user_account === true || emp.is_system_user === true || emp.source === 'firm_profile') {
+    return true;
+  }
+  if (isValidPocketBaseId(emp.user_id || emp.linked_profile_id)) {
+    return true;
+  }
+  if (emp.has_user_account === false && emp.is_system_user === false) {
+    return false;
+  }
+  if (Array.isArray(availableUsers) && availableUsers.length > 0) {
+    const matchedDirUser = findMatchingUser(availableUsers, {
+      userId: emp.user_id || emp.linked_profile_id,
+      employeeId: emp.id,
+      email: emp.email,
+    });
+    if (
+      matchedDirUser &&
+      matchedDirUser.hasUserAccount !== false &&
+      matchedDirUser.isSystemUser !== false
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveHrEmployeeDisplayStatus(
+  emp: Partial<HrEmployee> | null | undefined,
+  availableUsers?: Array<{ id?: string; userId?: string | null; user_id?: string | null; employeeId?: string | null; employee_id?: string | null; email?: string | null; hasUserAccount?: boolean; has_user_account?: boolean; isSystemUser?: boolean; is_system_user?: boolean }>
+): string {
+  if (!emp) return 'Inactive';
+  if (!isHrEmployeeSystemUser(emp, availableUsers)) return 'Inactive';
+  const rawStatus = String(emp.status || '').trim();
+  const lower = rawStatus.toLowerCase();
+  if (emp.is_active === false || lower === 'inactive') return 'Inactive';
+  if (lower === 'terminated') return 'Terminated';
+  return rawStatus || 'Active';
+}
+
 function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
   const isSysUser = Boolean(member.hasUserAccount || member.isSystemUser);
-  const resolvedStatus = isSysUser ? (member.status || 'Active') : 'Inactive';
+  const resolvedStatus = !isSysUser
+    ? 'Inactive'
+    : member.isSuspended || member.isActive === false || String(member.status || '').trim().toLowerCase() === 'inactive'
+    ? 'Inactive'
+    : member.status || 'Active';
+  const resolvedActive =
+    isSysUser &&
+    !member.isSuspended &&
+    member.isActive !== false &&
+    !['inactive', 'terminated'].includes(String(resolvedStatus).trim().toLowerCase());
   return {
     id: member.employeeId || member.id,
     full_name: member.fullName,
@@ -366,7 +419,7 @@ function unifiedStaffToHrEmployee(member: UnifiedStaffMember): HrEmployee {
     role_id: member.roleId || null,
     role_title: member.roleTitle || null,
     status: resolvedStatus,
-    is_active: isSysUser ? String(resolvedStatus).toLowerCase() !== 'inactive' : false,
+    is_active: resolvedActive,
     created_at: member.createdAt || undefined,
     user_id: member.userId || null,
     is_employee: member.isEmployee,
@@ -1051,6 +1104,7 @@ function buildEmployeeFromFirmProfile(profile: RawFirmUserProfile): HrEmployee {
     role_id: roleMeta.roleId,
     role_title: resolvedRoleTitle,
     status: profile.is_suspended ? 'Inactive' : 'Active',
+    is_active: !Boolean(profile.is_suspended),
     created_at: profile.created_at || undefined,
     user_id: isValidPocketBaseId(profile.id) ? profile.id : null,
     is_employee: profile.is_employee !== undefined && profile.is_employee !== null ? Boolean(profile.is_employee) : true,
@@ -1569,22 +1623,43 @@ function mergeEmployeesWithFirmProfiles(
 
     const mergedStatus = hasSystemAccount
       ? (() => {
-          if (overrideIsFreshForEmp && String((override as any).status || '').trim()) {
-            return String((override as any).status).trim();
+          const ovStatus = String((override as any).status || '').trim();
+          const ovStatusLower = ovStatus.toLowerCase();
+          if (
+            overrideIsFreshForEmp &&
+            (ovStatus ||
+              (override as any).is_active !== undefined ||
+              (override as any).is_suspended !== undefined)
+          ) {
+            if (
+              (override as any).is_suspended === true ||
+              (override as any).is_active === false ||
+              ovStatusLower === 'inactive'
+            ) {
+              return 'Inactive';
+            }
+            if (ovStatusLower === 'terminated') return 'Terminated';
+            return ovStatus || 'Active';
           }
-          if (matchedProfile && profileUpdatedMs > empUpdatedMs + 2000 && matchedProfile.is_suspended !== undefined) {
+          const empStatusRaw = String(emp.status || '').trim();
+          const empStatusLower = empStatusRaw.toLowerCase();
+          const empHasExplicitState = emp.is_active !== undefined || empStatusLower !== '';
+          if (empHasExplicitState && empUpdatedMs > profileUpdatedMs + 2000) {
+            if (emp.is_active === false || empStatusLower === 'inactive') return 'Inactive';
+            if (empStatusLower === 'terminated') return 'Terminated';
+            return empStatusRaw || 'Active';
+          }
+          if (
+            matchedProfile &&
+            profileUpdatedMs > empUpdatedMs + 2000 &&
+            matchedProfile.is_suspended !== undefined
+          ) {
             return matchedProfile.is_suspended ? 'Inactive' : 'Active';
           }
-          return (
-            String(
-              emp.status ||
-                (matchedProfile?.is_suspended !== undefined
-                  ? matchedProfile.is_suspended
-                    ? 'Inactive'
-                    : 'Active'
-                  : 'Active')
-            ).trim() || 'Active'
-          );
+          if (emp.is_active === false || empStatusLower === 'inactive') return 'Inactive';
+          if (empStatusLower === 'terminated') return 'Terminated';
+          if (matchedProfile?.is_suspended) return 'Inactive';
+          return empStatusRaw || 'Active';
         })()
       : 'Inactive';
     const mergedRow: HrEmployee = {
@@ -1601,7 +1676,9 @@ function mergeEmployeesWithFirmProfiles(
       role_id: mergedRoleMeta.roleId,
       role_title: resolvedMergedRoleTitle || mergedRoleMeta.roleTitle,
       status: mergedStatus,
-      is_active: hasSystemAccount ? mergedStatus.toLowerCase() !== 'inactive' : false,
+      is_active:
+        hasSystemAccount &&
+        !['inactive', 'terminated'].includes(String(mergedStatus).trim().toLowerCase()),
       user_id: hasSystemAccount ? linkedUid : null,
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasSystemAccount,
@@ -1639,10 +1716,16 @@ function mergeEmployeesWithFirmProfiles(
     const existingUpdatedMs = existing
       ? Date.parse(String((existing as any).updated || (existing as any).updated_at || '')) || 0
       : 0;
+    const empCreatedMs = Date.parse(String((emp as any).created || (emp as any).created_at || '')) || 0;
+    const existingCreatedMs = existing
+      ? Date.parse(String((existing as any).created || (existing as any).created_at || '')) || 0
+      : 0;
     const shouldReplace =
       !existing ||
       (mergedRow.source === 'hr_synced' && existing.source !== 'hr_synced') ||
-      (mergedRow.source === existing.source && empUpdatedMs > existingUpdatedMs);
+      (mergedRow.source === existing.source &&
+        (empUpdatedMs > existingUpdatedMs ||
+          (empUpdatedMs === existingUpdatedMs && empCreatedMs >= existingCreatedMs)));
     if (shouldReplace) {
       const combinedRow: HrEmployee = existing
         ? {
@@ -1715,6 +1798,14 @@ function mergeEmployeesWithFirmProfiles(
               ? (override as any).department
               : baseEmp.department || (profile as any).department
           ) || null;
+        const unsyncedStatus =
+          (override as any).is_suspended === true ||
+          (override as any).is_active === false ||
+          String((override as any).status || baseEmp.status || '')
+            .trim()
+            .toLowerCase() === 'inactive'
+            ? 'Inactive'
+            : String((override as any).status || baseEmp.status || '').trim() || 'Active';
         dedupedMap.set(uidKey || emailDedupeKey || `id:${profile.id}`, {
           ...baseEmp,
           ...override,
@@ -1724,6 +1815,8 @@ function mergeEmployeesWithFirmProfiles(
           role_title: unsyncedTitle,
           job_title: unsyncedJobTitle,
           department: unsyncedDepartment,
+          status: unsyncedStatus,
+          is_active: !['inactive', 'terminated'].includes(unsyncedStatus.toLowerCase()),
           date_of_birth: resolvedDob,
           user_id: isValidPocketBaseId(profile.id) ? profile.id : null,
           is_employee: true,
@@ -2492,6 +2585,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 const hasSys = Boolean(
                   u.hasUserAccount ?? u.has_user_account ?? u.isSystemUser ?? u.is_system_user ?? true
                 );
+                const resolvedUserDeactivated = Boolean(
+                  !hasSys ||
+                    u.isSuspended ||
+                    u.isActive === false ||
+                    u.is_active === false ||
+                    ['inactive', 'terminated'].includes(String(u.status || '').trim().toLowerCase())
+                );
                 return {
                   id: u.employeeId || u.id,
                   employee_id: u.employeeId || null,
@@ -2510,7 +2610,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   branch_id: sanitizeRoleInputValue((u as any).branchId || (u as any).branch_id) || null,
                   branch_name: sanitizeRoleInputValue((u as any).branchName || (u as any).branch_name || (u as any).branch) || null,
                   branch: sanitizeRoleInputValue((u as any).branch || (u as any).branchName || (u as any).branch_name) || null,
-                  status: u.isSuspended ? 'Inactive' : 'Active',
+                  status: resolvedUserDeactivated ? 'Inactive' : String(u.status || '').trim() || 'Active',
+                  is_active: !resolvedUserDeactivated,
                   is_employee: true,
                   has_user_account: hasSys,
                   is_system_user: hasSys,
@@ -2602,6 +2703,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   const hasSys = Boolean(
                     u.hasUserAccount ?? u.has_user_account ?? u.isSystemUser ?? u.is_system_user ?? true
                   );
+                  const resolvedUserDeactivated = Boolean(
+                    !hasSys ||
+                      u.isSuspended ||
+                      u.isActive === false ||
+                      u.is_active === false ||
+                      ['inactive', 'terminated'].includes(String(u.status || '').trim().toLowerCase())
+                  );
                   return {
                     id: u.employeeId || u.id,
                     employee_id: u.employeeId || null,
@@ -2620,7 +2728,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                     branch_id: sanitizeRoleInputValue((u as any).branchId || (u as any).branch_id) || null,
                     branch_name: sanitizeRoleInputValue((u as any).branchName || (u as any).branch_name || (u as any).branch) || null,
                     branch: sanitizeRoleInputValue((u as any).branch || (u as any).branchName || (u as any).branch_name) || null,
-                    status: 'Active',
+                    status: resolvedUserDeactivated ? 'Inactive' : String(u.status || '').trim() || 'Active',
+                    is_active: !resolvedUserDeactivated,
                     is_employee: true,
                     has_user_account: hasSys,
                     is_system_user: hasSys,
@@ -2834,8 +2943,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
   }, [employees]);
 
   const activeStaffCount = useMemo(
-    () => employees.filter((e) => (e.status || '').toLowerCase() === 'active').length,
-    [employees]
+    () =>
+      employees.filter(
+        (e) => resolveHrEmployeeDisplayStatus(e, availableUsers).toLowerCase() === 'active'
+      ).length,
+    [employees, availableUsers]
   );
 
   const pendingLeaveCount = useMemo(
@@ -2891,12 +3003,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
 
   const upcomingBirthdaysCount = useMemo(() => {
     return employees.filter((e) => {
-      const status = (e.status || '').toLowerCase();
+      const status = resolveHrEmployeeDisplayStatus(e, availableUsers).toLowerCase();
       const dob = extractDobFromRecord(e);
       if (!dob || status === 'terminated' || status === 'inactive') return false;
       return isBirthDateInMonth(dob, currentEatMonthInfo.month);
     }).length;
-  }, [employees, currentEatMonthInfo.month]);
+  }, [employees, availableUsers, currentEatMonthInfo.month]);
 
   const canonicalBranchOptions = useMemo(() => {
     const byId = new Map<string, { id: string; name: string; isHeadquarters?: boolean }>();
@@ -2971,7 +3083,12 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return employees.filter((e) => {
       if (departmentFilter !== 'ALL' && (e.department || '') !== departmentFilter) return false;
-      if (statusFilter !== 'ALL' && (e.status || 'Active') !== statusFilter) return false;
+      if (
+        statusFilter !== 'ALL' &&
+        resolveHrEmployeeDisplayStatus(e, availableUsers) !== statusFilter
+      ) {
+        return false;
+      }
       if (!q) return true;
       const fullName = `${e.first_name || ''} ${e.last_name || ''}`.toLowerCase();
       return (
@@ -2982,7 +3099,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         (e.phone_number || '').toLowerCase().includes(q)
       );
     });
-  }, [employees, searchQuery, departmentFilter, statusFilter]);
+  }, [employees, availableUsers, searchQuery, departmentFilter, statusFilter]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -3105,7 +3222,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         cleanEmpJobTitle || cleanEmpRoleTitle || cleanEmpRole || cleanUserRoleTitle || cleanUserRole,
         canonicalBranchOptions
       ),
-      status: hasLinkedAccount ? (emp.status || 'Active') : 'Inactive',
+      status: hasLinkedAccount ? resolveHrEmployeeDisplayStatus(emp, availableUsers) : 'Inactive',
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: hasLinkedAccount,
       user_id: String(emp.user_id || emp.linked_profile_id || matchedUser?.id || ''),
@@ -3222,7 +3339,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       role_title: persistRoleTitle,
       job_title: persistJobTitle,
       department: persistDepartment,
-      status: emp.status || 'Active',
+      status: resolveHrEmployeeDisplayStatus(emp, availableUsers),
+      is_active: !['inactive', 'terminated'].includes(
+        resolveHrEmployeeDisplayStatus(emp, availableUsers).toLowerCase()
+      ),
       user_id: linkedUid,
       is_employee: emp.is_employee !== undefined ? Boolean(emp.is_employee) : true,
       has_user_account: true,
@@ -5232,20 +5352,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                                 {emp.first_name} {emp.last_name}
                               </button>
                               {(() => {
-                                const matchedDirUser = findMatchingUser(availableUsers, {
-                                  userId: emp.user_id || emp.linked_profile_id,
-                                  employeeId: emp.id,
-                                  email: emp.email,
-                                });
-                                const isRowSystemUser = Boolean(
-                                  emp.has_user_account ||
-                                    emp.is_system_user ||
-                                    emp.source === 'firm_profile' ||
-                                    isValidPocketBaseId(emp.user_id || emp.linked_profile_id) ||
-                                    (matchedDirUser &&
-                                      matchedDirUser.hasUserAccount !== false &&
-                                      matchedDirUser.isSystemUser !== false)
-                                );
+                                const isRowSystemUser = isHrEmployeeSystemUser(emp, availableUsers);
                                 return isRowSystemUser ? (
                                   <span
                                     className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-md text-[10px] font-medium bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/70"
@@ -5309,13 +5416,18 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                         {formatHrBirthDate(extractBirthDateParts(extractDobFromRecord(emp)))}
                       </td>
                       <td className="py-3.5 px-4">
-                        <span
-                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${getStatusPillClasses(
-                            emp.status || 'Active'
-                          )}`}
-                        >
-                          {emp.status || 'Active'}
-                        </span>
+                        {(() => {
+                          const displayStatus = resolveHrEmployeeDisplayStatus(emp, availableUsers);
+                          return (
+                            <span
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${getStatusPillClasses(
+                                displayStatus
+                              )}`}
+                            >
+                              {displayStatus}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
                         {canDeleteEmployees && confirmDeleteId === emp.id ? (

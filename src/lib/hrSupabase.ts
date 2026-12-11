@@ -126,6 +126,7 @@ export interface HrSyncedEmployee {
   branch_name?: string | null;
   branch?: string | null;
   status: string;
+  is_active?: boolean;
   created_at?: string;
   user_id?: string | null;
   is_employee?: boolean;
@@ -1066,7 +1067,34 @@ export async function syncFirmUsersToHrModule(options?: {
         branch_id: effectiveBranchMeta.id,
         branch_name: effectiveBranchMeta.name,
         branch: effectiveBranchMeta.name,
-        status: existing?.status || (u.is_suspended ? 'Inactive' : 'Active'),
+        ...(() => {
+          const exStatusRaw = String(existing?.status || '').trim();
+          const exStatusLower = exStatusRaw.toLowerCase();
+          const exUpdatedMs = Date.parse(String((existing as any)?.updated || (existing as any)?.updated_at || '')) || 0;
+          const uSuspended = Boolean(u.is_suspended ?? u.isSuspended);
+          const resolvedStatus = (() => {
+            if (ovUpdatedMs >= Math.max(pbUpdatedMs, exUpdatedMs) - 5000 && (ov.status || ov.is_active !== undefined || ov.is_suspended !== undefined)) {
+              if (ov.is_suspended === true || ov.is_active === false || String(ov.status || '').trim().toLowerCase() === 'inactive') {
+                return 'Inactive';
+              }
+              return String(ov.status || '').trim() || 'Active';
+            }
+            if (pbUpdatedMs > exUpdatedMs + 2000 && u.is_suspended !== undefined) {
+              return uSuspended ? 'Inactive' : 'Active';
+            }
+            if (existing?.is_active === false || exStatusLower === 'inactive') {
+              return 'Inactive';
+            }
+            if (exStatusLower === 'terminated') return 'Terminated';
+            if (uSuspended) return 'Inactive';
+            return exStatusRaw || 'Active';
+          })();
+          const resolvedActive = !['inactive', 'terminated'].includes(resolvedStatus.toLowerCase());
+          return {
+            status: resolvedStatus,
+            is_active: resolvedActive,
+          };
+        })(),
         created_at: existing?.created_at || u.created,
         user_id: validUserId || existing?.user_id || null,
         is_employee: true,
@@ -1510,6 +1538,20 @@ export async function syncFirmUsersToHrModule(options?: {
       const idx = findFinalIndex(row);
       if (idx >= 0) {
         const prev = mergedFinalList[idx];
+        const prevHasSystem = Boolean(
+          row.has_user_account ??
+            prev.has_user_account ??
+            row.is_system_user ??
+            prev.is_system_user
+        );
+        const resolvedMergedStatus = !prevHasSystem
+          ? 'Inactive'
+          : row.status === 'Inactive' || prev.is_active === false || row.is_active === false
+          ? 'Inactive'
+          : prev.status || row.status || 'Active';
+        const resolvedMergedActive =
+          prevHasSystem &&
+          !['inactive', 'terminated'].includes(String(resolvedMergedStatus).trim().toLowerCase());
         mergedFinalList[idx] = {
           ...prev,
           email: normalizedRowEmail || prev.email || null,
@@ -1520,12 +1562,13 @@ export async function syncFirmUsersToHrModule(options?: {
           branch_id: row.branch_id || prev.branch_id || null,
           branch_name: row.branch_name || prev.branch_name || null,
           branch: row.branch || row.branch_name || prev.branch || prev.branch_name || null,
-          status: prev.status || row.status || 'Active',
+          status: resolvedMergedStatus,
+          is_active: resolvedMergedActive,
           date_of_birth: extractDobFromRecord(prev, row),
           user_id: row.user_id || prev.user_id || null,
           is_employee: row.is_employee ?? prev.is_employee ?? true,
-          has_user_account: row.has_user_account ?? prev.has_user_account ?? true,
-          is_system_user: row.is_system_user ?? prev.is_system_user ?? true,
+          has_user_account: prevHasSystem,
+          is_system_user: prevHasSystem,
           ...(() => {
             const rowMs = Date.parse(String((row as any)?.approverFlagsUpdatedAt || '')) || 0;
             const prevMs = Date.parse(String((prev as any)?.approverFlagsUpdatedAt || '')) || 0;
