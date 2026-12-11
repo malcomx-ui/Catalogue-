@@ -74,6 +74,7 @@ import {
   canActorRouteLevel1,
   canActorViewAllLeaveRequests,
   checkActiveLeaveRequestRestriction,
+  computeStaffLeaveBalances,
   decideLeaveFinal,
   extractCleanLeaveReason,
   formatLeaveExclusionsClause,
@@ -87,6 +88,9 @@ import {
   normalizeLeaveCalendarDate,
   normalizeLeaveRecord,
   resolveLeaveAttachment,
+  resolveLeaveDateRange,
+  resolveLeaveRequestBalanceImpact,
+  resolveLeaveWorkingDays,
   submitLeaveWorkflowSubmission,
 } from '../../lib/leaveWorkflow';
 import { LeaveReviewModal } from '../leave/LeaveReviewModal';
@@ -486,7 +490,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
         safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
         safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
         loadAllLeaveRequestsMerged(true).catch(() => []),
-        loadUnifiedDirectory({ fallbackUsers: availableUsers }),
+        loadUnifiedDirectory({ forceRefresh: true, fallbackUsers: availableUsers }),
         refreshLeaveBalances(),
       ]);
       if (Array.isArray(unifiedRes) && unifiedRes.length > 0) {
@@ -660,8 +664,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             ? fallbackLrName
             : 'Staff Member';
           const resolvedAtt = resolveLeaveAttachment(lr, displayStatus.meta);
-          const normalizedStart = normalizeLeaveCalendarDate(lr.start_date) || lr.start_date;
-          const normalizedEnd = normalizeLeaveCalendarDate(lr.end_date) || normalizedStart;
+          const { startDate: normalizedStart, endDate: normalizedEnd } = resolveLeaveDateRange(lr);
           return {
             ...lr,
             id: lr.id,
@@ -686,7 +689,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
             leave_type: lr.leave_type || 'Annual Leave',
             start_date: normalizedStart,
             end_date: normalizedEnd,
-            days: calcCalendarDays(normalizedStart, normalizedEnd, configuredHolidays),
+            days: resolveLeaveWorkingDays(lr, configuredHolidays),
             reason: extractCleanLeaveReason(lr.reason),
             status: displayStatus.statusBucket,
             created_at: lr.created_at || new Date().toISOString(),
@@ -755,58 +758,78 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     };
   }, [loadLiveStaffMetadata]);
 
-  // Approved annual, pending annual, and non-annual approved leave days strictly scoped to current EAT calendar year
-  const leaveUsageByKey = useMemo(() => {
-    const usedAll = new Map<string, number>();
-    const pendingAll = new Map<string, number>();
-    const otherUsedAll = new Map<string, number>();
-    const usedLocalOnly = new Map<string, number>();
-    const pendingLocalOnly = new Map<string, number>();
-    const otherUsedLocalOnly = new Map<string, number>();
+  // Canonical per-staff leave balances computed via the single `computeStaffLeaveBalances` engine
+  const computedStaffBalances = useMemo(() => {
+    void workflowTick;
+    const employeeInputs = [
+      ...unifiedStaffDirectory.map((m) => ({
+        id: m.employeeId || m.id || m.userId || m.email,
+        user_id: m.userId || null,
+        full_name: m.fullName,
+        email: m.email || null,
+        department: m.department || m.branchName || null,
+        job_title: m.jobTitle || m.roleTitle || null,
+      })),
+      ...supabaseProfiles
+        .filter((p) => !isPlaceholderFirmStaffRecord(p))
+        .map((p) => ({
+          id: String(p.employee_id || p.id || p.email || ''),
+          user_id: p.id ? String(p.id) : null,
+          full_name: resolveSafeFullName({
+            full_name: p.full_name,
+            name: p.name,
+            email: p.email,
+          }),
+          email: p.email || null,
+          department: p.branch_name || p.branch || null,
+          job_title: p.role_title || p.job_title || null,
+        })),
+      ...availableUsers
+        .filter((u) => !isPlaceholderFirmStaffRecord(u))
+        .map((u) => ({
+          id: String((u as any).employeeId || (u as any).employee_id || u.id || u.email || ''),
+          user_id: u.id ? String(u.id) : null,
+          full_name: u.name,
+          email: u.email || null,
+          department: u.branchName || null,
+          job_title: u.roleTitle || null,
+        })),
+      ...fetchedLeaveBalances
+        .filter((b) => !isPlaceholderFirmStaffRecord(b))
+        .map((b) => ({
+          id: String(b.employee_id || b.email || ''),
+          user_id: b.user_id || null,
+          full_name: b.full_name,
+          email: b.email || null,
+          department: b.department || null,
+          job_title: b.job_title || null,
+        })),
+    ].filter((e) => Boolean(e.id || e.email));
 
-    const addTo = (map: Map<string, number>, key: string, days: number) => {
-      if (!key) return;
-      map.set(key, (map.get(key) || 0) + days);
-    };
-
-    leaveRequests.forEach((l) => {
-      // Strictly count only Uganda working days occurring inside currentEatYear (Dec 31 split)
-      const d = calculateWorkingDaysInYear(l.start_date, l.end_date, currentEatYear, configuredHolidays);
-      if (d <= 0) return;
-
-      const idKey = l.employee_id ? l.employee_id.toLowerCase() : '';
-      const emailKey = l.employeeEmail ? l.employeeEmail.trim().toLowerCase() : '';
-      const isAnnual = isAnnualLeaveType(l.leave_type, leaveTypes);
-      const bucket = getLeaveDisplayStatus(l).statusBucket;
-
-      if (bucket === 'Approved') {
-        if (isAnnual) {
-          addTo(usedAll, idKey, d);
-          addTo(usedAll, emailKey, d);
-          if (!l.persistedInSupabase) {
-            addTo(usedLocalOnly, idKey, d);
-            addTo(usedLocalOnly, emailKey, d);
-          }
-        } else {
-          addTo(otherUsedAll, idKey, d);
-          addTo(otherUsedAll, emailKey, d);
-          if (!l.persistedInSupabase) {
-            addTo(otherUsedLocalOnly, idKey, d);
-            addTo(otherUsedLocalOnly, emailKey, d);
-          }
-        }
-      } else if (bucket === 'Pending' && isAnnual) {
-        addTo(pendingAll, idKey, d);
-        addTo(pendingAll, emailKey, d);
-        if (!l.persistedInSupabase) {
-          addTo(pendingLocalOnly, idKey, d);
-          addTo(pendingLocalOnly, emailKey, d);
-        }
-      }
+    return computeStaffLeaveBalances({
+      year: currentEatYear,
+      employees: employeeInputs,
+      leaveRequests,
+      leaveTypes,
+      snapshots: leaveSnapshots,
+      initialAllocations: initialLeaveAllocations,
+      adjustments: leaveBalanceAdjustments,
+      configuredHolidays,
     });
-
-    return { usedAll, pendingAll, otherUsedAll, usedLocalOnly, pendingLocalOnly, otherUsedLocalOnly };
-  }, [leaveRequests, configuredHolidays, currentEatYear, leaveTypes, workflowTick]);
+  }, [
+    workflowTick,
+    unifiedStaffDirectory,
+    supabaseProfiles,
+    availableUsers,
+    fetchedLeaveBalances,
+    currentEatYear,
+    leaveRequests,
+    leaveTypes,
+    leaveSnapshots,
+    initialLeaveAllocations,
+    leaveBalanceAdjustments,
+    configuredHolidays,
+  ]);
 
   // Build unified Staff Directory & Attendance cards
   const allStaffCards = useMemo<StaffMemberCardData[]>(() => {
@@ -1002,85 +1025,38 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
       const birthdayEligible = hasAnyRealDob ? bdayMeta.eligible : idx < 2;
       const birthdayLabel = bdayMeta.label || (idx === 0 ? 'Birthday Today' : 'Upcoming Birthday');
 
-      const cloudBalance =
-        leaveBalancesById[idStr.toLowerCase()] || (em ? leaveBalancesByEmail[em] : undefined);
+      const lookupKeys = [idStr.toLowerCase(), empIdKey, userIdKey, em].filter(Boolean);
+      const computedBalance = lookupKeys.reduce<
+        (typeof computedStaffBalances.byEmployeeId)[string] | undefined
+      >(
+        (found, key) =>
+          found || computedStaffBalances.byEmployeeId[key] || computedStaffBalances.byEmail[key],
+        undefined
+      );
+      const cloudBalance = lookupKeys.reduce<StaffLeaveBalance | undefined>(
+        (found, key) => found || leaveBalancesById[key] || leaveBalancesByEmail[key],
+        undefined
+      );
+      const authoritativeBalance =
+        (hasCloudLeavesLoaded || leaveRequests.length > 0 ? computedBalance : undefined) ||
+        cloudBalance ||
+        computedBalance;
+
       const annualPolicy =
         leaveTypes.find((t) => t.code === 'annual' && t.isActive) ||
         leaveTypes.find((t) => t.code === 'annual');
-      const standardAnnualDays = annualPolicy?.permittedDays ?? 21;
-      const candidateKeys = [
-        idStr,
-        String((u as any).employeeId || (u as any).employee_id || ''),
-        String((u as any).userId || (u as any).user_id || ''),
-        em,
-      ].filter(Boolean);
-      const initialAlloc = findMatchingInitialAllocation(
-        initialLeaveAllocations,
-        candidateKeys,
-        currentEatYear,
-        'annual'
-      );
-      const matchingAdjustments = getMatchingLeaveAdjustments(
-        leaveBalanceAdjustments,
-        candidateKeys,
-        currentEatYear,
-        'annual'
-      );
-      const adjustedDays = matchingAdjustments.reduce(
-        (sum, item) => sum + (Number(item.delta_days) || 0),
-        0
-      );
-      const baseAnnualDays = initialAlloc ? initialAlloc.allocated_days : standardAnnualDays;
-      const annualEntitlement = Math.max(0, baseAnnualDays + adjustedDays);
-
-      const localOnlyUsed = Math.max(
-        leaveUsageByKey.usedLocalOnly.get(idStr.toLowerCase()) || 0,
-        em ? leaveUsageByKey.usedLocalOnly.get(em) || 0 : 0
-      );
-      const localOnlyPending = Math.max(
-        leaveUsageByKey.pendingLocalOnly.get(idStr.toLowerCase()) || 0,
-        em ? leaveUsageByKey.pendingLocalOnly.get(em) || 0 : 0
-      );
-      const localOnlyOther = Math.max(
-        leaveUsageByKey.otherUsedLocalOnly.get(idStr.toLowerCase()) || 0,
-        em ? leaveUsageByKey.otherUsedLocalOnly.get(em) || 0 : 0
-      );
-      const allUsedFromState = Math.max(
-        leaveUsageByKey.usedAll.get(idStr.toLowerCase()) || 0,
-        em ? leaveUsageByKey.usedAll.get(em) || 0 : 0
-      );
-      const allPendingFromState = Math.max(
-        leaveUsageByKey.pendingAll.get(idStr.toLowerCase()) || 0,
-        em ? leaveUsageByKey.pendingAll.get(em) || 0 : 0
-      );
-      const allOtherFromState = Math.max(
-        leaveUsageByKey.otherUsedAll.get(idStr.toLowerCase()) || 0,
-        em ? leaveUsageByKey.otherUsedAll.get(em) || 0 : 0
-      );
-
-      // Use authoritative fetched balance merged with local entries; once cloud leaves are hydrated in state,
-      // reflect optimistic approvals/rejections immediately without stale counts sticking.
-      const usedLeaveDays = hasCloudLeavesLoaded
-        ? allUsedFromState
-        : cloudBalance
-        ? cloudBalance.used_days + localOnlyUsed
-        : allUsedFromState;
-      const pendingLeaveDays = hasCloudLeavesLoaded
-        ? allPendingFromState
-        : cloudBalance
-        ? cloudBalance.pending_days + localOnlyPending
-        : allPendingFromState;
-      const otherLeaveDays = hasCloudLeavesLoaded
-        ? allOtherFromState
-        : cloudBalance
-        ? (cloudBalance.other_used_days || 0) + localOnlyOther
-        : allOtherFromState;
-
-      const leaveRemaining = Math.max(0, annualEntitlement - usedLeaveDays);
+      const annualEntitlement =
+        authoritativeBalance?.annual_entitlement ?? annualPolicy?.permittedDays ?? 21;
+      const usedLeaveDays = authoritativeBalance?.used_days ?? 0;
+      const pendingLeaveDays = authoritativeBalance?.pending_days ?? 0;
+      const otherLeaveDays = authoritativeBalance?.other_used_days ?? 0;
+      const leaveRemaining =
+        authoritativeBalance?.remaining_days ?? Math.max(0, annualEntitlement - usedLeaveDays);
       const leaveRemainingPercent =
-        annualEntitlement > 0
+        authoritativeBalance?.remaining_percent ??
+        (annualEntitlement > 0
           ? Math.min(100, Math.max(0, Math.round((leaveRemaining / annualEntitlement) * 100)))
-          : 0;
+          : 0);
 
       const isActive = !u.isSuspended;
       const phone =
@@ -1175,7 +1151,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     employeeJoinedMap,
     leaveBalancesById,
     leaveBalancesByEmail,
-    leaveUsageByKey,
+    computedStaffBalances,
     leaveRequests,
     hasCloudLeavesLoaded,
     leaveTypes,
@@ -2496,40 +2472,22 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredLeaves.map((lr) => {
                     const display = getLeaveDisplayStatus(lr);
-                    const breakdown = calculateUgandaLeaveBreakdown(
-                      lr.start_date,
-                      lr.end_date,
-                      configuredHolidays
-                    );
-                    const workingDays = breakdown.workingDays;
-                    const exclusionsClause = formatLeaveExclusionsClause(
-                      breakdown.weekendDays,
-                      breakdown.excludedHolidays
-                    );
-                    const otherLeaves = leaveRequests.filter((other) => other.id !== lr.id);
-                    const balCheck = checkLeaveBalanceWarning({
-                      employeeId: lr.employee_id,
-                      employeeEmail: lr.employeeEmail,
-                      leaveTypeName: lr.leave_type,
-                      startDate: lr.start_date,
-                      endDate: lr.end_date,
-                      leaveRequests: otherLeaves,
+                    const impact = resolveLeaveRequestBalanceImpact({
+                      leave: lr,
+                      leaveRequests,
                       leaveTypes,
                       snapshots: leaveSnapshots,
                       initialAllocations: initialLeaveAllocations,
                       adjustments: leaveBalanceAdjustments,
                       configuredHolidays,
                     });
-                    const yearBal =
-                      balCheck.yearBreakdowns.find((b) => b.year === currentEatYear) ||
-                      balCheck.yearBreakdowns[0] ||
-                      null;
-                    const projectedRemainingDays = yearBal
-                      ? Math.max(0, yearBal.projectedRemaining)
-                      : null;
-                    const updatedRemainingDays = yearBal
-                      ? Math.max(0, yearBal.remainingBeforeRequest - yearBal.requestedDays)
-                      : null;
+                    const workingDays = impact.workingDays;
+                    const exclusionsClause = formatLeaveExclusionsClause(
+                      impact.breakdown.weekendDays,
+                      impact.breakdown.excludedHolidays
+                    );
+                    const projectedRemainingDays = impact.projectedRemainingDays;
+                    const updatedRemainingDays = impact.updatedRemainingDays;
                     const approverName = getLeaveAssignedApproverName(display.meta);
                     const statusMessage = buildHrisLeaveStatusMessage({
                       statusBucket: display.statusBucket,

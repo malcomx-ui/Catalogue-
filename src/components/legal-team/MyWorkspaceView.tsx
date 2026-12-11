@@ -61,6 +61,7 @@ import {
 import {
   buildInitialLeaveSubmissionPayload,
   checkActiveLeaveRequestRestriction,
+  computeStaffLeaveBalances,
   extractCleanLeaveReason,
   getLeaveDisplayStatus,
   isLeaveFullyApproved,
@@ -70,6 +71,8 @@ import {
   normalizeLeaveCalendarDate,
   normalizeLeaveRecord,
   resolveLeaveAttachment,
+  resolveLeaveDateRange,
+  resolveLeaveWorkingDays,
   submitLeaveWorkflowSubmission,
 } from '../../lib/leaveWorkflow';
 import {
@@ -432,8 +435,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
               )
               .map(({ row, display }) => {
                 const resolvedAtt = resolveLeaveAttachment(row, display.meta);
-                const rawStartDate = String(row.start_date || row.from_date || '').slice(0, 10);
-                const rawEndDate = String(row.end_date || row.return_date || '').slice(0, 10);
+                const { startDate: rawStartDate, endDate: rawEndDate } = resolveLeaveDateRange(row);
                 return {
                   ...row,
                   id: String(row.id),
@@ -444,7 +446,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                   leave_type: String(row.leave_type || 'Annual Leave'),
                   start_date: rawStartDate,
                   end_date: rawEndDate,
-                  days: Number(row.days) || calculateUgandaWorkingDays(rawStartDate, rawEndDate, configuredHolidays),
+                  days: resolveLeaveWorkingDays(row, configuredHolidays),
                   reason: extractCleanLeaveReason(row.reason),
                   status: display.statusBucket,
                   workflowStage: display.stage,
@@ -549,7 +551,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   // Compute live current-year leave balance metrics for the resolved staff profile
   const currentYearBalanceSummary = useMemo(
     () =>
-      buildLeaveBalanceReport({
+      computeStaffLeaveBalances({
         year: currentEatYear,
         employees: [
           {
@@ -573,7 +575,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
         initialAllocations: initialLeaveAllocations,
         adjustments: leaveBalanceAdjustments,
         configuredHolidays,
-      }),
+      }).report,
     [
       currentEatYear,
       resolvedEmployeeId,

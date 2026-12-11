@@ -94,6 +94,7 @@ import {
   LEAVE_TYPES_UPDATED_EVENT,
   loadLeaveTypes,
   readCachedInitialLeaveAllocations,
+  readCachedLeaveBalanceAdjustments,
   readCachedLeaveTypes,
   readCachedLeaveYearSnapshots,
   saveStaffInitialLeaveAllocations,
@@ -105,6 +106,7 @@ import {
   canActorReviewFinal,
   canActorViewAllLeaveRequests,
   checkActiveLeaveRequestRestriction,
+  computeStaffLeaveBalances,
   countPendingLeaveApprovalsForActor,
   decideLeaveFinal,
   extractCleanLeaveReason,
@@ -117,6 +119,8 @@ import {
   normalizeLeaveRecord,
   readCachedLeaveRequestsSnapshot,
   resolveLeaveAttachment,
+  resolveLeaveDateRange,
+  resolveLeaveWorkingDays,
   submitLeaveWorkflowSubmission,
 } from '../lib/leaveWorkflow';
 import { LeaveReviewModal } from './leave/LeaveReviewModal';
@@ -2030,7 +2034,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             invalidatePbCache('pb:page:leave_requests');
           }
 
-          void getStaffLeaveBalances({ configuredHolidays }).then((res) => {
+          void getStaffLeaveBalances({ year: currentEatYear, configuredHolidays }).then((res) => {
             if (res.success) {
               setLeaveBalancesById(res.byEmployeeId);
               setLeaveBalancesByEmail(res.byEmail);
@@ -2580,7 +2584,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     if (typeof window === 'undefined') return;
     const handleTypesChanged = () => {
       setLeaveTypes(readCachedLeaveTypes());
-      void getStaffLeaveBalances({ configuredHolidays }).then((res) => {
+      void getStaffLeaveBalances({ year: currentEatYear, configuredHolidays }).then((res) => {
         if (res.success) {
           setLeaveBalancesById(res.byEmployeeId);
           setLeaveBalancesByEmail(res.byEmail);
@@ -2593,7 +2597,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       window.removeEventListener(LEAVE_TYPES_UPDATED_EVENT, handleTypesChanged);
       window.removeEventListener(LEAVE_ADJUSTMENTS_UPDATED_EVENT, handleTypesChanged);
     };
-  }, [configuredHolidays]);
+  }, [configuredHolidays, currentEatYear]);
 
   // Employee CRUD handlers
   const openAddEmployee = () => {
@@ -3968,7 +3972,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             : item
         )
       );
-      void getStaffLeaveBalances({ configuredHolidays }).then((res) => {
+      void getStaffLeaveBalances({ year: currentEatYear, configuredHolidays }).then((res) => {
         if (res.success) {
           setLeaveBalancesById(res.byEmployeeId);
           setLeaveBalancesByEmail(res.byEmail);
@@ -4022,6 +4026,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         ? `${emp.first_name} ${emp.last_name}`.trim() || emp.full_name || 'Staff Member'
         : String(rawLr.employee_name || display.meta.requesterName || '').trim() || 'Staff Member';
       const resolvedAtt = resolveLeaveAttachment(lr, display.meta);
+      const { startDate: resolvedStartDate, endDate: resolvedEndDate } = resolveLeaveDateRange(lr);
       return {
         id: lr.id,
         collectionId: lr.collectionId,
@@ -4036,9 +4041,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           String(rawLr.branch_name || rawLr.branch || '').trim() ||
           'Kampala Central (Head Office)',
         leave_type: lr.leave_type || 'Annual Leave',
-        start_date: lr.start_date,
-        end_date: lr.end_date,
-        days: calculateUgandaWorkingDays(lr.start_date, lr.end_date, configuredHolidays),
+        start_date: resolvedStartDate,
+        end_date: resolvedEndDate,
+        days: resolveLeaveWorkingDays(lr, configuredHolidays),
         reason: extractCleanLeaveReason(lr.reason) || '',
         status: display.statusBucket,
         workflowStage: display.stage,
@@ -4056,12 +4061,38 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     });
   }, [leaveRequests, employees, configuredHolidays]);
 
+  const computedHrBalances = useMemo(
+    () =>
+      computeStaffLeaveBalances({
+        year: currentEatYear,
+        employees,
+        leaveRequests,
+        leaveTypes,
+        snapshots: readCachedLeaveYearSnapshots(),
+        initialAllocations: readCachedInitialLeaveAllocations(),
+        adjustments: readCachedLeaveBalanceAdjustments(),
+        configuredHolidays,
+      }),
+    [currentEatYear, employees, leaveRequests, leaveTypes, configuredHolidays]
+  );
+
   const selectedWorkspaceProfile: WorkspaceStaffProfile | null = useMemo(() => {
     if (!selectedEmployee) return null;
     const fullName = `${selectedEmployee.first_name} ${selectedEmployee.last_name}`.trim();
     const em = (selectedEmployee.email || '').trim().toLowerCase();
-    const bal =
-      leaveBalancesById[selectedEmployee.id.toLowerCase()] || (em ? leaveBalancesByEmail[em] : undefined);
+    const empIdKey = selectedEmployee.id.toLowerCase();
+    const userIdKey = String(selectedEmployee.user_id || selectedEmployee.linked_profile_id || '')
+      .trim()
+      .toLowerCase();
+    const computedBal =
+      computedHrBalances.byEmployeeId[empIdKey] ||
+      (userIdKey ? computedHrBalances.byEmployeeId[userIdKey] : undefined) ||
+      (em ? computedHrBalances.byEmail[em] : undefined);
+    const fetchedBal =
+      leaveBalancesById[empIdKey] ||
+      (userIdKey ? leaveBalancesById[userIdKey] : undefined) ||
+      (em ? leaveBalancesByEmail[em] : undefined);
+    const bal = (leaveRequests.length > 0 ? computedBal : undefined) || fetchedBal || computedBal;
     const annualPolicy =
       leaveTypes.find((t) => t.code === 'annual' && t.isActive) ||
       leaveTypes.find((t) => t.code === 'annual');
@@ -4070,55 +4101,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       (annualPolicy?.permittedDays !== undefined
         ? annualPolicy.permittedDays + (bal?.carry_over_days ?? 0)
         : 21);
-    const matchesSelectedEmp = (l: WorkspaceLeaveItem) =>
-      l.employee_id === selectedEmployee.id ||
-      (em !== '' && String(l.employeeEmail || '').trim().toLowerCase() === em);
-    const usedLeaveDays =
-      bal?.used_days ??
-      hrWorkspaceLeaves
-        .filter(
-          (l) =>
-            matchesSelectedEmp(l) &&
-            l.status === 'Approved' &&
-            l.leave_type.toLowerCase().includes('annual')
-        )
-        .reduce(
-          (acc, l) =>
-            acc +
-            calculateWorkingDaysInYear(
-              l.start_date,
-              l.end_date,
-              currentEatYear,
-              configuredHolidays
-            ),
-          0
-        );
-    const pendingLeaveDays =
-      bal?.pending_days ??
-      hrWorkspaceLeaves
-        .filter(
-          (l) =>
-            matchesSelectedEmp(l) &&
-            l.status === 'Pending' &&
-            l.leave_type.toLowerCase().includes('annual')
-        )
-        .reduce(
-          (acc, l) =>
-            acc +
-            calculateWorkingDaysInYear(
-              l.start_date,
-              l.end_date,
-              currentEatYear,
-              configuredHolidays
-            ),
-          0
-        );
+    const usedLeaveDays = bal?.used_days ?? 0;
+    const pendingLeaveDays = bal?.pending_days ?? 0;
     const otherLeaveDays = bal?.other_used_days ?? 0;
-    const leaveRemaining = Math.max(0, annualEntitlement - usedLeaveDays);
+    const leaveRemaining = bal?.remaining_days ?? Math.max(0, annualEntitlement - usedLeaveDays);
     const leaveRemainingPercent =
-      annualEntitlement > 0
+      bal?.remaining_percent ??
+      (annualEntitlement > 0
         ? Math.min(100, Math.max(0, Math.round((leaveRemaining / annualEntitlement) * 100)))
-        : 0;
+        : 0);
     const statusNorm = (selectedEmployee.status || 'Active').toLowerCase();
 
     const matchedLinkedUser = findMatchingUser(availableUsers, {

@@ -48,8 +48,12 @@ import {
 } from '../../lib/hrSupabase';
 import {
   checkActiveLeaveRequestRestriction,
+  computeStaffLeaveBalances,
+  fetchLiveLeaveRequests,
   getEligibleLevel1Approvers,
   loadUnifiedStaffDirectorySafe,
+  mergeLeaveRecordsDeterministic,
+  normalizeLeaveRecord,
   type CleanApproverOption,
   type LeaveActorIdentity,
 } from '../../lib/leaveWorkflow';
@@ -232,10 +236,30 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
     () => sanitizeSharedLeaveTypes(sharedLeaveTypes),
     [sharedLeaveTypes]
   );
-  const safeLeaveRequests = useMemo(
-    () => (Array.isArray(leaveRequests) ? leaveRequests : []),
-    [leaveRequests]
-  );
+  const [liveLeaveRequests, setLiveLeaveRequests] = useState<Record<string, any>[] | null>(null);
+  const safeLeaveRequests = useMemo(() => {
+    const incoming = Array.isArray(leaveRequests) ? leaveRequests : [];
+    const live = Array.isArray(liveLeaveRequests) ? liveLeaveRequests : [];
+    const byId = new Map<string, any>();
+    const noId: any[] = [];
+    const upsert = (row: any) => {
+      if (!row || typeof row !== 'object') return;
+      const norm = normalizeLeaveRecord(row, configuredHolidays);
+      const id = String(norm.id || '').trim();
+      if (!id) {
+        noId.push(norm);
+        return;
+      }
+      const prev = byId.get(id);
+      byId.set(
+        id,
+        prev ? mergeLeaveRecordsDeterministic(prev, norm, configuredHolidays) : norm
+      );
+    };
+    incoming.forEach(upsert);
+    live.forEach(upsert);
+    return [...Array.from(byId.values()), ...noId];
+  }, [leaveRequests, liveLeaveRequests, configuredHolidays]);
   const safeSnapshots = useMemo(
     () => (Array.isArray(snapshots) ? snapshots : []),
     [snapshots]
@@ -311,7 +335,8 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
         readCachedLeaveBalanceAdjustments()
       ),
       loadUnifiedStaffDirectorySafe(undefined, true).catch(() => null),
-    ]).then(([typesRes, allocs, adjs, freshDir]) => {
+      fetchLiveLeaveRequests({ forceRefresh: true, pageSize: 200 }).catch(() => null),
+    ]).then(([typesRes, allocs, adjs, freshDir, liveLeavesRes]) => {
       if (cancelled) return;
       if (typesRes?.policies?.length) {
         setSharedLeaveTypes(sanitizeSharedLeaveTypes(typesRes.policies));
@@ -324,6 +349,9 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       }
       if (Array.isArray(freshDir) && freshDir.length > 0) {
         setLiveDirectory(freshDir);
+      }
+      if (liveLeavesRes && Array.isArray(liveLeavesRes.data) && liveLeavesRes.data.length > 0) {
+        setLiveLeaveRequests(liveLeavesRes.data);
       }
     });
 
@@ -417,7 +445,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
 
   const currentYearReport = useMemo(() => {
     if (!activeRequester) return null;
-    return buildLeaveBalanceReport({
+    return computeStaffLeaveBalances({
       year: currentEatYear,
       employees: [
         {
@@ -435,7 +463,7 @@ export const ProgressiveLeaveRequestModal: React.FC<ProgressiveLeaveRequestModal
       initialAllocations: sharedInitialAllocations,
       adjustments: sharedAdjustments,
       configuredHolidays,
-    });
+    }).report;
   }, [
     activeRequester,
     currentEatYear,

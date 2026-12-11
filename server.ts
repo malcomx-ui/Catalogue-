@@ -6,6 +6,7 @@ import fs from 'fs';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import { createCasesRouter } from './src/server/postgresCases.ts';
+import { calculateUgandaWorkingDays } from './src/utils/ugandaHolidays.ts';
 
 const POCKETBASE_URL = (
   process.env.VITE_POCKETBASE_URL ||
@@ -1418,15 +1419,139 @@ function getServerLeaveFreshnessMs(record: any): number {
   return maxMs;
 }
 
+function normalizeServerCalendarDate(raw: unknown): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const isoPrefix = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  if (isoPrefix) return isoPrefix[1];
+  const parsed = new Date(s);
+  if (Number.isNaN(parsed.getTime())) return s.slice(0, 10);
+  const y = parsed.getUTCFullYear();
+  const m = String(parsed.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(parsed.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function resolveServerLeaveDateRange(record: any): { startDate: string; endDate: string } {
+  const startDate = normalizeServerCalendarDate(
+    record?.start_date || record?.startDate || record?.from_date || record?.fromDate
+  );
+  const endDate =
+    normalizeServerCalendarDate(
+      record?.end_date ||
+        record?.endDate ||
+        record?.to_date ||
+        record?.toDate ||
+        record?.return_date ||
+        record?.returnDate
+    ) || startDate;
+  return { startDate, endDate };
+}
+
+function getServerConfiguredHolidays(): any[] | undefined {
+  try {
+    const db = readDatabase();
+    const list = (db as any)?.systemSettings?.publicHolidays;
+    return Array.isArray(list) && list.length > 0 ? list : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function computeServerLeaveWorkingDays(record: any, configuredHolidays?: any[]): number {
+  const { startDate, endDate } = resolveServerLeaveDateRange(record);
+  if (startDate && endDate) {
+    const computed = calculateUgandaWorkingDays(startDate, endDate, configuredHolidays);
+    if (Number.isFinite(computed) && computed > 0) return computed;
+  }
+  const fallback = Number(
+    record?.days_count ??
+      record?.days ??
+      record?.requested_working_days ??
+      record?.counted_working_days
+  );
+  return Number.isFinite(fallback) && fallback > 0 ? Math.round(fallback) : 0;
+}
+
+function normalizeServerLeaveRecord(record: any, configuredHolidays?: any[]): any {
+  if (!record || typeof record !== 'object') return record;
+  const { startDate, endDate } = resolveServerLeaveDateRange(record);
+  const computedDays = computeServerLeaveWorkingDays(record, configuredHolidays);
+  const rawStored = Number(record.days_count ?? record.days);
+  const effectiveDays =
+    computedDays > 0
+      ? computedDays
+      : Number.isFinite(rawStored) && rawStored > 0
+      ? Math.round(rawStored)
+      : 0;
+  return {
+    ...record,
+    ...(startDate ? { start_date: startDate, from_date: startDate } : {}),
+    ...(endDate ? { end_date: endDate, return_date: endDate } : {}),
+    ...(effectiveDays > 0
+      ? {
+          days_count: effectiveDays,
+          days: effectiveDays,
+          requested_working_days: effectiveDays,
+          counted_working_days: effectiveDays,
+        }
+      : {}),
+  };
+}
+
+function getServerLeaveForwardHistoryCount(record: any): number {
+  const embedded = parseServerLeaveEmbeddedMeta(record);
+  const embCount = Array.isArray(embedded?.fh) ? embedded.fh.length : 0;
+  const rawCount = Array.isArray(record?.forward_history) ? record.forward_history.length : 0;
+  return Math.max(embCount, rawCount);
+}
+
+function sortServerLeaveRecordsDeterministic(records: any[]): any[] {
+  return [...records].sort((a, b) => {
+    const diff = getServerLeaveFreshnessMs(b) - getServerLeaveFreshnessMs(a);
+    if (diff !== 0) return diff;
+    return String(a?.id || '').localeCompare(String(b?.id || ''));
+  });
+}
+
 function mergeTwoLeaveRecordsServer(existing: any, incoming: any): any {
-  if (!existing) return incoming;
-  if (!incoming) return existing;
+  if (!existing) return normalizeServerLeaveRecord(incoming);
+  if (!incoming) return normalizeServerLeaveRecord(existing);
   const exRank = getServerLeaveStageRank(existing);
   const inRank = getServerLeaveStageRank(incoming);
+  const exFresh = getServerLeaveFreshnessMs(existing);
+  const inFresh = getServerLeaveFreshnessMs(incoming);
+  const exFh = getServerLeaveForwardHistoryCount(existing);
+  const inFh = getServerLeaveForwardHistoryCount(incoming);
   const preferIncoming =
     inRank > exRank ||
-    (inRank === exRank && getServerLeaveFreshnessMs(incoming) >= getServerLeaveFreshnessMs(existing));
-  return preferIncoming ? { ...existing, ...incoming } : { ...incoming, ...existing };
+    (inRank === exRank &&
+      (inFresh > exFresh || (inFresh === exFresh && inFh >= exFh)));
+
+  const primary = preferIncoming ? incoming : existing;
+  const secondary = preferIncoming ? existing : incoming;
+  const merged: Record<string, any> = { ...secondary };
+
+  for (const [key, value] of Object.entries(primary)) {
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string' && value.trim() === '') continue;
+    if (Array.isArray(value) && value.length === 0 && Array.isArray(secondary[key]) && secondary[key].length > 0) {
+      continue;
+    }
+    merged[key] = value;
+  }
+
+  const primaryReason = String(primary?.reason || '');
+  const secondaryReason = String(secondary?.reason || '');
+  const primaryHasMeta = primaryReason.includes('[MK_LEAVE_META]:');
+  const secondaryHasMeta = secondaryReason.includes('[MK_LEAVE_META]:');
+  if (!primaryHasMeta && secondaryHasMeta) {
+    merged.reason = secondaryReason;
+  } else if (primaryHasMeta) {
+    merged.reason = primaryReason;
+  }
+
+  return normalizeServerLeaveRecord(merged);
 }
 
 function upsertMirroredLeaveRequestsToDb(
@@ -1436,21 +1561,25 @@ function upsertMirroredLeaveRequestsToDb(
   if (!Array.isArray(records) || records.length === 0) return;
   try {
     const db = readDatabase();
+    const configuredHolidays = Array.isArray((db as any)?.systemSettings?.publicHolidays)
+      ? (db as any).systemSettings.publicHolidays
+      : undefined;
     const existing: any[] = Array.isArray((db as any).leaveRequests) ? (db as any).leaveRequests : [];
     const byId = new Map<string, any>();
     if (!options?.pruneMissing) {
       existing.forEach((r: any) => {
         const id = String(r?.id || '').trim();
-        if (id) byId.set(id, r);
+        if (id) byId.set(id, normalizeServerLeaveRecord(r, configuredHolidays));
       });
     }
     records.forEach((r: any) => {
       const id = String(r?.id || '').trim();
       if (!id) return;
+      const normalized = normalizeServerLeaveRecord(r, configuredHolidays);
       const prev = byId.get(id);
-      byId.set(id, prev ? mergeTwoLeaveRecordsServer(prev, r) : r);
+      byId.set(id, prev ? mergeTwoLeaveRecordsServer(prev, normalized) : normalized);
     });
-    const next = Array.from(byId.values());
+    const next = sortServerLeaveRecordsDeterministic(Array.from(byId.values()));
     if (JSON.stringify(next) !== JSON.stringify(existing)) {
       (db as any).leaveRequests = next;
       writeDatabase(db);
@@ -6112,7 +6241,7 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
       'team_lead',
     ]);
 
-    const isBroadLeaveViewer = Boolean(
+    let isBroadLeaveViewer = Boolean(
       actorRole.isSuperAdmin ||
         isNamedFirmLeaveViewer ||
         broadRoleCodes.has(actorRoleNorm) ||
@@ -6126,19 +6255,49 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
         actorTitleNorm.includes('administration') ||
         actorTitleNorm.includes('executive') ||
         Boolean(
-          verifiedPbActor.can_approve_leave ||
+          verifiedPbActor.can_approve_leave === true ||
             verifiedPbActor.is_level1_approver ||
             verifiedPbActor.is_level2_approver ||
             verifiedPbActor.is_final_approver ||
-            matchedDbUser?.canApproveLeave ||
-            matchedDbUser?.can_approve_leave ||
+            matchedDbEmployee?.can_approve_leave === true ||
+            matchedDbEmployee?.canApproveLeave === true ||
+            matchedDbUser?.canApproveLeave === true ||
+            matchedDbUser?.can_approve_leave === true ||
             matchedDbUser?.isLevel1Approver ||
             matchedDbUser?.isLevel2Approver ||
             matchedDbUser?.isFinalApprover
         )
     );
 
-    const suToken = isBroadLeaveViewer ? await getPbSuperuserToken() : null;
+    const suTokenMaybe = await getPbSuperuserToken();
+    if (!isBroadLeaveViewer) {
+      // Cross-device authority check against live PocketBase `employees.can_approve_leave`
+      const empCheckToken = suTokenMaybe || bearerToken || undefined;
+      if (empCheckToken && (verifiedEmail || verifiedId)) {
+        const filters: string[] = [];
+        if (verifiedId) filters.push(`user_id="${escapePbFilter(verifiedId)}"`);
+        if (verifiedEmail) filters.push(`email="${escapePbFilter(verifiedEmail)}"`);
+        const empLookup = await pbListCollectionWithMeta<any>('employees', empCheckToken, {
+          perPage: '10',
+          filter: filters.join(' || '),
+        });
+        const liveEmp = empLookup.items.find((e: any) => {
+          const st = String(e?.status || '').trim().toLowerCase();
+          return (
+            e?.can_approve_leave === true &&
+            e?.is_suspended !== true &&
+            st !== 'inactive' &&
+            st !== 'terminated' &&
+            st !== 'suspended'
+          );
+        });
+        if (liveEmp) {
+          isBroadLeaveViewer = true;
+        }
+      }
+    }
+
+    const suToken = isBroadLeaveViewer ? suTokenMaybe : null;
     const effectiveToken = suToken || bearerToken || undefined;
     let pbRes = await pbListCollectionWithMeta<any>('leave_requests', effectiveToken, {
       sort: '-created',
@@ -6153,6 +6312,8 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
       }
     }
 
+    const configuredHolidays = getServerConfiguredHolidays();
+
     if (pbRes.items.length > 0) {
       upsertMirroredLeaveRequestsToDb(pbRes.items, {
         pruneMissing: Boolean(suToken && isBroadLeaveViewer),
@@ -6166,7 +6327,9 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
       if (isBroadLeaveViewer && mirroredLeaves.length > 0) {
         return res.json({
           success: true,
-          data: mirroredLeaves,
+          data: sortServerLeaveRecordsDeterministic(
+            mirroredLeaves.map((item) => normalizeServerLeaveRecord(item, configuredHolidays))
+          ),
           authoritative: false,
         });
       }
@@ -6178,13 +6341,15 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
       });
     }
 
-    let finalLeaves = pbRes.items;
+    let finalLeaves = pbRes.items.map((item) =>
+      normalizeServerLeaveRecord(item, configuredHolidays)
+    );
     if (mirroredLeaves.length > 0) {
       const byId = new Map<string, any>();
       if (isBroadLeaveViewer) {
         mirroredLeaves.forEach((item: any) => {
           const lid = String(item?.id || '').trim();
-          if (lid) byId.set(lid, item);
+          if (lid) byId.set(lid, normalizeServerLeaveRecord(item, configuredHolidays));
         });
       } else {
         const actorIds = new Set(
@@ -6242,7 +6407,7 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
             relatedIds.some((rid) => actorIds.has(rid)) ||
             (Boolean(verifiedEmail) && relatedEmails.includes(verifiedEmail));
           if (isRelated) {
-            byId.set(lid, item);
+            byId.set(lid, normalizeServerLeaveRecord(item, configuredHolidays));
           }
         });
       }
@@ -6250,11 +6415,16 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
       pbRes.items.forEach((item: any) => {
         const lid = String(item?.id || '').trim();
         if (lid) {
-          byId.set(lid, mergeTwoLeaveRecordsServer(byId.get(lid), item));
+          const normalizedItem = normalizeServerLeaveRecord(item, configuredHolidays);
+          byId.set(lid, mergeTwoLeaveRecordsServer(byId.get(lid), normalizedItem));
         }
       });
       finalLeaves = Array.from(byId.values());
     }
+
+    finalLeaves = sortServerLeaveRecordsDeterministic(
+      finalLeaves.map((item) => normalizeServerLeaveRecord(item, configuredHolidays))
+    );
 
     return res.json({
       success: true,
@@ -6861,6 +7031,20 @@ const handleLeaveWorkflowAction = async (
       };
     }
 
+    const configuredHolidays = getServerConfiguredHolidays();
+    const normalizedDaysCount = computeServerLeaveWorkingDays(existingLeave, configuredHolidays);
+    if (normalizedDaysCount > 0) {
+      nextCompact = {
+        ...nextCompact,
+        rwd: normalizedDaysCount,
+        cwd: normalizedDaysCount,
+      };
+      nextRecordPatch = {
+        ...nextRecordPatch,
+        days_count: normalizedDaysCount,
+      };
+    }
+
     const serializedMeta = JSON.stringify(nextCompact);
     const embeddedReason = cleanBaseReason
       ? `${cleanBaseReason}\n\n[MK_LEAVE_META]:${serializedMeta}`
@@ -6875,6 +7059,11 @@ const handleLeaveWorkflowAction = async (
       };
       const attemptPayloads = [
         fullPbPayload,
+        {
+          ...coreFallbackPatch,
+          ...(normalizedDaysCount > 0 ? { days_count: normalizedDaysCount } : {}),
+          reason: embeddedReason,
+        },
         { ...coreFallbackPatch, reason: embeddedReason },
         { status: coreFallbackPatch.status, reason: embeddedReason },
       ];
@@ -6898,14 +7087,17 @@ const handleLeaveWorkflowAction = async (
       }
     }
 
-    const updatedMirroredRecord = {
-      ...existingLeave,
-      ...nextRecordPatch,
-      ...(pbUpdatedRecord || {}),
-      id: leaveId,
-      reason: embeddedReason,
-      updated: nowIso,
-    };
+    const updatedMirroredRecord = normalizeServerLeaveRecord(
+      {
+        ...existingLeave,
+        ...nextRecordPatch,
+        ...(pbUpdatedRecord || {}),
+        id: leaveId,
+        reason: embeddedReason,
+        updated: nowIso,
+      },
+      configuredHolidays
+    );
     upsertMirroredLeaveRequestsToDb([updatedMirroredRecord]);
 
     return res.json({

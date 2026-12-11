@@ -12,9 +12,34 @@ import {
   type UnifiedStaffMember,
 } from './staffDirectory';
 import { personNameMatchesStrict } from '../utils/staffCaseMatching';
-import { getCurrentEatIsoDate } from '../utils/leavePolicy';
+import {
+  buildLeaveBalanceReport,
+  calculateWorkingDaysInYear,
+  getCurrentEatIsoDate,
+  getCurrentEatYear,
+  isAnnualLeaveType,
+  loadInitialLeaveAllocations,
+  loadLeaveBalanceAdjustments,
+  loadLeaveTypes,
+  loadLeaveYearSnapshots,
+  matchLeaveTypePolicy,
+  readCachedInitialLeaveAllocations,
+  readCachedLeaveBalanceAdjustments,
+  readCachedLeaveTypes,
+  readCachedLeaveYearSnapshots,
+  splitLeaveWorkingDaysByYear,
+  type EmployeeLeaveTypeBalanceRow,
+  type LeaveBalanceAdjustmentRecord,
+  type LeaveBalanceReportSummary,
+  type LeaveReportEmployeeInput,
+  type LeaveReportRequestInput,
+  type LeaveTypePolicy,
+  type LeaveYearSnapshotRecord,
+  type StaffInitialLeaveAllocationRecord,
+} from '../utils/leavePolicy';
 import { extractBirthDateParts, formatCalendarIsoDate } from '../utils/dob';
 import {
+  calculateUgandaLeaveBreakdown,
   calculateUgandaWorkingDays,
   getNextWorkingReturnDate,
   type PublicHolidayConfig,
@@ -302,6 +327,41 @@ export function resolveLeaveDateRange(row?: Record<string, any> | null): {
   return { startDate, endDate, explicitReturnDate };
 }
 
+/**
+ * Single source of truth for working-day counts on any leave record.
+ * Always computes Uganda working days from canonical `start_date`/`from_date` and
+ * `end_date`/`to_date`/`return_date` whenever valid dates exist, overriding missing,
+ * zero, or stale `days_count`/`days` values.
+ */
+export function resolveLeaveWorkingDays(
+  row?: Record<string, any> | null,
+  configuredHolidays?: PublicHolidayConfig[]
+): number {
+  if (!row || typeof row !== 'object') return 0;
+  const { startDate, endDate } = resolveLeaveDateRange(row);
+  if (startDate && endDate) {
+    return calculateUgandaWorkingDays(startDate, endDate, configuredHolidays);
+  }
+  const stored = Number(
+    row.days_count ?? row.daysCount ?? row.counted_working_days ?? row.requested_working_days ?? row.days ?? 0
+  );
+  return Number.isFinite(stored) && stored > 0 ? Math.round(stored) : 0;
+}
+
+/**
+ * Single source of truth for working-day counts occurring strictly inside `targetYear`.
+ */
+export function resolveLeaveWorkingDaysInYear(
+  row?: Record<string, any> | null,
+  targetYear?: number,
+  configuredHolidays?: PublicHolidayConfig[]
+): number {
+  if (!row || typeof row !== 'object') return 0;
+  const { startDate, endDate } = resolveLeaveDateRange(row);
+  if (!startDate || !endDate) return 0;
+  return calculateWorkingDaysInYear(startDate, endDate, targetYear, configuredHolidays);
+}
+
 export function extractCleanLeaveReason(rawReason?: string | null): string {
   const text = String(rawReason || '');
   const idx = text.indexOf(LEAVE_META_MARKER);
@@ -532,14 +592,46 @@ function serializeCompactLeaveMeta(meta: Partial<LeaveWorkflowMetadata>): string
   return JSON.stringify(payload);
 }
 
-export function normalizeLeaveRecord<T extends Record<string, any>>(row: T): T {
+export function normalizeLeaveRecord<T extends Record<string, any>>(
+  row: T,
+  configuredHolidays?: PublicHolidayConfig[]
+): T {
   if (!row || typeof row !== 'object') return row;
   const embedded = extractBestEmbeddedLeaveMeta(row);
   const cleanReason = extractCleanLeaveReason(row.reason);
   const { startDate, endDate } = resolveLeaveDateRange(row);
+  const computedWorkingDays =
+    startDate && endDate
+      ? calculateUgandaWorkingDays(startDate, endDate, configuredHolidays)
+      : 0;
+  const existingDaysCount = Number(row.days_count ?? row.daysCount ?? 0);
+  const existingDays = Number(row.days ?? 0);
+  const effectiveWorkingDays =
+    computedWorkingDays > 0
+      ? computedWorkingDays
+      : Number.isFinite(existingDaysCount) && existingDaysCount > 0
+      ? Math.round(existingDaysCount)
+      : Number.isFinite(existingDays) && existingDays > 0
+      ? Math.round(existingDays)
+      : 0;
+
   const datePatch: Record<string, any> = {
-    ...(startDate && !row.start_date ? { start_date: startDate } : {}),
-    ...(endDate && !row.end_date ? { end_date: endDate } : {}),
+    ...(startDate && String(row.start_date || '').trim() !== startDate ? { start_date: startDate } : {}),
+    ...(endDate && String(row.end_date || '').trim() !== endDate ? { end_date: endDate } : {}),
+    ...(startDate && !row.from_date ? { from_date: startDate } : {}),
+    ...(endDate && !row.return_date ? { return_date: endDate } : {}),
+    ...(effectiveWorkingDays > 0 &&
+    (existingDaysCount !== effectiveWorkingDays || existingDays !== effectiveWorkingDays)
+      ? {
+          days_count: effectiveWorkingDays,
+          days: effectiveWorkingDays,
+        }
+      : effectiveWorkingDays > 0 && (row.days_count === undefined || row.days_count === null || row.days_count === 0)
+      ? {
+          days_count: effectiveWorkingDays,
+          days: effectiveWorkingDays,
+        }
+      : {}),
   };
   if (!embedded) {
     if (cleanReason !== String(row.reason || '').trim() || Object.keys(datePatch).length > 0) {
@@ -610,8 +702,20 @@ export function normalizeLeaveRecord<T extends Record<string, any>>(row: T): T {
     cancellation_reason: row.cancellation_reason ?? embedded.cancellationReason ?? null,
     cancelled_by: row.cancelled_by ?? embedded.cancelledBy ?? null,
     cancelled_at: row.cancelled_at ?? embedded.cancelledAt ?? null,
-    requested_working_days: row.requested_working_days ?? embedded.requestedWorkingDays ?? null,
-    counted_working_days: row.counted_working_days ?? embedded.countedWorkingDays ?? null,
+    requested_working_days:
+      effectiveWorkingDays > 0
+        ? effectiveWorkingDays
+        : row.requested_working_days ?? embedded.requestedWorkingDays ?? null,
+    counted_working_days:
+      effectiveWorkingDays > 0
+        ? effectiveWorkingDays
+        : row.counted_working_days ?? embedded.countedWorkingDays ?? null,
+    ...(effectiveWorkingDays > 0
+      ? {
+          days_count: effectiveWorkingDays,
+          days: effectiveWorkingDays,
+        }
+      : {}),
   } as T;
 }
 
@@ -4530,12 +4634,110 @@ function getLeaveRecordFreshnessTimestamp(row: Record<string, any>): number {
   return maxMs;
 }
 
+function hasMeaningfulLeaveField(val: any): boolean {
+  if (val === undefined || val === null) return false;
+  if (typeof val === 'string') return val.trim().length > 0;
+  if (Array.isArray(val)) return val.length > 0;
+  return true;
+}
+
+/**
+ * Deterministically merges two versions of the same leave request record across devices/sources.
+ * Always keeps the most progressed workflow stage (or newest timestamp when tied) as primary,
+ * while preserving non-empty metadata fields from the secondary copy so richer approver/audit
+ * fields are never clobbered by nulls or blank strings.
+ */
+export function mergeLeaveRecordsDeterministic(
+  existing: Record<string, any> | undefined | null,
+  incoming: Record<string, any> | undefined | null,
+  configuredHolidays?: PublicHolidayConfig[]
+): Record<string, any> {
+  if (!existing) return normalizeLeaveRecord(incoming || {}, configuredHolidays);
+  if (!incoming) return normalizeLeaveRecord(existing || {}, configuredHolidays);
+
+  const normExisting = normalizeLeaveRecord(existing, configuredHolidays);
+  const normIncoming = normalizeLeaveRecord(incoming, configuredHolidays);
+  const existingStage = getLeaveDisplayStatus(normExisting).stage;
+  const incomingStage = getLeaveDisplayStatus(normIncoming).stage;
+  const existingRank = getStageProgressionRank(existingStage);
+  const incomingRank = getStageProgressionRank(incomingStage);
+  const existingFreshness = getLeaveRecordFreshnessTimestamp(normExisting);
+  const incomingFreshness = getLeaveRecordFreshnessTimestamp(normIncoming);
+  const existingHistoryLen = Array.isArray(normExisting.forward_history)
+    ? normExisting.forward_history.length
+    : 0;
+  const incomingHistoryLen = Array.isArray(normIncoming.forward_history)
+    ? normIncoming.forward_history.length
+    : 0;
+
+  const preferIncoming =
+    incomingRank > existingRank ||
+    (incomingRank === existingRank && incomingFreshness > existingFreshness) ||
+    (incomingRank === existingRank &&
+      incomingFreshness === existingFreshness &&
+      incomingHistoryLen >= existingHistoryLen);
+
+  const primary = preferIncoming ? normIncoming : normExisting;
+  const secondary = preferIncoming ? normExisting : normIncoming;
+
+  const merged: Record<string, any> = { ...secondary };
+  const authoritativeKeys = new Set([
+    'status',
+    'workflow_stage',
+    'workflowStage',
+    'final_decision',
+    'final_decided_at',
+    'forwarded_at',
+    'forwarded_by_id',
+    'forwarded_by_user_id',
+    'forwarded_by_employee_id',
+    'forwarded_by_email',
+    'forwarded_by_name',
+    'final_approver_id',
+    'final_approver_user_id',
+    'final_approver_employee_id',
+    'final_approver_email',
+    'final_approver_name',
+    'direct_final_approval',
+    'rejection_reason',
+    'rejected_by',
+    'cancellation_reason',
+    'cancelled_by',
+    'cancelled_at',
+  ]);
+
+  for (const [k, v] of Object.entries(primary)) {
+    if (authoritativeKeys.has(k)) {
+      if (v !== undefined && (v !== null || secondary[k] === undefined || secondary[k] === null)) {
+        merged[k] = v;
+      }
+      continue;
+    }
+    if (hasMeaningfulLeaveField(v) || !hasMeaningfulLeaveField(secondary[k])) {
+      merged[k] = v;
+    }
+  }
+
+  return normalizeLeaveRecord(merged, configuredHolidays);
+}
+
+function buildLeaveSemanticFingerprint(row: Record<string, any>): string {
+  const { startDate, endDate } = resolveLeaveDateRange(row);
+  if (!startDate || !endDate) return '';
+  const email = cleanToken(row.employee_email || row.employeeEmail || row.requester_email);
+  const empId = cleanToken(row.employee_id || row.requester_employee_id || row.requester_user_id);
+  const personKey = email || empId;
+  if (!personKey) return '';
+  const typeKey = cleanToken(row.leave_type || 'annual');
+  return `${personKey}::${startDate}::${endDate}::${typeKey}`;
+}
+
 export async function fetchLiveLeaveRequests(options?: {
   forceRefresh?: boolean;
   pageSize?: number;
 }): Promise<{ data: Record<string, any>[]; error: any | null; authoritative: boolean }> {
   const forceRefresh = Boolean(options?.forceRefresh);
-  const pageSize = options?.pageSize ?? 150;
+  const pageSize = options?.pageSize ?? 200;
 
   if (forceRefresh) {
     invalidatePbCache('pb:list:leave_requests');
@@ -4549,25 +4751,7 @@ export async function fetchLiveLeaveRequests(options?: {
     const id = String(normalized?.id || '').trim();
     if (!id) return;
     const existing = byId.get(id);
-    if (!existing) {
-      byId.set(id, normalized);
-      return;
-    }
-    const existingStage = getLeaveDisplayStatus(existing).stage;
-    const incomingStage = getLeaveDisplayStatus(normalized).stage;
-    const incomingRank = getStageProgressionRank(incomingStage);
-    const existingRank = getStageProgressionRank(existingStage);
-    const preferIncoming =
-      incomingRank > existingRank ||
-      (incomingRank === existingRank &&
-        getLeaveRecordFreshnessTimestamp(normalized) >=
-          getLeaveRecordFreshnessTimestamp(existing));
-    byId.set(
-      id,
-      normalizeLeaveRecord(
-        preferIncoming ? { ...existing, ...normalized } : { ...normalized, ...existing }
-      )
-    );
+    byId.set(id, existing ? mergeLeaveRecordsDeterministic(existing, normalized) : normalized);
   };
 
   let primaryError: any = null;
@@ -4628,7 +4812,9 @@ export async function fetchLiveLeaveRequests(options?: {
   }
 
   const sorted = Array.from(byId.values()).sort(
-    (a, b) => getLeaveRecordSortTimestamp(b) - getLeaveRecordSortTimestamp(a)
+    (a, b) =>
+      getLeaveRecordSortTimestamp(b) - getLeaveRecordSortTimestamp(a) ||
+      String(b?.id || '').localeCompare(String(a?.id || ''))
   );
 
   if (sorted.length > 0 || (authoritative && !primaryError)) {
@@ -4643,18 +4829,20 @@ export async function fetchLiveLeaveRequests(options?: {
 }
 
 export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false): Promise<Record<string, any>[]> {
-  const liveRes = await fetchLiveLeaveRequests({ forceRefresh, pageSize: 150 });
+  const liveRes = await fetchLiveLeaveRequests({ forceRefresh, pageSize: 200 });
 
-  const merged: Record<string, any>[] = [];
-  const seen = new Set<string>();
+  const byId = new Map<string, Record<string, any>>();
+  const remoteFingerprints = new Set<string>();
   if (Array.isArray(liveRes.data)) {
     liveRes.data.forEach((row) => {
       const normalized = normalizeLeaveRecord(row);
       const id = String(normalized?.id || '').trim();
-      if (id && !seen.has(id)) {
-        seen.add(id);
-        merged.push(normalized);
-      }
+      if (!id) return;
+      const existing = byId.get(id);
+      const mergedRec = existing ? mergeLeaveRecordsDeterministic(existing, normalized) : normalized;
+      byId.set(id, mergedRec);
+      const fp = buildLeaveSemanticFingerprint(mergedRec);
+      if (fp) remoteFingerprints.add(fp);
     });
   }
 
@@ -4668,10 +4856,20 @@ export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false):
           parsed.forEach((row: any) => {
             const normalized = normalizeLeaveRecord(row);
             const id = String(normalized?.id || '').trim();
-            if (id && !seen.has(id)) {
-              seen.add(id);
-              merged.push(normalized);
+            if (!id) return;
+            if (byId.has(id)) {
+              byId.set(id, mergeLeaveRecordsDeterministic(byId.get(id), normalized));
+              return;
             }
+            // Do not resurrect stale local temp duplicates once an authoritative remote record with the same span exists
+            const fp = buildLeaveSemanticFingerprint(normalized);
+            if (fp && remoteFingerprints.has(fp) && !isValidPocketBaseId(id)) {
+              return;
+            }
+            if (liveRes.authoritative && isValidPocketBaseId(id)) {
+              return;
+            }
+            byId.set(id, normalized);
           });
         }
       } catch {
@@ -4680,12 +4878,14 @@ export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false):
     });
   }
 
+  const merged = Array.from(byId.values());
   const metaMap = readLeaveWorkflowMetaMap();
   const enriched = merged.map((rawRow) => {
     const row = normalizeLeaveRecord(rawRow);
     const id = String(row?.id || '').trim();
     const meta = id ? metaMap[id] : undefined;
     if (!meta) return row;
+    const rowDisplay = getLeaveDisplayStatus(row);
     const rowStatusNorm = cleanToken(row.status);
     const remoteTerminal =
       rowStatusNorm === 'approved' ||
@@ -4693,8 +4893,13 @@ export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false):
       rowStatusNorm === 'declined' ||
       rowStatusNorm === 'cancelled' ||
       rowStatusNorm === 'canceled';
-    const effectiveStage = row.workflow_stage || meta.workflowStage;
-    return {
+    const rowRank = getStageProgressionRank(rowDisplay.stage);
+    const metaRank = getStageProgressionRank(meta.workflowStage);
+    const allowMetaStage = !remoteTerminal && metaRank >= rowRank;
+    const effectiveStage = allowMetaStage
+      ? meta.workflowStage || row.workflow_stage
+      : row.workflow_stage || rowDisplay.stage;
+    return normalizeLeaveRecord({
       ...row,
       reason: extractCleanLeaveReason(row.reason),
       workflow_stage: effectiveStage,
@@ -4732,18 +4937,20 @@ export async function loadAllLeaveRequestsMerged(forceRefresh: boolean = false):
       requester_name: row.requester_name ?? meta.requesterName,
       status: remoteTerminal
         ? row.status
-        : meta.workflowStage === 'approved'
+        : allowMetaStage && meta.workflowStage === 'approved'
         ? 'Approved'
-        : meta.workflowStage === 'cancelled'
+        : allowMetaStage && meta.workflowStage === 'cancelled'
         ? 'Cancelled'
-        : meta.workflowStage === 'rejected'
+        : allowMetaStage && meta.workflowStage === 'rejected'
         ? 'Rejected'
         : row.status,
-    };
+    });
   });
 
   const sortedEnriched = enriched.sort(
-    (a, b) => getLeaveRecordSortTimestamp(b) - getLeaveRecordSortTimestamp(a)
+    (a, b) =>
+      getLeaveRecordSortTimestamp(b) - getLeaveRecordSortTimestamp(a) ||
+      String((b as any)?.id || '').localeCompare(String((a as any)?.id || ''))
   );
   if (sortedEnriched.length > 0) {
     writeCachedLeaveRequestsSnapshot(sortedEnriched);
@@ -5125,4 +5332,544 @@ export function mergeLeaveNotificationsWithSynced(
     (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
   );
 }
+
+// ============================================================================
+// Single Source of Truth for Staff Leave Balances & Projected Remaining Days
+// ============================================================================
+
+export interface CanonicalStaffLeaveBalance {
+  employee_id: string;
+  user_id?: string | null;
+  email: string | null;
+  full_name: string;
+  job_title: string | null;
+  department: string | null;
+  year: number;
+  annual_entitlement: number;
+  carry_over_days: number;
+  /** Approved annual leave working days deducted from annual_entitlement */
+  used_days: number;
+  /** Pending annual leave working days awaiting approval */
+  pending_days: number;
+  /** Approved non-annual leave working days (e.g. Sick, Study, Compassionate) */
+  other_used_days: number;
+  /** Remaining annual leave days after approved requests: max(0, entitlement - used) */
+  remaining_days: number;
+  /** Projected remaining annual leave days after approved + pending requests */
+  projected_remaining_days: number;
+  remaining_percent: number;
+  /** Per-leave-type rows from the unified balance report */
+  rowsByTypeCode: Record<string, EmployeeLeaveTypeBalanceRow>;
+}
+
+export interface ComputeStaffLeaveBalancesParams {
+  year?: number;
+  employees: LeaveReportEmployeeInput[];
+  leaveRequests: Array<Record<string, any>>;
+  leaveTypes?: LeaveTypePolicy[];
+  snapshots?: LeaveYearSnapshotRecord[];
+  initialAllocations?: StaffInitialLeaveAllocationRecord[];
+  adjustments?: LeaveBalanceAdjustmentRecord[];
+  configuredHolidays?: PublicHolidayConfig[];
+  defaultAnnualEntitlement?: number;
+  employeeIds?: string[];
+  includeInactiveTypes?: boolean;
+}
+
+export interface ComputeStaffLeaveBalancesResult {
+  year: number;
+  report: LeaveBalanceReportSummary;
+  balances: CanonicalStaffLeaveBalance[];
+  byEmployeeId: Record<string, CanonicalStaffLeaveBalance>;
+  byEmail: Record<string, CanonicalStaffLeaveBalance>;
+  rowsByEmployeeKey: Record<string, EmployeeLeaveTypeBalanceRow[]>;
+}
+
+/**
+ * Single synchronous calculation path for staff leave balances, remaining days,
+ * and projected remaining days across every HR/leave view, report, and modal.
+ */
+export function computeStaffLeaveBalances(
+  params: ComputeStaffLeaveBalancesParams
+): ComputeStaffLeaveBalancesResult {
+  const targetYear = params.year ?? getCurrentEatYear();
+  const basePolicies =
+    params.leaveTypes !== undefined && params.leaveTypes.length > 0
+      ? params.leaveTypes
+      : readCachedLeaveTypes();
+
+  const effectivePolicies: LeaveTypePolicy[] =
+    params.defaultAnnualEntitlement !== undefined
+      ? basePolicies.map((p) =>
+          p.code === 'annual'
+            ? { ...p, permittedDays: Math.max(0, params.defaultAnnualEntitlement!) }
+            : p
+        )
+      : basePolicies;
+
+  const filterIdSet =
+    params.employeeIds && params.employeeIds.length > 0
+      ? new Set(params.employeeIds.map((id) => String(id).trim().toLowerCase()).filter(Boolean))
+      : null;
+
+  // Deduplicate employee inputs into canonical records so user_id & employee_id never split balances
+  const canonicalEmployees: Array<LeaveReportEmployeeInput & { aliases: string[] }> = [];
+  const aliasToEmpIndex = new Map<string, number>();
+
+  for (const rawEmp of params.employees || []) {
+    if (!rawEmp) continue;
+    const raw = rawEmp as any;
+    const idStr = String(raw.id || raw.employee_id || raw.employeeId || '').trim();
+    const empIdStr = String(raw.employee_id || raw.employeeId || '').trim();
+    const userIdStr = String(raw.user_id || raw.userId || raw.linked_profile_id || '').trim();
+    const emailStr = String(raw.email || '').trim().toLowerCase();
+    const aliases = Array.from(
+      new Set([idStr, empIdStr, userIdStr, emailStr].map((v) => v.toLowerCase()).filter(Boolean))
+    );
+    if (aliases.length === 0) continue;
+
+    let existingIdx = -1;
+    for (const a of aliases) {
+      const hit = aliasToEmpIndex.get(a);
+      if (hit !== undefined) {
+        existingIdx = hit;
+        break;
+      }
+    }
+
+    if (existingIdx >= 0) {
+      const existing = canonicalEmployees[existingIdx];
+      const mergedAliases = Array.from(new Set([...existing.aliases, ...aliases]));
+      canonicalEmployees[existingIdx] = {
+        ...existing,
+        id: empIdStr || existing.id || idStr || userIdStr,
+        user_id: existing.user_id || userIdStr || null,
+        email: existing.email || raw.email || null,
+        full_name: existing.full_name || raw.full_name || raw.name || null,
+        first_name: existing.first_name || raw.first_name || null,
+        last_name: existing.last_name || raw.last_name || null,
+        department: existing.department || raw.department || raw.branchName || raw.branch || null,
+        job_title: existing.job_title || raw.job_title || raw.roleTitle || null,
+        aliases: mergedAliases,
+      };
+      mergedAliases.forEach((a) => aliasToEmpIndex.set(a, existingIdx));
+    } else {
+      const idx = canonicalEmployees.length;
+      canonicalEmployees.push({
+        ...rawEmp,
+        id: empIdStr || idStr || userIdStr || emailStr,
+        user_id: userIdStr || null,
+        email: raw.email ? String(raw.email).trim() : null,
+        full_name: raw.full_name || raw.name || null,
+        first_name: raw.first_name || null,
+        last_name: raw.last_name || null,
+        department: raw.department || raw.branchName || raw.branch || null,
+        job_title: raw.job_title || raw.roleTitle || null,
+        aliases,
+      });
+      aliases.forEach((a) => aliasToEmpIndex.set(a, idx));
+    }
+  }
+
+  const scopedEmployees = filterIdSet
+    ? canonicalEmployees.filter((emp) => emp.aliases.some((a) => filterIdSet.has(a)))
+    : canonicalEmployees;
+
+  // Deduplicate & normalize leave requests deterministically before computing balances
+  const leaveById = new Map<string, Record<string, any>>();
+  const leavesWithoutId: Record<string, any>[] = [];
+  for (const rawLr of params.leaveRequests || []) {
+    if (!rawLr || typeof rawLr !== 'object') continue;
+    const norm = normalizeLeaveRecord(rawLr, params.configuredHolidays);
+    const id = String(norm.id || '').trim();
+    if (!id) {
+      leavesWithoutId.push(norm);
+      continue;
+    }
+    const prev = leaveById.get(id);
+    leaveById.set(
+      id,
+      prev ? mergeLeaveRecordsDeterministic(prev, norm, params.configuredHolidays) : norm
+    );
+  }
+  const normalizedLeaves = [...Array.from(leaveById.values()), ...leavesWithoutId];
+
+  const reportInputs: LeaveReportRequestInput[] = normalizedLeaves.map((lr) => {
+    const { startDate, endDate } = resolveLeaveDateRange(lr);
+    const display = getLeaveDisplayStatus(lr);
+    return {
+      ...lr,
+      id: String(lr.id || ''),
+      employee_id: String(lr.employee_id || lr.requester_employee_id || lr.requester_user_id || ''),
+      leave_type: String(lr.leave_type || lr.leaveType || 'Annual Leave'),
+      start_date: startDate,
+      end_date: endDate,
+      status: display.statusBucket,
+      workflow_stage: display.stage,
+      employeeEmail: lr.employee_email || lr.employeeEmail || lr.requester_email || display.meta.requesterEmail || null,
+    };
+  });
+
+  const report = buildLeaveBalanceReport({
+    year: targetYear,
+    employees: scopedEmployees,
+    leaveRequests: reportInputs,
+    leaveTypes: effectivePolicies,
+    snapshots: params.snapshots,
+    initialAllocations: params.initialAllocations,
+    adjustments: params.adjustments,
+    configuredHolidays: params.configuredHolidays,
+    includeInactiveTypes: params.includeInactiveTypes,
+  });
+
+  const rowsByCanonicalId = new Map<string, EmployeeLeaveTypeBalanceRow[]>();
+  report.rows.forEach((row) => {
+    const key = String(row.employeeId || '').trim().toLowerCase();
+    const list = rowsByCanonicalId.get(key) || [];
+    list.push(row);
+    rowsByCanonicalId.set(key, list);
+  });
+
+  const balances: CanonicalStaffLeaveBalance[] = [];
+  const byEmployeeId: Record<string, CanonicalStaffLeaveBalance> = {};
+  const byEmail: Record<string, CanonicalStaffLeaveBalance> = {};
+  const rowsByEmployeeKey: Record<string, EmployeeLeaveTypeBalanceRow[]> = {};
+
+  for (const emp of scopedEmployees) {
+    const canonicalKey = String(emp.id || '').trim().toLowerCase();
+    const empRows = rowsByCanonicalId.get(canonicalKey) || [];
+    const rowsByTypeCode: Record<string, EmployeeLeaveTypeBalanceRow> = {};
+    let annualRow: EmployeeLeaveTypeBalanceRow | undefined;
+    let otherUsedDays = 0;
+
+    for (const r of empRows) {
+      rowsByTypeCode[r.leaveTypeCode] = r;
+      if (r.leaveTypeCode === 'annual' || isAnnualLeaveType(r.leaveTypeName, effectivePolicies)) {
+        if (!annualRow) annualRow = r;
+      } else {
+        otherUsedDays += r.approvedDays;
+      }
+    }
+
+    const fallbackAnnualEntitlement =
+      params.defaultAnnualEntitlement ??
+      effectivePolicies.find((p) => p.code === 'annual')?.permittedDays ??
+      21;
+    const annualEntitlement = annualRow ? annualRow.totalEntitlement : fallbackAnnualEntitlement;
+    const usedDays = annualRow ? annualRow.approvedDays : 0;
+    const pendingDays = annualRow ? annualRow.pendingDays : 0;
+    const remainingDays = annualRow
+      ? annualRow.remainingDays
+      : Math.max(0, annualEntitlement - usedDays);
+    const projectedRemainingDays = annualRow
+      ? annualRow.projectedRemainingDays
+      : Math.max(0, annualEntitlement - usedDays - pendingDays);
+    const remainingPercent =
+      annualEntitlement > 0
+        ? Math.min(100, Math.max(0, Math.round((remainingDays / annualEntitlement) * 100)))
+        : 0;
+
+    const fullName = String(
+      emp.full_name ||
+        `${String(emp.first_name || '').trim()} ${String(emp.last_name || '').trim()}`.trim() ||
+        emp.email ||
+        'Staff Member'
+    ).trim();
+
+    const record: CanonicalStaffLeaveBalance = {
+      employee_id: String(emp.id),
+      user_id: emp.user_id || null,
+      email: emp.email ? String(emp.email).trim() : null,
+      full_name: fullName,
+      job_title: emp.job_title ? String(emp.job_title).trim() : null,
+      department: emp.department ? String(emp.department).trim() : null,
+      year: targetYear,
+      annual_entitlement: annualEntitlement,
+      carry_over_days: annualRow?.carryOverDays ?? 0,
+      used_days: usedDays,
+      pending_days: pendingDays,
+      other_used_days: otherUsedDays,
+      remaining_days: remainingDays,
+      projected_remaining_days: projectedRemainingDays,
+      remaining_percent: remainingPercent,
+      rowsByTypeCode,
+    };
+
+    balances.push(record);
+    emp.aliases.forEach((alias) => {
+      byEmployeeId[alias] = record;
+      rowsByEmployeeKey[alias] = empRows;
+    });
+    if (record.email) {
+      const emKey = record.email.trim().toLowerCase();
+      byEmail[emKey] = record;
+      rowsByEmployeeKey[emKey] = empRows;
+    }
+  }
+
+  balances.sort((a, b) => a.full_name.localeCompare(b.full_name));
+
+  return {
+    year: targetYear,
+    report,
+    balances,
+    byEmployeeId,
+    byEmail,
+    rowsByEmployeeKey,
+  };
+}
+
+/**
+ * Computes consistent remaining days and projected remaining days for a specific leave request
+ * using the single `computeStaffLeaveBalances` calculation path.
+ */
+export function resolveLeaveRequestBalanceImpact(params: {
+  leave: Record<string, any>;
+  year?: number;
+  employees?: LeaveReportEmployeeInput[];
+  leaveRequests: Array<Record<string, any>>;
+  leaveTypes?: LeaveTypePolicy[];
+  snapshots?: LeaveYearSnapshotRecord[];
+  initialAllocations?: StaffInitialLeaveAllocationRecord[];
+  adjustments?: LeaveBalanceAdjustmentRecord[];
+  configuredHolidays?: PublicHolidayConfig[];
+}): {
+  startDate: string;
+  endDate: string;
+  breakdown: ReturnType<typeof calculateUgandaLeaveBreakdown>;
+  workingDays: number;
+  daysInYear: number;
+  primaryYear: number;
+  balanceRow: EmployeeLeaveTypeBalanceRow | null;
+  remainingDays: number | null;
+  pendingDays: number | null;
+  projectedRemainingDays: number | null;
+  updatedRemainingDays: number | null;
+} {
+  const normalizedLeave = normalizeLeaveRecord(params.leave, params.configuredHolidays);
+  const { startDate, endDate } = resolveLeaveDateRange(normalizedLeave);
+  const breakdown = calculateUgandaLeaveBreakdown(startDate, endDate, params.configuredHolidays);
+  const workingDays = resolveLeaveWorkingDays(normalizedLeave, params.configuredHolidays);
+  const primaryYear =
+    params.year ?? (Number(String(startDate || '').slice(0, 4)) || getCurrentEatYear());
+  const splitByYear = splitLeaveWorkingDaysByYear(startDate, endDate, params.configuredHolidays);
+  const daysInYear = splitByYear[primaryYear] ?? workingDays;
+  const display = getLeaveDisplayStatus(normalizedLeave);
+  const requester = extractRequesterIdentity(normalizedLeave, display.meta);
+
+  const syntheticEmployee: LeaveReportEmployeeInput = {
+    id: String(
+      requester.employeeId || requester.userId || requester.id || normalizedLeave.employee_id || requester.email || 'staff'
+    ).trim(),
+    user_id: requester.userId || normalizedLeave.requester_user_id || null,
+    email: requester.email || normalizedLeave.employee_email || normalizedLeave.employeeEmail || null,
+    full_name: requester.name || normalizedLeave.employee_name || normalizedLeave.employeeName || 'Staff Member',
+  };
+
+  const employeePool =
+    params.employees && params.employees.length > 0
+      ? [...params.employees, syntheticEmployee]
+      : [syntheticEmployee];
+
+  const leaveId = String(normalizedLeave.id || '').trim();
+  const hasThisLeave = leaveId
+    ? (params.leaveRequests || []).some((r) => String(r?.id || '').trim() === leaveId)
+    : false;
+  const effectiveLeaves = hasThisLeave
+    ? params.leaveRequests
+    : [...(params.leaveRequests || []), normalizedLeave];
+
+  const computed = computeStaffLeaveBalances({
+    year: primaryYear,
+    employees: employeePool,
+    leaveRequests: effectiveLeaves,
+    leaveTypes: params.leaveTypes,
+    snapshots: params.snapshots,
+    initialAllocations: params.initialAllocations,
+    adjustments: params.adjustments,
+    configuredHolidays: params.configuredHolidays,
+  });
+
+  const lookupKeys = [
+    requester.employeeId,
+    requester.userId,
+    requester.id,
+    normalizedLeave.employee_id,
+    requester.email,
+    normalizedLeave.employee_email,
+    normalizedLeave.employeeEmail,
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  let matchedBalance: CanonicalStaffLeaveBalance | undefined;
+  for (const key of lookupKeys) {
+    matchedBalance = computed.byEmployeeId[key] || computed.byEmail[key];
+    if (matchedBalance) break;
+  }
+
+  const effectivePolicies =
+    params.leaveTypes && params.leaveTypes.length > 0 ? params.leaveTypes : readCachedLeaveTypes();
+  const matchedPolicy = matchLeaveTypePolicy(
+    normalizedLeave.leave_type || normalizedLeave.leaveType || 'Annual Leave',
+    effectivePolicies
+  );
+  const balanceRow = matchedBalance
+    ? (matchedPolicy ? matchedBalance.rowsByTypeCode[matchedPolicy.code] : undefined) ||
+      Object.values(matchedBalance.rowsByTypeCode).find(
+        (r) =>
+          r.leaveTypeName.toLowerCase() ===
+          String(normalizedLeave.leave_type || normalizedLeave.leaveType || '').trim().toLowerCase()
+      ) ||
+      null
+    : null;
+
+  const remainingDays = balanceRow ? balanceRow.remainingDays : null;
+  const pendingDays = balanceRow ? balanceRow.pendingDays : null;
+  const projectedRemainingDays = balanceRow ? balanceRow.projectedRemainingDays : null;
+  const updatedRemainingDays = balanceRow ? balanceRow.remainingDays : null;
+
+  return {
+    startDate,
+    endDate,
+    breakdown,
+    workingDays,
+    daysInYear,
+    primaryYear,
+    balanceRow,
+    remainingDays,
+    pendingDays,
+    projectedRemainingDays,
+    updatedRemainingDays,
+  };
+}
+
+/**
+ * Live async single source of truth for staff leave balances across devices.
+ * Fetches deterministically merged `leave_requests` (PocketBase + `/api/hr/leave-requests`),
+ * unified staff directory (so `employee_id`, `user_id`, and `email` aliases never split),
+ * and fresh policies/snapshots/allocations/adjustments, then delegates all math to
+ * `computeStaffLeaveBalances`.
+ */
+export async function getStaffLeaveBalances(options: {
+  year?: number;
+  defaultAnnualEntitlement?: number;
+  employeeIds?: string[];
+  configuredHolidays?: PublicHolidayConfig[];
+  forceRefresh?: boolean;
+} = {}): Promise<{
+  success: boolean;
+  balances: CanonicalStaffLeaveBalance[];
+  byEmployeeId: Record<string, CanonicalStaffLeaveBalance>;
+  byEmail: Record<string, CanonicalStaffLeaveBalance>;
+  report?: LeaveBalanceReportSummary;
+  error: string | null;
+}> {
+  const targetYear = options.year ?? getCurrentEatYear();
+  const forceRefresh = options.forceRefresh !== false;
+
+  try {
+    const [
+      leavesRes,
+      unifiedDir,
+      employeesRes,
+      usersRes,
+      typesRes,
+      yearSnapshotsRes,
+      loadedInitialAllocations,
+      loadedAdjustments,
+    ] = await Promise.all([
+      fetchLiveLeaveRequests({ forceRefresh, pageSize: 200 }),
+      loadUnifiedDirectory({ forceRefresh: false, reconcile: false }).catch(() =>
+        readCachedUnifiedDirectory()
+      ),
+      safePbGetFullList<any>('employees', { pageSize: 200, skipCache: forceRefresh }).catch(
+        () => ({ data: [] as any[], error: null })
+      ),
+      safePbGetFullList<any>('users', { pageSize: 200, skipCache: forceRefresh }).catch(
+        () => ({ data: [] as any[], error: null })
+      ),
+      loadLeaveTypes({ forceRefresh }).catch(() => null),
+      loadLeaveYearSnapshots({ year: targetYear, forceRefresh }).catch(() => ({
+        snapshots: readCachedLeaveYearSnapshots(),
+        source: 'local' as const,
+      })),
+      loadInitialLeaveAllocations({ year: targetYear, forceRefresh }).catch(() =>
+        readCachedInitialLeaveAllocations()
+      ),
+      loadLeaveBalanceAdjustments({ year: targetYear, forceRefresh }).catch(() =>
+        readCachedLeaveBalanceAdjustments()
+      ),
+    ]);
+
+    const employeeInputs: LeaveReportEmployeeInput[] = [];
+    (unifiedDir || []).forEach((m) => {
+      employeeInputs.push({
+        id: m.employeeId || m.id || m.userId || m.email,
+        user_id: m.userId || null,
+        full_name: m.fullName,
+        first_name: m.firstName || undefined,
+        last_name: m.lastName || undefined,
+        email: m.email || null,
+        department: m.department || m.branchName || null,
+        job_title: m.jobTitle || m.roleTitle || null,
+      });
+    });
+    (employeesRes.data || []).forEach((e: any) => {
+      if (!e?.id) return;
+      employeeInputs.push({
+        id: String(e.id),
+        user_id: e.user_id || e.userId || null,
+        full_name: e.full_name || e.name || undefined,
+        first_name: e.first_name || undefined,
+        last_name: e.last_name || undefined,
+        email: e.email || null,
+        department: e.department || e.branch_name || null,
+        job_title: e.job_title || null,
+      });
+    });
+    (usersRes.data || []).forEach((u: any) => {
+      if (!u?.id) return;
+      employeeInputs.push({
+        id: String(u.employee_id || u.id),
+        user_id: String(u.id),
+        full_name: u.full_name || u.name || null,
+        email: u.email || null,
+        department: u.branch_name || u.branch || null,
+        job_title: u.role_title || u.job_title || null,
+      });
+    });
+
+    const computed = computeStaffLeaveBalances({
+      year: targetYear,
+      employees: employeeInputs,
+      leaveRequests: leavesRes.data || [],
+      leaveTypes: typesRes?.policies?.length ? typesRes.policies : readCachedLeaveTypes(),
+      snapshots: yearSnapshotsRes?.snapshots || [],
+      initialAllocations: loadedInitialAllocations,
+      adjustments: loadedAdjustments,
+      configuredHolidays: options.configuredHolidays,
+      defaultAnnualEntitlement: options.defaultAnnualEntitlement,
+      employeeIds: options.employeeIds,
+    });
+
+    return {
+      success: true,
+      balances: computed.balances,
+      byEmployeeId: computed.byEmployeeId,
+      byEmail: computed.byEmail,
+      report: computed.report,
+      error: leavesRes.error ? String(leavesRes.error?.message || leavesRes.error) : null,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      balances: [],
+      byEmployeeId: {},
+      byEmail: {},
+      error: err?.message || 'Unexpected error while fetching staff leave balances.',
+    };
+  }
+}
+
 

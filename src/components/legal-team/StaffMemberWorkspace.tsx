@@ -96,6 +96,7 @@ import {
   canActorRouteLevel1,
   cancelLeaveRequest,
   checkActiveLeaveRequestRestriction,
+  computeStaffLeaveBalances,
   extractCleanLeaveReason,
   formatLeaveExclusionsClause,
   getLeaveAssignedApproverName,
@@ -103,6 +104,8 @@ import {
   isLeaveRequester,
   LEAVE_WORKFLOW_UPDATED_EVENT,
   resolveLeaveAttachment,
+  resolveLeaveDateRange,
+  resolveLeaveWorkingDays,
 } from '../../lib/leaveWorkflow';
 import { LeaveReviewModal } from '../leave/LeaveReviewModal';
 import {
@@ -918,26 +921,15 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       rawApproval?: ApprovalWorkflowItem;
     }> = [];
 
-    staffLeaves.forEach((lr) => {
-      const breakdown = calculateUgandaLeaveBreakdown(
-        lr.start_date,
-        lr.end_date,
-        configuredHolidays
-      );
-      const workingDays = breakdown.workingDays;
-      const exclusionsClause = formatLeaveExclusionsClause(
-        breakdown.weekendDays,
-        breakdown.excludedHolidays
-      );
-      const display = getLeaveDisplayStatus(lr);
-      const approverName = getLeaveAssignedApproverName(
-        display.meta,
-        lr.finalApproverName || lr.level1ApproverName || null
-      );
-      const matchedPolicy = matchLeaveTypePolicy(lr.leave_type, leaveTypePolicies);
-      const primaryYear = Number(String(lr.start_date || '').slice(0, 4)) || currentEatYear;
-      const yearSummary = buildLeaveBalanceReport({
-        year: primaryYear,
+    const yearSummaryCache = new Map<
+      number,
+      ReturnType<typeof computeStaffLeaveBalances>['report']
+    >();
+    const getYearSummary = (year: number) => {
+      const existing = yearSummaryCache.get(year);
+      if (existing) return existing;
+      const computed = computeStaffLeaveBalances({
+        year,
         employees: [
           {
             id: staff.id,
@@ -954,32 +946,46 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         initialAllocations: initialLeaveAllocations,
         adjustments: leaveBalanceAdjustments,
         configuredHolidays,
-      });
+      }).report;
+      yearSummaryCache.set(year, computed);
+      return computed;
+    };
+
+    staffLeaves.forEach((lr) => {
+      const { startDate: resolvedStartDate, endDate: resolvedEndDate } = resolveLeaveDateRange(lr);
+      const breakdown = calculateUgandaLeaveBreakdown(
+        resolvedStartDate,
+        resolvedEndDate,
+        configuredHolidays
+      );
+      const workingDays = resolveLeaveWorkingDays(lr, configuredHolidays);
+      const exclusionsClause = formatLeaveExclusionsClause(
+        breakdown.weekendDays,
+        breakdown.excludedHolidays
+      );
+      const display = getLeaveDisplayStatus(lr);
+      const approverName = getLeaveAssignedApproverName(
+        display.meta,
+        lr.finalApproverName || lr.level1ApproverName || null
+      );
+      const matchedPolicy = matchLeaveTypePolicy(lr.leave_type, leaveTypePolicies);
+      const primaryYear = Number(String(resolvedStartDate || '').slice(0, 4)) || currentEatYear;
+      const yearSummary = getYearSummary(primaryYear);
       const matchedBalanceRow =
         yearSummary.rows.find((row) =>
           matchedPolicy
             ? row.leaveTypeCode === matchedPolicy.code
             : row.leaveTypeName.toLowerCase() === lr.leave_type.toLowerCase()
         ) || null;
-      const splitByYear = splitLeaveWorkingDaysByYear(
-        lr.start_date,
-        lr.end_date,
-        configuredHolidays
-      );
-      const daysInPrimaryYear = splitByYear[primaryYear] ?? workingDays;
-      const totalPendingImpact =
-        display.statusBucket === 'Pending'
-          ? Math.max(daysInPrimaryYear, matchedBalanceRow?.pendingDays ?? 0)
-          : matchedBalanceRow?.pendingDays ?? 0;
       const projectedRemainingDays = matchedBalanceRow
-        ? Math.max(0, matchedBalanceRow.remainingDays - totalPendingImpact)
+        ? matchedBalanceRow.projectedRemainingDays
         : null;
-      const updatedRemainingDays = matchedBalanceRow
-        ? Math.max(0, matchedBalanceRow.remainingDays)
-        : null;
+      const updatedRemainingDays = matchedBalanceRow ? matchedBalanceRow.remainingDays : null;
       const statusMessage = buildHrisLeaveStatusMessage({
         statusBucket: display.statusBucket,
         approverName,
+        forwardedByName:
+          display.statusBucket === 'Pending' ? display.meta.forwardedByName || null : null,
         projectedRemainingDays,
         updatedRemainingDays,
         declineReason: lr.rejectionReason || display.meta.rejectionReason || null,
@@ -989,8 +995,8 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
         id: `lv-${lr.id}`,
         kind: 'leave',
         code: lr.leave_type,
-        title: `${formatCalendarDateReadable(lr.start_date)} – ${formatCalendarDateReadable(
-          lr.end_date
+        title: `${formatCalendarDateReadable(resolvedStartDate)} – ${formatCalendarDateReadable(
+          resolvedEndDate
         )} · ${workingDays} day${workingDays === 1 ? '' : 's'} requested${
           exclusionsClause ? ` ${exclusionsClause}` : ''
         }`,
@@ -1435,7 +1441,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
 
   const staffLeaveYearSummary = useMemo(() => {
     void adjustmentsTick;
-    return buildLeaveBalanceReport({
+    return computeStaffLeaveBalances({
       year: selectedLeaveYear,
       employees: [
         {
@@ -1453,7 +1459,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
       initialAllocations: initialLeaveAllocations,
       adjustments: leaveBalanceAdjustments,
       configuredHolidays,
-    });
+    }).report;
   }, [
     adjustmentsTick,
     selectedLeaveYear,
@@ -2776,19 +2782,21 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                     const display = getLeaveDisplayStatus(lr);
                     const badge = formatApprovalStatusBadge(display.statusBucket);
                     const StatusIcon = badge.Icon;
+                    const { startDate: resolvedStartDate, endDate: resolvedEndDate } =
+                      resolveLeaveDateRange(lr);
                     const breakdown = calculateUgandaLeaveBreakdown(
-                      lr.start_date,
-                      lr.end_date,
+                      resolvedStartDate,
+                      resolvedEndDate,
                       configuredHolidays
                     );
-                    const workingDays = breakdown.workingDays;
+                    const workingDays = resolveLeaveWorkingDays(lr, configuredHolidays);
                     const exclusionsClause = formatLeaveExclusionsClause(
                       breakdown.weekendDays,
                       breakdown.excludedHolidays
                     );
                     const splitByYear = splitLeaveWorkingDaysByYear(
-                      lr.start_date,
-                      lr.end_date,
+                      resolvedStartDate,
+                      resolvedEndDate,
                       configuredHolidays
                     );
                     const splitEntries = Object.entries(splitByYear);
@@ -2800,16 +2808,11 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                           ? row.leaveTypeCode === matchedPolicy.code
                           : row.leaveTypeName.toLowerCase() === lr.leave_type.toLowerCase()
                       ) || null;
-                    const daysInSelectedYear = splitByYear[selectedLeaveYear] ?? workingDays;
-                    const totalPendingImpact =
-                      display.statusBucket === 'Pending'
-                        ? Math.max(daysInSelectedYear, matchedBalanceRow?.pendingDays ?? 0)
-                        : matchedBalanceRow?.pendingDays ?? 0;
                     const projectedRemainingDays = matchedBalanceRow
-                      ? Math.max(0, matchedBalanceRow.remainingDays - totalPendingImpact)
+                      ? matchedBalanceRow.projectedRemainingDays
                       : null;
                     const updatedRemainingDays = matchedBalanceRow
-                      ? Math.max(0, matchedBalanceRow.remainingDays)
+                      ? matchedBalanceRow.remainingDays
                       : null;
                     const approverName = getLeaveAssignedApproverName(
                       display.meta,
@@ -4301,23 +4304,32 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 {leavesForSelectedYear.slice(0, 8).map((lr) => {
                   const display = getLeaveDisplayStatus(lr);
                   const badge = formatApprovalStatusBadge(display.statusBucket);
+                  const { startDate: resolvedStartDate, endDate: resolvedEndDate } =
+                    resolveLeaveDateRange(lr);
                   const breakdown = calculateUgandaLeaveBreakdown(
-                    lr.start_date,
-                    lr.end_date,
+                    resolvedStartDate,
+                    resolvedEndDate,
                     configuredHolidays
                   );
-                  const workingDays = breakdown.workingDays;
+                  const workingDays = resolveLeaveWorkingDays(lr, configuredHolidays);
                   const exclusionsClause = formatLeaveExclusionsClause(
                     breakdown.weekendDays,
                     breakdown.excludedHolidays
                   );
                   const splitByYear = splitLeaveWorkingDaysByYear(
-                    lr.start_date,
-                    lr.end_date,
+                    resolvedStartDate,
+                    resolvedEndDate,
                     configuredHolidays
                   );
                   const splitEntries = Object.entries(splitByYear);
                   const isCrossYear = splitEntries.length > 1;
+                  const matchedPolicy = matchLeaveTypePolicy(lr.leave_type, leaveTypePolicies);
+                  const matchedBalanceRow =
+                    staffLeaveYearSummary.rows.find((row) =>
+                      matchedPolicy
+                        ? row.leaveTypeCode === matchedPolicy.code
+                        : row.leaveTypeName.toLowerCase() === lr.leave_type.toLowerCase()
+                    ) || null;
                   const approverName = getLeaveAssignedApproverName(
                     display.meta,
                     lr.finalApproverName || lr.level1ApproverName || null
@@ -4329,6 +4341,12 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                       display.statusBucket === 'Pending'
                         ? display.meta.forwardedByName || null
                         : null,
+                    projectedRemainingDays: matchedBalanceRow
+                      ? matchedBalanceRow.projectedRemainingDays
+                      : null,
+                    updatedRemainingDays: matchedBalanceRow
+                      ? matchedBalanceRow.remainingDays
+                      : null,
                     declineReason: lr.rejectionReason || display.meta.rejectionReason || null,
                     cancellationReason:
                       lr.cancellationReason || display.meta.cancellationReason || null,

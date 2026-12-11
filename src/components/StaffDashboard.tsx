@@ -1469,7 +1469,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             try {
               const parsed = JSON.parse(window.localStorage.getItem(storageKey) || '[]');
               if (Array.isArray(parsed)) {
-                parsed.map(normalizeLeaveRecord).forEach((item: any) => {
+                parsed.map((raw: any) => normalizeLeaveRecord(raw)).forEach((item: any) => {
                   if (item?.id && !merged.has(String(item.id))) merged.set(String(item.id), item);
                 });
               }

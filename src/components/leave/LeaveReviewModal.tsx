@@ -27,6 +27,7 @@ import {
   extractCleanLeaveReason,
   extractFinalIdentity,
   extractRequesterIdentity,
+  fetchLiveLeaveRequests,
   findLeaveRequestById,
   formatLeaveExclusionsClause,
   forwardLeaveRequest,
@@ -39,6 +40,9 @@ import {
   loadUnifiedStaffDirectorySafe,
   normalizeLeaveRecord,
   resolveLeaveAttachments,
+  resolveLeaveDateRange,
+  resolveLeaveRequestBalanceImpact,
+  resolveLeaveWorkingDays,
   type LeaveFinalRouteType,
 } from '../../lib/leaveWorkflow';
 import {
@@ -67,7 +71,6 @@ import {
   type StaffInitialLeaveAllocationRecord,
 } from '../../utils/leavePolicy';
 import { calculateUgandaLeaveBreakdown } from '../../utils/ugandaHolidays';
-import { safePbGetFullList } from '../../lib/pocketbase';
 
 export interface LeaveReviewModalProps {
   leaveId: string;
@@ -146,24 +149,30 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
         const [dir, leavesRes, resolvedLeave, typesRes, snapsRes, allocList, adjList] =
           await Promise.all([
             loadUnifiedStaffDirectorySafe(availableUsers, true),
-            safePbGetFullList<any>('leave_requests', { pageSize: 150, skipCache: true }),
+            fetchLiveLeaveRequests({ forceRefresh: true, pageSize: 200 }),
             findLeaveRequestById(leaveId, initialLeave ? [initialLeave] : undefined),
-            loadLeaveTypes().catch(() => null),
-            loadLeaveYearSnapshots().catch(() => null),
-            loadInitialLeaveAllocations().catch(() => readCachedInitialLeaveAllocations()),
-            loadLeaveBalanceAdjustments().catch(() => readCachedLeaveBalanceAdjustments()),
+            loadLeaveTypes({ forceRefresh: true }).catch(() => null),
+            loadLeaveYearSnapshots({ forceRefresh: true }).catch(() => null),
+            loadInitialLeaveAllocations({ forceRefresh: true }).catch(() =>
+              readCachedInitialLeaveAllocations()
+            ),
+            loadLeaveBalanceAdjustments({ forceRefresh: true }).catch(() =>
+              readCachedLeaveBalanceAdjustments()
+            ),
           ]);
         if (!active) return;
         setStaffDirectory(dir);
         setAllLeaves(
-          Array.isArray(leavesRes.data) ? leavesRes.data.map(normalizeLeaveRecord) : []
+          Array.isArray(leavesRes.data)
+            ? leavesRes.data.map((r) => normalizeLeaveRecord(r, configuredHolidays))
+            : []
         );
         if (typesRes?.policies?.length) setLeaveTypes(typesRes.policies);
         if (snapsRes?.snapshots) setSnapshots(snapsRes.snapshots);
         setInitialAllocations(allocList);
         setAdjustments(adjList);
         const targetLeave = resolvedLeave || initialLeave;
-        setLeave(targetLeave ? normalizeLeaveRecord(targetLeave) : null);
+        setLeave(targetLeave ? normalizeLeaveRecord(targetLeave, configuredHolidays) : null);
       } catch (err: any) {
         if (active) {
           setErrorMsg(err?.message || 'Unable to load leave request details.');
@@ -176,7 +185,7 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     return () => {
       active = false;
     };
-  }, [leaveId, initialLeave, availableUsers]);
+  }, [leaveId, initialLeave, availableUsers, configuredHolidays]);
 
   const currentActor = useMemo(() => {
     const matched = staffDirectory.find(
@@ -284,36 +293,77 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     }
   }, [eligibleForwardApprovers, selectedForwardApproverId]);
 
+  const resolvedLeaveDates = useMemo(() => {
+    if (!leave) return { startDate: '', endDate: '' };
+    return resolveLeaveDateRange(leave);
+  }, [leave]);
+
   const dateBreakdown = useMemo(() => {
     if (!leave) return null;
     return calculateUgandaLeaveBreakdown(
-      leave.start_date || leave.startDate,
-      leave.end_date || leave.endDate,
+      resolvedLeaveDates.startDate,
+      resolvedLeaveDates.endDate,
       configuredHolidays
     );
-  }, [leave, configuredHolidays]);
+  }, [leave, resolvedLeaveDates.startDate, resolvedLeaveDates.endDate, configuredHolidays]);
+
+  const balanceImpact = useMemo(() => {
+    if (!leave) return null;
+    return resolveLeaveRequestBalanceImpact({
+      leave,
+      employees: staffDirectory.map((m) => ({
+        id: m.employeeId || m.id || m.userId || m.email,
+        user_id: m.userId || null,
+        full_name: m.fullName,
+        email: m.email || null,
+        department: m.department || m.branchName || null,
+        job_title: m.jobTitle || m.roleTitle || null,
+      })),
+      leaveRequests: allLeaves,
+      leaveTypes,
+      snapshots,
+      initialAllocations,
+      adjustments,
+      configuredHolidays,
+    });
+  }, [
+    leave,
+    staffDirectory,
+    allLeaves,
+    leaveTypes,
+    snapshots,
+    initialAllocations,
+    adjustments,
+    configuredHolidays,
+  ]);
 
   const balanceCheck = useMemo(() => {
     if (!leave || !requesterIdentity) return null;
     const otherLeaves: LeaveReportRequestInput[] = allLeaves
       .filter((r) => String(r?.id || '') !== String(leave?.id || ''))
-      .map((r) => ({
-        id: String(r?.id || ''),
-        employee_id: String(r?.employee_id || r?.employeeId || ''),
-        leave_type: String(r?.leave_type || r?.leaveType || 'Annual Leave'),
-        start_date: String(r?.start_date || r?.startDate || ''),
-        end_date: String(r?.end_date || r?.endDate || ''),
-        status: String(r?.status || 'Pending'),
-        workflow_stage: r?.workflow_stage ?? null,
-        employeeEmail: r?.employeeEmail ?? r?.employee_email ?? null,
-      }));
+      .map((r) => {
+        const range = resolveLeaveDateRange(r);
+        return {
+          id: String(r?.id || ''),
+          employee_id: String(r?.employee_id || r?.employeeId || ''),
+          requester_employee_id: r?.requester_employee_id ?? null,
+          requester_user_id: r?.requester_user_id ?? null,
+          user_id: r?.user_id ?? null,
+          leave_type: String(r?.leave_type || r?.leaveType || 'Annual Leave'),
+          start_date: range.startDate,
+          end_date: range.endDate,
+          status: String(r?.status || 'Pending'),
+          workflow_stage: r?.workflow_stage ?? null,
+          employeeEmail: r?.employeeEmail ?? r?.employee_email ?? r?.requester_email ?? null,
+        };
+      });
     return checkLeaveBalanceWarning({
       employeeId: requesterIdentity.employeeId || requesterIdentity.id,
       employeeUserId: requesterIdentity.userId,
       employeeEmail: requesterIdentity.email,
       leaveTypeName: leave.leave_type || leave.leaveType || 'Annual Leave',
-      startDate: leave.start_date || leave.startDate,
-      endDate: leave.end_date || leave.endDate,
+      startDate: resolvedLeaveDates.startDate,
+      endDate: resolvedLeaveDates.endDate,
       leaveRequests: otherLeaves,
       leaveTypes,
       snapshots,
@@ -324,6 +374,8 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
   }, [
     leave,
     requesterIdentity,
+    resolvedLeaveDates.startDate,
+    resolvedLeaveDates.endDate,
     allLeaves,
     leaveTypes,
     snapshots,
@@ -338,9 +390,9 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
     null;
 
   const reviewSummaryParts = useMemo(() => {
-    const startIso = String(leave?.start_date || leave?.startDate || '').slice(0, 10);
-    const endIso = String(leave?.end_date || leave?.endDate || '').slice(0, 10);
-    const workingDays = dateBreakdown?.workingDays ?? (Number(leave?.days) || 0);
+    const startIso = resolvedLeaveDates.startDate;
+    const endIso = resolvedLeaveDates.endDate;
+    const workingDays = leave ? resolveLeaveWorkingDays(leave, configuredHolidays) : 0;
     const weekendDays = dateBreakdown?.weekendDays ?? 0;
     const excludedHolidays = dateBreakdown?.excludedHolidays ?? [];
     const exclusionsRaw = formatLeaveExclusionsClause(weekendDays, excludedHolidays);
@@ -353,12 +405,20 @@ export const LeaveReviewModal: React.FC<LeaveReviewModalProps> = ({
           : `from ${formatHrisDate(startIso)} to ${formatHrisDate(endIso)}`
         : '';
 
-    const remainingAfterApproval = activeYearBreakdown
-      ? Math.max(0, activeYearBreakdown.projectedRemaining)
-      : null;
-    const updatedRemainingWhenApproved = activeYearBreakdown
-      ? Math.max(0, activeYearBreakdown.remainingBeforeRequest - activeYearBreakdown.requestedDays)
-      : null;
+    const remainingAfterApproval =
+      balanceImpact?.projectedRemainingDays !== null &&
+      balanceImpact?.projectedRemainingDays !== undefined
+        ? Math.max(0, balanceImpact.projectedRemainingDays)
+        : activeYearBreakdown
+        ? Math.max(0, activeYearBreakdown.projectedRemaining)
+        : null;
+    const updatedRemainingWhenApproved =
+      balanceImpact?.updatedRemainingDays !== null &&
+      balanceImpact?.updatedRemainingDays !== undefined
+        ? Math.max(0, balanceImpact.updatedRemainingDays)
+        : activeYearBreakdown
+        ? Math.max(0, activeYearBreakdown.remainingBeforeRequest - activeYearBreakdown.requestedDays)
+        : null;
 
     const assignedApproverName = displayInfo
       ? getLeaveAssignedApproverName(

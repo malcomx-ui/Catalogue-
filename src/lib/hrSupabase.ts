@@ -55,7 +55,9 @@ import {
   checkActiveLeaveRequestRestriction,
   fetchLiveLeaveRequests,
   getLeaveDisplayStatus,
+  getStaffLeaveBalances as getCanonicalStaffLeaveBalances,
   isLeaveFullyApproved,
+  mergeLeaveRecordsDeterministic,
   normalizeLeaveRecord,
   resolveLeaveDateRange,
 } from './leaveWorkflow';
@@ -1568,6 +1570,7 @@ export interface HrLeaveRequestRecord {
   leave_type: string;
   start_date: string;
   end_date: string;
+  days_count?: number;
   reason: string | null;
   status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled' | string;
   approved_by: string | null;
@@ -1714,46 +1717,32 @@ export async function submitLeaveRequest(
         [resolvedEmployeeId, employeeId, matchedEmployeeUserId, authUserId].filter(Boolean)
       )
     ) as string[];
-    const employeeFilterExpr = idCandidatesForFilter
-      .map((id) => `employee_id="${escapePbFilterValue(id)}"`)
-      .join(' || ');
-
-    let existingEmployeeLeaves = employeeFilterExpr
-      ? await withAbortablePbTimeout(
-          (signal) =>
-            pb.collection('leave_requests').getFullList({
-              filter: employeeFilterExpr,
-              requestKey: null,
-              ...(signal ? { signal } : {}),
-            }),
-          LEAVE_LOOKUP_TIMEOUT_MS,
-          'Existing leave check timed out.'
-        ).catch(() => [] as any[])
-      : [];
-
-    // Fallback to full leave_requests list if filtered lookup returned empty (e.g. legacy records linked via email/meta)
-    if (!existingEmployeeLeaves || existingEmployeeLeaves.length === 0) {
-      const fullRes = await safePbGetFullList<any>('leave_requests', {
-        pageSize: 200,
-        skipCache: true,
-      }).catch(() => ({ data: [] as any[], error: true }));
-      if (Array.isArray(fullRes?.data) && fullRes.data.length > 0) {
-        existingEmployeeLeaves = fullRes.data;
-      }
-    }
+    const liveLeavesRes = await withPromiseTimeout(
+      fetchLiveLeaveRequests({ forceRefresh: true, pageSize: 200 }),
+      LEAVE_LOOKUP_TIMEOUT_MS,
+      'Existing leave check timed out.'
+    ).catch(() => ({ data: [] as any[], error: null, authoritative: false }));
 
     const mergedLeavesMap = new Map<string, any>();
-    (existingEmployeeLeaves || []).forEach((lr: any) => {
-      const norm = normalizeLeaveRecord(lr);
-      if (norm?.id) mergedLeavesMap.set(String(norm.id), norm);
+    (liveLeavesRes.data || []).forEach((lr: any) => {
+      const norm = normalizeLeaveRecord(lr, input.configuredHolidays);
+      if (norm?.id) {
+        const key = String(norm.id);
+        mergedLeavesMap.set(
+          key,
+          mergedLeavesMap.has(key)
+            ? mergeLeaveRecordsDeterministic(mergedLeavesMap.get(key), norm, input.configuredHolidays)
+            : norm
+        );
+      }
     });
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && !liveLeavesRes.authoritative) {
       for (const storageKey of ['mk_staff_leave_requests_v1', 'mk_clio_quick_leave_requests_v1']) {
         try {
           const parsed = JSON.parse(window.localStorage.getItem(storageKey) || '[]');
           if (Array.isArray(parsed)) {
             parsed.forEach((rawItem: any) => {
-              const norm = normalizeLeaveRecord(rawItem);
+              const norm = normalizeLeaveRecord(rawItem, input.configuredHolidays);
               if (norm?.id && !mergedLeavesMap.has(String(norm.id))) {
                 mergedLeavesMap.set(String(norm.id), norm);
               }
@@ -1849,6 +1838,12 @@ export async function submitLeaveRequest(
         ? String(input.approved_by).trim()
         : null;
 
+    const computedWorkingDays = calculateUgandaWorkingDays(
+      startDate,
+      endDate,
+      input.configuredHolidays
+    );
+
     const baseJsonPayload: Record<string, any> = {
       employee_id: resolvedEmployeeId,
       employee_name: resolvedEmpName,
@@ -1857,6 +1852,7 @@ export async function submitLeaveRequest(
       end_date: endDate,
       from_date: startDate,
       return_date: endDate,
+      days_count: computedWorkingDays,
       reason: reason ?? '',
       status,
       ...(candidateApprovedBy ? { approved_by: candidateApprovedBy } : {}),
@@ -1880,6 +1876,7 @@ export async function submitLeaveRequest(
         fd.append('end_date', endDate);
         fd.append('from_date', startDate);
         fd.append('return_date', endDate);
+        fd.append('days_count', String(computedWorkingDays));
         fd.append('reason', reason ?? '');
         fd.append('status', status);
         if (includeApprovedBy && candidateApprovedBy) {
@@ -2109,6 +2106,7 @@ export async function submitLeaveRequest(
       leave_type: String(created.leave_type || leaveType),
       start_date: String(created.start_date || startDate),
       end_date: String(created.end_date || endDate),
+      days_count: computedWorkingDays,
       reason: created.reason ?? reason,
       status: String(created.status || status),
       approved_by: created.approved_by || null,
@@ -2180,6 +2178,7 @@ export async function submitLeaveRequest(
 
 export interface StaffLeaveBalance {
   employee_id: string;
+  user_id?: string | null;
   email: string | null;
   full_name: string;
   job_title: string | null;
@@ -2194,6 +2193,7 @@ export interface StaffLeaveBalance {
   /** Approved non-annual leave days (e.g. Sick, Study, Compassionate) */
   other_used_days: number;
   remaining_days: number;
+  projected_remaining_days: number;
   remaining_percent: number;
 }
 
@@ -2216,345 +2216,57 @@ export interface FetchStaffLeaveBalancesResult {
   error: string | null;
 }
 
-function isAnnualLeaveCategory(leaveType?: string | null): boolean {
-  return isAnnualLeaveType(leaveType);
-}
-
 /**
- * Queries `leave_requests` and configured leave policies (enriched with `employees` and `users`)
- * to calculate remaining annual leave days per employee for the target calendar year
- * in EAT (`Africa/Kampala`), splitting cross-year spans accurately at Dec 31 / Jan 1.
+ * Single source of truth delegating to `leaveWorkflow.getStaffLeaveBalances` so every
+ * HR view, staff directory card, modal, and report computes identical remaining and
+ * projected remaining days across all devices.
  */
 export async function getStaffLeaveBalances(
   options: FetchStaffLeaveBalancesOptions = {}
 ): Promise<FetchStaffLeaveBalancesResult> {
-  const currentEatYear = getCurrentEatYear();
-  const targetYear = options.year ?? currentEatYear;
-  const isHistoricalYear = targetYear < currentEatYear;
-  const loadedTypes = await loadLeaveTypes().catch(() => null);
-  const annualPolicy = loadedTypes?.policies?.find((p) => p.code === 'annual');
-  const policyDefaultDays = annualPolicy?.permittedDays ?? 21;
-  const allowCarryOver = annualPolicy?.allowCarryOver ?? false;
-  const maxCarryOverDays = annualPolicy?.maxCarryOverDays ?? 0;
-  const defaultEntitlement = Math.max(0, options.defaultAnnualEntitlement ?? policyDefaultDays);
-  const filterIdSet =
-    options.employeeIds && options.employeeIds.length > 0
-      ? new Set(options.employeeIds.map((id) => String(id).trim().toLowerCase()))
-      : null;
+  const res = await getCanonicalStaffLeaveBalances({
+    year: options.year,
+    defaultAnnualEntitlement: options.defaultAnnualEntitlement,
+    employeeIds: options.employeeIds,
+    configuredHolidays: options.configuredHolidays,
+    forceRefresh: true,
+  });
 
-  try {
-    const validIdFilter =
-      options.employeeIds && options.employeeIds.length > 0
-        ? options.employeeIds.filter((id) => isValidId(String(id).trim()))
-        : [];
+  const stripInternal = (b: any): StaffLeaveBalance => ({
+    employee_id: b.employee_id,
+    user_id: b.user_id ?? null,
+    email: b.email,
+    full_name: b.full_name,
+    job_title: b.job_title,
+    department: b.department,
+    year: b.year,
+    annual_entitlement: b.annual_entitlement,
+    carry_over_days: b.carry_over_days,
+    used_days: b.used_days,
+    pending_days: b.pending_days,
+    other_used_days: b.other_used_days,
+    remaining_days: b.remaining_days,
+    projected_remaining_days: b.projected_remaining_days,
+    remaining_percent: b.remaining_percent,
+  });
 
-    const idFilterExpr =
-      validIdFilter.length > 0
-        ? validIdFilter.map((id) => `employee_id="${escapePbFilterValue(String(id).trim())}"`).join(' || ')
-        : undefined;
+  const balances = res.balances.map(stripInternal);
+  const byEmployeeId: Record<string, StaffLeaveBalance> = {};
+  Object.entries(res.byEmployeeId).forEach(([k, v]) => {
+    byEmployeeId[k] = stripInternal(v);
+  });
+  const byEmail: Record<string, StaffLeaveBalance> = {};
+  Object.entries(res.byEmail).forEach(([k, v]) => {
+    byEmail[k] = stripInternal(v);
+  });
 
-    const [
-      leavesRes,
-      employeesRes,
-      usersRes,
-      yearSnapshotsRes,
-      priorSnapshotsRes,
-      loadedInitialAllocations,
-      loadedAdjustments,
-    ] = await Promise.all([
-      idFilterExpr
-        ? safePbGetFullList<any>('leave_requests', {
-            filter: idFilterExpr,
-            sort: '-created',
-            pageSize: 100,
-            skipCache: true,
-          }).then(async (filteredRes) => {
-            if (!filteredRes.error && Array.isArray(filteredRes.data) && filteredRes.data.length > 0) {
-              return filteredRes;
-            }
-            const fallback = await fetchLiveLeaveRequests({ forceRefresh: true, pageSize: 150 });
-            return {
-              data: fallback.data,
-              error: fallback.data.length > 0 ? null : fallback.error || filteredRes.error,
-              missingCollection: filteredRes.missingCollection,
-            };
-          })
-        : fetchLiveLeaveRequests({ forceRefresh: true, pageSize: 150 }).then((liveRes) => ({
-            data: liveRes.data,
-            error: liveRes.error,
-            missingCollection: false,
-          })),
-      safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
-      safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
-      loadLeaveYearSnapshots({ year: targetYear }).catch(() => ({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const })),
-      allowCarryOver
-        ? loadLeaveYearSnapshots({ year: targetYear - 1 }).catch(() => ({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const }))
-        : Promise.resolve({ snapshots: [] as LeaveYearSnapshotRecord[], source: 'none' as const }),
-      loadInitialLeaveAllocations({ year: targetYear }).catch(() => []),
-      loadLeaveBalanceAdjustments({ year: targetYear }).catch(() => []),
-    ]);
-
-    const profilesRes = { data: usersRes.data, error: usersRes.error };
-
-    // Index annual leave snapshots for targetYear (past/closed archive) and targetYear - 1 (carry-over)
-    const annualSnapshotByEmp = new Map<string, LeaveYearSnapshotRecord>();
-    (yearSnapshotsRes?.snapshots || []).forEach((snap) => {
-      if (snap.leave_type_code.trim().toLowerCase() !== 'annual') return;
-      const empKey = snap.employee_id.trim().toLowerCase();
-      if (filterIdSet && !filterIdSet.has(empKey)) return;
-      const prev = annualSnapshotByEmp.get(empKey);
-      if (!prev || snap.status === 'closed') {
-        annualSnapshotByEmp.set(empKey, snap);
-      }
-    });
-
-    const priorAnnualSnapshotByEmp = new Map<string, LeaveYearSnapshotRecord>();
-    (priorSnapshotsRes?.snapshots || []).forEach((snap) => {
-      if (snap.leave_type_code.trim().toLowerCase() !== 'annual') return;
-      const empKey = snap.employee_id.trim().toLowerCase();
-      if (filterIdSet && !filterIdSet.has(empKey)) return;
-      priorAnnualSnapshotByEmp.set(empKey, snap);
-    });
-
-    if (leavesRes.error && employeesRes.error && profilesRes.error) {
-      return {
-        success: false,
-        balances: [],
-        byEmployeeId: {},
-        byEmail: {},
-        error: formatPocketBaseError(
-          leavesRes.error || employeesRes.error,
-          'Failed to fetch staff leave balances.'
-        ),
-      };
-    }
-
-    // Build unified staff registry keyed by lowercased employee_id
-    const staffMap = new Map<
-      string,
-      {
-        employee_id: string;
-        email: string | null;
-        full_name: string;
-        job_title: string | null;
-        department: string | null;
-      }
-    >();
-
-    const profilesByEmail = new Map<string, any>();
-    (profilesRes.data || []).forEach((p: any) => {
-      if (isPlaceholderFirmStaffRecord(p)) return;
-      const em = String(p?.email || '').trim().toLowerCase();
-      if (em) profilesByEmail.set(em, p);
-      if (!p?.id) return;
-      const key = String(p.id).trim().toLowerCase();
-      if (filterIdSet && !filterIdSet.has(key)) return;
-      staffMap.set(key, {
-        employee_id: String(p.id),
-        email: p.email ? String(p.email).trim() : null,
-        full_name: resolveEmployeeFullName({
-          full_name: p.full_name,
-          name: p.name,
-          email: em,
-        }),
-        job_title: formatHrJobTitle(p.role, p.role_title, p.role_id),
-        department: p.branch_name || p.branch || null,
-      });
-    });
-
-    const empKeyByUserId = new Map<string, string>();
-    const empKeyByEmail = new Map<string, string>();
-
-    (employeesRes.data || []).forEach((emp: any) => {
-      if (!emp?.id || isPlaceholderFirmStaffRecord(emp)) return;
-      const key = String(emp.id).trim().toLowerCase();
-      if (filterIdSet && !filterIdSet.has(key)) return;
-      const em = String(emp.email || '').trim().toLowerCase();
-      const matchedProfile = em ? profilesByEmail.get(em) : undefined;
-      const fullName = resolveEmployeeFullName({
-        full_name: emp.full_name || matchedProfile?.full_name,
-        name: emp.name || matchedProfile?.name,
-        first_name: emp.first_name,
-        last_name: emp.last_name,
-        email: em,
-      });
-      const existing = staffMap.get(key);
-      staffMap.set(key, {
-        employee_id: String(emp.id),
-        email: emp.email ? String(emp.email).trim() : existing?.email || null,
-        full_name: fullName,
-        job_title: matchedProfile
-          ? formatHrJobTitle(matchedProfile.role, emp.job_title || matchedProfile.role_title, matchedProfile.role_id)
-          : String(emp.job_title || '').trim() || existing?.job_title || null,
-        department: emp.department || existing?.department || null,
-      });
-      if (em) empKeyByEmail.set(em, key);
-      const linkedUid = String(emp.user_id || emp.userId || matchedProfile?.id || '').trim().toLowerCase();
-      if (linkedUid) empKeyByUserId.set(linkedUid, key);
-    });
-
-    // Aggregate approved annual, pending annual, and approved non-annual leave days per employee_id
-    const usedAnnualByEmp = new Map<string, number>();
-    const pendingAnnualByEmp = new Map<string, number>();
-    const otherUsedByEmp = new Map<string, number>();
-
-    (leavesRes.data || []).forEach((rawLr: any) => {
-      const lr = normalizeLeaveRecord(rawLr);
-      const candidateIds = [
-        lr?.employee_id,
-        lr?.requester_employee_id,
-        lr?.requester_user_id,
-      ]
-        .map((v) => String(v || '').trim().toLowerCase())
-        .filter(Boolean);
-      const rawEmpKey = candidateIds[0] || '';
-      const leaveEmail = String(
-        lr?.employee_email || lr?.employeeEmail || lr?.requester_email || ''
-      )
-        .trim()
-        .toLowerCase();
-      if (!rawEmpKey && !leaveEmail) return;
-
-      const empKey =
-        candidateIds.find((id) => staffMap.has(id)) ||
-        candidateIds.map((id) => empKeyByUserId.get(id)).find(Boolean) ||
-        (leaveEmail ? empKeyByEmail.get(leaveEmail) : undefined) ||
-        rawEmpKey;
-      if (
-        filterIdSet &&
-        !filterIdSet.has(empKey) &&
-        !candidateIds.some((id) => filterIdSet.has(id))
-      ) {
-        return;
-      }
-
-      // Split cross-year spans at Dec 31 / Jan 1 so only working days inside targetYear count
-      const days = calculateWorkingDaysInYear(
-        lr.start_date,
-        lr.end_date,
-        targetYear,
-        options.configuredHolidays
-      );
-      if (days <= 0) return;
-
-      const display = getLeaveDisplayStatus(lr);
-      const isAnnual = isAnnualLeaveCategory(lr.leave_type);
-
-      if (display.statusBucket === 'Approved') {
-        if (isAnnual) {
-          usedAnnualByEmp.set(empKey, (usedAnnualByEmp.get(empKey) || 0) + days);
-        } else {
-          otherUsedByEmp.set(empKey, (otherUsedByEmp.get(empKey) || 0) + days);
-        }
-      } else if (display.statusBucket === 'Pending' && isAnnual) {
-        pendingAnnualByEmp.set(empKey, (pendingAnnualByEmp.get(empKey) || 0) + days);
-      }
-
-      // Do not fabricate a phantom "Firm Staff" staffMap entry for orphaned/unmatched leave_requests
-    });
-
-    const balances: StaffLeaveBalance[] = [];
-    const byEmployeeId: Record<string, StaffLeaveBalance> = {};
-    const byEmail: Record<string, StaffLeaveBalance> = {};
-    const initialAllocationsForYear =
-      loadedInitialAllocations.length > 0
-        ? loadedInitialAllocations
-        : readCachedInitialLeaveAllocations();
-    const adjustmentsForYear =
-      loadedAdjustments.length > 0
-        ? loadedAdjustments
-        : readCachedLeaveBalanceAdjustments();
-
-    staffMap.forEach((member, empKey) => {
-      const archivedAnnualSnap = annualSnapshotByEmp.get(empKey);
-      const useArchivedSnapshot = Boolean(
-        archivedAnnualSnap && (isHistoricalYear || archivedAnnualSnap.status === 'closed')
-      );
-
-      const memberKeys = [member.employee_id, member.email || ''].filter(Boolean);
-      const initialAlloc = findMatchingInitialAllocation(
-        initialAllocationsForYear,
-        memberKeys,
-        targetYear,
-        'annual'
-      );
-      const matchingAdjustments = getMatchingLeaveAdjustments(
-        adjustmentsForYear,
-        memberKeys,
-        targetYear,
-        'annual'
-      );
-      const adjustedDays = matchingAdjustments.reduce((sum, a) => sum + a.delta_days, 0);
-
-      let entitlementDays: number;
-      const carryOverDays = 0;
-      let usedDays: number;
-      let pendingDays: number;
-      let remainingDays: number;
-
-      if (useArchivedSnapshot && archivedAnnualSnap) {
-        const baseDays = initialAlloc
-          ? initialAlloc.allocated_days
-          : archivedAnnualSnap.permitted_days;
-        entitlementDays = Math.max(0, baseDays + adjustedDays);
-        usedDays = archivedAnnualSnap.days_taken;
-        pendingDays = isHistoricalYear ? 0 : pendingAnnualByEmp.get(empKey) || 0;
-        remainingDays = Math.max(0, entitlementDays - usedDays);
-      } else {
-        const baseDays = initialAlloc ? initialAlloc.allocated_days : defaultEntitlement;
-        entitlementDays = Math.max(0, baseDays + adjustedDays);
-        usedDays = usedAnnualByEmp.get(empKey) || 0;
-        pendingDays = pendingAnnualByEmp.get(empKey) || 0;
-        remainingDays = Math.max(0, entitlementDays - usedDays);
-      }
-
-      const otherUsedDays = otherUsedByEmp.get(empKey) || 0;
-      const remainingPercent =
-        entitlementDays > 0
-          ? Math.min(100, Math.max(0, Math.round((remainingDays / entitlementDays) * 100)))
-          : 0;
-
-      const record: StaffLeaveBalance = {
-        employee_id: member.employee_id,
-        email: member.email,
-        full_name: member.full_name,
-        job_title: member.job_title,
-        department: member.department,
-        year: targetYear,
-        annual_entitlement: entitlementDays,
-        carry_over_days: carryOverDays,
-        used_days: usedDays,
-        pending_days: pendingDays,
-        other_used_days: otherUsedDays,
-        remaining_days: remainingDays,
-        remaining_percent: remainingPercent,
-      };
-
-      balances.push(record);
-      byEmployeeId[empKey] = record;
-      if (record.email) {
-        byEmail[record.email.trim().toLowerCase()] = record;
-      }
-    });
-
-    balances.sort((a, b) => a.full_name.localeCompare(b.full_name));
-
-    return {
-      success: true,
-      balances,
-      byEmployeeId,
-      byEmail,
-      error: leavesRes.error ? leavesRes.error.message : null,
-    };
-  } catch (err: any) {
-    return {
-      success: false,
-      balances: [],
-      byEmployeeId: {},
-      byEmail: {},
-      error: err?.message || 'Unexpected error while fetching staff leave balances.',
-    };
-  }
+  return {
+    success: res.success,
+    balances,
+    byEmployeeId,
+    byEmail,
+    error: res.error,
+  };
 }
 
 /**

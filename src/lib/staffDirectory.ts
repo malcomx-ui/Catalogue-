@@ -979,14 +979,16 @@ export function mergeUnifiedStaffRecords(
     const rawL2 = resolveApproverBoolean('is_level2_approver', 'isLevel2Approver');
     const rawFinal = resolveApproverBoolean('is_final_approver', 'isFinalApprover');
     const resolveCanApproveLeave = (): boolean | undefined => {
-      if (ov.can_approve_leave !== undefined || ov.canApproveLeave !== undefined) {
-        return Boolean(ov.can_approve_leave ?? ov.canApproveLeave);
-      }
       const empFlagMs = Date.parse(String(e?.approverFlagsUpdatedAt || '')) || 0;
       const userFlagMs = Date.parse(String(u?.approverFlagsUpdatedAt || '')) || 0;
       const empUpdatedMs = Date.parse(String(e?.updated || e?.updated_at || '')) || 0;
+      const ovUpdatedMs = Date.parse(String(ov?.approverFlagsUpdatedAt || ov?.updatedAt || '')) || 0;
       const hasEmpCan = typeof e.can_approve_leave === 'boolean' || typeof e.canApproveLeave === 'boolean';
       const hasUserCan = typeof u.can_approve_leave === 'boolean' || typeof u.canApproveLeave === 'boolean';
+      const hasOvCan = ov.can_approve_leave !== undefined || ov.canApproveLeave !== undefined;
+      if (hasOvCan && (!hasEmpCan || (ovUpdatedMs > 0 && ovUpdatedMs > empUpdatedMs + 5000))) {
+        return Boolean(ov.can_approve_leave ?? ov.canApproveLeave);
+      }
       if (hasEmpCan && hasUserCan) {
         if (userFlagMs > empFlagMs && userFlagMs >= empUpdatedMs - 5000) {
           return Boolean(u.can_approve_leave ?? u.canApproveLeave);

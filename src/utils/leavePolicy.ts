@@ -1920,21 +1920,28 @@ function classifyLeaveStatusBucket(lr: {
   // 2. Explicit terminal Approved status from PocketBase takes precedence over stale local pending cache
   if (
     rowStageNorm === 'approved' ||
-    ((statusNorm === 'approved' || statusNorm === 'active' || statusNorm === 'on leave') &&
+    rowStageNorm === 'final_approved' ||
+    ((statusNorm === 'approved' ||
+      statusNorm === 'final approved' ||
+      statusNorm === 'final_approved' ||
+      statusNorm === 'active' ||
+      statusNorm === 'on leave') &&
       rowStageNorm !== 'level1_approved' &&
-      rowStageNorm !== 'awaiting_final_approval')
+      rowStageNorm !== 'awaiting_final_approval' &&
+      rowStageNorm !== 'forwarded')
   ) {
     return 'approved';
   }
 
   // 3. Explicit multi-stage workflow states
   const effectiveStage = rowStageNorm || storedStageNorm;
-  if (effectiveStage === 'approved') return 'approved';
+  if (effectiveStage === 'approved' || effectiveStage === 'final_approved') return 'approved';
   if (effectiveStage === 'rejected' || effectiveStage === 'declined') return 'other';
   if (
     effectiveStage === 'pending_level1' ||
     effectiveStage === 'level1_approved' ||
-    effectiveStage === 'awaiting_final_approval'
+    effectiveStage === 'awaiting_final_approval' ||
+    effectiveStage === 'forwarded'
   ) {
     return 'pending';
   }
@@ -1945,11 +1952,89 @@ function classifyLeaveStatusBucket(lr: {
     statusNorm === 'level 1 approved' ||
     statusNorm === 'awaiting final approval' ||
     statusNorm === 'level1_approved' ||
-    statusNorm === 'awaiting_final_approval'
+    statusNorm === 'awaiting_final_approval' ||
+    statusNorm === 'forwarded'
   ) {
     return 'pending';
   }
   return 'other';
+}
+
+function resolvePolicyLeaveDates(lr: any): { startDate: string; endDate: string } {
+  if (!lr || typeof lr !== 'object') return { startDate: '', endDate: '' };
+  const normDate = (raw: any): string => {
+    const parts = extractBirthDateParts(raw);
+    const iso = formatCalendarIsoDate(parts);
+    if (iso) return iso;
+    const fallback = String(raw || '').trim().slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(fallback) ? fallback : '';
+  };
+  const startDate = normDate(
+    lr.start_date || lr.startDate || lr.from_date || lr.fromDate || lr.leave_start_date || lr.date_from
+  );
+  const rawEnd = normDate(
+    lr.end_date || lr.endDate || lr.to_date || lr.toDate || lr.leave_end_date || lr.date_to
+  );
+  const rawReturn = normDate(
+    lr.return_date || lr.returnDate || lr.resumption_date || lr.resumptionDate
+  );
+  let endDate = rawEnd || rawReturn || startDate;
+  if (startDate && endDate && endDate < startDate) {
+    endDate = startDate;
+  }
+  return { startDate, endDate };
+}
+
+function deduplicateLeaveReportInputs(
+  list: LeaveReportRequestInput[] | undefined
+): LeaveReportRequestInput[] {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const byId = new Map<string, LeaveReportRequestInput>();
+  const noId: LeaveReportRequestInput[] = [];
+  const rankBucket = (item: LeaveReportRequestInput): number => {
+    const b = classifyLeaveStatusBucket(item);
+    if (b === 'approved') return 3;
+    if (b === 'other') return 2;
+    return 1;
+  };
+  const freshnessMs = (item: any): number => {
+    const cands = [
+      item?.final_decided_at,
+      item?.forwarded_at,
+      item?.cancelled_at,
+      item?.level1_decided_at,
+      item?.updated_at,
+      item?.updated,
+      item?.created_at,
+      item?.created,
+    ];
+    let best = 0;
+    for (const c of cands) {
+      if (!c) continue;
+      const ms = Date.parse(String(c));
+      if (Number.isFinite(ms) && ms > best) best = ms;
+    }
+    return best;
+  };
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim();
+    if (!id) {
+      noId.push(item);
+      continue;
+    }
+    const prev = byId.get(id);
+    if (!prev) {
+      byId.set(id, item);
+      continue;
+    }
+    const prevRank = rankBucket(prev);
+    const nextRank = rankBucket(item);
+    if (nextRank > prevRank || (nextRank === prevRank && freshnessMs(item) >= freshnessMs(prev))) {
+      byId.set(id, { ...prev, ...item });
+    }
+  }
+  return [...Array.from(byId.values()), ...noId];
 }
 
 export interface EmployeeLeaveTypeBalanceRow {
@@ -1976,6 +2061,7 @@ export interface EmployeeLeaveTypeBalanceRow {
   approvedDays: number;
   pendingDays: number;
   remainingDays: number;
+  projectedRemainingDays: number;
   utilizationPercent: number;
   exceedsLimit: boolean;
   fromSnapshot?: boolean;
@@ -2105,10 +2191,11 @@ export function buildLeaveBalanceReport(params: {
   const approvedByEmpType = new Map<string, number>();
   const pendingByEmpType = new Map<string, number>();
 
-  (params.leaveRequests || []).forEach((lr) => {
+  deduplicateLeaveReportInputs(params.leaveRequests).forEach((lr) => {
+    const { startDate: lrStart, endDate: lrEnd } = resolvePolicyLeaveDates(lr);
     const daysInYear = calculateWorkingDaysInYear(
-      lr.start_date,
-      lr.end_date,
+      lrStart,
+      lrEnd,
       targetYear,
       params.configuredHolidays
     );
@@ -2122,6 +2209,7 @@ export function buildLeaveBalanceReport(params: {
       lr.employee_id,
       rawLr.requester_employee_id,
       rawLr.requester_user_id,
+      rawLr.user_id,
       lr.employeeEmail,
       rawLr.employee_email,
       rawLr.requester_email,
@@ -2219,6 +2307,7 @@ export function buildLeaveBalanceReport(params: {
       }
 
       const totalEnt = Math.max(0, permittedDays + adjustedDays + carryOverDays);
+      const projectedRemainingDays = Math.max(0, totalEnt - approvedDays - pendingDays);
       const exceedsLimit = totalEnt > 0 && approvedDays + pendingDays > totalEnt;
       const utilizationPercent =
         totalEnt > 0 ? Math.min(100, Math.round((approvedDays / totalEnt) * 100)) : 0;
@@ -2247,6 +2336,7 @@ export function buildLeaveBalanceReport(params: {
         approvedDays,
         pendingDays,
         remainingDays,
+        projectedRemainingDays,
         utilizationPercent,
         exceedsLimit,
         fromSnapshot: useArchivedSnapshot,
@@ -2394,17 +2484,28 @@ export function checkLeaveBalanceWarning(params: {
     let alreadyPending = 0;
 
     if (targetKeys.size > 0) {
-      (params.leaveRequests || []).forEach((lr) => {
-        const lrEmp = String(lr.employee_id || '').trim().toLowerCase();
-        const lrEmail = String(lr.employeeEmail || '').trim().toLowerCase();
-        if (!targetKeys.has(lrEmp) && !(lrEmail && targetKeys.has(lrEmail))) return;
+      deduplicateLeaveReportInputs(params.leaveRequests).forEach((lr) => {
+        const rawLr = lr as any;
+        const lrCandidateKeys = [
+          lr.employee_id,
+          rawLr.requester_employee_id,
+          rawLr.requester_user_id,
+          rawLr.user_id,
+          lr.employeeEmail,
+          rawLr.employee_email,
+          rawLr.requester_email,
+        ]
+          .map((k) => String(k || '').trim().toLowerCase())
+          .filter(Boolean);
+        if (!lrCandidateKeys.some((k) => targetKeys.has(k))) return;
 
         const lrPolicy = matchLeaveTypePolicy(lr.leave_type, policies);
         if (!lrPolicy || lrPolicy.code !== policy.code) return;
 
+        const { startDate: lrStart, endDate: lrEnd } = resolvePolicyLeaveDates(lr);
         const daysInYr = calculateWorkingDaysInYear(
-          lr.start_date,
-          lr.end_date,
+          lrStart,
+          lrEnd,
           yr,
           params.configuredHolidays
         );
