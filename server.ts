@@ -255,22 +255,31 @@ async function pbWriteEmployeeWithFieldPruning(
   body: Record<string, any>
 ): Promise<{ ok: boolean; status: number; data: any | null; error?: string }> {
   let attemptBody: Record<string, any> = { ...body };
+  const roleFallbackQueue = attemptBody.role
+    ? getServerSchemaFallbackRoles(
+        String(attemptBody.role || '').trim().toLowerCase(),
+        String(attemptBody.role_title || '').trim().toLowerCase()
+      )
+    : [];
   let res = await pbRequest<any>(endpoint, { method, token, body: attemptBody });
-  for (let attempt = 0; attempt < 8; attempt++) {
+  for (let attempt = 0; attempt < 10; attempt++) {
     if (res.ok || res.status !== 400 || !res.data?.data || typeof res.data.data !== 'object') {
       break;
     }
     const rejectedFields = Object.keys(res.data.data);
     if (rejectedFields.length === 0) break;
-    let removedAny = false;
+    let changed = false;
     const pruned = { ...attemptBody };
     rejectedFields.forEach((f) => {
-      if (!['full_name', 'first_name', 'last_name', 'email'].includes(f) && f in pruned) {
+      if (f === 'role' && roleFallbackQueue.length > 0) {
+        pruned.role = roleFallbackQueue.shift();
+        changed = true;
+      } else if (!['full_name', 'first_name', 'last_name', 'email'].includes(f) && f in pruned) {
         delete pruned[f];
-        removedAny = true;
+        changed = true;
       }
     });
-    if (!removedAny) break;
+    if (!changed) break;
     attemptBody = pruned;
     res = await pbRequest<any>(endpoint, { method, token, body: attemptBody });
   }
@@ -1523,9 +1532,13 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
               cleanPbRoleInput.toLowerCase() !== 'user') ||
             cleanPbRoleTitleInput
         );
+        const prevSuperAdminMs = Date.parse(String(prev.superAdminUpdatedAt || '')) || 0;
+        const effectivePrevMs = Math.max(prevUpdatedMs, prevSuperAdminMs);
         const preferPrevRole = Boolean(
           (cleanPrevRoleInput || cleanPrevTitleInput) &&
-            (prevUpdatedMs > pbUpdatedMs + 2000 || !pbHasExplicitRole)
+            (effectivePrevMs > pbUpdatedMs + 2000 ||
+              (prevSuperAdminMs > 0 && prevSuperAdminMs >= pbUpdatedMs - 5000) ||
+              !pbHasExplicitRole)
         );
         const resolvedRMeta = preferPrevRole
           ? resolveCanonicalRole(cleanPrevRoleInput, cleanPrevTitleInput, prev.isSuperAdmin ?? p.is_super_admin, em)
@@ -1553,6 +1566,10 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
         const nextJobTitle =
           cleanPbJobTitleInput || sanitizeRoleValueServer(prev.jobTitle || prev.job_title);
         const nextSuspended = p.is_suspended !== undefined ? Boolean(p.is_suspended) : Boolean(prev.isSuspended ?? prev.is_suspended);
+        const preservedUpdatedAt =
+          effectivePrevMs > pbUpdatedMs
+            ? prev.updatedAt || prev.updated_at || new Date(effectivePrevMs).toISOString()
+            : p.updated || p.updated_at || prev.updatedAt || new Date().toISOString();
         const nextUser = {
           ...prev,
           id: prev.id === 'user-admin' ? prev.id : pid || prev.id,
@@ -1562,12 +1579,26 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           email: em || prev.email,
           role: resolvedRMeta.role,
           roleId: resolvedRMeta.roleId,
+          role_id: resolvedRMeta.roleId,
           roleTitle: nextRoleTitle,
+          role_title: nextRoleTitle,
           ...(nextJobTitle ? { jobTitle: nextJobTitle, job_title: nextJobTitle } : {}),
           branchId: bMeta.id,
+          branch_id: bMeta.id,
           branchName: bMeta.name,
+          branch_name: bMeta.name,
           isSuperAdmin: resolvedRMeta.isSuperAdmin,
-          isBranchAdmin: p.is_branch_admin !== undefined ? Boolean(p.is_branch_admin) : prev.isBranchAdmin,
+          is_super_admin: resolvedRMeta.isSuperAdmin,
+          isBranchAdmin: preferPrevRole && prev.isBranchAdmin !== undefined
+            ? Boolean(prev.isBranchAdmin)
+            : p.is_branch_admin !== undefined
+            ? Boolean(p.is_branch_admin)
+            : prev.isBranchAdmin,
+          is_branch_admin: preferPrevRole && prev.isBranchAdmin !== undefined
+            ? Boolean(prev.isBranchAdmin)
+            : p.is_branch_admin !== undefined
+            ? Boolean(p.is_branch_admin)
+            : prev.isBranchAdmin,
           isLevel1Approver: nextL1,
           is_level1_approver: nextL1,
           isLevel2Approver: nextL2,
@@ -1590,7 +1621,8 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           is_system_user: true,
           ...(p.employee_id ? { employee_id: p.employee_id, employeeId: p.employee_id } : {}),
           ...(dob ? { date_of_birth: dob, dateOfBirth: dob } : {}),
-          updatedAt: p.updated || p.updated_at || prev.updatedAt || new Date().toISOString(),
+          ...(prev.superAdminUpdatedAt ? { superAdminUpdatedAt: prev.superAdminUpdatedAt } : {}),
+          updatedAt: preservedUpdatedAt,
         };
         if (JSON.stringify(nextUser) !== JSON.stringify(prev)) {
           existing[idx] = nextUser;
@@ -3437,7 +3469,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     const actorEmail = String(verifiedPbActor?.email || actor.email || '').trim().toLowerCase();
     const actorId = String(verifiedPbActor?.id || actor.id || '').trim();
 
-    const existingDbUser = (db.users || []).find(
+    const existingDbUser: any = (db.users || []).find(
       (u: any) =>
         (targetId && u.id === targetId) ||
         (resolvedEmail && u.email?.toLowerCase() === resolvedEmail) ||
@@ -3448,21 +3480,51 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     const lookupPreviousEmail = prevEmail || (existingDbUser?.email || '').trim().toLowerCase();
 
     // 1. Resolve existing PocketBase user record (prefer server superuser token when caller is verified Super Admin)
-    let authUserId: string | null = targetId && !targetId.startsWith('user-') ? targetId : null;
+    let authUserId: string | null =
+      (targetId && !targetId.startsWith('user-') ? targetId : null) ||
+      (existingDbUser?.pbUserId && /^[a-zA-Z0-9]{15}$/.test(String(existingDbUser.pbUserId))
+        ? String(existingDbUser.pbUserId)
+        : null);
     let existingProfile: any = null;
     const superuserToken = actorIsSuperAdmin && verifiedPbActor ? await getPbSuperuserToken() : null;
     const effectivePbToken = superuserToken || verifiedSession?.token || '';
 
     if (effectivePbToken) {
       try {
-        if (authUserId) {
+        const candidateIds = Array.from(
+          new Set(
+            [authUserId, existingDbUser?.pbUserId, existingDbUser?.id]
+              .map((v) => String(v || '').trim())
+              .filter((v) => v && !v.startsWith('user-'))
+          )
+        );
+        for (const cid of candidateIds) {
           const directGet = await pbRequest<any>(
-            `/api/collections/users/records/${encodeURIComponent(authUserId)}`,
+            `/api/collections/users/records/${encodeURIComponent(cid)}`,
             { token: effectivePbToken }
           );
           if (directGet.ok && directGet.data?.id) {
             existingProfile = directGet.data;
             authUserId = String(directGet.data.id);
+            break;
+          }
+        }
+        if (!existingProfile && (effectiveEmail || lookupPreviousEmail)) {
+          const emailCandidates = Array.from(new Set([effectiveEmail, lookupPreviousEmail].filter(Boolean)));
+          for (const emCandidate of emailCandidates) {
+            const filterQs = new URLSearchParams({
+              filter: `email="${escapePbFilter(emCandidate)}"`,
+              perPage: '1',
+            }).toString();
+            const filteredRes = await pbRequest<{ items?: any[] }>(
+              `/api/collections/users/records?${filterQs}`,
+              { token: effectivePbToken }
+            );
+            if (filteredRes.ok && Array.isArray(filteredRes.data?.items) && filteredRes.data.items[0]?.id) {
+              existingProfile = filteredRes.data.items[0];
+              authUserId = String(existingProfile.id);
+              break;
+            }
           }
         }
         if (!existingProfile) {
@@ -3784,9 +3846,11 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       });
     }
 
-    // 3. Update in-memory and server_data/firm_database.json
+    // 3. Sync PocketBase `employees` first (when applicable) so authoritative post-write timestamps stay ahead of PB timestamps
+    let employeeUpdated = false;
+    let employeeError: string | null = null;
+    let resolvedSyncedEmployeeId: string | null = null;
     const finalRecordId = completeProfile?.id || authUserId || existingDbUser?.id || randomUUID();
-    let foundInDb = false;
     const hasApproverFlagWrite = Boolean(
       actorIsSuperAdmin &&
         (isLevel1Approver !== undefined ||
@@ -3807,6 +3871,123 @@ const handleUserUpdate = async (req: Request, res: Response) => {
               (isFinalApprover ?? is_final_approver)
           )
       : undefined;
+
+    const shouldSyncEmployeeMirror = Boolean(
+      hasApproverFlagWrite ||
+        (actorIsSuperAdmin &&
+          (rawRoleId ||
+            rawRoleTitle ||
+            hasExplicitJobTitle ||
+            isSuperInput !== undefined ||
+            isBranchInput !== undefined ||
+            rawBranchId ||
+            rawBranchName ||
+            resolvedName ||
+            isSuspended !== undefined ||
+            is_suspended !== undefined)) ||
+        rawBranchId ||
+        rawBranchName ||
+        resolvedName
+    );
+    let pbEmpPatchData: any = null;
+    let pbEmpTargetId = String(
+      req.body?.employeeId ||
+        req.body?.employee_id ||
+        existingProfile?.employee_id ||
+        (existingDbUser as any)?.employeeId ||
+        (existingDbUser as any)?.employee_id ||
+        ''
+    ).trim();
+    const syncedEmpNameParts = finalFullName ? finalFullName.split(/\s+/).filter(Boolean) : [];
+    const syncedRolePatch: Record<string, any> = {
+      role: roleMeta.role,
+      role_id: roleMeta.roleId,
+      role_title: roleMeta.roleTitle,
+      ...(actorIsSuperAdmin && hasExplicitJobTitle ? { job_title: rawJobTitle } : {}),
+      ...(rawBranchId || rawBranchName
+        ? {
+            branch_id: branchMeta.id,
+            branch_name: branchMeta.name,
+          }
+        : {}),
+      ...(finalFullName
+        ? {
+            full_name: finalFullName,
+            ...(syncedEmpNameParts[0] ? { first_name: syncedEmpNameParts[0] } : {}),
+            ...(syncedEmpNameParts.length > 1
+              ? { last_name: syncedEmpNameParts.slice(1).join(' ') }
+              : {}),
+          }
+        : {}),
+      ...(actorIsSuperAdmin && (isSuspended !== undefined || is_suspended !== undefined)
+        ? {
+            status: Boolean(isSuspended ?? is_suspended) ? 'Inactive' : 'Active',
+            is_active: !Boolean(isSuspended ?? is_suspended),
+          }
+        : {}),
+    };
+
+    if (shouldSyncEmployeeMirror && effectivePbToken) {
+      try {
+        if (!/^[a-zA-Z0-9]{15}$/.test(pbEmpTargetId)) {
+          const pbEmpsList = await pbListCollection<any>('employees', effectivePbToken);
+          const matchedPbEmp = pbEmpsList.find((e: any) => {
+            const eid = String(e?.id || '').trim();
+            const euid = String(e?.user_id || '').trim();
+            const eem = String(e?.email || '').trim().toLowerCase();
+            return Boolean(
+              (finalRecordId && (euid === finalRecordId || eid === finalRecordId)) ||
+                (targetId && (euid === targetId || eid === targetId)) ||
+                (finalEmail && eem === finalEmail) ||
+                (lookupPreviousEmail && eem === lookupPreviousEmail)
+            );
+          });
+          if (matchedPbEmp?.id && /^[a-zA-Z0-9]{15}$/.test(String(matchedPbEmp.id))) {
+            pbEmpTargetId = String(matchedPbEmp.id);
+          }
+        }
+        if (/^[a-zA-Z0-9]{15}$/.test(pbEmpTargetId)) {
+          resolvedSyncedEmployeeId = pbEmpTargetId;
+          const empPatchBody: Record<string, any> = {
+            ...syncedRolePatch,
+            ...(computedCanApproveLeave !== undefined
+              ? { can_approve_leave: Boolean(computedCanApproveLeave) }
+              : {}),
+            ...(isLevel1Approver !== undefined || is_level1_approver !== undefined
+              ? { is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
+              : {}),
+            ...(isLevel2Approver !== undefined || is_level2_approver !== undefined
+              ? { is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
+              : {}),
+            ...(isFinalApprover !== undefined || is_final_approver !== undefined
+              ? { is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
+              : {}),
+          };
+          const empPatchRes = await pbWriteEmployeeWithFieldPruning(
+            'PATCH',
+            `/api/collections/employees/records/${encodeURIComponent(pbEmpTargetId)}`,
+            effectivePbToken,
+            empPatchBody
+          );
+          if (empPatchRes.ok && empPatchRes.data?.id) {
+            employeeUpdated = true;
+            pbEmpPatchData = empPatchRes.data;
+            resolvedSyncedEmployeeId = String(empPatchRes.data.id);
+          } else {
+            employeeError = formatServerPbError(empPatchRes, 'PocketBase employees update failed.');
+          }
+        }
+      } catch (empErr: any) {
+        employeeError = empErr?.message || 'PocketBase employees sync failed.';
+      }
+    }
+
+    // Compute authoritative post-write timestamp AFTER PocketBase writes so Super Admin edits always win over stale or schema-fallback PB timestamps
+    const pbUserUpdatedMs = Date.parse(String(completeProfile?.updated || completeProfile?.updated_at || '')) || 0;
+    const pbEmpUpdatedMs = Date.parse(String(pbEmpPatchData?.updated || pbEmpPatchData?.updated_at || '')) || 0;
+    const postWriteMs = Math.max(Date.now(), pbUserUpdatedMs + 1000, pbEmpUpdatedMs + 1000);
+    const postWriteIso = new Date(postWriteMs).toISOString();
+
     const nextApproverFlagsPatch: Record<string, any> = hasApproverFlagWrite
       ? {
           ...(isLevel1Approver !== undefined || is_level1_approver !== undefined
@@ -3833,10 +4014,11 @@ const handleUserUpdate = async (req: Request, res: Response) => {
                 can_approve_leave: computedCanApproveLeave,
               }
             : {}),
-          approverFlagsUpdatedAt: nowIso,
+          approverFlagsUpdatedAt: postWriteIso,
         }
       : {};
 
+    let foundInDb = false;
     db.users = (db.users || []).map((u: any) => {
       if (
         (targetId && u.id === targetId) ||
@@ -3852,18 +4034,26 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         return {
           ...u,
           id: finalRecordId,
+          ...(authUserId ? { pbUserId: authUserId } : {}),
           name: finalFullName || u.name,
+          full_name: finalFullName || u.full_name || u.name,
           email: finalEmail || u.email,
           role: roleMeta.role,
           roleId: roleMeta.roleId,
+          role_id: roleMeta.roleId,
           roleTitle: roleMeta.roleTitle,
+          role_title: roleMeta.roleTitle,
           ...(actorIsSuperAdmin && hasExplicitJobTitle
             ? { jobTitle: rawJobTitle, job_title: rawJobTitle }
             : {}),
           branchName: branchMeta.name,
+          branch_name: branchMeta.name,
           branchId: branchMeta.id,
+          branch_id: branchMeta.id,
           isSuperAdmin: roleMeta.isSuperAdmin,
+          is_super_admin: roleMeta.isSuperAdmin,
           isBranchAdmin: roleMeta.isBranchAdmin,
+          is_branch_admin: roleMeta.isBranchAdmin,
           can_import_mortgages: finalCanImportMortgages,
           canImportMortgages: finalCanImportMortgages,
           isSuspended: nextSuspendedVal,
@@ -3875,13 +4065,17 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           has_user_account: true,
           isSystemUser: true,
           is_system_user: true,
+          ...(resolvedSyncedEmployeeId
+            ? { employeeId: resolvedSyncedEmployeeId, employee_id: resolvedSyncedEmployeeId }
+            : {}),
           suspendedReason: suspendedReason !== undefined ? suspendedReason : suspended_reason !== undefined ? suspended_reason : u.suspendedReason,
           password: trimmedPassword || u.password,
           temporaryPassword: trimmedPassword ? undefined : u.temporaryPassword,
           mustChangePassword: finalMustChange !== undefined ? finalMustChange : u.mustChangePassword,
           advocateRollNo: advocateRollNo || advocate_roll_no || u.advocateRollNo,
           ...nextApproverFlagsPatch,
-          updatedAt: nowIso,
+          ...(actorIsSuperAdmin ? { superAdminUpdatedAt: postWriteIso } : {}),
+          updatedAt: postWriteIso,
           profileSynced: profileUpdated,
         };
       }
@@ -3892,18 +4086,26 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       const initSuspendedVal = actorIsSuperAdmin ? Boolean(isSuspended ?? is_suspended) : false;
       db.users.push({
         id: finalRecordId,
+        ...(authUserId ? { pbUserId: authUserId } : {}),
         name: finalFullName || finalEmail.split('@')[0],
+        full_name: finalFullName || finalEmail.split('@')[0],
         email: finalEmail,
         role: roleMeta.role,
         roleId: roleMeta.roleId,
+        role_id: roleMeta.roleId,
         roleTitle: roleMeta.roleTitle,
+        role_title: roleMeta.roleTitle,
         ...(actorIsSuperAdmin && hasExplicitJobTitle
           ? { jobTitle: rawJobTitle, job_title: rawJobTitle }
           : {}),
         branchId: branchMeta.id,
+        branch_id: branchMeta.id,
         branchName: branchMeta.name,
+        branch_name: branchMeta.name,
         isSuperAdmin: roleMeta.isSuperAdmin,
+        is_super_admin: roleMeta.isSuperAdmin,
         isBranchAdmin: roleMeta.isBranchAdmin,
+        is_branch_admin: roleMeta.isBranchAdmin,
         can_import_mortgages: finalCanImportMortgages,
         canImportMortgages: finalCanImportMortgages,
         isSuspended: initSuspendedVal,
@@ -3915,70 +4117,21 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         has_user_account: true,
         isSystemUser: true,
         is_system_user: true,
+        ...(resolvedSyncedEmployeeId
+          ? { employeeId: resolvedSyncedEmployeeId, employee_id: resolvedSyncedEmployeeId }
+          : {}),
         password: trimmedPassword || defaultRolePassword(roleMeta.roleId),
         mustChangePassword: Boolean(finalMustChange),
         advocateRollNo: advocateRollNo || advocate_roll_no || '',
         ...nextApproverFlagsPatch,
-        updatedAt: nowIso,
+        ...(actorIsSuperAdmin ? { superAdminUpdatedAt: postWriteIso } : {}),
+        updatedAt: postWriteIso,
         profileSynced: profileUpdated,
       } as any);
     }
 
-    // Keep server-mirrored HR employees AND PocketBase `employees` aligned whenever role, branch, name, status, job title, or approver flags are updated via Super Admin user edit
-    const shouldSyncEmployeeMirror = Boolean(
-      hasApproverFlagWrite ||
-        (actorIsSuperAdmin &&
-          (rawRoleId ||
-            rawRoleTitle ||
-            hasExplicitJobTitle ||
-            isSuperInput !== undefined ||
-            isBranchInput !== undefined ||
-            rawBranchId ||
-            rawBranchName ||
-            resolvedName ||
-            isSuspended !== undefined ||
-            is_suspended !== undefined)) ||
-        rawBranchId ||
-        rawBranchName ||
-        resolvedName
-    );
+    // Mirror updated employee into server_data/firm_database.json (db.employees)
     if (shouldSyncEmployeeMirror) {
-      let pbEmpTargetId = String(
-        req.body?.employeeId ||
-          req.body?.employee_id ||
-          existingProfile?.employee_id ||
-          (existingDbUser as any)?.employeeId ||
-          (existingDbUser as any)?.employee_id ||
-          ''
-      ).trim();
-      const syncedEmpNameParts = finalFullName ? finalFullName.split(/\s+/).filter(Boolean) : [];
-      const syncedRolePatch: Record<string, any> = {
-        role: roleMeta.role,
-        role_id: roleMeta.roleId,
-        role_title: roleMeta.roleTitle,
-        ...(actorIsSuperAdmin && hasExplicitJobTitle ? { job_title: rawJobTitle } : {}),
-        ...(rawBranchId || rawBranchName
-          ? {
-              branch_id: branchMeta.id,
-              branch_name: branchMeta.name,
-            }
-          : {}),
-        ...(finalFullName
-          ? {
-              full_name: finalFullName,
-              ...(syncedEmpNameParts[0] ? { first_name: syncedEmpNameParts[0] } : {}),
-              ...(syncedEmpNameParts.length > 1
-                ? { last_name: syncedEmpNameParts.slice(1).join(' ') }
-                : {}),
-            }
-          : {}),
-        ...(actorIsSuperAdmin && (isSuspended !== undefined || is_suspended !== undefined)
-          ? {
-              status: Boolean(isSuspended ?? is_suspended) ? 'Inactive' : 'Active',
-              is_active: !Boolean(isSuspended ?? is_suspended),
-            }
-          : {}),
-      };
       const mirroredEmps: any[] = Array.isArray((db as any).employees) ? [...(db as any).employees] : [];
       let matchedEmpInDb = false;
       const updatedMirroredEmps = mirroredEmps.map((emp: any) => {
@@ -3993,11 +4146,9 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           (lookupPreviousEmail && empEmail === lookupPreviousEmail);
         if (!isMatch) return emp;
         matchedEmpInDb = true;
-        if (!pbEmpTargetId && /^[a-zA-Z0-9]{15}$/.test(empId)) {
-          pbEmpTargetId = empId;
-        }
         return {
           ...emp,
+          ...(pbEmpPatchData || {}),
           ...syncedRolePatch,
           ...(nextApproverFlagsPatch.can_approve_leave !== undefined
             ? { can_approve_leave: Boolean(nextApproverFlagsPatch.can_approve_leave) }
@@ -4011,70 +4162,29 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           ...(nextApproverFlagsPatch.is_final_approver !== undefined
             ? { is_final_approver: nextApproverFlagsPatch.is_final_approver }
             : {}),
-          ...(hasApproverFlagWrite ? { approverFlagsUpdatedAt: nowIso } : {}),
-          updated: nowIso,
+          ...(hasApproverFlagWrite ? { approverFlagsUpdatedAt: postWriteIso } : {}),
+          updated: postWriteIso,
         };
       });
       if (matchedEmpInDb) {
         (db as any).employees = updatedMirroredEmps;
-      }
-
-      if (effectivePbToken) {
-        try {
-          if (!/^[a-zA-Z0-9]{15}$/.test(pbEmpTargetId)) {
-            const pbEmpsList = await pbListCollection<any>('employees', effectivePbToken);
-            const matchedPbEmp = pbEmpsList.find((e: any) => {
-              const eid = String(e?.id || '').trim();
-              const euid = String(e?.user_id || '').trim();
-              const eem = String(e?.email || '').trim().toLowerCase();
-              return Boolean(
-                (finalRecordId && (euid === finalRecordId || eid === finalRecordId)) ||
-                  (targetId && (euid === targetId || eid === targetId)) ||
-                  (finalEmail && eem === finalEmail) ||
-                  (lookupPreviousEmail && eem === lookupPreviousEmail)
-              );
-            });
-            if (matchedPbEmp?.id && /^[a-zA-Z0-9]{15}$/.test(String(matchedPbEmp.id))) {
-              pbEmpTargetId = String(matchedPbEmp.id);
-            }
-          }
-          if (/^[a-zA-Z0-9]{15}$/.test(pbEmpTargetId)) {
-            const empPatchBody: Record<string, any> = {
-              ...syncedRolePatch,
-              ...(nextApproverFlagsPatch.can_approve_leave !== undefined
-                ? { can_approve_leave: Boolean(nextApproverFlagsPatch.can_approve_leave) }
-                : {}),
-              ...(nextApproverFlagsPatch.is_level1_approver !== undefined
-                ? { is_level1_approver: Boolean(nextApproverFlagsPatch.is_level1_approver) }
-                : {}),
-              ...(nextApproverFlagsPatch.is_level2_approver !== undefined
-                ? { is_level2_approver: Boolean(nextApproverFlagsPatch.is_level2_approver) }
-                : {}),
-              ...(nextApproverFlagsPatch.is_final_approver !== undefined
-                ? { is_final_approver: Boolean(nextApproverFlagsPatch.is_final_approver) }
-                : {}),
-            };
-            const empPatchRes = await pbWriteEmployeeWithFieldPruning(
-              'PATCH',
-              `/api/collections/employees/records/${encodeURIComponent(pbEmpTargetId)}`,
-              effectivePbToken,
-              empPatchBody
-            ).catch(() => ({ ok: false, status: 500, data: null }));
-            if (!matchedEmpInDb && empPatchRes.ok && empPatchRes.data?.id) {
-              const nextDbEmps = Array.isArray((db as any).employees) ? [...(db as any).employees] : [];
-              nextDbEmps.push({
-                ...empPatchRes.data,
-                ...syncedRolePatch,
-                ...nextApproverFlagsPatch,
-                ...(hasApproverFlagWrite ? { approverFlagsUpdatedAt: nowIso } : {}),
-                updated: nowIso,
-              });
-              (db as any).employees = nextDbEmps;
-            }
-          }
-        } catch {
-          // non-fatal PB employees sync
-        }
+      } else if (pbEmpPatchData?.id || resolvedSyncedEmployeeId) {
+        const nextDbEmps = [...mirroredEmps];
+        nextDbEmps.push({
+          ...(pbEmpPatchData || {
+            id: resolvedSyncedEmployeeId,
+            user_id: finalRecordId,
+            email: finalEmail,
+            has_user_account: true,
+            is_system_user: true,
+            is_employee: true,
+          }),
+          ...syncedRolePatch,
+          ...nextApproverFlagsPatch,
+          ...(hasApproverFlagWrite ? { approverFlagsUpdatedAt: postWriteIso } : {}),
+          updated: postWriteIso,
+        });
+        (db as any).employees = nextDbEmps;
       }
     }
     writeDatabase(db);
@@ -4110,6 +4220,14 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     const returnedProfile = completeProfile
       ? {
           ...completeProfile,
+          role: roleMeta.role,
+          role_id: roleMeta.roleId,
+          role_title: roleMeta.roleTitle,
+          branch_id: branchMeta.id,
+          branch_name: branchMeta.name,
+          is_super_admin: roleMeta.isSuperAdmin,
+          is_branch_admin: roleMeta.isBranchAdmin,
+          ...(resolvedSyncedEmployeeId ? { employee_id: resolvedSyncedEmployeeId } : {}),
           ...(actorIsSuperAdmin && hasExplicitJobTitle
             ? { job_title: rawJobTitle }
             : resolvedReturnedJobTitle
@@ -4125,6 +4243,8 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           suspended_reason: resolvedSuspendedReason,
           suspendedReason: resolvedSuspendedReason,
           ...nextApproverFlagsPatch,
+          updated_at: postWriteIso,
+          updatedAt: postWriteIso,
         }
       : {
           id: finalRecordId,
@@ -4133,6 +4253,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           role: roleMeta.role,
           role_id: roleMeta.roleId,
           role_title: roleMeta.roleTitle,
+          ...(resolvedSyncedEmployeeId ? { employee_id: resolvedSyncedEmployeeId } : {}),
           ...(resolvedReturnedJobTitle ? { job_title: resolvedReturnedJobTitle } : {}),
           branch_id: branchMeta.id,
           branch_name: branchMeta.name,
@@ -4149,7 +4270,8 @@ const handleUserUpdate = async (req: Request, res: Response) => {
           suspended_reason: resolvedSuspendedReason,
           suspendedReason: resolvedSuspendedReason,
           ...nextApproverFlagsPatch,
-          updated_at: nowIso,
+          updated_at: postWriteIso,
+          updatedAt: postWriteIso,
         };
 
     const returnedUser = {
@@ -4158,12 +4280,19 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       name: finalFullName,
       role: roleMeta.role,
       roleId: roleMeta.roleId,
+      role_id: roleMeta.roleId,
       roleTitle: roleMeta.roleTitle,
+      role_title: roleMeta.roleTitle,
+      ...(resolvedSyncedEmployeeId
+        ? { employeeId: resolvedSyncedEmployeeId, employee_id: resolvedSyncedEmployeeId }
+        : {}),
       ...(resolvedReturnedJobTitle
         ? { jobTitle: resolvedReturnedJobTitle, job_title: resolvedReturnedJobTitle }
         : {}),
       branchId: branchMeta.id,
+      branch_id: branchMeta.id,
       branchName: branchMeta.name,
+      branch_name: branchMeta.name,
       isSuperAdmin: roleMeta.isSuperAdmin,
       isBranchAdmin: roleMeta.isBranchAdmin,
       can_import_mortgages: finalCanImportMortgages,
@@ -4181,7 +4310,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       suspended_reason: resolvedSuspendedReason || undefined,
       advocateRollNo: advocateRollNo || advocate_roll_no || existingDbUser?.advocateRollNo || '',
       ...nextApproverFlagsPatch,
-      updatedAt: nowIso,
+      updatedAt: postWriteIso,
     };
 
     return res.json({
@@ -4193,6 +4322,10 @@ const handleUserUpdate = async (req: Request, res: Response) => {
       authError: profileError,
       profileUpdated,
       profileError,
+      employeeUpdated,
+      employeeError,
+      employeeId: resolvedSyncedEmployeeId,
+      serverMirrorUpdated: true,
       profile: returnedProfile,
       user: returnedUser,
     });
@@ -6158,16 +6291,21 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
             empRoleIdClean.toLowerCase() !== 'user') ||
           empRoleTitleClean
       );
+      const prevSuperAdminMs = Date.parse(String(prev.superAdminUpdatedAt || '')) || 0;
+      const effectivePrevMs = Math.max(prevUpdatedMs, prevSuperAdminMs);
+      // System access roles are owned by Super Admin (`users` / `db.users`); only fall back to `employees` when neither has an explicit role.
       const preferEmpRole = Boolean(
         matchedEmp &&
           empHasExplicitRole &&
-          (empUpdatedMs > Math.max(pbUpdatedMs, prevUpdatedMs) + 2000 ||
-            (!pbHasExplicitRole && !prevHasExplicitRole))
+          !pbHasExplicitRole &&
+          !prevHasExplicitRole
       );
       const preferDbUserRole = Boolean(
         !preferEmpRole &&
           prevHasExplicitRole &&
-          (prevUpdatedMs >= pbUpdatedMs - 5000 || !pbHasExplicitRole)
+          (effectivePrevMs >= pbUpdatedMs - 5000 ||
+            (prevSuperAdminMs > 0 && prevSuperAdminMs >= pbUpdatedMs - 5000) ||
+            !pbHasExplicitRole)
       );
 
       const effectiveRoleId = preferEmpRole
@@ -6185,7 +6323,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         : (p.is_super_admin ?? prev.isSuperAdmin);
       const rMeta = resolveCanonicalRole(effectiveRoleId, effectiveRoleTitle, effectiveIsSuper, em);
       const preferDbBranch = Boolean(
-        (prev.branchId || prev.branch_id) && prevUpdatedMs >= pbUpdatedMs - 5000
+        (prev.branchId || prev.branch_id) && effectivePrevMs >= pbUpdatedMs - 5000
       );
       const bMeta = preferDbBranch
         ? resolveCanonicalBranch(prev.branchId || prev.branch_id, prev.branchName || prev.branch_name || prev.branch)
@@ -6207,7 +6345,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       );
       const preferDbSuspension = Boolean(
         (prev.isSuspended !== undefined || prev.is_suspended !== undefined) &&
-          (prevUpdatedMs >= Math.max(pbUpdatedMs, empUpdatedMs) - 5000 || p.is_suspended === undefined)
+          (effectivePrevMs >= Math.max(pbUpdatedMs, empUpdatedMs) - 5000 || p.is_suspended === undefined)
       );
       const preferEmpSuspension = Boolean(
         !preferDbSuspension &&
@@ -6335,7 +6473,12 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
           ? { approverFlagsUpdatedAt: mergedUserFlags.approverFlagsUpdatedAt }
           : {}),
         ...(resolvedProfileDob ? { date_of_birth: resolvedProfileDob, dateOfBirth: resolvedProfileDob } : {}),
-        updatedAt: prevUpdatedMs > pbUpdatedMs ? (prev.updatedAt || prev.updated_at) : (p.updated || p.updated_at || prev.updatedAt),
+        ...(prev.superAdminUpdatedAt ? { superAdminUpdatedAt: String(prev.superAdminUpdatedAt) } : {}),
+        updatedAt:
+          effectivePrevMs > pbUpdatedMs
+            ? new Date(effectivePrevMs).toISOString()
+            : (p.updated || p.updated_at || prev.updatedAt),
+        ...(effectivePrevMs > pbUpdatedMs ? { updated: new Date(effectivePrevMs).toISOString() } : {}),
       });
     });
 

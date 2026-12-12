@@ -3562,16 +3562,21 @@ export const PocketBaseService = {
         ovHasRole &&
         (ovUpdatedMs >= Math.max(pbUpdatedMs, serverUpdatedMs, empUpdatedMs) - 5000 ||
           (!pbHasExplicitNonFallbackRole && !serverHasExplicitNonFallbackRole && !empHasRole));
-      const preferEmpRole =
+      const serverHasSuperAdminRoleEdit = Boolean(serverProf?.superAdminUpdatedAt && serverHasRole);
+      const preferEmpRole = Boolean(
         !preferOvRole &&
-        empHasRole &&
-        ((empUpdatedMs > 0 && empUpdatedMs > Math.max(pbUpdatedMs, serverUpdatedMs) + 2000) ||
-          (!pbHasExplicitNonFallbackRole && !serverHasExplicitNonFallbackRole));
+          !serverHasSuperAdminRoleEdit &&
+          empHasRole &&
+          !pbHasExplicitNonFallbackRole &&
+          !serverHasExplicitNonFallbackRole &&
+          !serverHasRole
+      );
       const preferServerRole =
         !preferOvRole &&
         !preferEmpRole &&
         serverHasRole &&
-        (serverUpdatedMs >= pbUpdatedMs - 5000 ||
+        (serverHasSuperAdminRoleEdit ||
+          serverUpdatedMs >= pbUpdatedMs - 5000 ||
           !pbHasExplicitNonFallbackRole ||
           (serverHasExplicitNonFallbackRole && !pbHasExplicitNonFallbackRole));
 
@@ -3964,7 +3969,16 @@ export const PocketBaseService = {
     const callServerAdminUserUpdate = async (
       resolvedTargetId: string,
       requestPayload: Record<string, any>
-    ): Promise<{ ok: boolean; profileUpdated: boolean; record: any | null; error?: string }> => {
+    ): Promise<{
+      ok: boolean;
+      profileUpdated: boolean;
+      employeeUpdated: boolean;
+      employeeId?: string | null;
+      employeeError?: string;
+      serverMirrorUpdated?: boolean;
+      record: any | null;
+      error?: string;
+    }> => {
       try {
         const token = pb.authStore.token || '';
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -3985,6 +3999,7 @@ export const PocketBaseService = {
           return {
             ok: false,
             profileUpdated: false,
+            employeeUpdated: false,
             record: null,
             error: json?.error || json?.profileError || `Server update failed (HTTP ${response.status})`,
           };
@@ -3992,6 +4007,10 @@ export const PocketBaseService = {
         return {
           ok: true,
           profileUpdated: Boolean(json?.profileUpdated),
+          employeeUpdated: Boolean(json?.employeeUpdated),
+          employeeId: json?.employeeId || null,
+          employeeError: json?.employeeError || undefined,
+          serverMirrorUpdated: Boolean(json?.serverMirrorUpdated ?? true),
           record: json?.profile || json?.user || null,
           error: json?.profileError || undefined,
         };
@@ -3999,6 +4018,7 @@ export const PocketBaseService = {
         return {
           ok: false,
           profileUpdated: false,
+          employeeUpdated: false,
           record: null,
           error: serverErr?.message || 'Could not reach server user update endpoint.',
         };
@@ -4049,37 +4069,42 @@ export const PocketBaseService = {
       );
 
       let updated: any = null;
-      let serverRes: { ok: boolean; profileUpdated: boolean; record: any | null; error?: string } | null = null;
-      let serverSaveNotice: string | undefined;
+      let pbUsersUpdated = false;
+      let pbUsersError: string | null = null;
+      let pbEmployeesUpdated = false;
+      let pbEmployeesError: string | null = null;
+      let serverMirrorUpdated = false;
+      let serverMirrorError: string | null = null;
+      let serverRes: Awaited<ReturnType<typeof callServerAdminUserUpdate>> | null = null;
 
       if (shouldSyncViaServerAdmin) {
         serverRes = await callServerAdminUserUpdate(targetId, protectedPayload);
+        serverMirrorUpdated = Boolean(serverRes.ok);
+        if (!serverRes.ok) {
+          serverMirrorError = serverRes.error || 'Server database mirror update failed.';
+        }
         if (serverRes.ok && serverRes.profileUpdated && serverRes.record) {
           updated = serverRes.record;
-        } else if (serverRes.error && cleanNewPassword && (!isSelfAuthRecord || !cleanOldPassword)) {
-          // If server superuser update wasn't configured/failed for cross-user password change, try direct PB once
-          try {
-            updated = await writePocketBaseUserRecord(
-              (p) => pb.collection('users').update(targetId, p),
-              protectedPayload
-            );
-          } catch (directErr: any) {
-            if (serverRes.ok && serverRes.record) {
-              updated = serverRes.record;
-              serverSaveNotice = serverRes.error || 'Saved via server admin profile store.';
-            } else {
-              throw new Error(serverRes.error || formatPocketBaseError(directErr));
-            }
-          }
+          pbUsersUpdated = true;
+        } else if (serverRes.error) {
+          pbUsersError = serverRes.error;
+        }
+        if (serverRes.ok && serverRes.employeeUpdated) {
+          pbEmployeesUpdated = true;
+        } else if (serverRes.employeeError) {
+          pbEmployeesError = serverRes.employeeError;
         }
       }
 
-      if (!updated) {
+      if (!pbUsersUpdated) {
         try {
-          updated = await writePocketBaseUserRecord(
+          const directUpdated = await writePocketBaseUserRecord(
             (p) => pb.collection('users').update(targetId, p),
             protectedPayload
           );
+          updated = directUpdated;
+          pbUsersUpdated = true;
+          pbUsersError = null;
         } catch (primaryErr: any) {
           const status = Number(primaryErr?.status ?? primaryErr?.response?.code ?? 0);
           // If targetId was an employee ID or stale ID (404), resolve real PocketBase users record by email
@@ -4090,30 +4115,74 @@ export const PocketBaseService = {
               .catch(() => null);
             if (foundByEmail?.id && foundByEmail.id !== targetId) {
               targetId = String(foundByEmail.id);
-              updated = await writePocketBaseUserRecord(
-                (p) => pb.collection('users').update(targetId, p),
-                protectedPayload
-              );
+              try {
+                const emailUpdated = await writePocketBaseUserRecord(
+                  (p) => pb.collection('users').update(targetId, p),
+                  protectedPayload
+                );
+                updated = emailUpdated;
+                pbUsersUpdated = true;
+                pbUsersError = null;
+              } catch (emailRetryErr: any) {
+                pbUsersError = formatPocketBaseError(emailRetryErr, pbUsersError || 'PocketBase users update failed.');
+              }
             }
           }
-          // If Super Admin hit PB 400/403 (e.g., cross-user updateRule, email, or schema stripping), fall back to server Super Admin / db.users record
-          if (!updated && serverRes?.ok && serverRes.record) {
+          if (!pbUsersUpdated) {
+            pbUsersError = formatPocketBaseError(primaryErr, pbUsersError || 'PocketBase users update failed.');
+          }
+          if (!pbUsersUpdated && serverRes?.ok && serverRes.record) {
             updated = serverRes.record;
-            serverSaveNotice = serverRes.error || 'Saved via server admin profile store.';
-          } else if (!updated && actorIsStrictSuperAdmin && !updates.skipApi && !shouldSyncViaServerAdmin && (status === 400 || status === 403 || status === 404)) {
+          } else if (
+            !pbUsersUpdated &&
+            actorIsStrictSuperAdmin &&
+            !updates.skipApi &&
+            !shouldSyncViaServerAdmin &&
+            (status === 400 || status === 403 || status === 404)
+          ) {
             const retryServerRes = await callServerAdminUserUpdate(targetId, protectedPayload);
+            serverRes = retryServerRes;
+            serverMirrorUpdated = Boolean(retryServerRes.ok);
+            if (!retryServerRes.ok) {
+              serverMirrorError = retryServerRes.error || 'Server database mirror update failed.';
+            }
             if (retryServerRes.ok && retryServerRes.profileUpdated && retryServerRes.record) {
               updated = retryServerRes.record;
+              pbUsersUpdated = true;
+              pbUsersError = null;
             } else if (retryServerRes.ok && retryServerRes.record) {
               updated = retryServerRes.record;
-              serverSaveNotice = retryServerRes.error || 'Saved via server admin profile store.';
-            } else {
-              throw primaryErr;
+              if (retryServerRes.error) pbUsersError = retryServerRes.error;
             }
-          } else if (!updated) {
-            throw primaryErr;
+            if (retryServerRes.ok && retryServerRes.employeeUpdated) {
+              pbEmployeesUpdated = true;
+              pbEmployeesError = null;
+            } else if (retryServerRes.employeeError) {
+              pbEmployeesError = retryServerRes.employeeError;
+            }
           }
         }
+      }
+
+      // If direct PB users update succeeded when server mirror had not been updated yet, keep server mirror aligned
+      if (pbUsersUpdated && !serverMirrorUpdated && actorIsStrictSuperAdmin && !updates.skipApi && !shouldSyncViaServerAdmin) {
+        const mirrorRes = await callServerAdminUserUpdate(String(updated?.id || targetId), protectedPayload);
+        serverMirrorUpdated = Boolean(mirrorRes.ok);
+        if (!mirrorRes.ok) {
+          serverMirrorError = mirrorRes.error || 'Server database mirror update failed.';
+        }
+        if (mirrorRes.ok && mirrorRes.employeeUpdated) {
+          pbEmployeesUpdated = true;
+          pbEmployeesError = null;
+        }
+      }
+
+      if (!updated && !pbUsersUpdated && !serverMirrorUpdated) {
+        return {
+          success: false,
+          profileUpdated: false,
+          error: pbUsersError || serverMirrorError || 'Could not update staff record in PocketBase.',
+        };
       }
 
       // Preserve authoritative role, role_title, admin, branch, and suspension fields if PocketBase returned 200 OK while stripping unconfigured custom fields
@@ -4138,10 +4207,12 @@ export const PocketBaseService = {
       }
 
       let linkedEmployeeId: string | null =
-        updated?.employee_id || (typeof explicitEmployeeId === 'string' ? explicitEmployeeId : null) || null;
-      let syncWarning: string | undefined = serverSaveNotice;
+        serverRes?.employeeId ||
+        updated?.employee_id ||
+        (typeof explicitEmployeeId === 'string' ? explicitEmployeeId : null) ||
+        null;
 
-      // Always carry the authoritative requested role/role_title into employee sync so a stripped PB users response cannot revert employees.job_title
+      // Always carry the authoritative requested role/role_title into employee sync so a stripped PB users response cannot revert employees
       const authoritativeRolePatch =
         actorIsStrictSuperAdmin && (hasRoleChange || updates.roleTitle !== undefined)
           ? {
@@ -4164,7 +4235,10 @@ export const PocketBaseService = {
         ...(protectedPayload.suspended_reason !== undefined ? { suspended_reason: protectedPayload.suspended_reason } : {}),
       };
 
-      const empSync = actorIsStrictSuperAdmin
+      const shouldRunClientEmployeeSync = Boolean(
+        actorIsStrictSuperAdmin && (!pbEmployeesUpdated || !linkedEmployeeId || dobUpdate.present)
+      );
+      const empSync = shouldRunClientEmployeeSync
         ? await ensureEmployeeForUser(
             empSyncInput,
             {
@@ -4176,15 +4250,50 @@ export const PocketBaseService = {
               forceDobSync: dobUpdate.present,
             }
           )
-        : { employee: null, employeeId: linkedEmployeeId, created: false, updated: false, error: null };
+        : { employee: null, employeeId: linkedEmployeeId, created: false, updated: pbEmployeesUpdated, error: null };
       if (empSync.employeeId) {
         linkedEmployeeId = empSync.employeeId;
       }
-      if (empSync.error) {
-        syncWarning = syncWarning
-          ? `${syncWarning} HR employee link notice: ${empSync.error}`
-          : `User saved, HR employee link notice: ${empSync.error}`;
+      if (empSync.created || empSync.updated) {
+        pbEmployeesUpdated = true;
+        pbEmployeesError = null;
+      } else if (empSync.error) {
+        pbEmployeesError = empSync.error;
       }
+
+      // If NEITHER PocketBase users NOR PocketBase employees persisted the write, fail truthfully instead of silently appearing saved
+      if (!pbUsersUpdated && !pbEmployeesUpdated) {
+        const failureDetails = [
+          pbUsersError ? `PocketBase users: ${pbUsersError}` : null,
+          pbEmployeesError ? `PocketBase employees: ${pbEmployeesError}` : null,
+          serverMirrorError ? `Server mirror: ${serverMirrorError}` : null,
+        ]
+          .filter(Boolean)
+          .join(' | ');
+        return {
+          success: false,
+          profileUpdated: false,
+          error:
+            failureDetails ||
+            'PocketBase rejected the update on both users and employees collections. Please check your session and PocketBase collection permissions.',
+        };
+      }
+
+      const warningParts: string[] = [];
+      if (!pbUsersUpdated) {
+        warningParts.push(
+          `Saved to HR employees & server database, but PocketBase users collection could not be updated (${
+            pbUsersError || 'permission denied or record not found'
+          }).`
+        );
+      }
+      if (actorIsStrictSuperAdmin && !pbEmployeesUpdated && pbEmployeesError) {
+        warningParts.push(`HR employees sync notice: ${pbEmployeesError}`);
+      }
+      if (shouldSyncViaServerAdmin && !serverMirrorUpdated && serverMirrorError) {
+        warningParts.push(`Central server mirror notice: ${serverMirrorError}`);
+      }
+      const syncWarning: string | undefined = warningParts.length > 0 ? warningParts.join(' ') : undefined;
 
       invalidatePbCache('pb:list:users');
       invalidatePbCache('pb:page:users');
@@ -4388,7 +4497,7 @@ export const PocketBaseService = {
 
       return {
         success: true,
-        profileUpdated: true,
+        profileUpdated: pbUsersUpdated,
         warning: syncWarning,
         data: {
           ...updated,

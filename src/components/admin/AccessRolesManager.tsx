@@ -368,10 +368,13 @@ export const AccessRolesManager: React.FC = () => {
       const resolvedRoleTitle = isCustom
         ? (selectedRole?.name || roleMeta.roleTitle)
         : roleMeta.roleTitle;
+      const resolvedRoleId = isCustom ? newRoleId : roleMeta.roleId;
       const res = await updateUser(user.id, {
-        roleId: isCustom ? newRoleId : roleMeta.roleId,
+        roleId: resolvedRoleId,
+        role_id: resolvedRoleId,
         role: (isCustom ? newRoleId : roleMeta.role) as any,
         roleTitle: resolvedRoleTitle,
+        role_title: resolvedRoleTitle,
         isSuperAdmin: isCustom ? false : roleMeta.isSuperAdmin,
         isBranchAdmin: isCustom ? false : roleMeta.isBranchAdmin,
       });
@@ -379,14 +382,14 @@ export const AccessRolesManager: React.FC = () => {
         if (res.warning) {
           showToast('warning', `${user.name} set to ${resolvedRoleTitle}. ${res.warning}`);
         } else {
-          showToast('success', `${user.name} updated to ${resolvedRoleTitle}.`);
+          showToast('success', `${user.name} role saved as ${resolvedRoleTitle}.`);
         }
       } else {
-        showToast('error', res.error || 'Could not update role.');
+        showToast('error', res.error || 'Could not persist role update.');
       }
     } catch (err: any) {
       console.error('Inline role change failed:', err);
-      showToast('error', err?.message || 'Could not update role.');
+      showToast('error', err?.message || 'Could not persist role update.');
     } finally {
       setUpdatingUserId(null);
     }
@@ -1135,7 +1138,12 @@ NOTIFY pgrst, 'reload schema';`;
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/80">
                                 System User
                               </span>
-                              {isRowUpdating && <Loader2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 animate-spin" />}
+                              {isRowUpdating && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-600 dark:text-indigo-400">
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <span>Saving...</span>
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400">{user.email}</div>
                           </td>
@@ -2268,13 +2276,15 @@ NOTIFY pgrst, 'reload schema';`;
               const res = await updateUser(editTargetUser.id, updates);
               if (res.success) {
                 if (res.warning) {
-                  showToast('warning', `${updates.name || editTargetUser.name} updated. ${res.warning}`);
+                  showToast('warning', `${updates.name || editTargetUser.name} saved with notice: ${res.warning}`);
                 } else {
-                  showToast('success', `${updates.name || editTargetUser.name} updated and synced.`);
+                  showToast('success', `${updates.name || editTargetUser.name} updated and synced to PocketBase and central database.`);
                 }
-                setEditTargetUser(null);
-              } else if (res.error) {
-                showToast('error', res.error);
+                if (!updates.password) {
+                  setEditTargetUser(null);
+                }
+              } else {
+                showToast('error', res.error || 'Could not save staff updates.');
               }
               return res;
             } catch (err: any) {

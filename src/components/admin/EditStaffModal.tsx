@@ -28,7 +28,7 @@ interface EditStaffModalProps {
   roles: CustomRole[];
   branches: Branch[];
   currentUser?: User | null;
-  onSave: (updates: Partial<User>) => Promise<{ success: boolean; error?: string }> | { success: boolean; error?: string };
+  onSave: (updates: Partial<User>) => Promise<{ success: boolean; error?: string; warning?: string }> | { success: boolean; error?: string; warning?: string };
   onClose: () => void;
   onOpenWelcomePackage?: (updatedUser: User) => void;
 }
@@ -129,8 +129,19 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     user.is_final_approver,
   ]);
   const [error, setError] = useState<string | null>(null);
+  const [saveWarning, setSaveWarning] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const effectiveActor = getEffectiveUser(currentUser as any);
   const actorIsSuperAdmin = isStrictSuperAdmin(effectiveActor);
@@ -253,18 +264,23 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
       }
     }
 
+    setError(null);
+    setSaveWarning(null);
+    setSavedSuccess(false);
     setIsSaving(true);
     try {
       const result = await onSave(updates);
-      if (result && !result.success) {
-        setError(result.error || 'Failed to update user.');
-        setIsSaving(false);
+      if (!result || !result.success) {
+        setError(result?.error || 'Failed to update staff account in database.');
         return;
       }
 
+      if (result.warning) {
+        setSaveWarning(result.warning);
+      }
       setSavedSuccess(true);
-      setTimeout(() => {
-        if (onOpenWelcomePackage) {
+      closeTimerRef.current = setTimeout(() => {
+        if (updates.password && onOpenWelcomePackage) {
           const updatedUserObj: User = {
             ...user,
             ...updates,
@@ -329,10 +345,17 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
             </div>
           )}
 
-          {savedSuccess && (
+          {savedSuccess && !saveWarning && (
             <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-              <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Staff account details updated and synchronized to central database!</span>
+              <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>Staff account details saved and synchronized to PocketBase and central database.</span>
+            </div>
+          )}
+
+          {savedSuccess && saveWarning && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <span>{saveWarning}</span>
             </div>
           )}
 
@@ -642,7 +665,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
               {isSaving ? (
                 <>
                   <span className="w-3.5 h-3.5 border-2 border-white/40 dark:border-slate-950/40 border-t-white dark:border-t-slate-950 rounded-full animate-spin" />
-                  <span>Saving to Supabase...</span>
+                  <span>Saving &amp; Syncing...</span>
                 </>
               ) : (
                 <span>Save Changes &amp; Sync</span>

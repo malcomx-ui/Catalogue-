@@ -856,7 +856,7 @@ export function mergeUnifiedStaffRecords(
     const preferEmpRole = Boolean(
       !preferOvRole &&
         empHasExplicitRole &&
-        ((empRowUpdatedMs > 0 && empRowUpdatedMs > userUpdatedMs + 2000) ||
+        ((!hasAccountFlag && empRowUpdatedMs > 0 && empRowUpdatedMs > userUpdatedMs + 2000) ||
           (!userHasExplicitNonFallbackRole && !rawUserTitle))
     );
 

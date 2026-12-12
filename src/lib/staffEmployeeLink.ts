@@ -565,8 +565,7 @@ export async function reconcileUserEmployeeLinks(
         (String(u?.employee_id || u?.employeeId || '') !== String(matched.id) ||
           u?.is_employee === false ||
           !u?.is_system_user ||
-          !u?.has_user_account ||
-          (matchedHasExplicitRole && matchedUpdatedMs > userUpdatedMs + 2000 && roleMismatch))
+          !u?.has_user_account)
     );
     return empNeedsRepair || userNeedsRepair;
   });
@@ -675,8 +674,7 @@ export async function reconcileUserEmployeeLinks(
           (String(u?.employee_id || u?.employeeId || '') !== String(matched.id) ||
             u?.is_employee === false ||
             !u?.is_system_user ||
-            !u?.has_user_account ||
-            (matchedHasExplicitRole && matchedUpdatedMs > userUpdatedMs + 2000 && roleMismatch))
+            !u?.has_user_account)
       );
 
       if (!empNeedsRepair && !userNeedsRepair) continue;
@@ -806,14 +804,15 @@ export async function ensureEmployeeForUser(
   const userHasExplicitRole = Boolean(
     rawUserRoleId ||
       rawUserTitle ||
-      (rawUserRole && !['lawyer'].includes(rawUserRole.toLowerCase()))
+      (rawUserRole && !['lawyer', 'staff', 'user'].includes(rawUserRole.toLowerCase()))
   );
   const empHasExplicitRole = Boolean(rawEmpRoleId || rawEmpRole || rawEmpTitle);
+  // System roles are authoritative on `users`; only inherit from `employees` when `users` has no explicit role.
   const preferEmpRole = Boolean(
     !options?.forceRoleSync &&
       matched?.id &&
       empHasExplicitRole &&
-      ((matchedUpdatedMs > 0 && matchedUpdatedMs > userUpdatedMs + 2000) || !userHasExplicitRole)
+      !userHasExplicitRole
   );
 
   const effectiveRawRole = preferEmpRole ? (rawEmpRole || rawUserRole) : (rawUserRole || rawEmpRole);
@@ -959,10 +958,25 @@ export async function ensureEmployeeForUser(
       );
     }
 
+    const getEmpRoleFallbacks = (rawRoleVal: string): string[] => {
+      const r = String(rawRoleVal || '').trim().toLowerCase();
+      if (r === 'managing_partner') return ['partner', 'admin', 'lawyer'];
+      if (r === 'administration_finance' || r === 'finance_admin' || r === 'finance_administration') {
+        return ['finance_admin', 'administration_finance', 'admin_finance_assistant', 'lawyer'].filter((c) => c !== r);
+      }
+      if (r === 'finance_assistant') return ['admin_finance_assistant', 'lawyer'];
+      if (r === 'branch_admin' || r === 'office_admin') return ['admin', 'lawyer'];
+      if (r === 'admin_finance_assistant' || r === 'team_lead' || r === 'clerk' || r === 'partner' || r.startsWith('role-custom-')) {
+        return ['lawyer'];
+      }
+      return [];
+    };
+
     const runEmployeePbUpdate = async (recordId: string, initialBody: Record<string, any>) => {
       let attemptBody = { ...initialBody };
+      const roleFallbackQueue = attemptBody.role ? getEmpRoleFallbacks(String(attemptBody.role)) : [];
       let res = await safePbUpdate<any>('employees', recordId, attemptBody);
-      for (let i = 0; i < 8; i += 1) {
+      for (let i = 0; i < 10; i += 1) {
         if (!res.error || Number((res.error as any)?.status ?? (res.error as any)?.response?.code ?? 0) !== 400) {
           break;
         }
@@ -971,7 +985,17 @@ export async function ensureEmployeeForUser(
         const rejectedKeys = Object.keys(fieldErrors).filter((k) => k && k !== 'can_approve_leave');
         if (rejectedKeys.length === 0) break;
         const nextBody = { ...attemptBody };
-        rejectedKeys.forEach((k) => delete nextBody[k]);
+        let changed = false;
+        rejectedKeys.forEach((k) => {
+          if (k === 'role' && roleFallbackQueue.length > 0) {
+            nextBody.role = roleFallbackQueue.shift();
+            changed = true;
+          } else if (k in nextBody) {
+            delete nextBody[k];
+            changed = true;
+          }
+        });
+        if (!changed) break;
         attemptBody = nextBody;
         res = await safePbUpdate<any>('employees', recordId, attemptBody);
       }

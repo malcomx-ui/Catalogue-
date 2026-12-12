@@ -1678,8 +1678,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...enriched,
             role: existingItem.role,
             roleId: existingItem.roleId,
-            role_id: existingItem.role_id,
+            role_id: existingItem.role_id || existingItem.roleId,
             roleTitle: existingItem.roleTitle,
+            role_title: (existingItem as any).role_title || existingItem.roleTitle,
             jobTitle: existingItem.jobTitle,
             job_title: existingItem.job_title,
             employeeId: existingItem.employeeId,
@@ -2917,8 +2918,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       temporaryPassword: updates.mustChangePassword ? newPassword : target.temporaryPassword,
       mustChangePassword: mergedUpdates.mustChangePassword,
       roleId: mergedUpdates.roleId,
+      role_id: mergedUpdates.roleId,
       role: (mergedUpdates.role || target.role) as any,
       roleTitle: mergedUpdates.roleTitle || target.roleTitle,
+      role_title: mergedUpdates.roleTitle || target.roleTitle,
       ...(resolvedJobTitleValue !== undefined
         ? {
             jobTitle: resolvedJobTitleValue,
@@ -3017,7 +3020,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           email: p.email || optimisticUpdatedUser.email,
           role: (res.profileUpdated ? rMeta.role : optimisticUpdatedUser.role) as any,
           roleId: res.profileUpdated ? rMeta.roleId : optimisticUpdatedUser.roleId,
+          role_id: res.profileUpdated ? rMeta.roleId : optimisticUpdatedUser.roleId,
           roleTitle: resolveRoleDisplayTitle(
+            res.profileUpdated ? rMeta.role : optimisticUpdatedUser.role,
+            res.profileUpdated
+              ? (effectiveReturnedRoleTitle || rMeta.roleTitle)
+              : optimisticUpdatedUser.roleTitle,
+            res.profileUpdated ? rMeta.roleId : optimisticUpdatedUser.roleId
+          ),
+          role_title: resolveRoleDisplayTitle(
             res.profileUpdated ? rMeta.role : optimisticUpdatedUser.role,
             res.profileUpdated
               ? (effectiveReturnedRoleTitle || rMeta.roleTitle)
@@ -3115,16 +3126,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
 
-      if (!res.success && res.error) {
+      if (!res.success) {
         // Revert optimistic local state if update strictly failed
         setAvailableUsers((prev) => {
-          const reverted = prev.map((u) => (u.id === userId ? target : u));
+          const reverted = prev.map((u) =>
+            u.id === userId || (u.email && target.email && u.email.toLowerCase() === target.email.toLowerCase())
+              ? target
+              : u
+          );
           try {
             localStorage.setItem(LOCAL_STORAGE_KEY_USERS, JSON.stringify(reverted));
           } catch (e) {}
           return reverted;
         });
-        return { success: false, error: res.error };
+        if (isSelfTarget) {
+          setCurrentUser(target);
+          cacheUserProfile(target);
+        }
+        return { success: false, error: res.error || 'Could not save staff changes to database.' };
       }
 
       // Guarantee authoritative updated user state cannot be reverted by any stale cloud/cache row
