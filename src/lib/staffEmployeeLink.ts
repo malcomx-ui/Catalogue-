@@ -960,16 +960,19 @@ export async function ensureEmployeeForUser(
 
     const getEmpRoleFallbacks = (rawRoleVal: string): string[] => {
       const r = String(rawRoleVal || '').trim().toLowerCase();
+      if (r === 'super_admin' || r === 'superadmin' || r === 'system_admin') return ['admin', 'partner', 'lawyer'];
       if (r === 'managing_partner') return ['partner', 'admin', 'lawyer'];
       if (r === 'administration_finance' || r === 'finance_admin' || r === 'finance_administration') {
-        return ['finance_admin', 'administration_finance', 'admin_finance_assistant', 'lawyer'].filter((c) => c !== r);
+        return ['finance_admin', 'administration_finance', 'admin_finance_assistant', 'admin', 'lawyer'].filter((c) => c !== r);
       }
       if (r === 'finance_assistant') return ['admin_finance_assistant', 'lawyer'];
       if (r === 'branch_admin' || r === 'office_admin') return ['admin', 'lawyer'];
+      if (r === 'admin') return ['branch_admin', 'lawyer'];
+      if (r === 'lawyer' || r === 'advocate') return ['lawyer', 'advocate', 'staff'].filter((c) => c !== r);
       if (r === 'admin_finance_assistant' || r === 'team_lead' || r === 'clerk' || r === 'partner' || r.startsWith('role-custom-')) {
-        return ['lawyer'];
+        return ['lawyer', 'staff'];
       }
-      return [];
+      return r ? ['lawyer', 'staff'] : [];
     };
 
     const runEmployeePbUpdate = async (recordId: string, initialBody: Record<string, any>) => {
@@ -1126,9 +1129,23 @@ export async function ensureEmployeeForUser(
       : {}),
   };
 
+  const createRoleFallbacks = (() => {
+    const r = String(createPayload.role || '').trim().toLowerCase();
+    if (r === 'super_admin' || r === 'superadmin' || r === 'system_admin') return ['admin', 'partner', 'lawyer'];
+    if (r === 'managing_partner') return ['partner', 'admin', 'lawyer'];
+    if (r === 'administration_finance' || r === 'finance_admin' || r === 'finance_administration') {
+      return ['finance_admin', 'administration_finance', 'admin_finance_assistant', 'admin', 'lawyer'].filter((c) => c !== r);
+    }
+    if (r === 'finance_assistant') return ['admin_finance_assistant', 'lawyer'];
+    if (r === 'branch_admin' || r === 'office_admin') return ['admin', 'lawyer'];
+    if (r === 'admin') return ['branch_admin', 'lawyer'];
+    if (r === 'lawyer' || r === 'advocate') return ['lawyer', 'advocate', 'staff'].filter((c) => c !== r);
+    return r ? ['lawyer', 'staff'] : [];
+  })();
+
   let attemptCreateBody: Record<string, any> = { ...createPayload };
   let ins = await safePbCreate<any>('employees', attemptCreateBody);
-  for (let i = 0; i < 8; i += 1) {
+  for (let i = 0; i < 10; i += 1) {
     if (!ins.error || Number((ins.error as any)?.status ?? (ins.error as any)?.response?.code ?? 0) !== 400) {
       break;
     }
@@ -1137,7 +1154,10 @@ export async function ensureEmployeeForUser(
     const prunedCreate = { ...attemptCreateBody };
     let removedAny = false;
     Object.keys(fieldErrors).forEach((k) => {
-      if (k && !['full_name', 'first_name', 'last_name', 'email', 'can_approve_leave'].includes(k) && k in prunedCreate) {
+      if (k === 'role' && createRoleFallbacks.length > 0) {
+        prunedCreate.role = createRoleFallbacks.shift();
+        removedAny = true;
+      } else if (k && !['full_name', 'first_name', 'last_name', 'email', 'can_approve_leave'].includes(k) && k in prunedCreate) {
         delete prunedCreate[k];
         removedAny = true;
       }

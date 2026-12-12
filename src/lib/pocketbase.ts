@@ -898,8 +898,23 @@ function getSchemaFallbackRoles(rawRole: string, rawRoleId: string, rawTitle: st
   const role = rawRole.trim().toLowerCase();
   const roleId = rawRoleId.trim().toLowerCase();
   const title = rawTitle.trim().toLowerCase();
+  const candidates: string[] = [];
+  const push = (r: string) => {
+    if (r && r !== role && !candidates.includes(r)) candidates.push(r);
+  };
 
   if (
+    role === 'super_admin' ||
+    role === 'superadmin' ||
+    role === 'system_admin' ||
+    roleId === 'role-super-admin' ||
+    title === 'super admin (it coordinator)' ||
+    title === 'super admin'
+  ) {
+    push('admin');
+    push('partner');
+    push('lawyer');
+  } else if (
     role === 'administration_finance' ||
     role === 'finance_admin' ||
     role === 'finance-admin' ||
@@ -913,41 +928,56 @@ function getSchemaFallbackRoles(rawRole: string, rawRoleId: string, rawTitle: st
     title === 'finance_administration' ||
     title === 'finance_admin'
   ) {
-    return ['finance_admin', 'administration_finance', 'admin_finance_assistant', 'lawyer'];
+    push('finance_admin');
+    push('administration_finance');
+    push('admin_finance_assistant');
+    push('admin');
+    push('lawyer');
+  } else if (role === 'finance_assistant' || roleId === 'role-finance-assistant' || title === 'finance assistant') {
+    push('admin_finance_assistant');
+    push('lawyer');
+  } else if (role === 'managing_partner' || roleId === 'role-managing-partner' || title === 'managing partner') {
+    push('partner');
+    push('admin');
+    push('lawyer');
+  } else if (role === 'branch_admin' || roleId === 'role-admin' || role === 'office_admin') {
+    push('admin');
+    push('lawyer');
+  } else if (role === 'admin') {
+    push('branch_admin');
+    push('lawyer');
+  } else if (role === 'lawyer' || role === 'advocate' || roleId === 'role-advocate') {
+    push('lawyer');
+    push('advocate');
+    push('staff');
+    push('user');
+  } else if (
+    role === 'admin_finance_assistant' ||
+    roleId === 'role-admin-finance-assistant' ||
+    role === 'team_lead' ||
+    roleId === 'role-team-lead' ||
+    role === 'clerk' ||
+    roleId === 'role-clerk' ||
+    role === 'partner' ||
+    roleId === 'role-partner' ||
+    role.startsWith('role-custom-') ||
+    roleId.startsWith('role-custom-')
+  ) {
+    push('lawyer');
+    push('staff');
+  } else if (role) {
+    push('lawyer');
+    push('staff');
   }
-  if (role === 'finance_assistant' || roleId === 'role-finance-assistant' || title === 'finance assistant') {
-    return ['admin_finance_assistant', 'lawyer'];
-  }
-  if (role === 'managing_partner' || roleId === 'role-managing-partner' || title === 'managing partner') {
-    return ['partner', 'lawyer'];
-  }
-  if (role === 'branch_admin' || roleId === 'role-admin' || role === 'office_admin') {
-    return ['admin', 'lawyer'];
-  }
-  if (role === 'admin_finance_assistant' || roleId === 'role-admin-finance-assistant') {
-    return ['lawyer'];
-  }
-  if (role === 'team_lead' || roleId === 'role-team-lead') {
-    return ['lawyer'];
-  }
-  if (role === 'clerk' || roleId === 'role-clerk') {
-    return ['lawyer'];
-  }
-  if (role === 'partner' || roleId === 'role-partner') {
-    return ['lawyer'];
-  }
-  if (role.startsWith('role-custom-') || roleId.startsWith('role-custom-')) {
-    return ['lawyer'];
-  }
-  return [];
+  return candidates;
 }
 
 /**
  * Safely creates or updates a PocketBase `users` record.
  * - First attempts the exact payload (preserving `role`, `role_id`, and `role_title`).
- * - If PocketBase returns HTTP 400 `validation_invalid_value` on `role` (when the `users.role` select
- *   options in PocketBase haven't added a role value or for custom roles) or rejects optional non-schema columns,
- *   automatically retries with compatible schema values while preserving the canonical `role_title` and `role_id`.
+ * - If PocketBase returns HTTP 400 validation errors on `role` (restricted select options) or
+ *   rejects any non-auth schema field, iteratively cycles compatible fallback roles and prunes
+ *   rejected fields while preserving canonical `role`, `role_id`, and `role_title` on the result.
  */
 export async function writePocketBaseUserRecord(
   writer: (payload: Record<string, any>) => Promise<any>,
@@ -963,88 +993,80 @@ export async function writePocketBaseUserRecord(
       throw primaryErr;
     }
 
-    const dataErrors = primaryErr?.response?.data || {};
-    const hasRoleValidationError = Boolean(dataErrors?.role);
-    const hasRoleTitleValidationError = Boolean(dataErrors?.role_title);
-    const hasPasswordOrAuthFieldError = Boolean(
-      dataErrors?.oldPassword || dataErrors?.password || dataErrors?.passwordConfirm || dataErrors?.email
+    const initialDataErrors = primaryErr?.response?.data || primaryErr?.data?.data || {};
+    const hasAuthFieldError = Boolean(
+      initialDataErrors?.oldPassword ||
+        initialDataErrors?.password ||
+        initialDataErrors?.passwordConfirm ||
+        initialDataErrors?.email
     );
-    // Do not mask password/oldPassword/email errors behind role/optional-field retries
-    if (hasPasswordOrAuthFieldError && !hasRoleValidationError && !hasRoleTitleValidationError) {
+    const nonAuthErrorKeys = Object.keys(initialDataErrors).filter(
+      (k) => !['oldPassword', 'password', 'passwordConfirm', 'email'].includes(k)
+    );
+    // Do not mask genuine password/oldPassword/email errors behind role/optional-field retries
+    if (hasAuthFieldError && nonAuthErrorKeys.length === 0) {
       throw primaryErr;
     }
 
     const reqRole = String(payload?.role || '').trim();
     const reqRoleId = String(payload?.role_id || '').trim();
     const reqTitle = String(payload?.role_title || '').trim();
-    const fallbackRoles = getSchemaFallbackRoles(reqRole, reqRoleId, reqTitle);
-    const isAdminFinanceTarget = fallbackRoles.includes('finance_admin');
+    const fallbackQueue = getSchemaFallbackRoles(reqRole, reqRoleId, reqTitle);
+    const isAdminFinanceTarget = fallbackQueue.includes('finance_admin') || reqRole.toLowerCase() === 'finance_admin';
+    let triedAdminFinanceTitleFallback = false;
 
-    const buildRetryPayload = (
-      overrideRole?: string,
-      stripAllOptional: boolean = false,
-      overrideRoleTitle?: string
-    ): Record<string, any> => {
-      const next: Record<string, any> = { ...payload };
-      if (overrideRole) {
-        next.role = overrideRole;
-      }
-      if (overrideRoleTitle !== undefined) {
-        if (overrideRoleTitle) {
-          next.role_title = overrideRoleTitle;
+    let attemptPayload: Record<string, any> = { ...payload };
+    let lastErr: any = primaryErr;
+    let currentErrors: Record<string, any> = initialDataErrors;
+
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const next: Record<string, any> = { ...attemptPayload };
+      let changed = false;
+      const errKeys = Object.keys(currentErrors || {});
+
+      if (errKeys.length === 0) {
+        if (fallbackQueue.length > 0) {
+          next.role = fallbackQueue.shift();
+          changed = true;
         } else {
-          delete next.role_title;
+          for (const field of OPTIONAL_USER_EXTRA_FIELDS) {
+            if (field in next) {
+              delete next[field];
+              changed = true;
+            }
+          }
+          if (!changed && 'role' in next) {
+            delete next.role;
+            changed = true;
+          }
         }
-      } else if (reqTitle) {
-        next.role_title = reqTitle;
-      }
-      if (reqRoleId && !stripAllOptional && !dataErrors?.role_id) {
-        next.role_id = reqRoleId;
-      }
-      for (const field of OPTIONAL_USER_EXTRA_FIELDS) {
-        if (stripAllOptional || dataErrors?.[field]) {
-          delete next[field];
+      } else {
+        for (const key of errKeys) {
+          if (['oldPassword', 'password', 'passwordConfirm', 'email'].includes(key)) {
+            continue;
+          }
+          if (key === 'role') {
+            if (fallbackQueue.length > 0) {
+              next.role = fallbackQueue.shift();
+              changed = true;
+            } else if ('role' in next) {
+              delete next.role;
+              changed = true;
+            }
+          } else if (key === 'role_title' && isAdminFinanceTarget && !triedAdminFinanceTitleFallback) {
+            next.role_title = 'finance_administration';
+            triedAdminFinanceTitleFallback = true;
+            changed = true;
+          } else if (key in next) {
+            delete next[key];
+            changed = true;
+          }
         }
       }
-      return next;
-    };
 
-    const attempts: Record<string, any>[] = [];
-    if (hasRoleValidationError || hasRoleTitleValidationError || Object.keys(dataErrors).length === 0) {
-      if (isAdminFinanceTarget) {
-        attempts.push(buildRetryPayload('finance_admin', false, 'finance_administration'));
-        attempts.push(buildRetryPayload('finance_admin', true, 'finance_administration'));
-      }
-      fallbackRoles.forEach((fbRole) => {
-        attempts.push(
-          buildRetryPayload(
-            fbRole,
-            false,
-            hasRoleTitleValidationError && isAdminFinanceTarget ? 'finance_administration' : undefined
-          )
-        );
-      });
-      fallbackRoles.forEach((fbRole) => {
-        attempts.push(
-          buildRetryPayload(
-            fbRole,
-            true,
-            hasRoleTitleValidationError && isAdminFinanceTarget ? 'finance_administration' : undefined
-          )
-        );
-      });
-    }
-    // Also try stripping failing optional fields without altering role (e.g. if an extra field failed validation)
-    if (!hasRoleValidationError) {
-      if (hasRoleTitleValidationError && isAdminFinanceTarget) {
-        attempts.push(buildRetryPayload(undefined, false, 'finance_administration'));
-      }
-      attempts.push(buildRetryPayload(undefined, false));
-      attempts.push(buildRetryPayload(undefined, true));
-    }
+      if (!changed) break;
 
-    let lastErr = primaryErr;
-    for (const attemptPayload of attempts) {
+      attemptPayload = next;
       try {
         const savedRetry = await writer(attemptPayload);
         invalidatePbCache('pb:');
@@ -1055,6 +1077,7 @@ export async function writePocketBaseUserRecord(
         if (retryStatus !== 400) {
           throw retryErr;
         }
+        currentErrors = retryErr?.response?.data || retryErr?.data?.data || {};
       }
     }
 

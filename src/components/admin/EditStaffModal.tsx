@@ -292,7 +292,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
         } else {
           onClose();
         }
-      }, 300);
+      }, result.warning ? 1200 : 350);
     } catch (err: any) {
       setError(err?.message || 'Database update failed.');
     } finally {

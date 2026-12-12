@@ -2280,9 +2280,6 @@ NOTIFY pgrst, 'reload schema';`;
                 } else {
                   showToast('success', `${updates.name || editTargetUser.name} updated and synced to PocketBase and central database.`);
                 }
-                if (!updates.password) {
-                  setEditTargetUser(null);
-                }
               } else {
                 showToast('error', res.error || 'Could not save staff updates.');
               }

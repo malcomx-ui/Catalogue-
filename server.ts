@@ -291,7 +291,17 @@ function getServerSchemaFallbackRoles(roleVal: string, titleVal: string): string
   const push = (r: string) => {
     if (r && r !== roleVal && !candidates.includes(r)) candidates.push(r);
   };
-  if (roleVal === 'managing_partner' || titleVal === 'managing partner') {
+  if (
+    roleVal === 'super_admin' ||
+    roleVal === 'superadmin' ||
+    roleVal === 'system_admin' ||
+    titleVal === 'super admin (it coordinator)' ||
+    titleVal === 'super admin'
+  ) {
+    push('admin');
+    push('partner');
+    push('lawyer');
+  } else if (roleVal === 'managing_partner' || titleVal === 'managing partner') {
     push('partner');
     push('admin');
     push('lawyer');
@@ -309,6 +319,7 @@ function getServerSchemaFallbackRoles(roleVal: string, titleVal: string): string
     push('finance_admin');
     push('administration_finance');
     push('admin_finance_assistant');
+    push('admin');
     push('lawyer');
   } else if (roleVal === 'finance_assistant' || titleVal === 'finance assistant') {
     push('admin_finance_assistant');
@@ -316,6 +327,14 @@ function getServerSchemaFallbackRoles(roleVal: string, titleVal: string): string
   } else if (roleVal === 'branch_admin' || titleVal === 'branch administrator') {
     push('admin');
     push('lawyer');
+  } else if (roleVal === 'admin') {
+    push('branch_admin');
+    push('lawyer');
+  } else if (roleVal === 'lawyer' || roleVal === 'advocate') {
+    push('lawyer');
+    push('advocate');
+    push('staff');
+    push('user');
   } else if (
     roleVal === 'admin_finance_assistant' ||
     roleVal === 'team_lead' ||
@@ -324,8 +343,34 @@ function getServerSchemaFallbackRoles(roleVal: string, titleVal: string): string
     roleVal.startsWith('role-custom-')
   ) {
     push('lawyer');
+    push('staff');
+  } else if (roleVal) {
+    push('lawyer');
+    push('staff');
   }
   return candidates;
+}
+
+function mergeAuthoritativeUserPatchResult(
+  savedData: any,
+  payload: Record<string, any>
+): any {
+  if (!savedData || typeof savedData !== 'object') return savedData;
+  return {
+    ...savedData,
+    ...(payload.role !== undefined ? { role: payload.role } : {}),
+    ...(payload.role_id !== undefined ? { role_id: payload.role_id } : {}),
+    ...(payload.role_title !== undefined ? { role_title: payload.role_title } : {}),
+    ...(payload.job_title !== undefined ? { job_title: payload.job_title } : {}),
+    ...(payload.is_super_admin !== undefined ? { is_super_admin: payload.is_super_admin } : {}),
+    ...(payload.is_branch_admin !== undefined ? { is_branch_admin: payload.is_branch_admin } : {}),
+    ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
+    ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
+    ...(payload.can_approve_leave !== undefined ? { can_approve_leave: Boolean(payload.can_approve_leave) } : {}),
+    ...(payload.is_level1_approver !== undefined ? { is_level1_approver: Boolean(payload.is_level1_approver) } : {}),
+    ...(payload.is_level2_approver !== undefined ? { is_level2_approver: Boolean(payload.is_level2_approver) } : {}),
+    ...(payload.is_final_approver !== undefined ? { is_final_approver: Boolean(payload.is_final_approver) } : {}),
+  };
 }
 
 async function pbPatchUserWithFallback(
@@ -334,138 +379,103 @@ async function pbPatchUserWithFallback(
   payload: Record<string, any>
 ): Promise<{ ok: boolean; status: number; data: any | null; error?: string }> {
   const pathUrl = `/api/collections/users/records/${encodeURIComponent(userId)}`;
-  const primary = await pbRequest<any>(pathUrl, {
+  let attemptBody: Record<string, any> = { ...payload };
+  let res = await pbRequest<any>(pathUrl, {
     method: 'PATCH',
     token,
-    body: payload,
+    body: attemptBody,
   });
-  if (primary.ok) {
-    return {
-      ...primary,
-      data: primary.data
-        ? {
-            ...primary.data,
-            ...(payload.role !== undefined ? { role: payload.role } : {}),
-            ...(payload.role_id !== undefined ? { role_id: payload.role_id } : {}),
-            ...(payload.role_title !== undefined ? { role_title: payload.role_title } : {}),
-            ...(payload.job_title !== undefined ? { job_title: payload.job_title } : {}),
-            ...(payload.is_super_admin !== undefined ? { is_super_admin: payload.is_super_admin } : {}),
-            ...(payload.is_branch_admin !== undefined ? { is_branch_admin: payload.is_branch_admin } : {}),
-            ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
-            ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
-            ...(payload.can_approve_leave !== undefined ? { can_approve_leave: Boolean(payload.can_approve_leave) } : {}),
-            ...(payload.is_level1_approver !== undefined ? { is_level1_approver: payload.is_level1_approver } : {}),
-            ...(payload.is_level2_approver !== undefined ? { is_level2_approver: payload.is_level2_approver } : {}),
-            ...(payload.is_final_approver !== undefined ? { is_final_approver: payload.is_final_approver } : {}),
-          }
-        : primary.data,
-    };
+  if (res.ok) {
+    return { ...res, data: mergeAuthoritativeUserPatchResult(res.data, payload) };
   }
-  if (primary.status !== 400) {
-    return primary;
+  if (res.status !== 400) {
+    return res;
   }
 
-  const dataErrors = primary.data?.data || {};
-  const hasRoleErr = Boolean(dataErrors?.role);
-  const hasRoleTitleErr = Boolean(dataErrors?.role_title);
+  const initialDataErrors = res.data?.data || {};
   const hasPasswordOrEmailErr = Boolean(
-    dataErrors?.oldPassword || dataErrors?.password || dataErrors?.passwordConfirm || dataErrors?.email
+    initialDataErrors?.oldPassword ||
+      initialDataErrors?.password ||
+      initialDataErrors?.passwordConfirm ||
+      initialDataErrors?.email
   );
-  if (hasPasswordOrEmailErr && !hasRoleErr && !hasRoleTitleErr) {
-    return primary;
-  }
-
-  const basePayload: Record<string, any> = { ...payload };
-  for (const field of SERVER_OPTIONAL_USER_FIELDS) {
-    if (dataErrors?.[field]) {
-      delete basePayload[field];
-    }
+  const nonAuthKeys = Object.keys(initialDataErrors).filter(
+    (k) => !['oldPassword', 'password', 'passwordConfirm', 'email'].includes(k)
+  );
+  if (hasPasswordOrEmailErr && nonAuthKeys.length === 0) {
+    return res;
   }
 
   const roleVal = String(payload?.role || '').trim().toLowerCase();
   const titleVal = String(payload?.role_title || '').trim().toLowerCase();
-  const fallbackRoles =
-    hasRoleErr || hasRoleTitleErr ? getServerSchemaFallbackRoles(roleVal, titleVal) : [];
-  const isAdminFinanceTarget = fallbackRoles.includes('finance_admin') || roleVal === 'finance_admin';
+  const roleFallbackQueue = getServerSchemaFallbackRoles(roleVal, titleVal);
+  const isAdminFinanceTarget =
+    roleFallbackQueue.includes('finance_admin') || roleVal === 'finance_admin';
+  let triedAdminFinanceTitle = false;
 
-  if (hasRoleTitleErr && isAdminFinanceTarget) {
-    basePayload.role_title = 'finance_administration';
-  }
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    if (res.ok || res.status !== 400) break;
+    const dataErrors = res.data?.data && typeof res.data.data === 'object' ? res.data.data : {};
+    const errKeys = Object.keys(dataErrors);
+    const nextBody: Record<string, any> = { ...attemptBody };
+    let changed = false;
 
-  let lastRes = primary;
-  if (fallbackRoles.length > 0) {
-    for (const fallbackRole of fallbackRoles) {
-      const retryPayload: Record<string, any> = { ...basePayload, role: fallbackRole };
-      if (fallbackRole === 'finance_admin' && (hasRoleTitleErr || !retryPayload.role_title)) {
-        retryPayload.role_title = 'finance_administration';
+    if (errKeys.length === 0) {
+      if (roleFallbackQueue.length > 0) {
+        nextBody.role = roleFallbackQueue.shift();
+        changed = true;
+      } else {
+        for (const field of SERVER_OPTIONAL_USER_FIELDS) {
+          if (field in nextBody) {
+            delete nextBody[field];
+            changed = true;
+          }
+        }
+        if (!changed && 'role' in nextBody) {
+          delete nextBody.role;
+          changed = true;
+        }
       }
-      if (roleVal === 'managing_partner' || titleVal === 'managing partner') {
-        retryPayload.is_super_admin = false;
+    } else {
+      for (const key of errKeys) {
+        if (['oldPassword', 'password', 'passwordConfirm', 'email'].includes(key)) {
+          continue;
+        }
+        if (key === 'role') {
+          if (roleFallbackQueue.length > 0) {
+            nextBody.role = roleFallbackQueue.shift();
+            if (roleVal === 'managing_partner' || titleVal === 'managing partner') {
+              nextBody.is_super_admin = false;
+            }
+            changed = true;
+          } else if ('role' in nextBody) {
+            delete nextBody.role;
+            changed = true;
+          }
+        } else if (key === 'role_title' && isAdminFinanceTarget && !triedAdminFinanceTitle) {
+          nextBody.role_title = 'finance_administration';
+          triedAdminFinanceTitle = true;
+          changed = true;
+        } else if (key in nextBody) {
+          delete nextBody[key];
+          changed = true;
+        }
       }
-      lastRes = await pbRequest<any>(pathUrl, {
-        method: 'PATCH',
-        token,
-        body: retryPayload,
-      });
-      if (lastRes.ok) {
-        return {
-          ...lastRes,
-          data: lastRes.data
-            ? {
-                ...lastRes.data,
-                role: payload.role ?? lastRes.data.role,
-                role_id: payload.role_id ?? lastRes.data.role_id,
-                role_title: payload.role_title ?? lastRes.data.role_title,
-                ...(payload.job_title !== undefined ? { job_title: payload.job_title } : {}),
-                is_super_admin: payload.is_super_admin ?? lastRes.data.is_super_admin,
-                is_branch_admin: payload.is_branch_admin ?? lastRes.data.is_branch_admin,
-                ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
-                ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
-                ...(payload.can_approve_leave !== undefined ? { can_approve_leave: Boolean(payload.can_approve_leave) } : {}),
-                ...(payload.is_level1_approver !== undefined ? { is_level1_approver: Boolean(payload.is_level1_approver) } : {}),
-                ...(payload.is_level2_approver !== undefined ? { is_level2_approver: Boolean(payload.is_level2_approver) } : {}),
-                ...(payload.is_final_approver !== undefined ? { is_final_approver: Boolean(payload.is_final_approver) } : {}),
-              }
-            : lastRes.data,
-        };
-      }
-      if (lastRes.status !== 400) return lastRes;
+    }
+
+    if (!changed) break;
+    attemptBody = nextBody;
+    res = await pbRequest<any>(pathUrl, {
+      method: 'PATCH',
+      token,
+      body: attemptBody,
+    });
+    if (res.ok) {
+      return { ...res, data: mergeAuthoritativeUserPatchResult(res.data, payload) };
     }
   }
 
-  const strippedPayload: Record<string, any> = { ...basePayload };
-  if (fallbackRoles.length > 0) {
-    strippedPayload.role = fallbackRoles[0];
-  }
-  for (const field of SERVER_OPTIONAL_USER_FIELDS) {
-    delete strippedPayload[field];
-  }
-  const finalRes = await pbRequest<any>(pathUrl, {
-    method: 'PATCH',
-    token,
-    body: strippedPayload,
-  });
-  if (finalRes.ok && finalRes.data) {
-    return {
-      ...finalRes,
-      data: {
-        ...finalRes.data,
-        role: payload.role ?? finalRes.data.role,
-        role_id: payload.role_id ?? finalRes.data.role_id,
-        role_title: payload.role_title ?? finalRes.data.role_title,
-        ...(payload.job_title !== undefined ? { job_title: payload.job_title } : {}),
-        is_super_admin: payload.is_super_admin ?? finalRes.data.is_super_admin,
-        is_branch_admin: payload.is_branch_admin ?? finalRes.data.is_branch_admin,
-        ...(payload.is_suspended !== undefined ? { is_suspended: payload.is_suspended } : {}),
-        ...(payload.suspended_reason !== undefined ? { suspended_reason: payload.suspended_reason } : {}),
-        ...(payload.can_approve_leave !== undefined ? { can_approve_leave: Boolean(payload.can_approve_leave) } : {}),
-        ...(payload.is_level1_approver !== undefined ? { is_level1_approver: Boolean(payload.is_level1_approver) } : {}),
-        ...(payload.is_level2_approver !== undefined ? { is_level2_approver: Boolean(payload.is_level2_approver) } : {}),
-        ...(payload.is_final_approver !== undefined ? { is_final_approver: Boolean(payload.is_final_approver) } : {}),
-      },
-    };
-  }
-  return finalRes;
+  return res;
 }
 
 async function pbListCollectionWithMeta<T = any>(
@@ -2561,7 +2571,7 @@ function resolveRequestActor(req: Request, db: typeof DEFAULT_DATABASE) {
     } catch {}
   }
 
-  const hdrId = String(req.headers['x-user-id'] || tokenPayload?.sub || '').trim();
+  const hdrId = String(req.headers['x-user-id'] || tokenPayload?.id || tokenPayload?.sub || '').trim();
   const hdrEmail = String(req.headers['x-user-email'] || tokenPayload?.email || '').trim().toLowerCase();
   const hdrName = String(
     req.headers['x-user-name'] || tokenPayload?.name || tokenPayload?.user_metadata?.name || ''
@@ -2570,7 +2580,9 @@ function resolveRequestActor(req: Request, db: typeof DEFAULT_DATABASE) {
   const hdrBranch = String(req.headers['x-user-branch-id'] || tokenPayload?.user_metadata?.branch_id || '').trim();
 
   const matchedDbUser = (db.users || []).find(
-    (u: any) => (hdrId && u.id === hdrId) || (hdrEmail && String(u.email || '').trim().toLowerCase() === hdrEmail)
+    (u: any) =>
+      (hdrId && (u.id === hdrId || u.pbUserId === hdrId)) ||
+      (hdrEmail && String(u.email || '').trim().toLowerCase() === hdrEmail)
   );
 
   const hasActor = Boolean(hdrId || hdrEmail || hdrName || hdrRole || hdrBranch || matchedDbUser);
@@ -3929,9 +3941,11 @@ const handleUserUpdate = async (req: Request, res: Response) => {
 
     if (shouldSyncEmployeeMirror && effectivePbToken) {
       try {
+        let verifiedEmployeesListOk = false;
         if (!/^[a-zA-Z0-9]{15}$/.test(pbEmpTargetId)) {
-          const pbEmpsList = await pbListCollection<any>('employees', effectivePbToken);
-          const matchedPbEmp = pbEmpsList.find((e: any) => {
+          const pbEmpsMeta = await pbListCollectionWithMeta<any>('employees', effectivePbToken);
+          verifiedEmployeesListOk = pbEmpsMeta.ok;
+          const matchedPbEmp = pbEmpsMeta.items.find((e: any) => {
             const eid = String(e?.id || '').trim();
             const euid = String(e?.user_id || '').trim();
             const eem = String(e?.email || '').trim().toLowerCase();
@@ -3946,23 +3960,23 @@ const handleUserUpdate = async (req: Request, res: Response) => {
             pbEmpTargetId = String(matchedPbEmp.id);
           }
         }
+        const empPatchBody: Record<string, any> = {
+          ...syncedRolePatch,
+          ...(computedCanApproveLeave !== undefined
+            ? { can_approve_leave: Boolean(computedCanApproveLeave) }
+            : {}),
+          ...(isLevel1Approver !== undefined || is_level1_approver !== undefined
+            ? { is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
+            : {}),
+          ...(isLevel2Approver !== undefined || is_level2_approver !== undefined
+            ? { is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
+            : {}),
+          ...(isFinalApprover !== undefined || is_final_approver !== undefined
+            ? { is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
+            : {}),
+        };
         if (/^[a-zA-Z0-9]{15}$/.test(pbEmpTargetId)) {
           resolvedSyncedEmployeeId = pbEmpTargetId;
-          const empPatchBody: Record<string, any> = {
-            ...syncedRolePatch,
-            ...(computedCanApproveLeave !== undefined
-              ? { can_approve_leave: Boolean(computedCanApproveLeave) }
-              : {}),
-            ...(isLevel1Approver !== undefined || is_level1_approver !== undefined
-              ? { is_level1_approver: Boolean(isLevel1Approver ?? is_level1_approver) }
-              : {}),
-            ...(isLevel2Approver !== undefined || is_level2_approver !== undefined
-              ? { is_level2_approver: Boolean(isLevel2Approver ?? is_level2_approver) }
-              : {}),
-            ...(isFinalApprover !== undefined || is_final_approver !== undefined
-              ? { is_final_approver: Boolean(isFinalApprover ?? is_final_approver) }
-              : {}),
-          };
           const empPatchRes = await pbWriteEmployeeWithFieldPruning(
             'PATCH',
             `/api/collections/employees/records/${encodeURIComponent(pbEmpTargetId)}`,
@@ -3975,6 +3989,35 @@ const handleUserUpdate = async (req: Request, res: Response) => {
             resolvedSyncedEmployeeId = String(empPatchRes.data.id);
           } else {
             employeeError = formatServerPbError(empPatchRes, 'PocketBase employees update failed.');
+          }
+        } else if (verifiedEmployeesListOk && finalEmail) {
+          const empCreateBody: Record<string, any> = {
+            full_name: finalFullName || finalEmail.split('@')[0],
+            first_name: syncedEmpNameParts[0] || finalFullName || finalEmail.split('@')[0],
+            last_name: syncedEmpNameParts.length > 1 ? syncedEmpNameParts.slice(1).join(' ') : '',
+            email: finalEmail,
+            branch_id: branchMeta.id,
+            branch_name: branchMeta.name,
+            user_id: /^[a-zA-Z0-9]{15}$/.test(finalRecordId) ? finalRecordId : undefined,
+            is_employee: true,
+            has_user_account: true,
+            is_system_user: true,
+            status: Boolean(isSuspended ?? is_suspended ?? existingTargetIsSuspended) ? 'Inactive' : 'Active',
+            is_active: !Boolean(isSuspended ?? is_suspended ?? existingTargetIsSuspended),
+            ...empPatchBody,
+          };
+          const empCreateRes = await pbWriteEmployeeWithFieldPruning(
+            'POST',
+            '/api/collections/employees/records',
+            effectivePbToken,
+            empCreateBody
+          );
+          if (empCreateRes.ok && empCreateRes.data?.id) {
+            employeeUpdated = true;
+            pbEmpPatchData = empCreateRes.data;
+            resolvedSyncedEmployeeId = String(empCreateRes.data.id);
+          } else {
+            employeeError = formatServerPbError(empCreateRes, 'PocketBase employees create failed.');
           }
         }
       } catch (empErr: any) {

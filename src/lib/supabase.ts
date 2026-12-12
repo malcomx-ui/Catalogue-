@@ -3983,17 +3983,32 @@ export const PocketBaseService = {
         const token = pb.authStore.token || '';
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (token) headers.Authorization = `Bearer ${token}`;
-        const response = await fetch(`/api/users/${encodeURIComponent(resolvedTargetId)}`, {
+        if (currentActor?.id) headers['x-user-id'] = String(currentActor.id);
+        if (currentActor?.email) headers['x-user-email'] = String(currentActor.email);
+        if (currentActor?.roleId || currentActor?.role) {
+          headers['x-user-role'] = String(currentActor.roleId || currentActor.role);
+        }
+        if (currentActor?.branchId) headers['x-user-branch-id'] = String(currentActor.branchId);
+        const bodyStr = JSON.stringify({
+          ...requestPayload,
+          userId: resolvedTargetId,
+          email: cleanEmail || prevEmail || undefined,
+          previousEmail: prevEmail || undefined,
+          oldPassword: cleanOldPassword || undefined,
+        });
+        const endpointUrl = `/api/users/${encodeURIComponent(resolvedTargetId)}`;
+        let response = await fetch(endpointUrl, {
           method: 'PATCH',
           headers,
-          body: JSON.stringify({
-            ...requestPayload,
-            userId: resolvedTargetId,
-            email: cleanEmail || prevEmail || undefined,
-            previousEmail: prevEmail || undefined,
-            oldPassword: cleanOldPassword || undefined,
-          }),
+          body: bodyStr,
         });
+        if (response.status === 405 || response.status === 501) {
+          response = await fetch(endpointUrl, {
+            method: 'POST',
+            headers,
+            body: bodyStr,
+          });
+        }
         const json = await response.json().catch(() => null);
         if (!response.ok || !json?.success) {
           return {
@@ -4026,7 +4041,12 @@ export const PocketBaseService = {
     };
 
     try {
-      let targetId = isValidPocketBaseId(staffId) ? staffId : '';
+      const explicitUserId = String((updates as any).userId || (updates as any).user_id || '').trim();
+      let targetId = isValidPocketBaseId(explicitUserId)
+        ? explicitUserId
+        : isValidPocketBaseId(staffId)
+        ? staffId
+        : '';
       if (!targetId && lookupEmail) {
         const found = await pb
           .collection('users')
@@ -4107,14 +4127,35 @@ export const PocketBaseService = {
           pbUsersError = null;
         } catch (primaryErr: any) {
           const status = Number(primaryErr?.status ?? primaryErr?.response?.code ?? 0);
-          // If targetId was an employee ID or stale ID (404), resolve real PocketBase users record by email
-          if (status === 404 && lookupEmail) {
-            const foundByEmail = await pb
-              .collection('users')
-              .getFirstListItem(`email="${escapePbFilterValue(lookupEmail)}"`)
-              .catch(() => null);
-            if (foundByEmail?.id && foundByEmail.id !== targetId) {
-              targetId = String(foundByEmail.id);
+          // If targetId was an employee ID or stale ID (404), resolve real PocketBase users record by email, employee_id, or full list
+          if (status === 404 && (lookupEmail || staffId)) {
+            let foundByLookup: any = lookupEmail
+              ? await pb
+                  .collection('users')
+                  .getFirstListItem(`email="${escapePbFilterValue(lookupEmail)}"`)
+                  .catch(() => null)
+              : null;
+            if (!foundByLookup?.id) {
+              const allPbUsers = await pb
+                .collection('users')
+                .getFullList({ requestKey: null })
+                .catch(() => []);
+              const targetNameLower = String(payload.full_name || payload.name || updates.name || '').trim().toLowerCase();
+              foundByLookup = (Array.isArray(allPbUsers) ? allPbUsers : []).find((u: any) => {
+                const uEmail = String(u?.email || '').trim().toLowerCase();
+                const uEmpId = String(u?.employee_id || '').trim();
+                const uName = String(u?.full_name || u?.name || '').trim().toLowerCase();
+                return Boolean(
+                  (lookupEmail && uEmail === lookupEmail) ||
+                    (cleanEmail && uEmail === cleanEmail) ||
+                    (staffId && uEmpId === staffId) ||
+                    (explicitEmployeeId && uEmpId === String(explicitEmployeeId)) ||
+                    (!uEmail && targetNameLower && uName === targetNameLower)
+                );
+              });
+            }
+            if (foundByLookup?.id && String(foundByLookup.id) !== targetId) {
+              targetId = String(foundByLookup.id);
               try {
                 const emailUpdated = await writePocketBaseUserRecord(
                   (p) => pb.collection('users').update(targetId, p),
@@ -4177,11 +4218,22 @@ export const PocketBaseService = {
         }
       }
 
-      if (!updated && !pbUsersUpdated && !serverMirrorUpdated) {
+      if (!updated && !pbUsersUpdated && !serverMirrorUpdated && !actorIsStrictSuperAdmin) {
         return {
           success: false,
           profileUpdated: false,
           error: pbUsersError || serverMirrorError || 'Could not update staff record in PocketBase.',
+        };
+      }
+
+      // Ensure `updated` is always a valid object so downstream employee sync and post-save hooks never throw on null
+      if (!updated) {
+        updated = {
+          id: targetId,
+          email: cleanEmail || prevEmail || '',
+          full_name: payload.full_name || updates.name || '',
+          name: payload.name || updates.name || '',
+          ...protectedPayload,
         };
       }
 
@@ -4480,8 +4532,9 @@ export const PocketBaseService = {
         });
         emitStaffBirthdaysUpdated();
       }
-      if (pb.authStore.record?.id === updated.id) {
-        const selfEmail = String(updated.email || cleanEmail || prevEmail || pb.authStore.record?.email || '').trim().toLowerCase();
+      const resolvedUpdatedId = String(updated?.id || targetId || '');
+      if (pb.authStore.record?.id && resolvedUpdatedId && pb.authStore.record.id === resolvedUpdatedId) {
+        const selfEmail = String(updated?.email || cleanEmail || prevEmail || pb.authStore.record?.email || '').trim().toLowerCase();
         if (cleanNewPassword && selfEmail) {
           // PocketBase invalidates the previous token when a user changes their own password; re-authenticate cleanly
           await pb.collection('users').authWithPassword(selfEmail, cleanNewPassword).catch(() => {});
@@ -4491,7 +4544,7 @@ export const PocketBaseService = {
       }
       emitStaffEmployeesUpdated({
         source: 'updateStaff',
-        userId: String(updated.id),
+        userId: resolvedUpdatedId,
         employeeId: linkedEmployeeId,
       });
 

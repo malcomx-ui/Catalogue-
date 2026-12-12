@@ -226,7 +226,7 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
           )}
         </select>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Required home branch station written directly to the Supabase user profile.
+          Required home branch station written directly to the PocketBase user profile.
         </p>
       </div>
 

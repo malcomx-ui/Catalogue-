@@ -2981,7 +2981,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 2. Perform real update across PocketBase users & linked employees collections
     try {
-      const res = await SupabaseService.updateStaff(userId, mergedUpdates);
+      const effectivePbTargetId =
+        (target.userId && /^[a-zA-Z0-9]{15}$/.test(String(target.userId)) ? String(target.userId) : '') ||
+        (target.user_id && /^[a-zA-Z0-9]{15}$/.test(String(target.user_id)) ? String(target.user_id) : '') ||
+        userId;
+      const res = await SupabaseService.updateStaff(effectivePbTargetId, {
+        ...mergedUpdates,
+        userId: effectivePbTargetId,
+        user_id: effectivePbTargetId,
+      });
       let authoritativeUser: User & { updatedAt?: string } = { ...optimisticUpdatedUser };
 
       if (res.data) {
