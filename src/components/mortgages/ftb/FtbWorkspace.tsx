@@ -1,0 +1,388 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  FileSpreadsheet,
+  AlertTriangle,
+  X,
+  Edit3,
+  Trash2,
+  Loader2,
+  Database,
+} from 'lucide-react';
+import {
+  FtbMortgageService,
+  FtbMortgageRecord,
+  FTB_BANK_NAME,
+  FTB_MORTGAGES_COLLECTION,
+} from '../../../services/ftbMortgageService';
+import { MONTHS } from '../../../services/mortgageService';
+import {
+  getEffectiveUser,
+  isUserAdmin,
+  canUserImportMortgages,
+  canUserModifyMortgage,
+} from '../../../lib/supabase';
+import { canViewTotalPortfolioValue } from '../../../utils/permissions';
+import { useApp } from '../../../context/AppContext';
+import { showCleanMessage } from '../../../utils/notification';
+import { BlankBankMortgageForm } from '../banks/BlankBankMortgageForm';
+import { ImportMortgagesModal } from '../ImportMortgagesModal';
+import { hasBankFormFields } from '../banks/bankFormSchemas';
+
+export interface FtbWorkspaceProps {
+  currentUser?: any;
+  onBack: () => void;
+  externalAction?: 'workspace' | 'add' | 'import';
+  externalActionNonce?: number;
+}
+
+export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
+  currentUser,
+  onBack,
+  externalAction,
+  externalActionNonce,
+}) => {
+  const { userPermissions, selectedBranchFilter, branches } = useApp();
+  const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
+  const isGlobalAdmin = isUserAdmin(effectiveUser);
+  const canImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
+  const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
+  const hasConfiguredFields = hasBankFormFields(FTB_BANK_NAME);
+
+  const activeBranchId = userPermissions?.canViewAllBranches
+    ? selectedBranchFilter || 'all'
+    : effectiveUser?.branchId || 'all';
+  const activeBranchName =
+    branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
+
+  const [records, setRecords] = useState<FtbMortgageRecord[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
+  const [editingRecord, setEditingRecord] = useState<FtbMortgageRecord | null>(null);
+  const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const loadFtbRecords = useCallback(
+    async (forceRefresh = false) => {
+      setLoading(true);
+      try {
+        const list = await FtbMortgageService.fetchFtbMortgages(effectiveUser, {
+          branchId: activeBranchId,
+          branchName: activeBranchName,
+          forceRefresh,
+        });
+        setRecords(list);
+      } catch (err: any) {
+        console.warn('[FtbWorkspace] Notice loading ftb_mortgages:', err?.message || err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [effectiveUser, activeBranchId, activeBranchName]
+  );
+
+  useEffect(() => {
+    loadFtbRecords(false);
+  }, [loadFtbRecords]);
+
+  useEffect(() => {
+    if (!externalActionNonce) return;
+    if (externalAction === 'add') {
+      setIsImportOpen(false);
+      setIsAddOpen(true);
+    } else if (externalAction === 'import') {
+      if (canImportMortgages) {
+        setIsAddOpen(false);
+        setIsImportOpen(true);
+      } else {
+        setIsImportOpen(false);
+        showCleanMessage(
+          'Access Denied: Bulk mortgage import requires a Super Admin role or explicit Mortgage Import permission.',
+          'warning'
+        );
+      }
+    } else if (externalAction === 'workspace') {
+      setIsAddOpen(false);
+      setIsImportOpen(false);
+    }
+  }, [externalAction, externalActionNonce, canImportMortgages]);
+
+  const totalPortfolioValue = useMemo(
+    () =>
+      records.reduce(
+        (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
+        0
+      ),
+    [records]
+  );
+
+  const handleDelete = async (record: FtbMortgageRecord) => {
+    if (!canUserModifyMortgage(effectiveUser, record)) {
+      const assigned =
+        effectiveUser?.branchName || currentUser?.branchName || 'your assigned branch';
+      showCleanMessage(
+        `View-Only Access: You can only delete Finance Trust records belonging to your assigned branch (${assigned}).`,
+        'warning'
+      );
+      return;
+    }
+    setDeletingId(record.id);
+    try {
+      const ok = await FtbMortgageService.deleteFtbMortgage(record.id, effectiveUser, record);
+      if (ok) {
+        setRecords((prev) => prev.filter((item) => String(item.id) !== String(record.id)));
+        showCleanMessage('Finance Trust record removed.', 'success');
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  return (
+    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5 w-full min-w-0">
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-white dark:bg-[#1D232A] p-5 sm:p-6 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] w-full min-w-0">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-4 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition shrink-0 cursor-pointer"
+          >
+            <span>←</span>
+            <span>Back to Portfolios</span>
+          </button>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg sm:text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">
+                Finance Trust Bank (FTB)
+              </h1>
+              <span className="text-xs text-[#0070F2] dark:text-[#4DB1FF] font-semibold whitespace-nowrap tabular-nums">
+                · {records.length.toLocaleString()} {records.length === 1 ? 'Record' : 'Records'}
+              </span>
+            </div>
+            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
+              Independent FTB Mortgage Module ·{' '}
+              {isGlobalAdmin
+                ? 'Unrestricted Firm-Wide Custody'
+                : `Station: ${effectiveUser?.branchName || currentUser?.branchName || 'All Branch Stations'}`}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 w-full lg:w-auto lg:justify-end">
+          {canViewPortfolioValue && (
+            <div className="text-left sm:text-right sm:border-r sm:border-[#E5E8EC] dark:sm:border-[#2E3742] sm:pr-4 mr-auto lg:mr-0">
+              <span className="text-xs text-[#556B82] dark:text-[#8A9DB2] block">
+                Total Portfolio Value
+              </span>
+              <span className="text-sm font-bold text-[#0070F2] dark:text-[#4DB1FF] font-mono tabular-nums whitespace-nowrap">
+                {totalPortfolioValue > 0
+                  ? `UGX ${(totalPortfolioValue / 1e9).toFixed(2)}B`
+                  : 'UGX 0'}
+              </span>
+            </div>
+          )}
+
+          {canImportMortgages && (
+            <button
+              type="button"
+              onClick={() => setIsImportOpen(true)}
+              className="px-3.5 py-2 bg-[#188918] hover:bg-[#147214] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Import Excel</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setIsAddOpen(true)}
+            className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
+          >
+            <span>+</span>
+            <span>Add Mortgage File</span>
+          </button>
+        </div>
+      </div>
+
+      {syncNotice && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 text-xs text-amber-950 shadow-xs">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-amber-900">Central Database Sync Notice</p>
+                <p className="text-amber-800 mt-0.5">{syncNotice}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              className="p-1 text-amber-700 hover:text-amber-950 rounded-lg hover:bg-amber-100 transition shrink-0"
+              aria-label="Dismiss notice"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Independent Blank FTB Structure / Existing Records Container */}
+      <div className="bg-white dark:bg-[#1D232A] rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] overflow-hidden w-full min-w-0">
+        {loading ? (
+          <div className="py-16 flex flex-col items-center justify-center text-slate-500 dark:text-slate-400 gap-2 text-xs">
+            <Loader2 className="w-5 h-5 animate-spin text-[#0070F2]" />
+            <span>Loading Finance Trust Bank register...</span>
+          </div>
+        ) : records.length === 0 ? (
+          <div className="py-16 px-6 text-center space-y-2.5">
+            <div className="w-11 h-11 mx-auto rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
+              <Database className="w-5 h-5" />
+            </div>
+            <h2 className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+              {hasConfiguredFields
+                ? 'No Finance Trust Bank Records Yet'
+                : 'Finance Trust Bank Structure Ready'}
+            </h2>
+            <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] max-w-lg mx-auto leading-relaxed">
+              {hasConfiguredFields
+                ? 'Add a Finance Trust Bank mortgage record or import an Excel sheet to populate this register.'
+                : `Finance Trust Bank now runs independently on its own dedicated collection (${FTB_MORTGAGES_COLLECTION}) with a blank structure ready for FTB-specific fields and columns.`}
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#8A9DB2] uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="py-3 px-4 font-semibold">Record ID</th>
+                  <th className="py-3 px-4 font-semibold">Branch</th>
+                  <th className="py-3 px-4 font-semibold">Period</th>
+                  <th className="py-3 px-4 font-semibold">Status</th>
+                  <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EBEEF2] dark:divide-[#2E3742]">
+                {records.map((rec) => (
+                  <tr
+                    key={rec.id}
+                    className="hover:bg-[#F5F6F7]/70 dark:hover:bg-[#24394E]/25 transition-colors"
+                  >
+                    <td className="py-3 px-4 font-mono tabular-nums text-[#1D2D3E] dark:text-[#EAECEE]">
+                      {rec.id}
+                    </td>
+                    <td className="py-3 px-4 text-[#1D2D3E] dark:text-[#EAECEE]">
+                      {rec.branch_name || '-'}
+                    </td>
+                    <td className="py-3 px-4 font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2]">
+                      {[rec.month_sheet, rec.record_year].filter(Boolean).join(' ') || '-'}
+                    </td>
+                    <td className="py-3 px-4 text-[#1D2D3E] dark:text-[#EAECEE]">
+                      {rec.status || '-'}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingRecord(rec)}
+                          className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
+                          title="Edit record"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === rec.id}
+                          onClick={() => handleDelete(rec)}
+                          className="p-1.5 rounded-md border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
+                          title="Delete record"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Add FTB Mortgage Modal (Blank Form Structure) */}
+      {isAddOpen && (
+        <BlankBankMortgageForm
+          key="ftb-add"
+          bankName={FTB_BANK_NAME}
+          defaultMonth={MONTHS[new Date().getMonth()]}
+          currentUser={currentUser}
+          onClose={() => setIsAddOpen(false)}
+          onSuccess={(savedRecord, meta) => {
+            if (savedRecord) {
+              setRecords((prev) => {
+                const exists = prev.some((item) => String(item.id) === String(savedRecord.id));
+                return exists ? prev : [savedRecord, ...prev];
+              });
+            }
+            if (meta && meta.cloudSaved === false && meta.cloudError) {
+              setSyncNotice(meta.cloudError);
+            } else if (meta?.cloudSaved) {
+              setSyncNotice(null);
+            }
+            loadFtbRecords(true);
+          }}
+        />
+      )}
+
+      {/* Edit FTB Mortgage Modal (Blank Form Structure) */}
+      {editingRecord && (
+        <BlankBankMortgageForm
+          key={`ftb-edit-${editingRecord.id}`}
+          bankName={FTB_BANK_NAME}
+          initialRecord={editingRecord}
+          currentUser={currentUser}
+          onClose={() => setEditingRecord(null)}
+          onSuccess={(updatedRecord, meta) => {
+            if (updatedRecord) {
+              setRecords((prev) =>
+                prev.map((item) =>
+                  String(item.id) === String(updatedRecord.id)
+                    ? { ...item, ...updatedRecord }
+                    : item
+                )
+              );
+            }
+            if (meta && meta.cloudSaved === false && meta.cloudError) {
+              setSyncNotice(meta.cloudError);
+            } else if (meta?.cloudSaved) {
+              setSyncNotice(null);
+            }
+            loadFtbRecords(true);
+          }}
+        />
+      )}
+
+      {/* Independent FTB Excel Import Modal */}
+      {canImportMortgages && isImportOpen && (
+        <ImportMortgagesModal
+          defaultBank={FTB_BANK_NAME}
+          defaultMonth={MONTHS[new Date().getMonth()]}
+          defaultYear={new Date().getFullYear()}
+          currentUser={effectiveUser}
+          userPermissions={userPermissions}
+          onClose={() => setIsImportOpen(false)}
+          onSuccess={(meta) => {
+            if (meta && meta.cloudSaved === false && meta.cloudError) {
+              setSyncNotice(meta.cloudError);
+            } else if (meta?.cloudSaved) {
+              setSyncNotice(null);
+            }
+            loadFtbRecords(true);
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+export default FtbWorkspace;

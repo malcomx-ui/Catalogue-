@@ -13,7 +13,8 @@ import {
   resolveBranchMeta,
 } from '../../../lib/supabase';
 import { showCleanMessage } from '../../../utils/notification';
-import { isSuperAdminOnlyBank } from './bankConfigs';
+import { FtbMortgageService } from '../../../services/ftbMortgageService';
+import { isSuperAdminOnlyBank, isFinanceTrustBank } from './bankConfigs';
 import {
   getBankFormSchema,
   BankFormFieldDefinition,
@@ -206,9 +207,14 @@ export const BlankBankMortgageForm: React.FC<BlankBankMortgageFormProps> = ({
 
     setSaving(true);
     try {
-      const res = isEditMode
-        ? await MortgageService.updateMortgage(initialRecord.id, payload, effectiveUser, initialRecord)
-        : await MortgageService.insertMortgage(payload, effectiveUser);
+      const isFtb = isFinanceTrustBank(bankName);
+      const res = isFtb
+        ? isEditMode
+          ? await FtbMortgageService.updateFtbMortgage(initialRecord.id, payload, effectiveUser, initialRecord)
+          : await FtbMortgageService.insertFtbMortgage(payload, effectiveUser)
+        : isEditMode
+          ? await MortgageService.updateMortgage(initialRecord.id, payload, effectiveUser, initialRecord)
+          : await MortgageService.insertMortgage(payload, effectiveUser);
 
       if (res.success && res.cloudSaved) {
         showCleanMessage(

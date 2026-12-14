@@ -19,7 +19,8 @@ import {
   canUserImportMortgages,
   resolveBranchMeta,
 } from '../lib/supabase';
-import { isSuperAdminOnlyBank } from '../components/mortgages/banks/bankConfigs';
+import { isSuperAdminOnlyBank, isFinanceTrustBank } from '../components/mortgages/banks/bankConfigs';
+import { FtbMortgageService } from './ftbMortgageService';
 import { showCleanMessage } from '../utils/notification';
 
 async function buildMortgageAuthHeaders(userProfile?: any): Promise<Record<string, string>> {
@@ -1479,6 +1480,15 @@ export const MortgageService = {
     cloudError?: string;
   }> {
     try {
+      if (isFinanceTrustBank(bankName)) {
+        return await FtbMortgageService.importFtbMortgages(
+          records,
+          onProgress,
+          userProfile,
+          userPermissions
+        );
+      }
+
       const effectiveUser = getEffectiveUser(userProfile);
       const isStrictSuper = isStrictSuperAdmin(effectiveUser);
       if (!canUserImportMortgages(effectiveUser, userPermissions)) {
@@ -1911,6 +1921,7 @@ export const MortgageService = {
                 const item = normalizeMortgageRecord(rawItem);
                 if (item.record_year && Number(item.record_year) !== year) return;
                 const bank = item.bank_name || item.client_bank_name || 'Centenary Bank';
+                if (isFinanceTrustBank(bank)) return;
                 if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
                 if (item.id && seenIds.has(String(item.id))) return;
                 if (item.id) seenIds.add(String(item.id));
@@ -1937,6 +1948,7 @@ export const MortgageService = {
                 const item = normalizeMortgageRecord(rawItem);
                 if (item.record_year && Number(item.record_year) !== year) return;
                 const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
+                if (isFinanceTrustBank(bank)) return;
                 if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
                 if (item.id && seenIds.has(String(item.id))) return;
                 if (item.id) seenIds.add(String(item.id));
@@ -1955,6 +1967,7 @@ export const MortgageService = {
           const item = normalizeMortgageRecord(rawItem);
           if (item.record_year && Number(item.record_year) !== year) return;
           const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
+          if (isFinanceTrustBank(bank)) return;
           if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
           if (item.id && seenIds.has(String(item.id))) return;
           if (item.id) seenIds.add(String(item.id));
@@ -1962,6 +1975,17 @@ export const MortgageService = {
           grouped[bank].count += 1;
           grouped[bank].totalLoan += Number(item.loan_amount || 0);
         });
+
+        // 4. Populate Finance Trust Bank exclusively from its independent `ftb_mortgages` collection
+        try {
+          const ftbSummary = await FtbMortgageService.fetchFtbSummary(year, userProfile, options);
+          grouped['Finance Trust'] = {
+            count: ftbSummary.file_count,
+            totalLoan: ftbSummary.total_loan,
+          };
+        } catch {
+          grouped['Finance Trust'] = grouped['Finance Trust'] || { count: 0, totalLoan: 0 };
+        }
 
         return {
           summaries: Object.keys(grouped).map((bank) => ({
@@ -2029,6 +2053,7 @@ export const MortgageService = {
 
         const mergeRecord = (normalized: any, preferNewerLocal = false) => {
           const recBank = normalized.client_bank_name || normalized.bank_name || '';
+          if (isFinanceTrustBank(recBank)) return;
           if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(recBank)) return;
           const id = String(normalized.id);
           const existingIdx = indexById.get(id);
@@ -2150,6 +2175,10 @@ export const MortgageService = {
     userProfile?: any,
     options?: { branchId?: string; branchName?: string; forceRefresh?: boolean }
   ): Promise<any[]> {
+    if (isFinanceTrustBank(bankName)) {
+      return await FtbMortgageService.fetchFtbMortgages(userProfile, options);
+    }
+
     const canSeeRestrictedBanks = isStrictSuperAdmin(getEffectiveUser(userProfile));
     if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bankName)) {
       return [];
@@ -2460,6 +2489,10 @@ export const MortgageService = {
     const userFirmMeta = resolveBranchMeta(effectiveUser.branchId, effectiveUser.branchName);
     const targetBankName = payload?.bank_name || payload?.client_bank_name || 'Centenary Bank';
 
+    if (isFinanceTrustBank(targetBankName)) {
+      return await FtbMortgageService.insertFtbMortgage(payload, effectiveUser);
+    }
+
     if (!isStrictSuper && isSuperAdminOnlyBank(targetBankName)) {
       const msg =
         'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.';
@@ -2643,6 +2676,9 @@ export const MortgageService = {
     const cachedRecord = existingRecord || readLocalMortgages().find((item) => String(item.id) === String(id));
     const existingBankName = cachedRecord?.bank_name || cachedRecord?.client_bank_name;
     const requestedBankName = updates?.bank_name || updates?.client_bank_name;
+    if (isFinanceTrustBank(existingBankName) || isFinanceTrustBank(requestedBankName)) {
+      return await FtbMortgageService.updateFtbMortgage(id, updates, effectiveUser, cachedRecord);
+    }
     if (
       !isStrictSuperAdmin(effectiveUser) &&
       (isSuperAdminOnlyBank(existingBankName) || isSuperAdminOnlyBank(requestedBankName))
@@ -2808,6 +2844,9 @@ export const MortgageService = {
   async deleteMortgage(id: string, userProfile?: any, existingRecord?: any): Promise<boolean> {
     const effectiveUser = getEffectiveUser(userProfile);
     const targetRecord = existingRecord || readLocalMortgages().find((item) => String(item.id) === String(id));
+    if (isFinanceTrustBank(targetRecord?.bank_name || targetRecord?.client_bank_name)) {
+      return await FtbMortgageService.deleteFtbMortgage(id, effectiveUser, targetRecord);
+    }
     if (
       !isStrictSuperAdmin(effectiveUser) &&
       isSuperAdminOnlyBank(targetRecord?.bank_name || targetRecord?.client_bank_name)

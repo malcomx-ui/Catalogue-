@@ -28,6 +28,16 @@ export const DEFAULT_FIRM_BRANCHES = [
 export const isCentenaryBank = (bank?: string | null): boolean =>
   String(bank || '').trim().toLowerCase() === 'centenary bank';
 
+export const isFinanceTrustBank = (bank?: string | null): boolean => {
+  const clean = String(bank || '').trim().toLowerCase();
+  return (
+    clean === 'finance trust' ||
+    clean === 'finance trust bank' ||
+    clean === 'ftb' ||
+    clean === 'finance trust bank (ftb)'
+  );
+};
+
 export const isIMBank = (bank?: string | null): boolean => {
   const clean = String(bank || '').trim().toLowerCase();
   return clean === 'i&m bank' || clean === 'i & m bank' || clean === 'im bank';

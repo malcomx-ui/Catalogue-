@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { BankHubPage } from '../BankHubPage';
 import { BankWorkspace } from '../BankWorkspace';
+import { FtbWorkspace } from '../mortgages/ftb/FtbWorkspace';
 import { useApp } from '../../context/AppContext';
 import { getEffectiveUser, isStrictSuperAdmin } from '../../lib/supabase';
-import { isSuperAdminOnlyBank } from '../mortgages/banks/bankConfigs';
+import { isSuperAdminOnlyBank, isFinanceTrustBank } from '../mortgages/banks/bankConfigs';
 
 export const MortgagesModule: React.FC = () => {
   const { currentUser, mortgageAction, mortgageActionNonce } = useApp();
@@ -25,6 +26,15 @@ export const MortgagesModule: React.FC = () => {
           onSelectBank={(bankName) => {
             if (isSuperAdminOnlyBank(bankName) && !canSeeRestrictedBanks) return;
             setSelectedBank(bankName);
+          }}
+        />
+      ) : isFinanceTrustBank(selectedBank) ? (
+        <FtbWorkspace
+          currentUser={currentUser}
+          externalAction={mortgageAction}
+          externalActionNonce={mortgageActionNonce}
+          onBack={() => {
+            setSelectedBank(null);
           }}
         />
       ) : (
