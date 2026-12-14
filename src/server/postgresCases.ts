@@ -27,6 +27,18 @@ export interface CasesRouterDeps {
   resolveActor?: (req: Request) => CaseRequestActor;
   resolveVerifiedActor?: (req: Request) => Promise<CaseRequestActor | null>;
   listPocketBaseCases?: (req: Request) => Promise<any[] | null>;
+  updatePocketBaseCase?: (
+    req: Request,
+    id: string,
+    rawUpdates: Record<string, any>
+  ) => Promise<{
+    handled: boolean;
+    ok: boolean;
+    status: number;
+    data?: any;
+    error?: string;
+    source?: string;
+  } | null>;
 }
 
 function isManagingPartnerRequestActor(actor?: CaseRequestActor | null): boolean {
@@ -244,7 +256,15 @@ function isKampalaBranchServer(record?: Record<string, any> | string | null): bo
 
 function isNoteOnlyCasePayload(payload: Record<string, any> | null | undefined): boolean {
   if (!payload || typeof payload !== 'object') return false;
-  const ignoredMetaKeys = new Set(['id', '_skipSupabaseSync', '_userId', '_userEmail']);
+  const ignoredMetaKeys = new Set([
+    'id',
+    '_skipSupabaseSync',
+    '_userId',
+    '_userEmail',
+    '_caseRef',
+    '_mirrorOnly',
+    '_previousId',
+  ]);
   const allowedNoteKeys = new Set([
     'progressiveNotes',
     'progressive_notes',
@@ -860,7 +880,15 @@ function buildPartialUpdateEntries(
 
 export function createCasesRouter(deps: CasesRouterDeps): Router {
   const router = express.Router();
-  const { readDatabase, writeDatabase, resolveCanonicalBranch, resolveActor, resolveVerifiedActor, listPocketBaseCases } = deps;
+  const {
+    readDatabase,
+    writeDatabase,
+    resolveCanonicalBranch,
+    resolveActor,
+    resolveVerifiedActor,
+    listPocketBaseCases,
+    updatePocketBaseCase,
+  } = deps;
 
   const getActor = (req: Request): CaseRequestActor | null => {
     try {
@@ -1224,6 +1252,11 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     const rawUpdates = { ...(req.body || {}) };
     delete rawUpdates.id;
 
+    const isMirrorOnly = Boolean(rawUpdates._mirrorOnly);
+    const previousId = String(rawUpdates._previousId || '').trim();
+    delete rawUpdates._mirrorOnly;
+    delete rawUpdates._previousId;
+
     const actor = await getVerifiedOrFallbackActor(req);
     if (isFinanceAssistantRequestActor(actor)) {
       return res.status(403).json({
@@ -1254,6 +1287,39 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
     }
 
     try {
+      // Verified mirror-only write after a successful direct PocketBase update
+      if (isMirrorOnly) {
+        const verifiedActor = resolveVerifiedActor ? await resolveVerifiedActor(req) : null;
+        if (!verifiedActor || !verifiedActor.hasActor) {
+          return res.status(401).json({
+            success: false,
+            error: 'Authentication required to mirror case updates.',
+          });
+        }
+        const db = readDatabase();
+        const list: any[] = Array.isArray(db.cases) ? db.cases : [];
+        const targetIdx = list.findIndex((c: any) => String(c?.id) === id);
+        const mirrored = {
+          ...(targetIdx >= 0 ? list[targetIdx] : {}),
+          ...rawUpdates,
+          id,
+          updated_at: rawUpdates.updated || rawUpdates.updated_at || new Date().toISOString(),
+        };
+        const filtered =
+          previousId && previousId !== id
+            ? list.filter((c: any) => String(c?.id) !== previousId)
+            : list;
+        const nextIdx = filtered.findIndex((c: any) => String(c?.id) === id);
+        if (nextIdx >= 0) {
+          filtered[nextIdx] = mirrored;
+        } else {
+          filtered.unshift(mirrored);
+        }
+        db.cases = filtered;
+        writeDatabase(db);
+        return res.json({ success: true, data: mirrored, source: 'pocketbase_mirror' });
+      }
+
       const outcome = await withPostgresPool(async (pool) => {
         await ensureCasesTable(pool);
 
@@ -1313,6 +1379,38 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
         return res.json({ success: true, data: saved, source: 'postgresql' });
       }
 
+      // Authoritative PocketBase case update (verifies user token, resolves exact PB ID,
+      // aligns branch_id, enforces role/branch permissions, and mirrors to firm_database.json)
+      if (updatePocketBaseCase) {
+        const pbOutcome = await updatePocketBaseCase(req, id, rawUpdates);
+        if (pbOutcome?.handled) {
+          if (!pbOutcome.ok || !pbOutcome.data) {
+            return res.status(pbOutcome.status || 400).json({
+              success: false,
+              error: pbOutcome.error || 'Failed to update case record.',
+            });
+          }
+          const savedPb = pbOutcome.data;
+          const savedId = String(savedPb.id || id);
+          if (savedId !== id) {
+            try {
+              const db = readDatabase();
+              const list: any[] = Array.isArray(db.cases) ? db.cases : [];
+              db.cases = list.filter((c: any) => String(c?.id) !== id);
+              writeDatabase(db);
+            } catch {
+              // ignore mirror cleanup error
+            }
+          }
+          mirrorUpsertToJson(savedPb);
+          return res.json({
+            success: true,
+            data: savedPb,
+            source: pbOutcome.source || 'pocketbase',
+          });
+        }
+      }
+
       const db = readDatabase();
       const list: any[] = Array.isArray(db.cases) ? db.cases : [];
       const idx = list.findIndex((c: any) => String(c.id) === id);
@@ -1353,7 +1451,7 @@ export function createCasesRouter(deps: CasesRouterDeps): Router {
       console.error(err);
       return res.status(500).json({
         success: false,
-        error: extractErrorMessage(err, 'Failed to update case in PostgreSQL database.'),
+        error: extractErrorMessage(err, 'Failed to update case record.'),
       });
     }
   });

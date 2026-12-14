@@ -2398,6 +2398,337 @@ app.post('/api/database', (req: Request, res: Response) => {
   }
 });
 
+// Helper utilities for authoritative PocketBase case updates (updateRule & branch_id alignment)
+function isServerCaseNoteOnlyUpdate(payload: Record<string, any> | null | undefined): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  const ignored = new Set([
+    'id',
+    '_skipSupabaseSync',
+    '_userId',
+    '_userEmail',
+    '_caseRef',
+    '_mirrorOnly',
+    '_previousId',
+  ]);
+  const allowed = new Set([
+    'progressiveNotes',
+    'progressive_notes',
+    'lastUpdated',
+    'updated_at',
+  ]);
+  const keys = Object.keys(payload).filter((k) => payload[k] !== undefined && !ignored.has(k));
+  if (keys.length === 0) return false;
+  const hasNotesArray =
+    Array.isArray(payload.progressiveNotes) || Array.isArray(payload.progressive_notes);
+  return hasNotesArray && keys.every((k) => allowed.has(k));
+}
+
+function resolveServerCaseActorFlags(verified: any) {
+  const roleMeta = resolveCanonicalRole(
+    verified?.role_id || verified?.role,
+    verified?.role_title,
+    verified?.is_super_admin,
+    verified?.email
+  );
+  const email = String(verified?.email || '').trim().toLowerCase();
+  const compactLocal = (email.split('@')[0] || '').replace(/[._-]+/g, '');
+  const fullName = String(verified?.full_name || verified?.name || '')
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const nameTokens = fullName ? fullName.split(' ').filter(Boolean) : [];
+  const roleTitleLower = String(verified?.role_title || roleMeta.roleTitle || '')
+    .trim()
+    .toLowerCase();
+  const roleNorm = String(roleMeta.role || '').trim().toLowerCase();
+  const rawRoleNorm = String(verified?.role || '').trim().toLowerCase();
+  const isOwnerEmail = email === 'infosightug@gmail.com';
+
+  const isJanet =
+    !isOwnerEmail &&
+    email !== 'charlesmuhumuza@mkadvocates.ug' &&
+    Boolean(
+      email === 'janetkemigisa@mkadvocates.ug' ||
+        email === 'janet.kemigisa@mkadvocates.ug' ||
+        email === 'janet_kemigisa@mkadvocates.ug' ||
+        email === 'jkemigisa@mkadvocates.ug' ||
+        compactLocal === 'janetkemigisa' ||
+        compactLocal === 'kemigisajanet' ||
+        compactLocal === 'jkemigisa' ||
+        (compactLocal.includes('janet') && compactLocal.includes('kemigisa')) ||
+        (nameTokens.includes('janet') && nameTokens.includes('kemigisa'))
+    );
+
+  const isBarbara =
+    !isOwnerEmail &&
+    email !== 'charlesmuhumuza@mkadvocates.ug' &&
+    Boolean(
+      String(verified?.id || '').trim().toLowerCase() === 'user-finance-admin-barbara' ||
+        email === 'barbaranyangoma@mkadvocates.ug' ||
+        email === 'barbara.nyangoma@mkadvocates.ug' ||
+        email === 'barbara_nyangoma@mkadvocates.ug' ||
+        email === 'bnyangoma@mkadvocates.ug' ||
+        compactLocal === 'barbaranyangoma' ||
+        compactLocal === 'nyangomabarbara' ||
+        compactLocal === 'bnyangoma' ||
+        (compactLocal.includes('barbara') && compactLocal.includes('nyangoma')) ||
+        (nameTokens.includes('barbara') && nameTokens.includes('nyangoma'))
+    );
+
+  const isMp =
+    !isOwnerEmail &&
+    Boolean(
+      roleNorm === 'managing_partner' ||
+        roleMeta.roleId === 'role_managing_partner' ||
+        email === 'charlesmuhumuza@mkadvocates.ug' ||
+        roleTitleLower === 'managing partner'
+    );
+
+  const isKampalaOnlyAdmin = !isOwnerEmail && (isJanet || isBarbara || isMp);
+  const isFinanceAssistant =
+    !isOwnerEmail &&
+    !isKampalaOnlyAdmin &&
+    Boolean(
+      roleNorm === 'finance_assistant' ||
+        roleMeta.roleId === 'role_finance_assistant' ||
+        (roleTitleLower.includes('finance assistant') && !roleTitleLower.includes('admin'))
+    );
+
+  const isPbRuleSuperAdmin = Boolean(
+    verified?.is_super_admin === true || rawRoleNorm === 'super_admin'
+  );
+  const isGlobalCaseAdmin = Boolean(
+    roleMeta.isSuperAdmin ||
+      (!isKampalaOnlyAdmin &&
+        !isFinanceAssistant &&
+        (roleNorm === 'system_admin' || roleNorm === 'partner' || roleNorm === 'admin'))
+  );
+
+  return {
+    roleMeta,
+    isJanet,
+    isBarbara,
+    isMp,
+    isKampalaOnlyAdmin,
+    isFinanceAssistant,
+    isPbRuleSuperAdmin,
+    isGlobalCaseAdmin,
+  };
+}
+
+async function pbFindSingleCaseByField(
+  field: string,
+  value: string,
+  token: string
+): Promise<any | null> {
+  const cleanVal = String(value || '').trim();
+  if (!cleanVal) return null;
+  const qs = new URLSearchParams({
+    filter: `${field}="${escapePbFilter(cleanVal)}"`,
+    perPage: '1',
+  }).toString();
+  const res = await pbRequest<{ items?: any[] }>(`/api/collections/cases/records?${qs}`, {
+    token,
+  });
+  if (res.ok && Array.isArray(res.data?.items) && res.data.items.length > 0) {
+    return res.data.items[0];
+  }
+  return null;
+}
+
+function parseServerCaseMetadata(meta: any): Record<string, any> {
+  if (!meta) return {};
+  if (typeof meta === 'string') {
+    try {
+      const parsed = JSON.parse(meta);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof meta === 'object' ? { ...meta } : {};
+}
+
+function buildServerPbCasePatchPayload(
+  rawUpdates: Record<string, any>,
+  liveCase: Record<string, any>,
+  verifiedUser: Record<string, any>,
+  isNoteOnlyUpdate: boolean,
+  isPbRuleSuperAdmin: boolean
+): Record<string, any> {
+  const existingMeta = parseServerCaseMetadata(liveCase?.metadata);
+  const liveCanonicalBranch = resolveCanonicalBranch(
+    liveCase?.branch_id || liveCase?.branchId,
+    liveCase?.assigned_branch || liveCase?.branch_name || liveCase?.branchName || liveCase?.branch
+  );
+  const actorCanonicalBranch = resolveCanonicalBranch(
+    verifiedUser?.branch_id || verifiedUser?.branchId,
+    verifiedUser?.branch_name || verifiedUser?.branchName || verifiedUser?.branch
+  );
+  const pbAuthBranchId = String(verifiedUser?.branch_id || '').trim();
+  const liveRawBranchId = String(liveCase?.branch_id || '').trim();
+
+  if (isNoteOnlyUpdate) {
+    const nextNotes = Array.isArray(rawUpdates.progressiveNotes)
+      ? rawUpdates.progressiveNotes
+      : Array.isArray(rawUpdates.progressive_notes)
+      ? rawUpdates.progressive_notes
+      : existingMeta.progressiveNotes || [];
+    const alignedBranchId =
+      !isPbRuleSuperAdmin && pbAuthBranchId && liveCanonicalBranch.id === actorCanonicalBranch.id
+        ? pbAuthBranchId
+        : liveRawBranchId || liveCanonicalBranch.id;
+
+    return {
+      branch_id: alignedBranchId,
+      metadata: {
+        ...existingMeta,
+        progressiveNotes: nextNotes,
+        lastUpdated: rawUpdates.lastUpdated || rawUpdates.updated_at || new Date().toISOString(),
+      },
+    };
+  }
+
+  const ignoredKeys = new Set([
+    'id',
+    '_caseRef',
+    '_mirrorOnly',
+    '_previousId',
+    '_skipSupabaseSync',
+    '_userId',
+    '_userEmail',
+    'collectionId',
+    'collectionName',
+    'created',
+    'updated',
+    'expand',
+  ]);
+  const payload: Record<string, any> = {};
+  for (const [k, v] of Object.entries(rawUpdates || {})) {
+    if (ignoredKeys.has(k) || v === undefined) continue;
+    payload[k] = v;
+  }
+
+  // Merge metadata cleanly so partial updates never wipe existing metadata keys
+  if (payload.metadata !== undefined) {
+    const incomingMeta = parseServerCaseMetadata(payload.metadata);
+    payload.metadata = { ...existingMeta, ...incomingMeta };
+  }
+
+  // Always resolve and preserve/populate a valid branch_id matching PocketBase's updateRule
+  const hasExplicitBranch = Boolean(
+    rawUpdates.branch_id ||
+      rawUpdates.branchId ||
+      rawUpdates.assigned_branch ||
+      rawUpdates.branch_name ||
+      rawUpdates.branchName ||
+      rawUpdates.branch
+  );
+  const targetCanonicalBranch = hasExplicitBranch
+    ? resolveCanonicalBranch(
+        rawUpdates.branch_id || rawUpdates.branchId,
+        rawUpdates.assigned_branch ||
+          rawUpdates.branch_name ||
+          rawUpdates.branchName ||
+          rawUpdates.branch
+      )
+    : liveCanonicalBranch;
+
+  const alignedBranchId =
+    !isPbRuleSuperAdmin && pbAuthBranchId && targetCanonicalBranch.id === actorCanonicalBranch.id
+      ? pbAuthBranchId
+      : !hasExplicitBranch && liveRawBranchId && liveCanonicalBranch.id === targetCanonicalBranch.id
+      ? liveRawBranchId
+      : targetCanonicalBranch.id;
+
+  payload.branch_id = alignedBranchId;
+  if (hasExplicitBranch) {
+    payload.assigned_branch = targetCanonicalBranch.name;
+    payload.branch_name = targetCanonicalBranch.name;
+    payload.branch = targetCanonicalBranch.name;
+  }
+
+  // Remove non-PocketBase camelCase aliases if snake_case equivalents exist
+  delete payload.branchId;
+  delete payload.branchName;
+
+  return payload;
+}
+
+async function pbPatchCaseWithFieldPruning(
+  caseId: string,
+  token: string,
+  initialPayload: Record<string, any>
+): Promise<{ ok: boolean; status: number; data: any | null; error?: string }> {
+  const workingPayload: Record<string, any> = { ...initialPayload };
+  const prunableFields = new Set([
+    'assigned_branch',
+    'branch_name',
+    'branch',
+    'file_code',
+    'mk_case_no',
+    'case_number',
+    'lead_advocate_id',
+    'person_in_conduct_id',
+    'employee_id',
+    'person_in_conduct_ids',
+    'filing_date',
+    'next_hearing_date',
+    'closed_date',
+    'date_closed',
+    'closing_date',
+    'division',
+    'court',
+    'judge',
+    'notes',
+    'parties',
+    'opposing_party',
+    'is_archived',
+    'is_urgent',
+    'matter_type',
+    'case_type',
+    'client_name',
+    'stage',
+    'status',
+  ]);
+
+  let lastRes: { ok: boolean; status: number; data: any | null; error?: string } = {
+    ok: false,
+    status: 500,
+    data: null,
+    error: 'Failed to update case record.',
+  };
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    lastRes = await pbRequest<any>(`/api/collections/cases/records/${encodeURIComponent(caseId)}`, {
+      method: 'PATCH',
+      token,
+      body: workingPayload,
+    });
+    if (lastRes.ok) {
+      return lastRes;
+    }
+    if (lastRes.status !== 400 || !lastRes.data?.data || typeof lastRes.data.data !== 'object') {
+      return lastRes;
+    }
+    const invalidFields = Object.keys(lastRes.data.data);
+    let prunedAny = false;
+    for (const field of invalidFields) {
+      // Never prune branch_id because PocketBase updateRule depends on it
+      if (field === 'branch_id') continue;
+      if (prunableFields.has(field) && field in workingPayload) {
+        delete workingPayload[field];
+        prunedAny = true;
+      }
+    }
+    if (!prunedAny) {
+      return lastRes;
+    }
+  }
+  return lastRes;
+}
+
 // PostgreSQL-backed Case Management API Router (/api/cases, /api/cases/batch, /api/cases/:id)
 app.use(
   '/api',
@@ -2512,6 +2843,279 @@ app.use(
         );
         return caseBranch.id === actorBranch.id;
       });
+    },
+    updatePocketBaseCase: async (req, id, rawUpdates) => {
+      const bearerToken = extractBearerToken(req);
+      if (!bearerToken) {
+        return {
+          handled: true,
+          ok: false,
+          status: 401,
+          error: 'Your sign-in session is missing or expired. Please sign in again to update this case.',
+        };
+      }
+
+      const session = await pbVerifyUserSession(bearerToken);
+      if (!session?.record) {
+        return {
+          handled: true,
+          ok: false,
+          status: 401,
+          error: 'Your sign-in session has expired or is not authenticated. Please sign in again to update this case.',
+        };
+      }
+
+      const verifiedUser = session.record;
+      if (
+        verifiedUser.is_suspended === true ||
+        String(verifiedUser.status || '').trim().toLowerCase() === 'suspended'
+      ) {
+        return {
+          handled: true,
+          ok: false,
+          status: 403,
+          error: 'Access Denied: Your account is suspended and cannot modify cases.',
+        };
+      }
+
+      const actorFlags = resolveServerCaseActorFlags(verifiedUser);
+      if (actorFlags.isFinanceAssistant) {
+        return {
+          handled: true,
+          ok: false,
+          status: 403,
+          error: 'Forbidden: Finance Assistant accounts have read-only access to litigation cases.',
+        };
+      }
+
+      const isNoteOnlyUpdate = isServerCaseNoteOnlyUpdate(rawUpdates);
+      const activeToken = session.token || bearerToken;
+
+      // Resolve the exact live PocketBase case record by ID or escaped case_no / file_code
+      let suToken: string | null | undefined = undefined;
+      const getSuTokenOnce = async (): Promise<string | null> => {
+        if (suToken === undefined) {
+          suToken = await getPbSuperuserToken();
+        }
+        return suToken;
+      };
+
+      let liveCase: any | null = null;
+      let pbUnreachable = false;
+
+      const userGetRes = await pbRequest<any>(
+        `/api/collections/cases/records/${encodeURIComponent(id)}`,
+        { token: activeToken }
+      );
+      if (userGetRes.ok && userGetRes.data?.id) {
+        liveCase = userGetRes.data;
+      } else if (userGetRes.status === 0 || userGetRes.status >= 500) {
+        pbUnreachable = true;
+      }
+
+      if (!liveCase && !pbUnreachable) {
+        const adminTok = await getSuTokenOnce();
+        if (adminTok) {
+          const suGetRes = await pbRequest<any>(
+            `/api/collections/cases/records/${encodeURIComponent(id)}`,
+            { token: adminTok }
+          );
+          if (suGetRes.ok && suGetRes.data?.id) {
+            liveCase = suGetRes.data;
+          }
+        }
+      }
+
+      if (!liveCase && !pbUnreachable) {
+        const db = readDatabase();
+        const mirroredMatch = (Array.isArray(db.cases) ? db.cases : []).find(
+          (c: any) => String(c?.id || '') === id
+        );
+        const candidateRefs = Array.from(
+          new Set(
+            [
+              rawUpdates?._caseRef,
+              rawUpdates?.case_no,
+              rawUpdates?.mk_case_no,
+              rawUpdates?.case_number,
+              rawUpdates?.suitNumber,
+              rawUpdates?.file_code,
+              rawUpdates?.suit_no,
+              mirroredMatch?.case_no,
+              mirroredMatch?.mk_case_no,
+              mirroredMatch?.case_number,
+              mirroredMatch?.file_code,
+            ]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean)
+          )
+        );
+        const lookupTokens: string[] = [activeToken];
+        const adminTok = await getSuTokenOnce();
+        if (adminTok && adminTok !== activeToken) lookupTokens.push(adminTok);
+
+        outerLookup: for (const refVal of candidateRefs) {
+          for (const tok of lookupTokens) {
+            for (const field of ['case_no', 'file_code']) {
+              const found = await pbFindSingleCaseByField(field, refVal, tok);
+              if (found?.id) {
+                liveCase = found;
+                break outerLookup;
+              }
+            }
+          }
+        }
+
+        if (!liveCase) {
+          // If superuser token is unavailable and a mirrored record exists under a different branch,
+          // surface a clear branch/authorization message instead of a generic 404.
+          if (!adminTok && mirroredMatch) {
+            const mirroredBranch = resolveCanonicalBranch(
+              mirroredMatch?.branch_id || mirroredMatch?.branchId,
+              mirroredMatch?.assigned_branch ||
+                mirroredMatch?.branch_name ||
+                mirroredMatch?.branchName ||
+                mirroredMatch?.branch
+            );
+            const actorBranch = resolveCanonicalBranch(
+              verifiedUser?.branch_id || verifiedUser?.branchId,
+              verifiedUser?.branch_name || verifiedUser?.branchName || verifiedUser?.branch
+            );
+            if (!actorFlags.isGlobalCaseAdmin && mirroredBranch.id !== actorBranch.id) {
+              return {
+                handled: true,
+                ok: false,
+                status: 403,
+                error: `Permission Denied: This case belongs to ${mirroredBranch.name}, while your account is assigned to ${actorBranch.name}.`,
+              };
+            }
+          }
+          return {
+            handled: true,
+            ok: false,
+            status: 404,
+            error:
+              'Case record was not found in the central database. It may have been deleted or not yet synced—please refresh the case register.',
+          };
+        }
+      }
+
+      if (pbUnreachable || !liveCase?.id) {
+        return {
+          handled: true,
+          ok: false,
+          status: 503,
+          error: 'Unable to reach the central case database right now. Please try again in a moment.',
+        };
+      }
+
+      // Enforce exact case edit permissions against the live database record & requested target branch
+      const liveCanonicalBranch = resolveCanonicalBranch(
+        liveCase.branch_id || liveCase.branchId,
+        liveCase.assigned_branch || liveCase.branch_name || liveCase.branchName || liveCase.branch
+      );
+      const actorCanonicalBranch = resolveCanonicalBranch(
+        verifiedUser.branch_id || verifiedUser.branchId,
+        verifiedUser.branch_name || verifiedUser.branchName || verifiedUser.branch
+      );
+      const hasExplicitBranch = Boolean(
+        !isNoteOnlyUpdate &&
+          (rawUpdates?.branch_id ||
+            rawUpdates?.branchId ||
+            rawUpdates?.assigned_branch ||
+            rawUpdates?.branch_name ||
+            rawUpdates?.branchName ||
+            rawUpdates?.branch)
+      );
+      const targetCanonicalBranch = hasExplicitBranch
+        ? resolveCanonicalBranch(
+            rawUpdates?.branch_id || rawUpdates?.branchId,
+            rawUpdates?.assigned_branch ||
+              rawUpdates?.branch_name ||
+              rawUpdates?.branchName ||
+              rawUpdates?.branch
+          )
+        : liveCanonicalBranch;
+
+      const enforceKampalaOnly =
+        actorFlags.isKampalaOnlyAdmin && !(actorFlags.isMp && isNoteOnlyUpdate);
+      if (enforceKampalaOnly) {
+        if (liveCanonicalBranch.id !== 'kla-hq' || targetCanonicalBranch.id !== 'kla-hq') {
+          return {
+            handled: true,
+            ok: false,
+            status: 403,
+            error: 'Forbidden: Editing and updating cases is restricted to the Kampala branch.',
+          };
+        }
+      } else if (!actorFlags.isGlobalCaseAdmin && !(actorFlags.isMp && isNoteOnlyUpdate)) {
+        if (
+          liveCanonicalBranch.id !== actorCanonicalBranch.id ||
+          targetCanonicalBranch.id !== actorCanonicalBranch.id
+        ) {
+          return {
+            handled: true,
+            ok: false,
+            status: 403,
+            error: `Permission Denied: You can only update cases assigned to your branch (${actorCanonicalBranch.name}).`,
+          };
+        }
+      }
+
+      const exactId = String(liveCase.id);
+      const pbPayload = buildServerPbCasePatchPayload(
+        rawUpdates,
+        liveCase,
+        verifiedUser,
+        isNoteOnlyUpdate,
+        actorFlags.isPbRuleSuperAdmin
+      );
+
+      // 1. First attempt update directly with the verified user's active PocketBase token
+      let patchRes = await pbPatchCaseWithFieldPruning(exactId, activeToken, pbPayload);
+
+      // 2. PocketBase returns HTTP 404 when updateRule rejects the existing record's branch_id
+      //    (e.g. legacy blank/mismatched branch_id on the case record, MP cross-branch progressive note,
+      //    or a global admin whose user record lacks super_admin flags). Since we have already verified
+      //    the user's token and enforced all role/branch permissions above, persist via superuser token
+      //    if configured—or surface an explicit branch/permission error instead of raw 404.
+      if (!patchRes.ok && (patchRes.status === 404 || patchRes.status === 403)) {
+        const adminTok = await getSuTokenOnce();
+        if (adminTok) {
+          patchRes = await pbPatchCaseWithFieldPruning(exactId, adminTok, pbPayload);
+        } else {
+          const liveBranchRaw = String(liveCase.branch_id || '').trim() || 'unassigned';
+          const userBranchRaw = String(verifiedUser.branch_id || '').trim() || 'unassigned';
+          const branchMismatch =
+            !actorFlags.isPbRuleSuperAdmin && liveBranchRaw !== userBranchRaw;
+          return {
+            handled: true,
+            ok: false,
+            status: 403,
+            error: branchMismatch
+              ? `Permission Denied: This case's stored branch (${liveBranchRaw}) does not match your account branch (${userBranchRaw}). Please ask a Super Administrator to align the branch assignment.`
+              : 'Permission Denied: Your account does not have database write permission for this case.',
+          };
+        }
+      }
+
+      if (!patchRes.ok || !patchRes.data) {
+        return {
+          handled: true,
+          ok: false,
+          status: patchRes.status || 400,
+          error: formatServerPbError(patchRes, 'Failed to update case record.'),
+        };
+      }
+
+      upsertMirroredCasesToDb([patchRes.data]);
+      return {
+        handled: true,
+        ok: true,
+        status: 200,
+        data: patchRes.data,
+        source: 'pocketbase',
+      };
     },
   })
 );

@@ -1491,23 +1491,73 @@ export function mapPartialCaseToRow(
     row.priority = c.priority;
     row.is_urgent = String(c.priority).toLowerCase() === 'urgent';
   }
-  if (
+  const hasExplicitBranchUpdate =
     c.branchId !== undefined ||
+    (c as any).branch_id !== undefined ||
     c.branchName !== undefined ||
     (c as any).branch !== undefined ||
     (c as any).assigned_branch !== undefined ||
-    (c as any).branch_name !== undefined
-  ) {
+    (c as any).branch_name !== undefined;
+
+  const baseBranchName =
+    (baseCaseOrMeta as any)?.branchName ||
+    (baseCaseOrMeta as any)?.branch_name ||
+    (baseCaseOrMeta as any)?.assigned_branch ||
+    (baseCaseOrMeta as any)?.branch ||
+    existingMeta?.branch_name ||
+    existingMeta?.assigned_branch ||
+    existingMeta?.branch ||
+    '';
+  const baseBranchId =
+    (baseCaseOrMeta as any)?.branch_id ||
+    (baseCaseOrMeta as any)?.branchId ||
+    existingMeta?.branch_id ||
+    existingMeta?.branchId ||
+    '';
+
+  const alignBranchIdWithPbAuth = (
+    candidateBranchId: string,
+    candidateBranchName: string
+  ): string => {
+    const canonical = resolveBranchId(candidateBranchId, candidateBranchName);
+    const pbAuthRec = (pb.authStore.record as Record<string, any> | null) || null;
+    if (!pbAuthRec) return canonical;
+    const isPbRuleSuper =
+      pbAuthRec.is_super_admin === true ||
+      String(pbAuthRec.role || '').trim().toLowerCase() === 'super_admin';
+    if (isPbRuleSuper) {
+      return canonical;
+    }
+    const authRawBranchId = String(pbAuthRec.branch_id || '').trim();
+    if (!authRawBranchId) return canonical;
+    const authCanonical = resolveBranchId(
+      authRawBranchId,
+      pbAuthRec.branch_name || pbAuthRec.branchName || pbAuthRec.branch
+    );
+    // Match PocketBase updateRule (`branch_id = @request.auth.branch_id`) verbatim when canonical branch matches
+    if (authCanonical && authCanonical === canonical) {
+      return authRawBranchId;
+    }
+    return canonical;
+  };
+
+  if (hasExplicitBranchUpdate) {
+    const rawBranchId = String(c.branchId ?? (c as any).branch_id ?? '').trim();
     const bName =
       c.branchName ||
       (c as any).branch_name ||
       (c as any).assigned_branch ||
       (c as any).branch ||
+      baseBranchName ||
       '';
-    row.branch_id = resolveBranchId(c.branchId, bName);
+    row.branch_id = alignBranchIdWithPbAuth(rawBranchId, bName);
     row.assigned_branch = bName;
     row.branch_name = bName;
     row.branch = bName;
+  } else if (baseBranchId || baseBranchName) {
+    // Preserve/populate valid branch_id even on partial updates (status/stage/notes/hearings)
+    // so legacy blank branch_id records are aligned with PocketBase updateRule.
+    row.branch_id = alignBranchIdWithPbAuth(String(baseBranchId || '').trim(), String(baseBranchName || '').trim());
   }
   if (
     c.leadAdvocate !== undefined ||
@@ -2234,7 +2284,8 @@ export const PocketBaseService = {
     updates: Partial<CaseItem>,
     existingCase?: Partial<CaseItem> | null
   ): Promise<CaseItem | null> {
-    if (!id) return null;
+    const rawId = String(id || '').trim();
+    if (!rawId) return null;
     const activeActor = getEffectiveUser(null);
     const isMpActor = isManagingPartnerUser(activeActor);
     const isNoteOnlyUpdate = isProgressiveNotesOnlyCaseUpdate(updates as any);
@@ -2257,64 +2308,58 @@ export const PocketBaseService = {
       }
     }
 
-    if (!isValidPocketBaseId(id) || isCollectionKnownMissing('cases')) {
-      if (enforceKampalaOnly) {
-        let verifiedExisting: any = null;
-        const checkRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {
-          cache: 'no-store',
-        });
-        verifiedExisting = checkRes?.ok ? checkRes.json?.data || null : existingCase || null;
-        if (!verifiedExisting || !isKampalaBranch(verifiedExisting)) {
-          throw new Error(
-            'Permission Denied: Editing and updating cases is restricted to the Kampala branch.'
-          );
-        }
-      }
-      const apiRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates),
-      });
-      if (apiRes?.ok && apiRes.json?.success && apiRes.json?.data) {
-        invalidatePbCache('pb:list:cases');
-        invalidatePbCache('pb:page:cases');
-        return mapRowToCase(apiRes.json.data);
-      }
-      throw new Error(apiRes?.json?.error || 'Failed to update case record.');
-    }
-
-    let baseSource: Partial<CaseItem> | Record<string, any> | null = existingCase || null;
-    if (!baseSource || enforceKampalaOnly) {
+    // Ensure active PocketBase user token is refreshed before attempting an authenticated update
+    if (pb.authStore.token && (!pb.authStore.isValid || !pb.authStore.record)) {
       try {
-        const liveCase = await pb.collection('cases').getOne(id, { requestKey: null });
-        if (liveCase) {
-          baseSource = liveCase;
+        await pb.collection('users').authRefresh();
+      } catch (refreshErr: any) {
+        const st = Number(refreshErr?.status ?? refreshErr?.response?.code ?? 0);
+        if (st === 401 || st === 403 || st === 404) {
+          pb.authStore.clear();
         }
-      } catch {
-        if (!baseSource) baseSource = null;
       }
     }
 
-    if (enforceKampalaOnly && (!baseSource || !isKampalaBranch(baseSource as any))) {
-      throw new Error(
-        'Permission Denied: Editing and updating cases is restricted to the Kampala branch.'
-      );
-    }
+    const extractCaseLookupRef = (source?: any): string =>
+      String(
+        source?.case_no ||
+          source?.mk_case_no ||
+          source?.case_number ||
+          source?.suitNumber ||
+          source?.file_code ||
+          source?.suit_no ||
+          ''
+      ).trim();
 
-    const payload = mapPartialCaseToRow(updates, baseSource);
-    try {
-      const updated = await executePbCaseWrite(
-        (p) => pb.collection('cases').update(id, p, { expand: CASE_EXPAND_RELATIONS }).catch((err: any) => {
-          if (Number(err?.status ?? err?.response?.code ?? 0) === 400 && !err?.response?.data) {
-            return pb.collection('cases').update(id, p);
-          }
-          throw err;
-        }),
-        payload
-      );
-      invalidatePbCache('pb:list:cases');
-      invalidatePbCache('pb:page:cases');
-      const mapped = mapRowToCase(updated);
+    const lookupRef = extractCaseLookupRef(existingCase) || extractCaseLookupRef(updates);
+
+    const resolveLivePbCaseRecord = async (candidateId: string): Promise<any | null> => {
+      if (!pb.authStore.token || !pb.authStore.isValid || isCollectionKnownMissing('cases')) {
+        return null;
+      }
+      if (isValidPocketBaseId(candidateId)) {
+        try {
+          const direct = await pb.collection('cases').getOne(candidateId, { requestKey: null });
+          if (direct?.id) return direct;
+        } catch {
+          // Fall through to case_no / file_code lookup
+        }
+      }
+      if (lookupRef) {
+        try {
+          const safeRef = escapePbFilterValue(lookupRef);
+          const matched = await pb
+            .collection('cases')
+            .getFirstListItem(`case_no="${safeRef}" || file_code="${safeRef}"`, { requestKey: null });
+          if (matched?.id) return matched;
+        } catch {
+          // Record not matched by reference
+        }
+      }
+      return null;
+    };
+
+    const mergeAdvocateFields = (mapped: CaseItem): CaseItem => {
       const advocatesTouched =
         updates.persons_in_conduct !== undefined ||
         (updates as any).person_in_conduct !== undefined ||
@@ -2322,30 +2367,36 @@ export const PocketBaseService = {
         updates.assistingAdvocates !== undefined;
       const fallbackPersons = extractCaseAdvocateNames(updates);
       const mergedPersons = advocatesTouched
-        ? (fallbackPersons.length === 0
-            ? []
-            : fallbackPersons.length >= (mapped.persons_in_conduct?.length || 0)
-            ? fallbackPersons
-            : mapped.persons_in_conduct || fallbackPersons)
+        ? fallbackPersons.length === 0
+          ? []
+          : fallbackPersons.length >= (mapped.persons_in_conduct?.length || 0)
+          ? fallbackPersons
+          : mapped.persons_in_conduct || fallbackPersons
         : mapped.persons_in_conduct?.length
         ? mapped.persons_in_conduct
         : fallbackPersons;
       const fallbackIds = extractCaseAdvocateIds(updates);
       const mappedIds = mapped.person_in_conduct_ids || [];
       const mergedIds = advocatesTouched
-        ? (fallbackPersons.length === 0
-            ? []
-            : fallbackIds.length >= mappedIds.length
-            ? fallbackIds
-            : mappedIds)
+        ? fallbackPersons.length === 0
+          ? []
+          : fallbackIds.length >= mappedIds.length
+          ? fallbackIds
+          : mappedIds
         : mappedIds.length
         ? mappedIds
         : fallbackIds;
       return {
         ...mapped,
-        leadAdvocate: advocatesTouched && fallbackPersons.length === 0 ? '' : (mergedPersons[0] || mapped.leadAdvocate || ''),
+        leadAdvocate:
+          advocatesTouched && fallbackPersons.length === 0
+            ? ''
+            : mergedPersons[0] || mapped.leadAdvocate || '',
         persons_in_conduct: mergedPersons,
-        person_in_conduct: advocatesTouched && fallbackPersons.length === 0 ? '' : (mergedPersons.join(', ') || mapped.person_in_conduct || ''),
+        person_in_conduct:
+          advocatesTouched && fallbackPersons.length === 0
+            ? ''
+            : mergedPersons.join(', ') || mapped.person_in_conduct || '',
         assistingAdvocates: mergedPersons.slice(1),
         person_in_conduct_id:
           advocatesTouched && fallbackPersons.length === 0
@@ -2364,18 +2415,173 @@ export const PocketBaseService = {
               null,
         person_in_conduct_ids: mergedIds,
       };
-    } catch (pbErr: any) {
-      if (isMissingCollectionError(pbErr)) {
-        const apiRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(id)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(updates),
-        });
-        if (apiRes?.ok && apiRes.json?.success && apiRes.json?.data) {
-          invalidatePbCache('pb:list:cases');
-          invalidatePbCache('pb:page:cases');
-          return mapRowToCase(apiRes.json.data);
+    };
+
+    const runServerCaseUpdate = async (
+      targetCaseId: string,
+      preparedPayload: Record<string, any>
+    ): Promise<CaseItem> => {
+      const serverBody = isNoteOnlyUpdate
+        ? {
+            progressiveNotes: (updates as any).progressiveNotes,
+            ...(updates.lastUpdated !== undefined ? { lastUpdated: updates.lastUpdated } : {}),
+            ...(lookupRef ? { _caseRef: lookupRef } : {}),
+          }
+        : {
+            ...preparedPayload,
+            ...(lookupRef ? { _caseRef: lookupRef } : {}),
+          };
+      const apiRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(targetCaseId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(serverBody),
+      });
+      if (apiRes?.ok && apiRes.json?.success && apiRes.json?.data) {
+        invalidatePbCache('pb:list:cases');
+        invalidatePbCache('pb:page:cases');
+        return mergeAdvocateFields(mapRowToCase(apiRes.json.data));
+      }
+      const serverErr = String(apiRes?.json?.error || '').trim();
+      if (apiRes?.status === 401) {
+        throw new Error(
+          serverErr ||
+            'Your session has expired or is not authenticated. Please sign in again to update this case.'
+        );
+      }
+      if (apiRes?.status === 403) {
+        throw new Error(
+          serverErr || 'Permission Denied: You are not authorized to update this case record.'
+        );
+      }
+      if (apiRes?.status === 404) {
+        throw new Error(
+          serverErr ||
+            'Case record was not found in the database. It may have been deleted—please refresh the case register.'
+        );
+      }
+      throw new Error(serverErr || 'Failed to update case record.');
+    };
+
+    let targetId = rawId;
+    let baseSource: Partial<CaseItem> | Record<string, any> | null = existingCase || null;
+
+    if (!isCollectionKnownMissing('cases') && pb.authStore.token && pb.authStore.isValid) {
+      const liveCase = await resolveLivePbCaseRecord(targetId);
+      if (liveCase?.id) {
+        targetId = String(liveCase.id);
+        baseSource = liveCase;
+      }
+    }
+
+    if (!isValidPocketBaseId(targetId) || isCollectionKnownMissing('cases')) {
+      if (enforceKampalaOnly) {
+        let verifiedExisting: any = baseSource;
+        if (!verifiedExisting) {
+          const checkRes = await fetchJsonFallback(`/api/cases/${encodeURIComponent(targetId)}`, {
+            cache: 'no-store',
+          });
+          verifiedExisting = checkRes?.ok ? checkRes.json?.data || null : null;
         }
+        if (!verifiedExisting || !isKampalaBranch(verifiedExisting)) {
+          throw new Error(
+            'Permission Denied: Editing and updating cases is restricted to the Kampala branch.'
+          );
+        }
+      }
+      const fallbackPayload = mapPartialCaseToRow(updates, baseSource);
+      return await runServerCaseUpdate(targetId, fallbackPayload);
+    }
+
+    if (enforceKampalaOnly && (!baseSource || !isKampalaBranch(baseSource as any))) {
+      throw new Error(
+        'Permission Denied: Editing and updating cases is restricted to the Kampala branch.'
+      );
+    }
+
+    const payload = mapPartialCaseToRow(updates, baseSource);
+
+    // If no active PocketBase auth token is loaded in browser memory, route through the verified backend
+    if (!pb.authStore.token || !pb.authStore.isValid) {
+      return await runServerCaseUpdate(targetId, payload);
+    }
+
+    const performPbDirectUpdate = async (recordId: string, body: Record<string, any>) =>
+      executePbCaseWrite(
+        (p) =>
+          pb
+            .collection('cases')
+            .update(recordId, p, { expand: CASE_EXPAND_RELATIONS })
+            .catch((err: any) => {
+              if (Number(err?.status ?? err?.response?.code ?? 0) === 400 && !err?.response?.data) {
+                return pb.collection('cases').update(recordId, p);
+              }
+              throw err;
+            }),
+        body
+      );
+
+    try {
+      let updated: any;
+      try {
+        updated = await performPbDirectUpdate(targetId, payload);
+      } catch (firstErr: any) {
+        const firstStatus = Number(firstErr?.status ?? firstErr?.response?.code ?? 0);
+        // Retry once after refreshing the active PocketBase user token if expired
+        if (firstStatus === 401 && pb.authStore.token) {
+          try {
+            await pb.collection('users').authRefresh();
+            const refreshedPayload = mapPartialCaseToRow(updates, baseSource);
+            updated = await performPbDirectUpdate(targetId, refreshedPayload);
+          } catch {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
+
+      invalidatePbCache('pb:list:cases');
+      invalidatePbCache('pb:page:cases');
+
+      // Non-blocking mirror into server firm_database.json so all workstations stay consistent
+      void fetchJsonFallback(`/api/cases/${encodeURIComponent(String(updated?.id || targetId))}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...updated,
+          _mirrorOnly: true,
+          _previousId: targetId !== rawId ? rawId : undefined,
+        }),
+      }).catch(() => {});
+
+      return mergeAdvocateFields(mapRowToCase(updated));
+    } catch (pbErr: any) {
+      const pbStatus = Number(pbErr?.status ?? pbErr?.response?.code ?? 0);
+      // PocketBase returns HTTP 404 ("The requested resource wasn't found.") whenever updateRule fails
+      // (e.g. legacy blank/mismatched branch_id on the case record, MP cross-branch note, or stale ID)
+      // as well as genuine missing records. Delegate to the verified server endpoint to resolve ID,
+      // enforce permissions, align branch_id, persist to PocketBase + firm_database.json, or return
+      // an accurate 401/403/404 error.
+      if (
+        isMissingCollectionError(pbErr) ||
+        pbStatus === 404 ||
+        pbStatus === 403 ||
+        pbStatus === 401 ||
+        pbStatus === 0
+      ) {
+        try {
+          return await runServerCaseUpdate(targetId, payload);
+        } catch (serverErr: any) {
+          const msg = String(serverErr?.message || '').trim();
+          if (msg) {
+            throw new Error(msg);
+          }
+        }
+      }
+      if (pbStatus === 404) {
+        throw new Error(
+          'Unable to update this case: either the record no longer exists or your account branch does not match the case branch. Please refresh the case list or contact a Super Administrator.'
+        );
       }
       throw new Error(formatPocketBaseError(pbErr, 'Failed to update case record.'));
     }

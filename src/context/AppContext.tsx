@@ -4150,8 +4150,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (branchObj) {
       safeUpdates.branchId = branchObj.id;
+      (safeUpdates as any).branch_id = branchObj.id;
       safeUpdates.branchName = branchObj.name;
       (safeUpdates as any).branch = branchObj.name;
+      (safeUpdates as any).branch_name = branchObj.name;
     }
 
     const baseCase = existing || (selectedCase && selectedCase.id === caseId ? selectedCase : undefined);

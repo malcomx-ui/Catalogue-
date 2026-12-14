@@ -910,7 +910,7 @@ export const CaseDetailModal: React.FC = () => {
 
     setIsSavingEdit(true);
     setEditError(null);
-    const editingCaseId = String(selectedCase.id);
+    const editingCaseId = String(activeCase.id || selectedCase.id);
     try {
       const saved = await updateCase(editingCaseId, {
         title: editForm.title.trim(),
@@ -929,6 +929,7 @@ export const CaseDetailModal: React.FC = () => {
         assigned_branch: selectedBranchMeta.branchName,
         branch_name: selectedBranchMeta.branchName,
         branchId: selectedBranchMeta.branchId,
+        branch_id: selectedBranchMeta.branchId,
         case_type: editForm.case_type,
         nature_of_case: editForm.case_type,
         division: editForm.case_type as any,
@@ -970,7 +971,10 @@ export const CaseDetailModal: React.FC = () => {
         showCleanMessage(msg, 'error');
         return;
       }
-      if (lastCaseIdRef.current === editingCaseId) {
+      if (lastCaseIdRef.current === editingCaseId || (saved.id && lastCaseIdRef.current === String(saved.id))) {
+        if (saved.id) {
+          lastCaseIdRef.current = String(saved.id);
+        }
         setFetchedRecord(saved);
         setEditForm(buildEditFormFromCase(saved));
         setIsEditing(false);
