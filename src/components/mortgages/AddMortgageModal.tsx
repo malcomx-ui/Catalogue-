@@ -23,13 +23,9 @@ import {
 } from 'lucide-react';
 import {
   isSuperAdminOnlyBank,
-  isIMBank,
-  isBarodaBank,
-  isKCBBank,
+  isCentenaryBank,
 } from './banks/bankConfigs';
-import { IMBankMortgageForm } from './banks/IMBankMortgageForm';
-import { BarodaMortgageForm } from './banks/BarodaMortgageForm';
-import { KCBMortgageForm } from './banks/KCBMortgageForm';
+import { BlankBankMortgageForm } from './banks/BlankBankMortgageForm';
 
 export interface AddMortgageModalProps {
   bankName?: string;
@@ -350,33 +346,12 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
     }
   };
 
-  if (isStrictSuper && isIMBank(effectiveSelectedBank)) {
+  // Preserve Centenary Bank's existing 19-column mortgage form; every other bank uses a blank form structure
+  if (!isCentenaryBank(effectiveSelectedBank)) {
     return (
-      <IMBankMortgageForm
-        allowBankSelection={allowBankSelection}
-        onBankChange={setSelectedBank}
-        defaultMonth={defaultMonth}
-        currentUser={currentUser}
-        onClose={onClose}
-        onSuccess={onSuccess}
-      />
-    );
-  }
-  if (isStrictSuper && isBarodaBank(effectiveSelectedBank)) {
-    return (
-      <BarodaMortgageForm
-        allowBankSelection={allowBankSelection}
-        onBankChange={setSelectedBank}
-        defaultMonth={defaultMonth}
-        currentUser={currentUser}
-        onClose={onClose}
-        onSuccess={onSuccess}
-      />
-    );
-  }
-  if (isStrictSuper && isKCBBank(effectiveSelectedBank)) {
-    return (
-      <KCBMortgageForm
+      <BlankBankMortgageForm
+        key={effectiveSelectedBank}
+        bankName={effectiveSelectedBank}
         allowBankSelection={allowBankSelection}
         onBankChange={setSelectedBank}
         defaultMonth={defaultMonth}

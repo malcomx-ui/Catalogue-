@@ -12,13 +12,9 @@ import { showCleanMessage } from '../../utils/notification';
 import { X, FileText, ArrowRightLeft, Calculator, Loader2, Lock } from 'lucide-react';
 import {
   isSuperAdminOnlyBank,
-  isIMBank,
-  isBarodaBank,
-  isKCBBank,
+  isCentenaryBank,
 } from './banks/bankConfigs';
-import { IMBankMortgageForm } from './banks/IMBankMortgageForm';
-import { BarodaMortgageForm } from './banks/BarodaMortgageForm';
-import { KCBMortgageForm } from './banks/KCBMortgageForm';
+import { BlankBankMortgageForm } from './banks/BlankBankMortgageForm';
 
 export interface EditMortgageModalProps {
   record: any;
@@ -439,29 +435,12 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
     );
   }
 
-  if (isStrictSuper && isIMBank(bankNameField)) {
+  // Preserve Centenary Bank's existing edit form; every other bank uses a blank form structure
+  if (!isCentenaryBank(bankNameField)) {
     return (
-      <IMBankMortgageForm
-        initialRecord={record}
-        currentUser={currentUser}
-        onClose={onClose}
-        onSuccess={onSuccess}
-      />
-    );
-  }
-  if (isStrictSuper && isBarodaBank(bankNameField)) {
-    return (
-      <BarodaMortgageForm
-        initialRecord={record}
-        currentUser={currentUser}
-        onClose={onClose}
-        onSuccess={onSuccess}
-      />
-    );
-  }
-  if (isStrictSuper && isKCBBank(bankNameField)) {
-    return (
-      <KCBMortgageForm
+      <BlankBankMortgageForm
+        key={`${bankNameField}-${record?.id || 'edit'}`}
+        bankName={bankNameField}
         initialRecord={record}
         currentUser={currentUser}
         onClose={onClose}

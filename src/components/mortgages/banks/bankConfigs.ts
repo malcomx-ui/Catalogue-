@@ -1,3 +1,5 @@
+import { hasBankFormFields } from './bankFormSchemas';
+
 export const MONTHS = [
   'January',
   'February',
@@ -44,10 +46,10 @@ export const isKCBBank = (bank?: string | null): boolean => {
 export const SUPERADMIN_ONLY_BANKS = ['I&M Bank', 'Bank of Baroda', 'KCB'] as const;
 
 export const hasIndependentModule = (bank?: string | null): boolean =>
-  isIMBank(bank) || isBarodaBank(bank) || isKCBBank(bank);
+  hasBankFormFields(bank);
 
 export const isSuperAdminOnlyBank = (bank?: string | null): boolean => {
-  if (hasIndependentModule(bank)) return true;
+  if (isIMBank(bank) || isBarodaBank(bank) || isKCBBank(bank)) return true;
   const clean = String(bank || '').trim().toLowerCase();
   if (!clean) return false;
   return (
