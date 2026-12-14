@@ -12,7 +12,6 @@ import {
 import {
   FtbMortgageService,
   FtbMortgageRecord,
-  FTB_BANK_NAME,
   FTB_MORTGAGES_COLLECTION,
 } from '../../../services/ftbMortgageService';
 import { MONTHS } from '../banks/bankConfigs';
@@ -212,7 +211,8 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                 ref={excelFileInputRef}
                 type="file"
                 accept=".xlsx,.xls,.csv"
-                className="hidden"
+                className="sr-only"
+                aria-label="Import Finance Trust Bank Excel file"
                 onChange={(e) => {
                   const picked = e.target.files?.[0] || null;
                   e.target.value = '';
