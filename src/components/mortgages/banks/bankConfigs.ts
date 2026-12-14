@@ -38,6 +38,17 @@ export const isFinanceTrustBank = (bank?: string | null): boolean => {
   );
 };
 
+export const isOpportunityBank = (bank?: string | null): boolean => {
+  const clean = String(bank || '').trim().toLowerCase();
+  return (
+    clean === 'opportunity bank' ||
+    clean === 'opportunity' ||
+    clean === 'opb' ||
+    clean === 'opportunity bank (opb)' ||
+    clean === 'opportunity bank uganda'
+  );
+};
+
 export const isIMBank = (bank?: string | null): boolean => {
   const clean = String(bank || '').trim().toLowerCase();
   return clean === 'i&m bank' || clean === 'i & m bank' || clean === 'im bank';

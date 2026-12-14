@@ -14,7 +14,8 @@ import {
 } from '../../../lib/supabase';
 import { showCleanMessage } from '../../../utils/notification';
 import { FtbMortgageService } from '../../../services/ftbMortgageService';
-import { isSuperAdminOnlyBank, isFinanceTrustBank } from './bankConfigs';
+import { OpbMortgageService } from '../../../services/opbMortgageService';
+import { isSuperAdminOnlyBank, isFinanceTrustBank, isOpportunityBank } from './bankConfigs';
 import {
   getBankFormSchema,
   BankFormFieldDefinition,
@@ -208,13 +209,18 @@ export const BlankBankMortgageForm: React.FC<BlankBankMortgageFormProps> = ({
     setSaving(true);
     try {
       const isFtb = isFinanceTrustBank(bankName);
+      const isOpb = isOpportunityBank(bankName);
       const res = isFtb
         ? isEditMode
           ? await FtbMortgageService.updateFtbMortgage(initialRecord.id, payload, effectiveUser, initialRecord)
           : await FtbMortgageService.insertFtbMortgage(payload, effectiveUser)
-        : isEditMode
-          ? await MortgageService.updateMortgage(initialRecord.id, payload, effectiveUser, initialRecord)
-          : await MortgageService.insertMortgage(payload, effectiveUser);
+        : isOpb
+          ? isEditMode
+            ? await OpbMortgageService.updateOpbMortgage(initialRecord.id, payload, effectiveUser, initialRecord)
+            : await OpbMortgageService.insertOpbMortgage(payload, effectiveUser)
+          : isEditMode
+            ? await MortgageService.updateMortgage(initialRecord.id, payload, effectiveUser, initialRecord)
+            : await MortgageService.insertMortgage(payload, effectiveUser);
 
       if (res.success && res.cloudSaved) {
         showCleanMessage(

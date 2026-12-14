@@ -19,8 +19,13 @@ import {
   canUserImportMortgages,
   resolveBranchMeta,
 } from '../lib/supabase';
-import { isSuperAdminOnlyBank, isFinanceTrustBank } from '../components/mortgages/banks/bankConfigs';
+import {
+  isSuperAdminOnlyBank,
+  isFinanceTrustBank,
+  isOpportunityBank,
+} from '../components/mortgages/banks/bankConfigs';
 import { FtbMortgageService } from './ftbMortgageService';
+import { OpbMortgageService } from './opbMortgageService';
 import { showCleanMessage } from '../utils/notification';
 
 async function buildMortgageAuthHeaders(userProfile?: any): Promise<Record<string, string>> {
@@ -1488,6 +1493,14 @@ export const MortgageService = {
           userPermissions
         );
       }
+      if (isOpportunityBank(bankName)) {
+        return await OpbMortgageService.importOpbMortgages(
+          records,
+          onProgress,
+          userProfile,
+          userPermissions
+        );
+      }
 
       const effectiveUser = getEffectiveUser(userProfile);
       const isStrictSuper = isStrictSuperAdmin(effectiveUser);
@@ -1921,7 +1934,7 @@ export const MortgageService = {
                 const item = normalizeMortgageRecord(rawItem);
                 if (item.record_year && Number(item.record_year) !== year) return;
                 const bank = item.bank_name || item.client_bank_name || 'Centenary Bank';
-                if (isFinanceTrustBank(bank)) return;
+                if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
                 if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
                 if (item.id && seenIds.has(String(item.id))) return;
                 if (item.id) seenIds.add(String(item.id));
@@ -1948,7 +1961,7 @@ export const MortgageService = {
                 const item = normalizeMortgageRecord(rawItem);
                 if (item.record_year && Number(item.record_year) !== year) return;
                 const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
-                if (isFinanceTrustBank(bank)) return;
+                if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
                 if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
                 if (item.id && seenIds.has(String(item.id))) return;
                 if (item.id) seenIds.add(String(item.id));
@@ -1967,7 +1980,7 @@ export const MortgageService = {
           const item = normalizeMortgageRecord(rawItem);
           if (item.record_year && Number(item.record_year) !== year) return;
           const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
-          if (isFinanceTrustBank(bank)) return;
+          if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
           if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
           if (item.id && seenIds.has(String(item.id))) return;
           if (item.id) seenIds.add(String(item.id));
@@ -1985,6 +1998,17 @@ export const MortgageService = {
           };
         } catch {
           grouped['Finance Trust'] = grouped['Finance Trust'] || { count: 0, totalLoan: 0 };
+        }
+
+        // 5. Populate Opportunity Bank exclusively from its independent `opb_mortgages` collection
+        try {
+          const opbSummary = await OpbMortgageService.fetchOpbSummary(year, userProfile, options);
+          grouped['Opportunity Bank'] = {
+            count: opbSummary.file_count,
+            totalLoan: opbSummary.total_loan,
+          };
+        } catch {
+          grouped['Opportunity Bank'] = grouped['Opportunity Bank'] || { count: 0, totalLoan: 0 };
         }
 
         return {
@@ -2053,7 +2077,7 @@ export const MortgageService = {
 
         const mergeRecord = (normalized: any, preferNewerLocal = false) => {
           const recBank = normalized.client_bank_name || normalized.bank_name || '';
-          if (isFinanceTrustBank(recBank)) return;
+          if (isFinanceTrustBank(recBank) || isOpportunityBank(recBank)) return;
           if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(recBank)) return;
           const id = String(normalized.id);
           const existingIdx = indexById.get(id);
@@ -2177,6 +2201,9 @@ export const MortgageService = {
   ): Promise<any[]> {
     if (isFinanceTrustBank(bankName)) {
       return await FtbMortgageService.fetchFtbMortgages(userProfile, options);
+    }
+    if (isOpportunityBank(bankName)) {
+      return await OpbMortgageService.fetchOpbMortgages(userProfile, options);
     }
 
     const canSeeRestrictedBanks = isStrictSuperAdmin(getEffectiveUser(userProfile));
@@ -2492,6 +2519,9 @@ export const MortgageService = {
     if (isFinanceTrustBank(targetBankName)) {
       return await FtbMortgageService.insertFtbMortgage(payload, effectiveUser);
     }
+    if (isOpportunityBank(targetBankName)) {
+      return await OpbMortgageService.insertOpbMortgage(payload, effectiveUser);
+    }
 
     if (!isStrictSuper && isSuperAdminOnlyBank(targetBankName)) {
       const msg =
@@ -2679,6 +2709,9 @@ export const MortgageService = {
     if (isFinanceTrustBank(existingBankName) || isFinanceTrustBank(requestedBankName)) {
       return await FtbMortgageService.updateFtbMortgage(id, updates, effectiveUser, cachedRecord);
     }
+    if (isOpportunityBank(existingBankName) || isOpportunityBank(requestedBankName)) {
+      return await OpbMortgageService.updateOpbMortgage(id, updates, effectiveUser, cachedRecord);
+    }
     if (
       !isStrictSuperAdmin(effectiveUser) &&
       (isSuperAdminOnlyBank(existingBankName) || isSuperAdminOnlyBank(requestedBankName))
@@ -2846,6 +2879,9 @@ export const MortgageService = {
     const targetRecord = existingRecord || readLocalMortgages().find((item) => String(item.id) === String(id));
     if (isFinanceTrustBank(targetRecord?.bank_name || targetRecord?.client_bank_name)) {
       return await FtbMortgageService.deleteFtbMortgage(id, effectiveUser, targetRecord);
+    }
+    if (isOpportunityBank(targetRecord?.bank_name || targetRecord?.client_bank_name)) {
+      return await OpbMortgageService.deleteOpbMortgage(id, effectiveUser, targetRecord);
     }
     if (
       !isStrictSuperAdmin(effectiveUser) &&

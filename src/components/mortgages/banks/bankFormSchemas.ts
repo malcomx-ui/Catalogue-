@@ -53,7 +53,15 @@ export function normalizeBankSchemaKey(bankName?: string | null): string {
   if (clean === 'centenary bank') return 'centenary_bank';
   if (clean === 'finance trust' || clean === 'finance trust bank') return 'finance_trust';
   if (clean === 'rushere sacco') return 'rushere_sacco';
-  if (clean === 'opportunity bank') return 'opportunity_bank';
+  if (
+    clean === 'opportunity bank' ||
+    clean === 'opportunity' ||
+    clean === 'opb' ||
+    clean === 'opportunity bank (opb)' ||
+    clean === 'opportunity bank uganda'
+  ) {
+    return 'opportunity_bank';
+  }
   if (clean === 'i&m bank' || clean === 'i & m bank' || clean === 'im bank') return 'im_bank';
   if (clean === 'bank of baroda' || clean === 'baroda') return 'bank_of_baroda';
   if (clean === 'kcb' || clean === 'kcb bank' || clean === 'kcb bank uganda') return 'kcb';

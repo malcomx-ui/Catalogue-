@@ -2,9 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { BankHubPage } from '../BankHubPage';
 import { BankWorkspace } from '../BankWorkspace';
 import { FtbWorkspace } from '../mortgages/ftb/FtbWorkspace';
+import { OpbWorkspace } from '../mortgages/opb/OpbWorkspace';
 import { useApp } from '../../context/AppContext';
 import { getEffectiveUser, isStrictSuperAdmin } from '../../lib/supabase';
-import { isSuperAdminOnlyBank, isFinanceTrustBank } from '../mortgages/banks/bankConfigs';
+import {
+  isSuperAdminOnlyBank,
+  isFinanceTrustBank,
+  isOpportunityBank,
+} from '../mortgages/banks/bankConfigs';
 
 export const MortgagesModule: React.FC = () => {
   const { currentUser, mortgageAction, mortgageActionNonce } = useApp();
@@ -30,6 +35,15 @@ export const MortgagesModule: React.FC = () => {
         />
       ) : isFinanceTrustBank(selectedBank) ? (
         <FtbWorkspace
+          currentUser={currentUser}
+          externalAction={mortgageAction}
+          externalActionNonce={mortgageActionNonce}
+          onBack={() => {
+            setSelectedBank(null);
+          }}
+        />
+      ) : isOpportunityBank(selectedBank) ? (
+        <OpbWorkspace
           currentUser={currentUser}
           externalAction={mortgageAction}
           externalActionNonce={mortgageActionNonce}

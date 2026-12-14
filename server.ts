@@ -616,6 +616,7 @@ const DEFAULT_DATABASE = {
   documents: [] as any[],
   mortgages: [] as any[],
   ftb_mortgages: [] as any[],
+  opb_mortgages: [] as any[],
   requisitions: [] as any[],
   loginSessions: [] as any[],
   deletedUsers: [] as Array<{ id?: string; email?: string; deletedAt: string }>,
@@ -1112,6 +1113,7 @@ function readDatabase(): typeof DEFAULT_DATABASE {
         documents: Array.isArray(parsed.documents) ? parsed.documents : [],
         mortgages: Array.isArray(parsed.mortgages) ? parsed.mortgages : [],
         ftb_mortgages: Array.isArray(parsed.ftb_mortgages) ? parsed.ftb_mortgages : [],
+        opb_mortgages: Array.isArray(parsed.opb_mortgages) ? parsed.opb_mortgages : [],
         requisitions: Array.isArray(parsed.requisitions) ? parsed.requisitions : [],
         loginSessions: Array.isArray(parsed.loginSessions) ? parsed.loginSessions : [],
         deletedUsers: Array.isArray(parsed.deletedUsers) ? parsed.deletedUsers : [],
@@ -2331,7 +2333,7 @@ function clearPersistedDeletedUser(
 }
 
 app.post('/api/database', (req: Request, res: Response) => {
-  const { cases, hearings, documents, mortgages, ftb_mortgages, branches, users, roles, systemSettings } = req.body;
+  const { cases, hearings, documents, mortgages, ftb_mortgages, opb_mortgages, branches, users, roles, systemSettings } = req.body;
   const current = readDatabase();
 
   // Protect server-persisted staff records and credentials against stale client /api/database overwrites
@@ -2381,6 +2383,7 @@ app.post('/api/database', (req: Request, res: Response) => {
     documents: Array.isArray(documents) ? documents : current.documents,
     mortgages: Array.isArray(mortgages) ? mortgages : (current as any).mortgages || [],
     ftb_mortgages: Array.isArray(ftb_mortgages) ? ftb_mortgages : (current as any).ftb_mortgages || [],
+    opb_mortgages: Array.isArray(opb_mortgages) ? opb_mortgages : (current as any).opb_mortgages || [],
     branches: Array.isArray(branches) ? branches : current.branches,
     users: mergedUsers,
     roles: Array.isArray(roles) ? roles : current.roles,
@@ -4882,6 +4885,589 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
         pbFailedCount === 0
           ? `Successfully synced ${pbSavedCount} Finance Trust records to ftb_mortgages.`
           : `Synced ${pbSavedCount} of ${normalizedIncoming.length} Finance Trust records (${pbFailedCount} failed).`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ==============================================================================
+// Independent Opportunity Bank (OPB) Mortgage API Routes (`opb_mortgages`)
+// Completely separated from Centenary Bank (`mortgage_cases`) and FTB (`ftb_mortgages`)
+// ==============================================================================
+const OPB_PB_COLLECTION = 'opb_mortgages';
+const OPB_CANONICAL_BANK = 'Opportunity Bank';
+let lastPbOpbMortgagesSyncAt = 0;
+
+function parseServerOpbMeta(raw: any): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' ? { ...raw } : {};
+}
+
+function normalizeServerOpbRecord(raw: any): Record<string, any> {
+  const meta = parseServerOpbMeta(raw?.metadata);
+  const bsd = parseServerOpbMeta(raw?.bank_specific_data || meta.bank_specific_data);
+  const created = raw?.created_at || raw?.created || new Date().toISOString();
+  const updated = raw?.updated_at || raw?.updated || created;
+  const yearVal =
+    Number(raw?.record_year || meta.record_year) ||
+    (created ? new Date(created).getFullYear() : new Date().getFullYear());
+
+  return {
+    ...meta,
+    ...raw,
+    id: String(raw?.id || ''),
+    bank_name: OPB_CANONICAL_BANK,
+    client_bank_name: OPB_CANONICAL_BANK,
+    branch_id: String(raw?.branch_id || meta.branch_id || '').trim(),
+    branch_name: String(raw?.branch_name || meta.branch_name || '').trim(),
+    record_year: yearVal,
+    month_sheet: String(raw?.month_sheet || meta.month_sheet || '').trim(),
+    status: String(raw?.status || meta.status || '').trim(),
+    metadata: meta,
+    ...(Object.keys(bsd).length > 0 ? { bank_specific_data: bsd } : {}),
+    created_at: created,
+    updated_at: updated,
+  };
+}
+
+function buildServerOpbPbPayload(record: Record<string, any>): Record<string, any> {
+  const {
+    id: _id,
+    collectionId: _cid,
+    collectionName: _cname,
+    created: _created,
+    updated: _updated,
+    expand: _expand,
+    _clientCloudSaved,
+    _rowIndex,
+    _hasUuid,
+    ...rest
+  } = record || {};
+
+  const existingMeta = parseServerOpbMeta(rest.metadata);
+  const bsd = parseServerOpbMeta(rest.bank_specific_data);
+  const mergedMeta: Record<string, any> = {
+    ...existingMeta,
+    bank_name: OPB_CANONICAL_BANK,
+    client_bank_name: OPB_CANONICAL_BANK,
+    ...(rest.branch_id ? { branch_id: rest.branch_id } : {}),
+    ...(rest.branch_name ? { branch_name: rest.branch_name } : {}),
+    ...(rest.record_year ? { record_year: Number(rest.record_year) } : {}),
+    ...(rest.month_sheet ? { month_sheet: rest.month_sheet } : {}),
+    ...(Object.keys(bsd).length > 0 ? { bank_specific_data: bsd } : {}),
+  };
+
+  return {
+    ...rest,
+    bank_name: OPB_CANONICAL_BANK,
+    client_bank_name: OPB_CANONICAL_BANK,
+    metadata: mergedMeta,
+  };
+}
+
+async function pbWriteOpbWithFieldPruning(
+  method: 'POST' | 'PATCH',
+  apiPath: string,
+  userToken: string,
+  suToken: string | null,
+  body: Record<string, any>
+): Promise<{ ok: boolean; status: number; data: any }> {
+  const tryWithToken = async (token: string) => {
+    const attemptBody: Record<string, any> = { ...body };
+    let res: { ok: boolean; status: number; data: any } = { ok: false, status: 0, data: null };
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      res = await pbRequest(apiPath, { method, token, body: attemptBody });
+      if (res.ok) return res;
+      const fieldErrors = res.data?.data;
+      if (res.status === 400 && fieldErrors && typeof fieldErrors === 'object') {
+        let pruned = false;
+        for (const k of Object.keys(fieldErrors)) {
+          if (k in attemptBody) {
+            delete attemptBody[k];
+            pruned = true;
+          }
+        }
+        if (pruned && Object.keys(attemptBody).length > 0) continue;
+      }
+      break;
+    }
+    return res;
+  };
+
+  if (userToken) {
+    const first = await tryWithToken(userToken);
+    if (first.ok) return first;
+    if (suToken && (first.status === 401 || first.status === 403 || first.status === 404)) {
+      return await tryWithToken(suToken);
+    }
+    return first;
+  }
+  if (suToken) {
+    return await tryWithToken(suToken);
+  }
+  return { ok: false, status: 401, data: { message: 'Missing authentication token for opb_mortgages.' } };
+}
+
+app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    const bearerToken = extractBearerToken(req);
+    const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';
+    let list: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
+
+    // Sync from independent PocketBase `opb_mortgages` collection so all workstations share fresh OPB data
+    const nowMs = Date.now();
+    if (forceSync || nowMs - lastPbOpbMortgagesSyncAt > 12000 || list.length === 0) {
+      try {
+        const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+        const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+        const effectiveToken = bearerToken || suToken || '';
+        if (effectiveToken) {
+          let pbItems = await pbListCollection<any>(OPB_PB_COLLECTION, effectiveToken, {
+            sort: '-created',
+            perPage: '150',
+          });
+          if (pbItems.length === 0 && suToken && effectiveToken !== suToken) {
+            pbItems = await pbListCollection<any>(OPB_PB_COLLECTION, suToken, {
+              sort: '-created',
+              perPage: '150',
+            });
+          }
+          if (pbItems.length > 0) {
+            const byId = new Map<string, any>();
+            pbItems.forEach((row) => {
+              const norm = normalizeServerOpbRecord(row);
+              if (norm.id) byId.set(norm.id, norm);
+            });
+            list.forEach((localRow) => {
+              const norm = normalizeServerOpbRecord(localRow);
+              if (!norm.id) return;
+              if (!byId.has(norm.id) && !isValidPbRecordIdServer(norm.id)) {
+                byId.set(norm.id, norm);
+              }
+            });
+            list = Array.from(byId.values());
+            (db as any).opb_mortgages = list;
+            writeDatabase(db);
+          }
+          lastPbOpbMortgagesSyncAt = nowMs;
+        }
+      } catch (syncErr) {
+        console.warn('[GET /api/opb-mortgages] Sync notice:', syncErr);
+      }
+    }
+
+    const { record_year } = req.query;
+    let filtered = list.map((item) => normalizeServerOpbRecord(item));
+
+    if (record_year && String(record_year).trim() !== '') {
+      const targetYear = Number(record_year);
+      if (Number.isFinite(targetYear)) {
+        filtered = filtered.filter((m) => !m.record_year || Number(m.record_year) === targetYear);
+      }
+    }
+
+    // Scope non-admin reads strictly to their branch when actor is present and records carry branch_id
+    const matchedActorRole = (db.roles || []).find((r: any) => r.id === actor.roleId);
+    const canViewAllBranches = Boolean(
+      actor.isSuperAdmin || matchedActorRole?.permissions?.canViewAllBranches
+    );
+    if (actor.hasActor && !canViewAllBranches && actor.branchId) {
+      filtered = filtered.filter(
+        (m) => !m.branch_id || String(m.branch_id) === String(actor.branchId)
+      );
+    }
+
+    res.json({ success: true, data: filtered, collection: OPB_PB_COLLECTION });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/opb-mortgages', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    const bearerToken = extractBearerToken(req);
+    if (!actor.hasActor) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const payload = { ...(req.body || {}) };
+    const alreadySavedToPb = Boolean(payload._clientCloudSaved) && isValidPbRecordIdServer(payload.id);
+    delete payload._clientCloudSaved;
+
+    const incomingBranchId = String(payload.branch_id || payload.branchId || '').trim();
+    const incomingBranchName = String(
+      payload.branch_name || payload.branchName || payload.firm_branch_station || ''
+    ).trim();
+    const targetBranch =
+      incomingBranchId || incomingBranchName
+        ? resolveCanonicalBranch(incomingBranchId, incomingBranchName)
+        : resolveCanonicalBranch(actor.branchId, actor.branchName);
+
+    if (!actor.isSuperAdmin && targetBranch.id !== actor.branchId) {
+      return res.status(403).json({
+        success: false,
+        error: `Permission denied: You can only add Opportunity Bank records for ${actor.branchName}.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    let record = normalizeServerOpbRecord({
+      ...payload,
+      id: payload.id || `opb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      bank_name: OPB_CANONICAL_BANK,
+      client_bank_name: OPB_CANONICAL_BANK,
+      branch_id: targetBranch.id,
+      branch_name: incomingBranchName || targetBranch.name,
+      record_year: Number(payload.record_year) || new Date().getFullYear(),
+      created_at: payload.created_at || now,
+      updated_at: now,
+    });
+
+    let cloudSaved = alreadySavedToPb;
+    let cloudError: string | undefined;
+
+    if (!alreadySavedToPb) {
+      const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+      const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      const pbRes = await pbWriteOpbWithFieldPruning(
+        'POST',
+        `/api/collections/${OPB_PB_COLLECTION}/records`,
+        bearerToken,
+        suToken,
+        buildServerOpbPbPayload(record)
+      );
+      if (pbRes.ok && pbRes.data?.id) {
+        record = normalizeServerOpbRecord({ ...record, ...pbRes.data, id: String(pbRes.data.id) });
+        cloudSaved = true;
+      } else {
+        cloudError = formatServerPbError(pbRes, 'Failed to write Opportunity Bank record to opb_mortgages.');
+      }
+    }
+
+    const currentList: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
+    const existingIdx = currentList.findIndex((item) => String(item.id) === String(record.id));
+    if (existingIdx >= 0) {
+      currentList[existingIdx] = { ...currentList[existingIdx], ...record };
+    } else {
+      currentList.unshift(record);
+    }
+    (db as any).opb_mortgages = currentList;
+    writeDatabase(db);
+    lastPbOpbMortgagesSyncAt = Date.now();
+
+    res.json({
+      success: true,
+      data: record,
+      cloudSaved,
+      cloudError,
+      collection: OPB_PB_COLLECTION,
+      message: 'Opportunity Bank record saved successfully.',
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const updates = { ...(req.body || {}) };
+    const alreadySavedToPb = Boolean(updates._clientCloudSaved) && isValidPbRecordIdServer(id);
+    delete updates._clientCloudSaved;
+
+    const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    const bearerToken = extractBearerToken(req);
+    if (!actor.hasActor) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const currentList: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
+    const index = currentList.findIndex((m) => String(m.id) === String(id));
+    if (index === -1) {
+      return res.status(404).json({ success: false, error: 'Opportunity Bank record not found.' });
+    }
+
+    const existing = currentList[index];
+    if (!canActorModifyMortgage(actor, existing)) {
+      return res.status(403).json({
+        success: false,
+        error: `View-only access: You can only edit Opportunity Bank records belonging to ${actor.branchName}.`,
+      });
+    }
+
+    const incomingBranchId = String(updates.branch_id || updates.branchId || '').trim();
+    const incomingBranchName = String(
+      updates.branch_name || updates.branchName || updates.firm_branch_station || ''
+    ).trim();
+    if (incomingBranchId || incomingBranchName) {
+      const targetBranch = resolveCanonicalBranch(incomingBranchId, incomingBranchName);
+      if (!actor.isSuperAdmin && targetBranch.id !== actor.branchId) {
+        return res.status(403).json({
+          success: false,
+          error: `Cross-branch transfer is restricted. You cannot reassign this record away from ${actor.branchName}.`,
+        });
+      }
+      updates.branch_id = targetBranch.id;
+      updates.branch_name = incomingBranchName || targetBranch.name;
+    }
+
+    const updatedMerged = normalizeServerOpbRecord({
+      ...existing,
+      ...updates,
+      id,
+      bank_name: OPB_CANONICAL_BANK,
+      client_bank_name: OPB_CANONICAL_BANK,
+      updated_at: new Date().toISOString(),
+    });
+    currentList[index] = updatedMerged;
+
+    let cloudSaved = alreadySavedToPb;
+    if (!alreadySavedToPb && isValidPbRecordIdServer(id)) {
+      const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+      const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      const pbRes = await pbWriteOpbWithFieldPruning(
+        'PATCH',
+        `/api/collections/${OPB_PB_COLLECTION}/records/${encodeURIComponent(id)}`,
+        bearerToken,
+        suToken,
+        buildServerOpbPbPayload(updatedMerged)
+      );
+      if (pbRes.ok) cloudSaved = true;
+    }
+
+    (db as any).opb_mortgages = currentList;
+    writeDatabase(db);
+    lastPbOpbMortgagesSyncAt = Date.now();
+
+    res.json({
+      success: true,
+      data: currentList[index],
+      cloudSaved,
+      collection: OPB_PB_COLLECTION,
+      message: 'Opportunity Bank record updated successfully.',
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    const bearerToken = extractBearerToken(req);
+    if (!actor.hasActor) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const currentList: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
+    const target = currentList.find((m) => String(m.id) === String(id));
+
+    if (target && !canActorModifyMortgage(actor, target)) {
+      return res.status(403).json({
+        success: false,
+        error: `View-only access: You can only delete Opportunity Bank records belonging to ${actor.branchName}.`,
+      });
+    }
+
+    if (isValidPbRecordIdServer(id)) {
+      const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+      const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      const delToken = bearerToken || suToken || '';
+      if (delToken) {
+        const delRes = await pbRequest(
+          `/api/collections/${OPB_PB_COLLECTION}/records/${encodeURIComponent(id)}`,
+          { method: 'DELETE', token: delToken }
+        );
+        if (
+          !delRes.ok &&
+          suToken &&
+          delToken !== suToken &&
+          (delRes.status === 401 || delRes.status === 403 || delRes.status === 404)
+        ) {
+          await pbRequest(
+            `/api/collections/${OPB_PB_COLLECTION}/records/${encodeURIComponent(id)}`,
+            { method: 'DELETE', token: suToken }
+          );
+        }
+      }
+    }
+
+    (db as any).opb_mortgages = currentList.filter((m) => String(m.id) !== String(id));
+    writeDatabase(db);
+    lastPbOpbMortgagesSyncAt = Date.now();
+
+    res.json({
+      success: true,
+      collection: OPB_PB_COLLECTION,
+      message: 'Opportunity Bank record deleted successfully.',
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const actor = resolveRequestActor(req, db);
+    let isAuthorizedForImport = Boolean(actor.hasActor && (actor.isSuperAdmin || actor.canImportMortgages));
+
+    const bearerToken = extractBearerToken(req);
+    let verifiedPbImporter: any = null;
+    if (actor.hasActor && (bearerToken || actor.id || actor.email)) {
+      try {
+        let prof: any = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+        if (prof) verifiedPbImporter = prof;
+        if (!prof && actor.email && bearerToken) {
+          const items = await pbListCollection<any>('users', bearerToken, {
+            filter: `email="${escapePbFilter(actor.email)}"`,
+          });
+          if (items[0]) prof = items[0];
+        }
+        if (prof) {
+          const profRoleMeta = resolveCanonicalRole(
+            prof.role_id || prof.role,
+            prof.role_title,
+            prof.is_super_admin,
+            prof.email || actor.email
+          );
+          const matchedRole = (db.roles || []).find((r: any) => r.id === profRoleMeta.roleId);
+          const matchedDbUser = (db.users || []).find(
+            (u: any) =>
+              (actor.id && u.id === actor.id) ||
+              (actor.email && String(u.email || '').trim().toLowerCase() === actor.email)
+          );
+          isAuthorizedForImport = Boolean(
+            profRoleMeta.isSuperAdmin ||
+              isExplicitMortgageImportEmail(prof.email || actor.email) ||
+              prof.can_import_mortgages === true ||
+              matchedDbUser?.can_import_mortgages === true ||
+              matchedDbUser?.canImportMortgages === true ||
+              matchedRole?.permissions?.can_import_mortgages === true ||
+              (matchedRole?.permissions as any)?.canImportMortgages === true
+          );
+        }
+      } catch (authCheckErr) {
+        console.warn('[POST /api/opb-mortgages/batch] RBAC verification notice:', authCheckErr);
+      }
+    }
+
+    if (!actor.hasActor || !isAuthorizedForImport) {
+      return res.status(403).json({
+        success: false,
+        error:
+          'Forbidden: Bulk Opportunity Bank import requires a Super Admin role or explicit can_import_mortgages permission.',
+      });
+    }
+
+    const { records } = req.body;
+    if (!Array.isArray(records) || records.length === 0) {
+      return res.status(400).json({ success: false, error: 'Records array is required.' });
+    }
+
+    const currentOpb: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
+    const suToken = verifiedPbImporter ? await getPbSuperuserToken() : null;
+    const now = new Date().toISOString();
+
+    const normalizedIncoming: any[] = [];
+    let pbSavedCount = 0;
+    let pbFailedCount = 0;
+    const pbErrors: Array<{ rowIndex: number; clientName: string; error: string }> = [];
+
+    for (let idx = 0; idx < records.length; idx += 1) {
+      const r = records[idx] || {};
+      const rowIndex = Number(r._rowIndex || idx + 1);
+      const alreadySavedToPb = Boolean(r._clientCloudSaved) && isValidPbRecordIdServer(r.id);
+
+      const branchMeta = resolveCanonicalBranch(
+        r.branch_id || r.branchId || actor.branchId,
+        r.branch_name || r.branchName || r.firm_branch_station || actor.branchName
+      );
+
+      let rec = normalizeServerOpbRecord({
+        ...r,
+        id: r.id || `opb-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+        bank_name: OPB_CANONICAL_BANK,
+        client_bank_name: OPB_CANONICAL_BANK,
+        branch_id: branchMeta.id,
+        branch_name: String(r.branch_name || r.firm_branch_station || branchMeta.name).trim(),
+        record_year: Number(r.record_year) || new Date().getFullYear(),
+        created_at: r.created_at || now,
+        updated_at: now,
+      });
+
+      if (alreadySavedToPb) {
+        pbSavedCount += 1;
+      } else {
+        const pbRes = await pbWriteOpbWithFieldPruning(
+          'POST',
+          `/api/collections/${OPB_PB_COLLECTION}/records`,
+          bearerToken,
+          suToken,
+          buildServerOpbPbPayload(rec)
+        );
+        if (pbRes.ok && pbRes.data?.id) {
+          pbSavedCount += 1;
+          rec = normalizeServerOpbRecord({ ...rec, ...pbRes.data, id: String(pbRes.data.id) });
+        } else {
+          pbFailedCount += 1;
+          pbErrors.push({
+            rowIndex,
+            clientName: String(r.client_name || r.borrower_name || `Row ${rowIndex}`),
+            error: formatServerPbError(pbRes, 'Failed to write Opportunity Bank record to opb_mortgages.'),
+          });
+        }
+      }
+
+      normalizedIncoming.push(rec);
+    }
+
+    const merged = [...currentOpb];
+    const idIndexMap = new Map<string, number>();
+    merged.forEach((item, i) => {
+      if (item?.id) idIndexMap.set(String(item.id), i);
+    });
+    const newItems: any[] = [];
+    normalizedIncoming.forEach((item) => {
+      const key = String(item.id);
+      const existingIdx = idIndexMap.get(key);
+      if (existingIdx !== undefined) {
+        merged[existingIdx] = { ...merged[existingIdx], ...item };
+      } else {
+        newItems.push(item);
+      }
+    });
+
+    (db as any).opb_mortgages = [...newItems, ...merged];
+    writeDatabase(db);
+    lastPbOpbMortgagesSyncAt = Date.now();
+
+    res.json({
+      success: true,
+      collection: OPB_PB_COLLECTION,
+      count: normalizedIncoming.length,
+      pbSavedCount,
+      pbFailedCount,
+      pbErrors: pbErrors.slice(0, 25),
+      cloudSaved: pbFailedCount === 0 && pbSavedCount > 0,
+      records: normalizedIncoming,
+      message:
+        pbFailedCount === 0
+          ? `Successfully synced ${pbSavedCount} Opportunity Bank records to opb_mortgages.`
+          : `Synced ${pbSavedCount} of ${normalizedIncoming.length} Opportunity Bank records (${pbFailedCount} failed).`,
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
