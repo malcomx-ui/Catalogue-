@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from 'react';
-import { BankHubPage } from '../BankHubPage';
+import React, { useEffect } from 'react';
 import { BankWorkspace } from '../BankWorkspace';
 import { FtbWorkspace } from '../mortgages/ftb/FtbWorkspace';
 import { OpbWorkspace } from '../mortgages/opb/OpbWorkspace';
@@ -12,54 +11,57 @@ import {
 } from '../mortgages/banks/bankConfigs';
 
 export const MortgagesModule: React.FC = () => {
-  const { currentUser, mortgageAction, mortgageActionNonce } = useApp();
-  const [selectedBank, setSelectedBank] = useState<string | null>(null);
+  const {
+    currentUser,
+    mortgageAction,
+    mortgageActionNonce,
+    selectedMortgageBank,
+    setSelectedMortgageBank,
+    setActiveTab,
+  } = useApp();
   const canSeeRestrictedBanks = isStrictSuperAdmin(getEffectiveUser(currentUser));
 
   useEffect(() => {
-    if (selectedBank && isSuperAdminOnlyBank(selectedBank) && !canSeeRestrictedBanks) {
-      setSelectedBank(null);
+    if (selectedMortgageBank && isSuperAdminOnlyBank(selectedMortgageBank) && !canSeeRestrictedBanks) {
+      setSelectedMortgageBank('Centenary Bank');
     }
-  }, [selectedBank, canSeeRestrictedBanks]);
+  }, [selectedMortgageBank, canSeeRestrictedBanks, setSelectedMortgageBank]);
+
+  const effectiveBank =
+    selectedMortgageBank && (!isSuperAdminOnlyBank(selectedMortgageBank) || canSeeRestrictedBanks)
+      ? selectedMortgageBank
+      : 'Centenary Bank';
+
+  const handleBack = () => {
+    setActiveTab('dashboard');
+  };
 
   return (
     <div className="w-full min-w-0 h-full min-h-[500px] flex flex-col">
-      {!selectedBank ? (
-        <BankHubPage
-          externalAction={mortgageAction}
-          externalActionNonce={mortgageActionNonce}
-          onSelectBank={(bankName) => {
-            if (isSuperAdminOnlyBank(bankName) && !canSeeRestrictedBanks) return;
-            setSelectedBank(bankName);
-          }}
-        />
-      ) : isFinanceTrustBank(selectedBank) ? (
+      {isFinanceTrustBank(effectiveBank) ? (
         <FtbWorkspace
+          key="ftb"
           currentUser={currentUser}
           externalAction={mortgageAction}
           externalActionNonce={mortgageActionNonce}
-          onBack={() => {
-            setSelectedBank(null);
-          }}
+          onBack={handleBack}
         />
-      ) : isOpportunityBank(selectedBank) ? (
+      ) : isOpportunityBank(effectiveBank) ? (
         <OpbWorkspace
+          key="opb"
           currentUser={currentUser}
           externalAction={mortgageAction}
           externalActionNonce={mortgageActionNonce}
-          onBack={() => {
-            setSelectedBank(null);
-          }}
+          onBack={handleBack}
         />
       ) : (
         <BankWorkspace
-          bankName={selectedBank}
+          key={effectiveBank}
+          bankName={effectiveBank}
           currentUser={currentUser}
           externalAction={mortgageAction}
           externalActionNonce={mortgageActionNonce}
-          onBack={() => {
-            setSelectedBank(null);
-          }}
+          onBack={handleBack}
         />
       )}
     </div>

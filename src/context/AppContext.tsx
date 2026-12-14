@@ -294,6 +294,9 @@ interface AppContextType {
   mortgageAction: MortgageViewAction;
   mortgageActionNonce: number;
   triggerMortgageAction: (action: MortgageViewAction) => void;
+  selectedMortgageBank: string;
+  setSelectedMortgageBank: (bank: string) => void;
+  openMortgageBank: (bank: string, action?: MortgageViewAction) => void;
   selectedStaffKey: string | null;
   setSelectedStaffKey: (staffKey: string | null, pushUrl?: boolean) => void;
   staffDiaryEntries: StaffDiaryEntry[];
@@ -728,6 +731,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [mortgageActionNonce, setMortgageActionNonce] = useState<number>(() =>
     initialRoute.mortgageAction !== 'workspace' ? 1 : 0
   );
+  const [selectedMortgageBank, setSelectedMortgageBankState] = useState<string>('Centenary Bank');
   const [staffDiaryEntries, setStaffDiaryEntries] = useState<StaffDiaryEntry[]>(() => {
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY_STAFF_DIARY);
@@ -830,6 +834,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const triggerMortgageAction = (action: MortgageViewAction) => {
+    navigateToRoute('mortgages', { mortgageAction: action });
+  };
+
+  const setSelectedMortgageBank = (bank: string) => {
+    setSelectedMortgageBankState(String(bank || '').trim() || 'Centenary Bank');
+  };
+
+  const openMortgageBank = (bank: string, action: MortgageViewAction = 'workspace') => {
+    const cleanBank = String(bank || '').trim() || 'Centenary Bank';
+    setSelectedMortgageBankState(cleanBank);
     navigateToRoute('mortgages', { mortgageAction: action });
   };
 
@@ -5616,6 +5630,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         mortgageAction,
         mortgageActionNonce,
         triggerMortgageAction,
+        selectedMortgageBank,
+        setSelectedMortgageBank,
+        openMortgageBank,
         selectedStaffKey,
         setSelectedStaffKey,
         staffDiaryEntries,

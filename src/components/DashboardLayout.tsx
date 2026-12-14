@@ -52,6 +52,7 @@ import {
   type LeaveNotificationItem,
 } from '../lib/leaveWorkflow';
 import { invalidatePbCache, pb, safePbGetFullList } from '../lib/pocketbase';
+import { getVisibleBanksForUser } from '../services/mortgageService';
 import { LeaveReviewModal } from './leave/LeaveReviewModal';
 import {
   LayoutGrid,
@@ -162,6 +163,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const {
     activeTab,
     setActiveTab,
+    selectedMortgageBank,
+    openMortgageBank,
     setIsNewCaseModalOpen,
     branches,
     selectedBranchFilter,
@@ -299,6 +302,18 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
   const mobileDrawerOpen = isMobileMenuOpen;
   const setMobileDrawerOpen = setIsMobileMenuOpen;
+  const visibleMortgageBanks = useMemo(
+    () => getVisibleBanksForUser(effectiveUser),
+    [effectiveUser]
+  );
+  const [isMortgagesMenuOpen, setIsMortgagesMenuOpen] = useState<boolean>(
+    activeTab === 'mortgages'
+  );
+  useEffect(() => {
+    if (activeTab === 'mortgages') {
+      setIsMortgagesMenuOpen(true);
+    }
+  }, [activeTab]);
   const [logoErrorStep, setLogoErrorStep] = useState(0);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
   const [activeReviewLeaveId, setActiveReviewLeaveId] = useState<string | null>(null);
@@ -684,7 +699,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     return effectiveUser?.branchName || 'Kampala Central (Head Office)';
   }, [branchOptions, selectedBranchFilter, effectiveUser?.branchName]);
 
-  const activeViewTitle = VIEW_TITLES[activeTab] || 'Firm Workspace';
+  const activeViewTitle =
+    activeTab === 'mortgages' && selectedMortgageBank
+      ? `Mortgages · ${selectedMortgageBank}`
+      : VIEW_TITLES[activeTab] || 'Firm Workspace';
 
   // Flat, always-visible SchoolPay-styled navigation (no collapsible sub-menus)
   const navGroups: SidebarNavGroup[] = useMemo(() => {
@@ -893,6 +911,91 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 const Icon = item.icon;
                 const isActive = Boolean(item.tab && activeTab === item.tab);
                 const isActionItem = Boolean(item.action && !item.tab);
+
+                if (item.id === 'mortgages') {
+                  return (
+                    <div key={item.id} className="space-y-0.5">
+                      <button
+                        type="button"
+                        aria-expanded={isMortgagesMenuOpen}
+                        onClick={() => setIsMortgagesMenuOpen((prev) => !prev)}
+                        className={`relative w-full h-9 flex items-center justify-between px-2.5 rounded-lg text-[13.5px] tracking-[-0.005em] transition-all duration-150 cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4DB1FF]/60 ${
+                          isActive
+                            ? 'bg-[#24394E] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ring-1 ring-white/[0.12]'
+                            : 'text-[#C8D4E0] hover:bg-white/[0.07] hover:text-white'
+                        }`}
+                      >
+                        {isActive && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-sm bg-[#0070F2]"
+                          />
+                        )}
+
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Icon
+                            strokeWidth={isActive ? 2 : 1.75}
+                            className={`w-[16px] h-[16px] shrink-0 transition-colors duration-150 ${
+                              isActive
+                                ? 'text-[#4DB1FF]'
+                                : 'text-[#8FA3B8] group-hover:text-white'
+                            }`}
+                          />
+                          <span
+                            className={`truncate leading-snug ${
+                              isActive ? 'font-semibold text-white' : 'font-medium'
+                            }`}
+                          >
+                            {item.label}
+                          </span>
+                        </div>
+
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 shrink-0 text-[#8FA3B8] group-hover:text-white transition-transform duration-150 ${
+                            isMortgagesMenuOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {isMortgagesMenuOpen && (
+                        <div
+                          role="region"
+                          aria-label="Mortgage Banks"
+                          className="ml-3.5 pl-2.5 py-0.5 border-l border-white/[0.12] space-y-0.5"
+                        >
+                          {visibleMortgageBanks.map((bank) => {
+                            const isSelectedBank =
+                              activeTab === 'mortgages' && selectedMortgageBank === bank;
+
+                            return (
+                              <button
+                                key={bank}
+                                type="button"
+                                onClick={() => {
+                                  openMortgageBank(bank);
+                                  setMobileDrawerOpen(false);
+                                }}
+                                className={`w-full min-h-[32px] px-2.5 py-1.5 rounded-md flex items-center gap-2 text-left text-[12.5px] leading-snug transition-all duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4DB1FF]/60 ${
+                                  isSelectedBank
+                                    ? 'bg-[#0070F2]/25 text-white font-semibold ring-1 ring-[#4DB1FF]/35'
+                                    : 'text-[#B5C4D4] hover:bg-white/[0.07] hover:text-white font-medium'
+                                }`}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
+                                    isSelectedBank ? 'bg-[#4DB1FF]' : 'bg-white/25'
+                                  }`}
+                                />
+                                <span className="truncate">{bank}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
 
                 return (
                   <button
