@@ -1,0 +1,1088 @@
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  FileSpreadsheet,
+  Upload,
+  X,
+  AlertCircle,
+  CheckCircle2,
+  Building2,
+  Calendar,
+  Loader2,
+  Lock,
+} from 'lucide-react';
+import {
+  FtbMortgageService,
+  FTB_BANK_NAME,
+  FTB_MORTGAGES_COLLECTION,
+  normalizeFtbStatus,
+  validateFtbRequiredFields,
+} from '../../../services/ftbMortgageService';
+import { MONTHS, DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
+import {
+  getEffectiveUser,
+  isUserAdmin,
+  canUserImportMortgages,
+  resolveBranchMeta,
+} from '../../../lib/supabase';
+
+export interface FtbImportExcelModalProps {
+  defaultMonth?: string;
+  defaultYear?: number;
+  initialFile?: File | null;
+  currentUser?: any;
+  userPermissions?: any;
+  onClose: () => void;
+  onSuccess: (meta?: {
+    count?: number;
+    cloudSaved?: boolean;
+    cloudSavedCount?: number;
+    failedCount?: number;
+    cloudError?: string;
+  }) => void;
+}
+
+const normalizeHeader = (val: any): string =>
+  String(val ?? '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[:*#()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+const cleanFloat = (val: any): number => {
+  if (val === null || val === undefined || val === '') return 0;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  const cleaned = String(val)
+    .replace(/ugx/gi, '')
+    .replace(/,/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+  const parsed = parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const pad2 = (n: number): string => String(n).padStart(2, '0');
+
+const parseExcelDate = (val: any): string => {
+  if (val === null || val === undefined || val === '') return '';
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    return `${val.getFullYear()}-${pad2(val.getMonth() + 1)}-${pad2(val.getDate())}`;
+  }
+  if (typeof val === 'number' && Number.isFinite(val) && val > 20000 && val < 90000) {
+    const parsed = XLSX.SSF.parse_date_code(val);
+    if (parsed && parsed.y && parsed.m && parsed.d) {
+      return `${parsed.y}-${pad2(parsed.m)}-${pad2(parsed.d)}`;
+    }
+  }
+  const str = String(val).trim();
+  if (!str) return '';
+  const isoMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${pad2(Number(isoMatch[2]))}-${pad2(Number(isoMatch[3]))}`;
+  }
+  const dmyMatch = str.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
+  if (dmyMatch) {
+    const day = Number(dmyMatch[1]);
+    const month = Number(dmyMatch[2]);
+    let year = Number(dmyMatch[3]);
+    if (year < 100) year += year >= 70 ? 1900 : 2000;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${year}-${pad2(month)}-${pad2(day)}`;
+    }
+    if (day >= 1 && day <= 12 && month >= 1 && month <= 31) {
+      return `${year}-${pad2(day)}-${pad2(month)}`;
+    }
+  }
+  const nativeDate = new Date(str);
+  if (!Number.isNaN(nativeDate.getTime())) {
+    return `${nativeDate.getFullYear()}-${pad2(nativeDate.getMonth() + 1)}-${pad2(nativeDate.getDate())}`;
+  }
+  return str;
+};
+
+interface FtbSheetData {
+  sheetName: string;
+  rows: any[][];
+}
+
+function extractFtbRecordsFromSheets(
+  sheets: FtbSheetData[],
+  options: {
+    monthSheet: string;
+    recordYear: number;
+    sheetSelection: string;
+    firmBranchStation: string;
+    branchId: string;
+    assignedLawyerName: string;
+    assignedLawyerId: string;
+  }
+): any[] {
+  const selectedSheets =
+    options.sheetSelection === 'ALL'
+      ? sheets
+      : sheets.filter((s) => s.sheetName === options.sheetSelection);
+
+  const headerDetectKeys = new Set([
+    'prn',
+    'prn no',
+    'prn no.',
+    'prn number',
+    'payment reference',
+    'payment reference number',
+    'name',
+    'client name',
+    'client_name',
+    'borrower',
+    'borrower name',
+    'borrower_name',
+    'client / borrower name',
+    'mortgagor',
+    'mortgagor name',
+    'customer name',
+    'date of instruction',
+    'date of instructions',
+    'date_of_instruction',
+  ]);
+
+  const allRecords: any[] = [];
+
+  for (const sheet of selectedSheets) {
+    const rows = sheet.rows;
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+
+    let headerRowIndex = 0;
+    let bestScore = -1;
+    for (let r = 0; r < Math.min(20, rows.length); r += 1) {
+      const normalizedCells = (rows[r] || []).map((c) => normalizeHeader(c));
+      let score = 0;
+      for (const cell of normalizedCells) {
+        if (!cell) continue;
+        if (
+          headerDetectKeys.has(cell) ||
+          cell.includes('borrower') ||
+          cell.includes('prn') ||
+          cell.includes('instruction') ||
+          (cell.includes('client') && cell.includes('name'))
+        ) {
+          score += 1;
+        }
+      }
+      if (score > bestScore && score > 0) {
+        bestScore = score;
+        headerRowIndex = r;
+      }
+    }
+
+    const headers = (rows[headerRowIndex] || []).map((h) => normalizeHeader(h));
+
+    for (let i = headerRowIndex + 1; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (!Array.isArray(row) || row.length === 0) continue;
+      const hasContent = row.some((c) => c !== undefined && c !== null && String(c).trim() !== '');
+      if (!hasContent) continue;
+
+      const getVal = (exactCandidates: string[], partialKeywords: string[] = []): any => {
+        for (const candidate of exactCandidates) {
+          const target = normalizeHeader(candidate);
+          const idx = headers.indexOf(target);
+          if (idx !== -1 && row[idx] !== undefined && row[idx] !== null && String(row[idx]).trim() !== '') {
+            return row[idx];
+          }
+        }
+        for (const kw of partialKeywords) {
+          const idx = headers.findIndex((h) => h && h.includes(kw));
+          if (idx !== -1 && row[idx] !== undefined && row[idx] !== null && String(row[idx]).trim() !== '') {
+            return row[idx];
+          }
+        }
+        return null;
+      };
+
+      const rawBorrower = getVal(
+        [
+          'Client / Borrower Name',
+          'Borrower Name',
+          'borrower_name',
+          'Borrower',
+          'Client Name',
+          'client_name',
+          "Client's Name",
+          'Name of Client',
+          'Name',
+          'Mortgagor',
+          'Mortgagor Name',
+          'mortgagor_name',
+          'Customer Name',
+          'Applicant',
+          'Applicant Name',
+        ],
+        ['borrower', 'mortgagor', 'client name']
+      );
+      const borrowerName = rawBorrower ? String(rawBorrower).trim() : '';
+      if (borrowerName && /^(total|grand total|sub ?total|totals)$/i.test(borrowerName)) {
+        continue;
+      }
+
+      const rawPrn = getVal(
+        [
+          'PRN',
+          'prn',
+          'PRN No',
+          'PRN No.',
+          'PRN Number',
+          'Payment Reference',
+          'Payment Reference Number',
+          'Payment Ref',
+          'Mortgage No',
+          'Mortgage No.',
+          'mortgage_no',
+          'RIM NO',
+          'RIM NO.',
+          'rim_no',
+          'File No',
+          'Ref No',
+          'Reference No',
+        ],
+        ['prn', 'payment ref', 'mortgage no', 'rim']
+      );
+      const prn = rawPrn !== null && rawPrn !== undefined ? String(rawPrn).trim() : '';
+
+      const rawDateInstruction = getVal(
+        [
+          'Date of Instruction',
+          'Date of Instructions',
+          'date_of_instruction',
+          'date_of_instructions',
+          'Instruction Date',
+          'Instructions Date',
+          'DOI',
+          'Date of Receipt',
+          'date_of_receipt',
+          'Date Received',
+          'Receipt Date',
+          'Date',
+        ],
+        ['instruction', 'receipt']
+      );
+      const dateOfInstruction = parseExcelDate(rawDateInstruction);
+
+      const rawBankBranch = getVal(
+        [
+          'Bank Branch Station',
+          'bank_branch_station',
+          'Bank Branch',
+          'Bank Handling Branch',
+          'Branch Station',
+          'Branch',
+          'Client Branch',
+        ],
+        ['bank branch', 'branch']
+      );
+      const bankBranchStation = rawBankBranch ? String(rawBankBranch).trim() : '';
+
+      const rawFirmBranch = getVal(
+        [
+          'MK Firm Branch',
+          'MK Firm Branch (MK Office)',
+          'Firm Branch Station',
+          'Firm Branch',
+          'MK Office',
+          'MK Branch',
+          'firm_branch_station',
+          'branch_name',
+        ],
+        ['firm branch', 'mk office', 'mk branch']
+      );
+      const rawBranchId = getVal(['branch_id', 'Firm Branch ID'], []);
+      const resolvedFirmBranchName = rawFirmBranch
+        ? String(rawFirmBranch).trim()
+        : options.firmBranchStation;
+      const resolvedFirmMeta = resolveBranchMeta(
+        rawBranchId ? String(rawBranchId).trim() : options.branchId,
+        resolvedFirmBranchName
+      );
+
+      const rawDesc = getVal(
+        [
+          'Property Description',
+          'Property Description / Description',
+          'property_description',
+          'Description',
+          'Description of Property',
+          'Security Description',
+          'Title Particulars',
+          'Particulars',
+          'Collateral',
+          'Property',
+        ],
+        ['property', 'description', 'security', 'collateral']
+      );
+      const propertyDescription = rawDesc ? String(rawDesc).trim() : '';
+
+      const loanAmount = cleanFloat(
+        getVal(['Loan Amount', 'Loan Amount (UGX)', 'loan_amount', 'Loan amount', 'Facility Amount', 'Principal', 'Amount'], ['loan'])
+      );
+      const stampDuty = cleanFloat(getVal(['Stamp Duty', 'stamp_duty'], ['stamp']));
+      const extraCopies = cleanFloat(getVal(['Extra Copies', 'extra_copies'], ['extra cop']));
+      const registrationFee = cleanFloat(
+        getVal(['Registration', 'Registration Fee', 'Registration Fees', 'Reg Fee', 'registration_fee'], ['registrat'])
+      );
+      const otherFees = cleanFloat(
+        getVal(['Other', 'Other Fees', 'Other Disbursements', 'other_fees', 'Sundry'], ['other'])
+      );
+      const bankCharges = cleanFloat(
+        getVal(['Bank Charges', 'Bank Charge', 'bank_charges'], ['bank charge'])
+      );
+      const transport = cleanFloat(getVal(['Transport', 'transport', 'Logistics'], ['transport']));
+
+      const rawTotalDisb = getVal(
+        ['Total Disbursements', '13. Total Disbursements', 'total_disbursements', 'Total Disb', 'Disbursements'],
+        ['disbursement']
+      );
+      const computedDisb = stampDuty + extraCopies + registrationFee + otherFees + bankCharges + transport;
+      const totalDisbursements = rawTotalDisb !== null ? cleanFloat(rawTotalDisb) : computedDisb;
+
+      const legalFees = cleanFloat(
+        getVal(['Legal Fees', '14. Legal Fees', '14. Legal Fees (UGX)', 'Legal Fee', 'legal_fees'], ['legal fee'])
+      );
+      const rawVat = getVal(['VAT 18%', '15. VAT 18%', '15. VAT 18% (UGX)', 'VAT (18%)', '18% VAT', 'VAT', 'vat_18'], ['vat']);
+      const vat18 = rawVat !== null ? cleanFloat(rawVat) : legalFees > 0 ? Math.round(legalFees * 0.18) : 0;
+
+      const rawGrandTotal = getVal(
+        ['Grand Total', '16. Grand Total', '16. Grand Total (UGX)', 'grand_total', 'Total Bill'],
+        ['grand total']
+      );
+      const computedGrand = totalDisbursements + legalFees + vat18;
+      const grandTotal = rawGrandTotal !== null ? cleanFloat(rawGrandTotal) : computedGrand;
+
+      const dateOfPayment = parseExcelDate(
+        getVal(['Date of Payment', '17. Date of Payment', 'date_of_payment', 'Payment Date', 'Date Paid'], ['payment'])
+      );
+      const dateOfReturn = parseExcelDate(
+        getVal(['Date of Return', '18. Date of Return', 'date_of_return', 'Return Date', 'Date Returned'], ['return'])
+      );
+      const rawComments = getVal(['Comments', '19. Comments', 'comments', 'Comment', 'Remarks', 'Notes'], ['comment', 'remark', 'note']);
+      const comments = rawComments ? String(rawComments).trim() : '';
+
+      const rawStatus = getVal(['File Status', 'Status', 'status', 'Registration Status', 'Mortgage Status'], ['status']);
+      const status = normalizeFtbStatus(rawStatus, Boolean(dateOfReturn));
+
+      const rawYear = getVal(['Record Year', 'record_year', 'Year'], []);
+      const rowYear = Number(rawYear) || options.recordYear;
+      const rawMonth = getVal(['Month Sheet', 'month_sheet', 'Month'], []);
+      const rowMonth = rawMonth ? String(rawMonth).trim() : options.monthSheet;
+
+      const rowTextJoined = row
+        .map((c) => String(c ?? '').trim())
+        .filter(Boolean)
+        .join(' ');
+      if (!borrowerName && !prn) {
+        if (!propertyDescription && !loanAmount && !grandTotal) continue;
+        if (/\b(grand\s*total|sub\s*total|totals?)\b/i.test(rowTextJoined)) continue;
+      }
+
+      allRecords.push({
+        bank_name: FTB_BANK_NAME,
+        client_bank_name: FTB_BANK_NAME,
+        record_year: rowYear,
+        month_sheet: rowMonth,
+        source_sheet: sheet.sheetName,
+        date_of_instruction: dateOfInstruction,
+        date_of_receipt: dateOfInstruction,
+        bank_branch_station: bankBranchStation,
+        firm_branch_station: resolvedFirmBranchName || resolvedFirmMeta.name,
+        branch_id: resolvedFirmMeta.id,
+        branch_name: resolvedFirmBranchName || resolvedFirmMeta.name,
+        prn,
+        borrower_name: borrowerName,
+        property_description: propertyDescription,
+        loan_amount: loanAmount,
+        status,
+        stamp_duty: stampDuty,
+        extra_copies: extraCopies,
+        registration_fee: registrationFee,
+        other_fees: otherFees,
+        bank_charges: bankCharges,
+        transport,
+        total_disbursements: totalDisbursements,
+        legal_fees: legalFees,
+        vat_18: vat18,
+        grand_total: grandTotal,
+        date_of_payment: dateOfPayment,
+        date_of_return: dateOfReturn,
+        comments,
+        department: 'Banking & Securities',
+        assigned_lawyer_name: options.assignedLawyerName,
+        assigned_lawyer_id: options.assignedLawyerId,
+        _rowIndex: i + 1,
+        _sourceRowNumber: i + 1,
+      });
+    }
+  }
+
+  return allRecords;
+}
+
+export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
+  defaultMonth,
+  defaultYear,
+  initialFile = null,
+  currentUser,
+  userPermissions,
+  onClose,
+  onSuccess,
+}) => {
+  const initialMonth =
+    defaultMonth && MONTHS.includes(defaultMonth)
+      ? defaultMonth
+      : MONTHS[new Date().getMonth()];
+
+  const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
+  const isGlobalAdmin = isUserAdmin(effectiveUser);
+  const canImportMortgages = useMemo(
+    () => canUserImportMortgages(effectiveUser, userPermissions),
+    [effectiveUser, userPermissions]
+  );
+
+  const assignedBranchMeta = useMemo(
+    () =>
+      resolveBranchMeta(
+        effectiveUser?.branchId || currentUser?.branchId,
+        effectiveUser?.branchName || currentUser?.branchName
+      ),
+    [effectiveUser?.branchId, effectiveUser?.branchName, currentUser?.branchId, currentUser?.branchName]
+  );
+
+  const firmBranchOptions = useMemo(() => {
+    const map = new Map<string, { id: string; name: string }>();
+    DEFAULT_FIRM_BRANCHES.forEach((b) => map.set(b.name.toLowerCase(), b));
+    if (assignedBranchMeta.name && !map.has(assignedBranchMeta.name.toLowerCase())) {
+      map.set(assignedBranchMeta.name.toLowerCase(), assignedBranchMeta);
+    }
+    return Array.from(map.values());
+  }, [assignedBranchMeta]);
+
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth);
+  const [recordYear, setRecordYear] = useState<number>(defaultYear || new Date().getFullYear());
+  const [firmBranchStation, setFirmBranchStation] = useState<string>(() => assignedBranchMeta.name);
+
+  const [fileName, setFileName] = useState<string>('');
+  const [sheets, setSheets] = useState<FtbSheetData[]>([]);
+  const [sheetSelection, setSheetSelection] = useState<string>('ALL');
+  const [importing, setImporting] = useState<boolean>(false);
+  const [progressMsg, setProgressMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+  const loadedInitialFileRef = useRef<File | null>(null);
+
+  const assignedLawyerName = String(currentUser?.name || effectiveUser?.name || '').trim();
+  const assignedLawyerId =
+    currentUser?.id && !String(currentUser.id).startsWith('user-') ? String(currentUser.id) : '';
+
+  const parsedRecords = useMemo(() => {
+    if (sheets.length === 0) return [];
+    const targetBranchName = isGlobalAdmin ? firmBranchStation : assignedBranchMeta.name;
+    const targetBranchMeta = resolveBranchMeta(
+      isGlobalAdmin ? undefined : assignedBranchMeta.id,
+      targetBranchName
+    );
+    return extractFtbRecordsFromSheets(sheets, {
+      monthSheet: selectedMonth,
+      recordYear: recordYear || new Date().getFullYear(),
+      sheetSelection,
+      firmBranchStation: targetBranchName || targetBranchMeta.name,
+      branchId: targetBranchMeta.id,
+      assignedLawyerName,
+      assignedLawyerId,
+    });
+  }, [
+    sheets,
+    selectedMonth,
+    recordYear,
+    sheetSelection,
+    firmBranchStation,
+    assignedBranchMeta.id,
+    assignedBranchMeta.name,
+    isGlobalAdmin,
+    assignedLawyerName,
+    assignedLawyerId,
+  ]);
+
+  const { validRecords, invalidRecords } = useMemo(() => {
+    const valid: any[] = [];
+    const invalid: Array<{ record: any; rowNum: number; missing: string[] }> = [];
+    parsedRecords.forEach((rec, idx) => {
+      const rowNum = Number(rec?._sourceRowNumber || idx + 1);
+      const check = validateFtbRequiredFields(rec);
+      if (check.errors.length > 0) {
+        const missing: string[] = [];
+        if (check.fieldErrors.borrower_name) missing.push('Borrower Name');
+        if (check.fieldErrors.prn) missing.push('PRN');
+        invalid.push({ record: rec, rowNum, missing });
+      } else {
+        valid.push(rec);
+      }
+    });
+    return { validRecords: valid, invalidRecords: invalid };
+  }, [parsedRecords]);
+
+  const previewRows = useMemo(() => {
+    const invalidPreview = invalidRecords.slice(0, 4).map((item) => ({
+      rec: item.record,
+      rowNum: item.rowNum,
+      missing: item.missing,
+    }));
+    const remainingSlots = Math.max(0, 6 - invalidPreview.length);
+    const validPreview = validRecords.slice(0, remainingSlots).map((rec, idx) => ({
+      rec,
+      rowNum: Number(rec?._sourceRowNumber || idx + 1),
+      missing: [] as string[],
+    }));
+    return [...invalidPreview, ...validPreview];
+  }, [validRecords, invalidRecords]);
+
+  const handleFileLoad = useCallback(
+    async (file: File) => {
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      setProgressMsg(null);
+      setFileName(file.name);
+
+      try {
+        const buffer = await file.arrayBuffer();
+        const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
+        const extractedSheets: FtbSheetData[] = (workbook.SheetNames || []).map((name) => {
+          const ws = workbook.Sheets[name];
+          const rows = ws
+            ? (XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, defval: '', raw: true }) as any[][])
+            : [];
+          return { sheetName: name, rows };
+        });
+
+        if (extractedSheets.length === 0) {
+          throw new Error('The selected workbook does not contain any readable sheets.');
+        }
+
+        setSheets(extractedSheets);
+
+        const shortMonth = initialMonth.slice(0, 3).toLowerCase();
+        const fullMonth = initialMonth.toLowerCase();
+        const matchingSheet = extractedSheets.find((s) => {
+          const clean = s.sheetName.trim().toLowerCase();
+          return clean === fullMonth || clean === shortMonth || clean.includes(fullMonth);
+        });
+
+        if (extractedSheets.length === 1) {
+          setSheetSelection(extractedSheets[0].sheetName);
+        } else if (matchingSheet) {
+          setSheetSelection(matchingSheet.sheetName);
+        } else {
+          setSheetSelection('ALL');
+        }
+      } catch (err: any) {
+        setSheets([]);
+        setErrorMsg(
+          err?.message ||
+            'Could not read spreadsheet. Please upload a valid .xlsx, .xls, or .csv file.'
+        );
+      }
+    },
+    [initialMonth]
+  );
+
+  useEffect(() => {
+    if (initialFile && loadedInitialFileRef.current !== initialFile) {
+      loadedInitialFileRef.current = initialFile;
+      handleFileLoad(initialFile);
+    }
+  }, [initialFile, handleFileLoad]);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      handleFileLoad(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      handleFileLoad(file);
+    }
+  };
+
+  const handleImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    if (!canImportMortgages) {
+      setErrorMsg(
+        'Access Denied: Bulk Finance Trust import requires a Super Admin role or explicit can_import_mortgages permission.'
+      );
+      return;
+    }
+
+    if (sheets.length === 0) {
+      setErrorMsg('Please select an Excel or CSV file (.xlsx, .xls, or .csv) first.');
+      return;
+    }
+
+    if (parsedRecords.length === 0) {
+      setErrorMsg('No Finance Trust mortgage rows were detected in the selected sheet.');
+      return;
+    }
+
+    if (validRecords.length === 0) {
+      setErrorMsg(
+        `Cannot import: all ${invalidRecords.length} detected row(s) are missing a required Borrower Name or PRN. Please update those columns and re-upload.`
+      );
+      return;
+    }
+
+    setImporting(true);
+    setProgressMsg(
+      `Importing ${validRecords.length} valid Finance Trust record(s) into ${FTB_MORTGAGES_COLLECTION}...`
+    );
+
+    try {
+      const result = await FtbMortgageService.importFtbMortgages(
+        validRecords,
+        (msg) => setProgressMsg(msg),
+        currentUser,
+        userPermissions
+      );
+
+      if (result.success && result.cloudSaved && !result.failedCount) {
+        setSuccessMsg(
+          `Successfully imported and synced ${result.count} Finance Trust record(s) to ${FTB_MORTGAGES_COLLECTION} (${selectedMonth} ${recordYear}).`
+        );
+        setTimeout(() => {
+          onSuccess({
+            count: result.count,
+            cloudSaved: true,
+            cloudSavedCount: result.cloudSavedCount ?? result.count,
+            failedCount: 0,
+          });
+          onClose();
+        }, 900);
+      } else if (result.success && result.count > 0) {
+        const failedSample = (result.failedRows || [])
+          .slice(0, 3)
+          .map((f) => `Row ${f.rowIndex} (${f.clientName}): ${f.error}`)
+          .join(' • ');
+        const warningText =
+          result.failedCount && result.failedCount > 0
+            ? `Saved ${result.count} of ${result.totalAttempted || validRecords.length} record(s), with ${result.failedCount} sync issue(s).${failedSample ? ` ${failedSample}` : ''}`
+            : result.cloudError || 'Records saved to the firm register; central sync notice reported.';
+        setSuccessMsg(`Saved ${result.count} Finance Trust record(s).`);
+        setErrorMsg(warningText);
+        onSuccess({
+          count: result.count,
+          cloudSaved: false,
+          cloudSavedCount: result.cloudSavedCount ?? result.count,
+          failedCount: result.failedCount,
+          cloudError: warningText,
+        });
+      } else {
+        const failedSample = (result.failedRows || [])
+          .slice(0, 3)
+          .map((f) => `Row ${f.rowIndex} (${f.clientName}): ${f.error}`)
+          .join(' • ');
+        setErrorMsg(
+          failedSample
+            ? `${result.error || 'Import failed.'} (${failedSample})`
+            : result.error || 'Import failed. Please check the file columns and try again.'
+        );
+      }
+    } catch (err: any) {
+      console.error('[FtbImportExcelModal] Import error:', err);
+      setErrorMsg(err?.message || 'Unexpected error occurred during Finance Trust import.');
+    } finally {
+      setImporting(false);
+      setProgressMsg(null);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        {/* Header */}
+        <div className="bg-gradient-to-r from-emerald-900 via-teal-900 to-slate-900 px-6 py-4 text-white flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300">
+              <FileSpreadsheet className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-white tracking-wide">
+                Import Finance Trust Bank (FTB) Excel Register
+              </h2>
+              <p className="text-[11px] text-emerald-200/90 mt-0.5">
+                Upload .xlsx, .xls, or .csv rows directly into the independent {FTB_MORTGAGES_COLLECTION} register
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={importing}
+            className="text-slate-300 hover:text-white p-1.5 rounded-lg hover:bg-white/10 transition"
+            aria-label="Close"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        {!canImportMortgages ? (
+          <div className="p-8 text-center space-y-4">
+            <div className="w-12 h-12 mx-auto rounded-full bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 flex items-center justify-center text-rose-600 dark:text-rose-400">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Access Restricted</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                Bulk Excel mortgage imports are restricted to Super Admins and staff granted the{' '}
+                <code className="font-mono text-[11px]">can_import_mortgages</code> permission.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition"
+            >
+              Close Window
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleImport} className="p-6 space-y-5 overflow-y-auto flex-1 text-xs">
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 flex items-center gap-2.5 text-rose-800 dark:text-rose-300">
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+            {progressMsg && (
+              <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 flex items-center justify-between text-blue-800 dark:text-blue-300">
+                <span>{progressMsg}</span>
+                <Loader2 className="w-4 h-4 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
+              </div>
+            )}
+            {successMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-2.5 text-emerald-800 dark:text-emerald-300">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="font-medium">{successMsg}</span>
+              </div>
+            )}
+
+            {/* 1. Target FTB Destination */}
+            <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3">
+              <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
+                <Building2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>1. Target FTB Collection &amp; Reporting Period</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Lending Bank
+                  </label>
+                  <input
+                    type="text"
+                    value="Finance Trust Bank (FTB)"
+                    readOnly
+                    disabled
+                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-700 dark:text-slate-300 font-semibold cursor-not-allowed"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    MK Firm Branch <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    value={firmBranchStation}
+                    onChange={(e) => setFirmBranchStation(e.target.value)}
+                    disabled={importing || !isGlobalAdmin}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-60"
+                  >
+                    {firmBranchOptions.map((b) => (
+                      <option key={b.id} value={b.name}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Target Month <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    value={selectedMonth}
+                    onChange={(e) => setSelectedMonth(e.target.value)}
+                    disabled={importing}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  >
+                    {MONTHS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Record Year <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    value={recordYear}
+                    onChange={(e) =>
+                      setRecordYear(parseInt(e.target.value, 10) || new Date().getFullYear())
+                    }
+                    disabled={importing}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold tabular-nums focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 2. File Picker / Dropzone */}
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
+                <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>2. Select FTB Spreadsheet (.xlsx, .xls, .csv)</span>
+              </div>
+
+              <label
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={handleDrop}
+                className={`flex flex-col items-center justify-center border-2 border-dashed rounded-2xl p-6 cursor-pointer transition ${
+                  isDragging
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 hover:border-emerald-400 hover:bg-emerald-50/30 dark:hover:bg-emerald-950/20'
+                }`}
+              >
+                <Upload className="w-7 h-7 text-emerald-600 dark:text-emerald-400 mb-2" />
+                <span className="font-semibold text-slate-800 dark:text-slate-100 text-sm">
+                  {fileName || 'Click to choose or drag & drop an FTB .xlsx, .xls, or .csv file'}
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 text-center">
+                  Maps Date of Instruction, PRN *, Borrower Name *, Bank Branch, Property Description, Loan Amount, Disbursements, Legal Fees, 18% VAT, Grand Total, Dates &amp; Comments
+                </span>
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleFileChange}
+                  disabled={importing}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {/* 3. Sheet Selector & Live Preview */}
+            {sheets.length > 0 && (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 space-y-3 shadow-2xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <span className="font-bold text-slate-800 dark:text-slate-100 block tabular-nums">
+                      FTB Preview ({validRecords.length} valid
+                      {invalidRecords.length > 0 ? `, ${invalidRecords.length} incomplete` : ''} of{' '}
+                      {parsedRecords.length} rows)
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Collection:{' '}
+                      <strong className="font-mono text-emerald-700 dark:text-emerald-400">
+                        {FTB_MORTGAGES_COLLECTION}
+                      </strong>{' '}
+                      · <strong className="text-blue-700 dark:text-blue-400">{selectedMonth} {recordYear}</strong>
+                    </span>
+                  </div>
+
+                  {sheets.length > 1 && (
+                    <div className="flex items-center gap-2">
+                      <label className="font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        Excel Sheet:
+                      </label>
+                      <select
+                        value={sheetSelection}
+                        onChange={(e) => setSheetSelection(e.target.value)}
+                        disabled={importing}
+                        className="bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                      >
+                        <option value="ALL">All Sheets ({sheets.length})</option>
+                        {sheets.map((s) => (
+                          <option key={s.sheetName} value={s.sheetName}>
+                            {s.sheetName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {invalidRecords.length > 0 && (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">
+                        {invalidRecords.length} row(s) are missing required Borrower Name or PRN.
+                      </div>
+                      <div className="text-[11px] opacity-90">
+                        Skipped rows (e.g. Row{' '}
+                        {invalidRecords
+                          .slice(0, 4)
+                          .map((item) => `${item.rowNum} [${item.missing.join(', ')}]`)
+                          .join('; ')}
+                        {invalidRecords.length > 4 ? ` + ${invalidRecords.length - 4} more` : ''}) are highlighted below.
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {parsedRecords.length > 0 ? (
+                  <div className="w-full max-w-full overflow-x-auto overscroll-x-contain border border-slate-200/80 dark:border-slate-800 rounded-2xl">
+                    <table className="w-full min-w-max text-left text-[11px] border-collapse">
+                      <thead className="bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-slate-800">
+                        <tr className="divide-x divide-slate-200/60 dark:divide-slate-800 whitespace-nowrap">
+                          <th className="py-2.5 px-3 font-semibold">Row</th>
+                          <th className="py-2.5 px-3.5 font-semibold">Date of Instruction</th>
+                          <th className="py-2.5 px-3.5 font-semibold">Client / Borrower Name *</th>
+                          <th className="py-2.5 px-3.5 font-semibold">PRN *</th>
+                          <th className="py-2.5 px-3.5 font-semibold">Status</th>
+                          <th className="py-2.5 px-3.5 font-semibold">Bank Branch</th>
+                          <th className="py-2.5 px-3.5 font-semibold">MK Firm Branch</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right">Loan Amount</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right">Disbursements</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right">Legal Fees</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right">VAT 18%</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right">Grand Total</th>
+                          <th className="py-2.5 px-3.5 font-semibold">Comments</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
+                        {previewRows.map(({ rec, rowNum, missing }, i) => {
+                          const isInvalidRow = missing.length > 0;
+                          const missingName = !String(rec.borrower_name || '').trim();
+                          const missingPrn = !String(rec.prn || '').trim();
+                          return (
+                            <tr
+                              key={`${rowNum}-${i}`}
+                              className={`divide-x divide-slate-100/70 dark:divide-slate-800/70 whitespace-nowrap ${
+                                isInvalidRow
+                                  ? 'bg-rose-50/70 dark:bg-rose-950/30'
+                                  : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
+                              }`}
+                            >
+                              <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">{rowNum}</td>
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums">
+                                {rec.date_of_instruction ? String(rec.date_of_instruction).slice(0, 10) : '-'}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3.5 font-semibold ${
+                                  missingName
+                                    ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40'
+                                    : 'text-slate-900 dark:text-slate-100'
+                                }`}
+                              >
+                                {missingName ? 'Missing Borrower Name' : rec.borrower_name}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3.5 font-mono tabular-nums ${
+                                  missingPrn
+                                    ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40 font-semibold'
+                                    : ''
+                                }`}
+                              >
+                                {missingPrn ? 'Missing PRN' : rec.prn}
+                              </td>
+                              <td className="py-2.5 px-3.5 font-medium">{rec.status}</td>
+                              <td className="py-2.5 px-3.5">{rec.bank_branch_station || '-'}</td>
+                              <td className="py-2.5 px-3.5 text-slate-500 dark:text-slate-400">
+                                {rec.firm_branch_station || firmBranchStation}
+                              </td>
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right">
+                                UGX {Number(rec.loan_amount || 0).toLocaleString()}
+                              </td>
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right">
+                                UGX {Number(rec.total_disbursements || 0).toLocaleString()}
+                              </td>
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right">
+                                UGX {Number(rec.legal_fees || 0).toLocaleString()}
+                              </td>
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right">
+                                UGX {Number(rec.vat_18 || 0).toLocaleString()}
+                              </td>
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right font-semibold text-blue-700 dark:text-blue-400">
+                                UGX {Number(rec.grand_total || 0).toLocaleString()}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-slate-600 dark:text-slate-400">
+                                {rec.comments || '-'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {parsedRecords.length > previewRows.length && (
+                      <div className="bg-slate-50 dark:bg-slate-800/60 px-3 py-1.5 text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-200/80 dark:border-slate-800 tabular-nums">
+                        + {parsedRecords.length - previewRows.length} more rows detected ({validRecords.length} valid ready to import)
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl text-amber-800 dark:text-amber-300 text-xs">
+                    No Finance Trust mortgage rows were found in this sheet selection.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Footer */}
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200/80 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={importing}
+                className="px-4 py-2 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-medium transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={importing || validRecords.length === 0}
+                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold shadow-xs disabled:opacity-50 transition flex items-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>
+                  {importing
+                    ? 'Importing FTB Records...'
+                    : validRecords.length > 0
+                      ? invalidRecords.length > 0
+                        ? `Import ${validRecords.length} Valid FTB Records (${invalidRecords.length} Skipped)`
+                        : `Import ${validRecords.length} FTB Records`
+                      : 'Import Excel Data'}
+                </span>
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default FtbImportExcelModal;

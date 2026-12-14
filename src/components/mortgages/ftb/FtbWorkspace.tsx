@@ -26,7 +26,7 @@ import { canViewTotalPortfolioValue } from '../../../utils/permissions';
 import { useApp } from '../../../context/AppContext';
 import { showCleanMessage } from '../../../utils/notification';
 import { FtbMortgageFormModal } from './FtbMortgageFormModal';
-import { ImportMortgagesModal } from '../ImportMortgagesModal';
+import { FtbImportExcelModal } from './FtbImportExcelModal';
 
 export interface FtbWorkspaceProps {
   currentUser?: any;
@@ -450,8 +450,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
 
       {/* Independent FTB Excel Import Modal */}
       {canImportMortgages && isImportOpen && (
-        <ImportMortgagesModal
-          defaultBank={FTB_BANK_NAME}
+        <FtbImportExcelModal
           defaultMonth={MONTHS[new Date().getMonth()]}
           defaultYear={new Date().getFullYear()}
           initialFile={selectedImportFile}
