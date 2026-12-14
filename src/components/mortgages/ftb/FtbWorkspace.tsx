@@ -13,6 +13,7 @@ import {
   FtbMortgageService,
   FtbMortgageRecord,
   FTB_MORTGAGES_COLLECTION,
+  splitFtbPrns,
 } from '../../../services/ftbMortgageService';
 import { MONTHS } from '../banks/bankConfigs';
 import {
@@ -118,8 +119,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     const q = searchQuery.trim().toLowerCase();
     if (!q) return records;
     return records.filter((rec) => {
+      const normalizedPrns = splitFtbPrns(rec.prn).join(' ').toLowerCase();
       return (
         String(rec.prn || '').toLowerCase().includes(q) ||
+        normalizedPrns.includes(q) ||
         String(rec.borrower_name || '').toLowerCase().includes(q) ||
         String(rec.bank_branch_station || '').toLowerCase().includes(q) ||
         String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(q) ||
@@ -356,6 +359,8 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                     ? rawInstructionDate.slice(0, 10)
                     : rawInstructionDate;
 
+                  const prnParts = splitFtbPrns(rec.prn);
+
                   return (
                     <tr
                       key={rec.id}
@@ -364,8 +369,18 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                       <td className="py-3 px-4 text-left align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[108px] max-w-[140px]">
                         {formattedInstructionDate || '-'}
                       </td>
-                      <td className="py-3 px-4 text-left align-top font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] whitespace-normal break-all min-w-[120px] max-w-[170px]">
-                        {rec.prn || '-'}
+                      <td className="py-3 px-4 text-left align-top font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] whitespace-normal break-words min-w-[130px] max-w-[190px]">
+                        {prnParts.length > 0 ? (
+                          <div className="flex flex-col items-start gap-0.5">
+                            {prnParts.map((part, prnIdx) => (
+                              <span key={`${rec.id}-prn-${prnIdx}`} className="break-words leading-snug">
+                                {part}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          '-'
+                        )}
                       </td>
                       <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[200px] max-w-[300px]">
                         <div className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug break-words">

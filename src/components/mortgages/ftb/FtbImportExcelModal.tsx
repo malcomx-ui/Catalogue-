@@ -17,6 +17,7 @@ import {
   FTB_MORTGAGES_COLLECTION,
   normalizeFtbStatus,
   validateFtbRequiredFields,
+  splitFtbPrns,
 } from '../../../services/ftbMortgageService';
 import { MONTHS, DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
 import {
@@ -107,6 +108,35 @@ interface FtbSheetData {
   rows: any[][];
 }
 
+function extractExactSheetRows(ws: XLSX.WorkSheet): any[][] {
+  const rows = XLSX.utils.sheet_to_json<any[]>(ws, {
+    header: 1,
+    defval: '',
+    raw: true,
+  }) as any[][];
+  const ref = ws['!ref'];
+  if (!ref) return rows;
+  const range = XLSX.utils.decode_range(ref);
+  for (let r = range.s.r; r <= range.e.r; r += 1) {
+    const rowIdx = r - range.s.r;
+    const row = rows[rowIdx];
+    if (!Array.isArray(row)) continue;
+    for (let c = range.s.c; c <= range.e.c; c += 1) {
+      const cellAddr = XLSX.utils.encode_cell({ r, c });
+      const cell = ws[cellAddr];
+      if (!cell) continue;
+      const colIdx = c - range.s.c;
+      if (cell.t === 'n' && typeof cell.w === 'string') {
+        const formatted = cell.w.trim();
+        if (/^0\d+$/.test(formatted)) {
+          row[colIdx] = formatted;
+        }
+      }
+    }
+  }
+  return rows;
+}
+
 function extractFtbRecordsFromSheets(
   sheets: FtbSheetData[],
   options: {
@@ -117,6 +147,7 @@ function extractFtbRecordsFromSheets(
     branchId: string;
     assignedLawyerName: string;
     assignedLawyerId: string;
+    splitSlashPrns: boolean;
   }
 ): any[] {
   const selectedSheets =
@@ -247,7 +278,8 @@ function extractFtbRecordsFromSheets(
         ],
         ['prn', 'payment ref', 'mortgage no', 'rim']
       );
-      const prn = rawPrn !== null && rawPrn !== undefined ? String(rawPrn).trim() : '';
+      const prnParts = splitFtbPrns(rawPrn);
+      const prn = prnParts.join(' / ');
 
       const rawDateInstruction = getVal(
         [
@@ -378,12 +410,12 @@ function extractFtbRecordsFromSheets(
         .map((c) => String(c ?? '').trim())
         .filter(Boolean)
         .join(' ');
-      if (!borrowerName && !prn) {
+      if (!borrowerName && prnParts.length === 0) {
         if (!propertyDescription && !loanAmount && !grandTotal) continue;
         if (/\b(grand\s*total|sub\s*total|totals?)\b/i.test(rowTextJoined)) continue;
       }
 
-      allRecords.push({
+      const baseRecord = {
         bank_name: FTB_BANK_NAME,
         client_bank_name: FTB_BANK_NAME,
         record_year: rowYear,
@@ -395,7 +427,6 @@ function extractFtbRecordsFromSheets(
         firm_branch_station: resolvedFirmBranchName || resolvedFirmMeta.name,
         branch_id: resolvedFirmMeta.id,
         branch_name: resolvedFirmBranchName || resolvedFirmMeta.name,
-        prn,
         borrower_name: borrowerName,
         property_description: propertyDescription,
         loan_amount: loanAmount,
@@ -418,7 +449,29 @@ function extractFtbRecordsFromSheets(
         assigned_lawyer_id: options.assignedLawyerId,
         _rowIndex: i + 1,
         _sourceRowNumber: i + 1,
-      });
+      };
+
+      if (options.splitSlashPrns && prnParts.length > 1) {
+        prnParts.forEach((singlePrn, partIdx) => {
+          allRecords.push({
+            ...baseRecord,
+            prn: singlePrn,
+            _splitPart: partIdx + 1,
+            _splitTotal: prnParts.length,
+            _originalPrn: prn,
+            _splitSlashPrns: true,
+            _alreadySplitPrn: true,
+          });
+        });
+      } else {
+        allRecords.push({
+          ...baseRecord,
+          prn,
+          _splitPart: 1,
+          _splitTotal: 1,
+          _splitSlashPrns: options.splitSlashPrns,
+        });
+      }
     }
   }
 
@@ -471,6 +524,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
   const [fileName, setFileName] = useState<string>('');
   const [sheets, setSheets] = useState<FtbSheetData[]>([]);
   const [sheetSelection, setSheetSelection] = useState<string>('ALL');
+  const [splitSlashPrns, setSplitSlashPrns] = useState<boolean>(true);
   const [importing, setImporting] = useState<boolean>(false);
   const [progressMsg, setProgressMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -497,6 +551,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
       branchId: targetBranchMeta.id,
       assignedLawyerName,
       assignedLawyerId,
+      splitSlashPrns,
     });
   }, [
     sheets,
@@ -509,7 +564,20 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
     isGlobalAdmin,
     assignedLawyerName,
     assignedLawyerId,
+    splitSlashPrns,
   ]);
+
+  const splitPrnSummary = useMemo(() => {
+    let sourceRowsWithSlash = 0;
+    let totalExpandedRecords = 0;
+    parsedRecords.forEach((rec) => {
+      if ((rec._splitTotal || 1) > 1) {
+        totalExpandedRecords += 1;
+        if (rec._splitPart === 1) sourceRowsWithSlash += 1;
+      }
+    });
+    return { sourceRowsWithSlash, totalExpandedRecords };
+  }, [parsedRecords]);
 
   const { validRecords, invalidRecords } = useMemo(() => {
     const valid: any[] = [];
@@ -535,7 +603,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
       rowNum: item.rowNum,
       missing: item.missing,
     }));
-    const remainingSlots = Math.max(0, 6 - invalidPreview.length);
+    const remainingSlots = Math.max(0, 8 - invalidPreview.length);
     const validPreview = validRecords.slice(0, remainingSlots).map((rec, idx) => ({
       rec,
       rowNum: Number(rec?._sourceRowNumber || idx + 1),
@@ -553,12 +621,11 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
 
       try {
         const buffer = await file.arrayBuffer();
-        const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
+        const isCsv = file.name.toLowerCase().endsWith('.csv');
+        const workbook = XLSX.read(buffer, { type: 'array', cellDates: false, raw: isCsv });
         const extractedSheets: FtbSheetData[] = (workbook.SheetNames || []).map((name) => {
           const ws = workbook.Sheets[name];
-          const rows = ws
-            ? (XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, defval: '', raw: true }) as any[][])
-            : [];
+          const rows = ws ? extractExactSheetRows(ws) : [];
           return { sheetName: name, rows };
         });
 
@@ -912,27 +979,50 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                     </span>
                   </div>
 
-                  {sheets.length > 1 && (
-                    <div className="flex items-center gap-2">
-                      <label className="font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        Excel Sheet:
-                      </label>
-                      <select
-                        value={sheetSelection}
-                        onChange={(e) => setSheetSelection(e.target.value)}
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={splitSlashPrns}
+                        onChange={(e) => setSplitSlashPrns(e.target.checked)}
                         disabled={importing}
-                        className="bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                      >
-                        <option value="ALL">All Sheets ({sheets.length})</option>
-                        {sheets.map((s) => (
-                          <option key={s.sheetName} value={s.sheetName}>
-                            {s.sheetName}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
+                        className="rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span>Split &quot;/&quot; PRNs into separate records</span>
+                    </label>
+
+                    {sheets.length > 1 && (
+                      <div className="flex items-center gap-2">
+                        <label className="font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          Excel Sheet:
+                        </label>
+                        <select
+                          value={sheetSelection}
+                          onChange={(e) => setSheetSelection(e.target.value)}
+                          disabled={importing}
+                          className="bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                        >
+                          <option value="ALL">All Sheets ({sheets.length})</option>
+                          {sheets.map((s) => (
+                            <option key={s.sheetName} value={s.sheetName}>
+                              {s.sheetName}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
                 </div>
+
+                {splitSlashPrns && splitPrnSummary.sourceRowsWithSlash > 0 && (
+                  <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200 text-[11px] flex items-center gap-2 tabular-nums">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>
+                      Separated {splitPrnSummary.sourceRowsWithSlash} slash-delimited PRN row(s) into{' '}
+                      <strong>{splitPrnSummary.totalExpandedRecords}</strong> individual PRN records with exact string formatting.
+                    </span>
+                  </div>
+                )}
 
                 {invalidRecords.length > 0 && (
                   <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5">
@@ -961,7 +1051,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                           <th className="py-2.5 px-3 font-semibold text-right align-top tabular-nums whitespace-nowrap">Row</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Date of Instruction</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Client / Borrower Name *</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[115px]">PRN *</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[135px]">PRN *</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[100px]">Status</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">Bank Branch</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">MK Firm Branch</th>
@@ -978,14 +1068,15 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                         {previewRows.map(({ rec, rowNum, missing }, i) => {
                           const isInvalidRow = missing.length > 0;
                           const missingName = !String(rec.borrower_name || '').trim();
-                          const missingPrn = !String(rec.prn || '').trim();
+                          const prnParts = splitFtbPrns(rec.prn);
+                          const missingPrn = prnParts.length === 0;
                           const rawInstr = String(rec.date_of_instruction || '').trim();
                           const formattedInstr = /^\d{4}-\d{2}-\d{2}/.test(rawInstr)
                             ? rawInstr.slice(0, 10)
                             : rawInstr;
                           return (
                             <tr
-                              key={`${rowNum}-${i}`}
+                              key={`${rowNum}-${rec._splitPart || 1}-${i}`}
                               className={`divide-x divide-slate-100/70 dark:divide-slate-800/70 ${
                                 isInvalidRow
                                   ? 'bg-rose-50/70 dark:bg-rose-950/30'
@@ -994,6 +1085,11 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                             >
                               <td className="py-2.5 px-3 text-right align-top font-mono tabular-nums text-slate-500 whitespace-nowrap">
                                 {rowNum}
+                                {(rec._splitTotal || 1) > 1 && (
+                                  <span className="block text-[10px] text-emerald-700 dark:text-emerald-400">
+                                    ({rec._splitPart}/{rec._splitTotal})
+                                  </span>
+                                )}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[130px]">
                                 {formattedInstr || '-'}
@@ -1008,13 +1104,23 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                                 {missingName ? 'Missing Borrower Name' : rec.borrower_name}
                               </td>
                               <td
-                                className={`py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-all max-w-[160px] ${
+                                className={`py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[180px] ${
                                   missingPrn
                                     ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40 font-semibold'
                                     : ''
                                 }`}
                               >
-                                {missingPrn ? 'Missing PRN' : rec.prn}
+                                {missingPrn ? (
+                                  'Missing PRN'
+                                ) : (
+                                  <div className="flex flex-col items-start gap-0.5">
+                                    {prnParts.map((part, pIdx) => (
+                                      <span key={`${rowNum}-p-${pIdx}`} className="break-words leading-snug">
+                                        {part}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[130px]">
                                 {rec.status}

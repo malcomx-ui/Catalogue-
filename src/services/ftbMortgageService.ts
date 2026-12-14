@@ -60,6 +60,77 @@ export function normalizeFtbStatus(rawStatus?: any, hasReturnDate = false): stri
   return hasReturnDate ? 'Completed' : 'Active';
 }
 
+function expandScientificNotationString(input: string): string {
+  const match = input.match(/^([+-]?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/);
+  if (!match) return input;
+  const sign = match[1] === '-' ? '-' : '';
+  const intPart = match[2];
+  const fracPart = match[3] || '';
+  const exp = parseInt(match[4], 10);
+  if (!Number.isFinite(exp) || Math.abs(exp) > 100) return input;
+  const digits = intPart + fracPart;
+  const decimalPos = intPart.length + exp;
+  if (decimalPos <= 0) {
+    const decimals = `${'0'.repeat(Math.abs(decimalPos))}${digits}`.replace(/0+$/, '');
+    return decimals ? `${sign}0.${decimals}` : '0';
+  }
+  if (decimalPos >= digits.length) {
+    return `${sign}${digits}${'0'.repeat(decimalPos - digits.length)}`;
+  }
+  const left = digits.slice(0, decimalPos);
+  const right = digits.slice(decimalPos).replace(/0+$/, '');
+  return right ? `${sign}${left}.${right}` : `${sign}${left}`;
+}
+
+export function formatExactFtbPrn(raw: any): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return '';
+    if (Math.abs(raw) < 1e21 && Number.isInteger(raw)) {
+      return raw.toFixed(0);
+    }
+    return expandScientificNotationString(String(raw));
+  }
+  const cleaned = String(raw).replace(/\u00a0/g, ' ').trim();
+  if (!cleaned) return '';
+  if (/^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(cleaned)) {
+    return expandScientificNotationString(cleaned);
+  }
+  if (/^\d+\.0+$/.test(cleaned)) {
+    return cleaned.replace(/\.0+$/, '');
+  }
+  return cleaned;
+}
+
+export function splitFtbPrns(raw: any): string[] {
+  if (raw === null || raw === undefined) return [];
+  if (typeof raw === 'number') {
+    const single = formatExactFtbPrn(raw);
+    return single ? [single] : [];
+  }
+  const str = String(raw).replace(/\u00a0/g, ' ').trim();
+  if (!str) return [];
+  if (!str.includes('/')) {
+    const single = formatExactFtbPrn(str);
+    return single ? [single] : [];
+  }
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const segment of str.split('/')) {
+    const formatted = formatExactFtbPrn(segment);
+    if (formatted && !seen.has(formatted)) {
+      seen.add(formatted);
+      parts.push(formatted);
+    }
+  }
+  return parts;
+}
+
+export function normalizeFtbPrnString(raw: any): string {
+  const parts = splitFtbPrns(raw);
+  return parts.join(' / ');
+}
+
 export function validateFtbRequiredFields(raw: Record<string, any>): {
   prn: string;
   borrower_name: string;
@@ -67,7 +138,7 @@ export function validateFtbRequiredFields(raw: Record<string, any>): {
   fieldErrors: { prn?: string; borrower_name?: string };
 } {
   const borrower_name = String(raw?.borrower_name ?? raw?.client_name ?? '').trim();
-  const prn = String(raw?.prn ?? '').trim();
+  const prn = normalizeFtbPrnString(raw?.prn ?? '');
   const errors: string[] = [];
   const fieldErrors: { prn?: string; borrower_name?: string } = {};
   if (!borrower_name) {
@@ -247,7 +318,7 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
   const firmBranch = String(
     raw?.firm_branch_station ?? meta.firm_branch_station ?? raw?.branch_name ?? meta.branch_name ?? ''
   ).trim();
-  const prn = String(raw?.prn ?? meta.prn ?? '').trim();
+  const prn = normalizeFtbPrnString(raw?.prn ?? meta.prn ?? '');
   const borrowerName = String(
     raw?.borrower_name ?? meta.borrower_name ?? raw?.client_name ?? meta.client_name ?? ''
   ).trim();
@@ -895,6 +966,33 @@ export const FtbMortgageService = {
       return { success: false, count: 0, error: 'No records provided for Finance Trust import.' };
     }
 
+    const expandedRecords: any[] = [];
+    for (let i = 0; i < records.length; i += 1) {
+      const raw = records[i] || {};
+      const rowIndex = Number(raw._rowIndex || i + 1);
+      const rawPrnVal = raw.prn ?? raw.PRN ?? raw.mortgage_no ?? raw.rim_no ?? '';
+      const shouldSplit = raw._splitSlashPrns !== false;
+      const prnParts = shouldSplit ? splitFtbPrns(rawPrnVal) : [];
+      if (shouldSplit && prnParts.length > 1) {
+        prnParts.forEach((singlePrn, partIdx) => {
+          expandedRecords.push({
+            ...raw,
+            prn: singlePrn,
+            _rowIndex: rowIndex,
+            _splitPart: raw._splitPart ?? partIdx + 1,
+            _splitTotal: raw._splitTotal ?? prnParts.length,
+            _alreadySplitPrn: true,
+          });
+        });
+      } else {
+        expandedRecords.push({
+          ...raw,
+          prn: normalizeFtbPrnString(rawPrnVal),
+          _rowIndex: rowIndex,
+        });
+      }
+    }
+
     const userBranchMeta = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
     const batchPayloads: any[] = [];
     let directSavedCount = 0;
@@ -903,13 +1001,13 @@ export const FtbMortgageService = {
 
     let directCloudBlockedError: string | undefined;
 
-    for (let i = 0; i < records.length; i += 1) {
-      const raw = records[i] || {};
+    for (let i = 0; i < expandedRecords.length; i += 1) {
+      const raw = expandedRecords[i] || {};
       const rowIndex = Number(raw._rowIndex || i + 1);
       if (onProgress && i % 10 === 0) {
-        onProgress(`Syncing Finance Trust row ${i + 1} of ${records.length} to ftb_mortgages...`);
+        onProgress(`Syncing Finance Trust row ${i + 1} of ${expandedRecords.length} to ftb_mortgages...`);
       }
-      const resolvedPrn = String(raw.prn ?? raw.PRN ?? raw.mortgage_no ?? raw.rim_no ?? '').trim();
+      const resolvedPrn = normalizeFtbPrnString(raw.prn ?? raw.PRN ?? raw.mortgage_no ?? raw.rim_no ?? '');
       const resolvedBorrower = String(raw.borrower_name ?? raw.client_name ?? '').trim();
       const resolvedBranchName = String(
         raw.branch_name || raw.firm_branch_station || userBranchMeta.name
@@ -991,7 +1089,19 @@ export const FtbMortgageService = {
     let serverErrors: Array<{ rowIndex: number; clientName: string; error: string }> = [];
     let persistedRecords: FtbMortgageRecord[] = batchPayloads
       .filter((r) => r._clientCloudSaved)
-      .map(({ _clientCloudSaved, _rowIndex, ...clean }) => normalizeFtbRecord(clean));
+      .map(
+        ({
+          _clientCloudSaved,
+          _rowIndex,
+          _alreadySplitPrn,
+          _splitSlashPrns,
+          _splitPart,
+          _splitTotal,
+          _sourceRowNumber,
+          _originalPrn,
+          ...clean
+        }) => normalizeFtbRecord(clean)
+      );
 
     if (batchPayloads.length > 0) {
       if (onProgress) {
@@ -1012,7 +1122,7 @@ export const FtbMortgageService = {
             return {
               success: false,
               count: 0,
-              totalAttempted: records.length,
+              totalAttempted: expandedRecords.length,
               error:
                 json?.error ||
                 'Forbidden: Bulk import requires a Super Admin role or explicit can_import_mortgages permission.',
@@ -1042,7 +1152,7 @@ export const FtbMortgageService = {
     const failedRows = serverOk
       ? [...clientValidationFailed, ...serverErrors]
       : directFailed;
-    const fullySaved = totalCloudSaved >= records.length && failedRows.length === 0;
+    const fullySaved = totalCloudSaved >= expandedRecords.length && failedRows.length === 0;
 
     if (persistedRecords.length > 0) {
       upsertLocalFtbBatch(persistedRecords);
@@ -1054,10 +1164,10 @@ export const FtbMortgageService = {
       return {
         success: false,
         count: 0,
-        totalAttempted: records.length,
+        totalAttempted: expandedRecords.length,
         cloudSaved: false,
         cloudSavedCount: 0,
-        failedCount: failedRows.length || records.length,
+        failedCount: failedRows.length || expandedRecords.length,
         failedRows,
         cloudError: msg,
         error: msg,
@@ -1067,7 +1177,7 @@ export const FtbMortgageService = {
     return {
       success: true,
       count: totalEffectiveSaved,
-      totalAttempted: records.length,
+      totalAttempted: expandedRecords.length,
       cloudSaved: fullySaved,
       cloudSavedCount: totalCloudSaved,
       failedCount: failedRows.length,

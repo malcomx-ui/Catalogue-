@@ -5,6 +5,8 @@ import {
   FTB_BANK_NAME,
   FTB_STATUS_OPTIONS,
   normalizeFtbStatus,
+  normalizeFtbPrnString,
+  splitFtbPrns,
 } from '../../../services/ftbMortgageService';
 import {
   getEffectiveUser,
@@ -167,7 +169,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
     String(initialRecord?.bank_branch_station ?? '').trim()
   );
   const [firmBranchStation, setFirmBranchStation] = useState<string>(() => initialFirmBranch);
-  const [prn, setPrn] = useState<string>(() => String(initialRecord?.prn ?? '').trim());
+  const [prn, setPrn] = useState<string>(() => normalizeFtbPrnString(initialRecord?.prn ?? ''));
   const [borrowerName, setBorrowerName] = useState<string>(() =>
     String(initialRecord?.borrower_name ?? initialRecord?.client_name ?? '').trim()
   );
@@ -277,7 +279,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
     }
 
     const trimmedBorrower = borrowerName.trim();
-    const trimmedPrn = prn.trim();
+    const trimmedPrn = normalizeFtbPrnString(prn);
     const nextFieldErrors: { borrower_name?: string; prn?: string } = {};
     if (!trimmedBorrower) {
       nextFieldErrors.borrower_name = 'Client / Borrower Name is required.';
@@ -628,6 +630,14 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                   {fieldErrors.prn && (
                     <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium leading-snug">
                       {fieldErrors.prn}
+                    </p>
+                  )}
+                  {!fieldErrors.prn && splitFtbPrns(prn).length > 1 && (
+                    <p className="text-[10px] text-slate-600 dark:text-slate-400 mt-1 leading-snug whitespace-normal break-words">
+                      Separated PRNs:{' '}
+                      <span className="font-mono tabular-nums text-blue-700 dark:text-blue-300">
+                        {splitFtbPrns(prn).join(', ')}
+                      </span>
                     </p>
                   )}
                 </div>

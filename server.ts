@@ -4350,6 +4350,76 @@ function toServerFtbNum(val: any): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+function expandServerFtbScientificString(input: string): string {
+  const match = input.match(/^([+-]?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/);
+  if (!match) return input;
+  const sign = match[1] === '-' ? '-' : '';
+  const intPart = match[2];
+  const fracPart = match[3] || '';
+  const exp = parseInt(match[4], 10);
+  if (!Number.isFinite(exp) || Math.abs(exp) > 100) return input;
+  const digits = intPart + fracPart;
+  const decimalPos = intPart.length + exp;
+  if (decimalPos <= 0) {
+    const decimals = `${'0'.repeat(Math.abs(decimalPos))}${digits}`.replace(/0+$/, '');
+    return decimals ? `${sign}0.${decimals}` : '0';
+  }
+  if (decimalPos >= digits.length) {
+    return `${sign}${digits}${'0'.repeat(decimalPos - digits.length)}`;
+  }
+  const left = digits.slice(0, decimalPos);
+  const right = digits.slice(decimalPos).replace(/0+$/, '');
+  return right ? `${sign}${left}.${right}` : `${sign}${left}`;
+}
+
+function formatExactServerFtbPrn(raw: any): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return '';
+    if (Math.abs(raw) < 1e21 && Number.isInteger(raw)) {
+      return raw.toFixed(0);
+    }
+    return expandServerFtbScientificString(String(raw));
+  }
+  const cleaned = String(raw).replace(/\u00a0/g, ' ').trim();
+  if (!cleaned) return '';
+  if (/^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(cleaned)) {
+    return expandServerFtbScientificString(cleaned);
+  }
+  if (/^\d+\.0+$/.test(cleaned)) {
+    return cleaned.replace(/\.0+$/, '');
+  }
+  return cleaned;
+}
+
+function splitServerFtbPrns(raw: any): string[] {
+  if (raw === null || raw === undefined) return [];
+  if (typeof raw === 'number') {
+    const single = formatExactServerFtbPrn(raw);
+    return single ? [single] : [];
+  }
+  const str = String(raw).replace(/\u00a0/g, ' ').trim();
+  if (!str) return [];
+  if (!str.includes('/')) {
+    const single = formatExactServerFtbPrn(str);
+    return single ? [single] : [];
+  }
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const segment of str.split('/')) {
+    const formatted = formatExactServerFtbPrn(segment);
+    if (formatted && !seen.has(formatted)) {
+      seen.add(formatted);
+      parts.push(formatted);
+    }
+  }
+  return parts;
+}
+
+function normalizeServerFtbPrnString(raw: any): string {
+  return splitServerFtbPrns(raw).join(' / ');
+}
+
 function normalizeServerFtbStatus(rawStatus?: any, hasReturnDate = false): string {
   const raw = String(rawStatus ?? '').trim();
   if (!raw) return hasReturnDate ? 'Completed' : 'Active';
@@ -4403,7 +4473,7 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
   const firmBranch = String(
     raw?.firm_branch_station ?? meta.firm_branch_station ?? raw?.branch_name ?? meta.branch_name ?? ''
   ).trim();
-  const prn = String(raw?.prn ?? meta.prn ?? '').trim();
+  const prn = normalizeServerFtbPrnString(raw?.prn ?? meta.prn ?? '');
   const borrowerName = String(
     raw?.borrower_name ?? meta.borrower_name ?? raw?.client_name ?? meta.client_name ?? ''
   ).trim();
@@ -5198,18 +5268,56 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
     let pbFailedCount = 0;
     const pbErrors: Array<{ rowIndex: number; clientName: string; error: string }> = [];
 
+    const expandedIncoming: any[] = [];
     for (let idx = 0; idx < records.length; idx += 1) {
       const r = records[idx] || {};
       const rowIndex = Number(r._rowIndex || idx + 1);
-      const alreadySavedToPb = Boolean(r._clientCloudSaved) && isValidPbRecordIdServer(r.id);
+      const rawPrnVal = r.prn ?? r.PRN ?? r.mortgage_no ?? r.rim_no ?? '';
+      const shouldSplit = r._splitSlashPrns !== false && !r._alreadySplitPrn;
+      const prnParts = shouldSplit ? splitServerFtbPrns(rawPrnVal) : [];
+      if (shouldSplit && prnParts.length > 1) {
+        prnParts.forEach((singlePrn) => {
+          expandedIncoming.push({
+            ...r,
+            prn: singlePrn,
+            _rowIndex: rowIndex,
+          });
+        });
+      } else {
+        expandedIncoming.push({
+          ...r,
+          prn: normalizeServerFtbPrnString(rawPrnVal),
+          _rowIndex: rowIndex,
+        });
+      }
+    }
+
+    for (let idx = 0; idx < expandedIncoming.length; idx += 1) {
+      const {
+        _clientCloudSaved,
+        _rowIndex,
+        _alreadySplitPrn,
+        _splitSlashPrns,
+        _splitPart,
+        _splitTotal,
+        _sourceRowNumber,
+        _originalPrn,
+        ...cleanSource
+      } = expandedIncoming[idx] || {};
+      const rowIndex = Number(_rowIndex || idx + 1);
+      const alreadySavedToPb = Boolean(_clientCloudSaved) && isValidPbRecordIdServer(cleanSource.id);
 
       const branchMeta = resolveCanonicalBranch(
-        r.branch_id || r.branchId || actor.branchId,
-        r.branch_name || r.branchName || r.firm_branch_station || actor.branchName
+        cleanSource.branch_id || cleanSource.branchId || actor.branchId,
+        cleanSource.branch_name || cleanSource.branchName || cleanSource.firm_branch_station || actor.branchName
       );
-      const resolvedPrn = String(r.prn ?? r.PRN ?? r.mortgage_no ?? r.rim_no ?? '').trim();
-      const resolvedBorrower = String(r.borrower_name ?? r.client_name ?? '').trim();
-      const resolvedBranchName = String(r.branch_name || r.firm_branch_station || branchMeta.name).trim();
+      const resolvedPrn = normalizeServerFtbPrnString(
+        cleanSource.prn ?? cleanSource.PRN ?? cleanSource.mortgage_no ?? cleanSource.rim_no ?? ''
+      );
+      const resolvedBorrower = String(cleanSource.borrower_name ?? cleanSource.client_name ?? '').trim();
+      const resolvedBranchName = String(
+        cleanSource.branch_name || cleanSource.firm_branch_station || branchMeta.name
+      ).trim();
 
       if (!resolvedBorrower || !resolvedPrn) {
         pbFailedCount += 1;
@@ -5224,24 +5332,28 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
       }
 
       const resolvedDateInstruction = String(
-        r.date_of_instruction ?? r.date_of_instructions ?? r.instruction_date ?? r.date_of_receipt ?? ''
+        cleanSource.date_of_instruction ??
+          cleanSource.date_of_instructions ??
+          cleanSource.instruction_date ??
+          cleanSource.date_of_receipt ??
+          ''
       ).trim();
 
       let rec = normalizeServerFtbRecord({
-        ...r,
-        id: r.id || `ftb-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+        ...cleanSource,
+        id: cleanSource.id || `ftb-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
         bank_name: FTB_CANONICAL_BANK,
         client_bank_name: FTB_CANONICAL_BANK,
         prn: resolvedPrn,
         borrower_name: resolvedBorrower,
         date_of_instruction: resolvedDateInstruction,
-        date_of_receipt: String(r.date_of_receipt ?? resolvedDateInstruction).trim(),
+        date_of_receipt: String(cleanSource.date_of_receipt ?? resolvedDateInstruction).trim(),
         branch_id: branchMeta.id,
         branch_name: resolvedBranchName,
-        firm_branch_station: String(r.firm_branch_station || resolvedBranchName).trim(),
-        status: normalizeServerFtbStatus(r.status, Boolean(r.date_of_return)),
-        record_year: Number(r.record_year) || new Date().getFullYear(),
-        created_at: r.created_at || now,
+        firm_branch_station: String(cleanSource.firm_branch_station || resolvedBranchName).trim(),
+        status: normalizeServerFtbStatus(cleanSource.status, Boolean(cleanSource.date_of_return)),
+        record_year: Number(cleanSource.record_year) || new Date().getFullYear(),
+        created_at: cleanSource.created_at || now,
         updated_at: now,
       });
 
