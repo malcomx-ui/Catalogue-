@@ -4555,6 +4555,217 @@ async function pbWriteFtbWithFieldPruning(
   return { ok: false, status: 401, data: { message: 'Missing authentication token for ftb_mortgages.' } };
 }
 
+const FTB_PB_FORM_FIELDS: Array<Record<string, any>> = [
+  { name: 'bank_name', type: 'text', required: false },
+  { name: 'record_year', type: 'number', required: false, onlyInt: true },
+  { name: 'month_sheet', type: 'text', required: false },
+  { name: 'date_of_instruction', type: 'text', required: false },
+  { name: 'date_of_receipt', type: 'text', required: false },
+  { name: 'bank_branch_station', type: 'text', required: false },
+  { name: 'firm_branch_station', type: 'text', required: false },
+  { name: 'branch_id', type: 'text', required: true },
+  { name: 'branch_name', type: 'text', required: false },
+  { name: 'prn', type: 'text', required: true },
+  { name: 'borrower_name', type: 'text', required: true },
+  { name: 'property_description', type: 'text', required: false },
+  { name: 'loan_amount', type: 'number', required: false },
+  {
+    name: 'status',
+    type: 'select',
+    required: true,
+    maxSelect: 1,
+    values: [...FTB_VALID_STATUSES],
+  },
+  { name: 'stamp_duty', type: 'number', required: false },
+  { name: 'extra_copies', type: 'number', required: false },
+  { name: 'registration_fee', type: 'number', required: false },
+  { name: 'other_fees', type: 'number', required: false },
+  { name: 'bank_charges', type: 'number', required: false },
+  { name: 'transport', type: 'number', required: false },
+  { name: 'total_disbursements', type: 'number', required: false },
+  { name: 'legal_fees', type: 'number', required: false },
+  { name: 'vat_18', type: 'number', required: false },
+  { name: 'grand_total', type: 'number', required: false },
+  { name: 'date_of_payment', type: 'text', required: false },
+  { name: 'date_of_return', type: 'text', required: false },
+  { name: 'comments', type: 'text', required: false },
+  { name: 'department', type: 'text', required: false },
+  { name: 'assigned_lawyer_name', type: 'text', required: false },
+  { name: 'assigned_lawyer_id', type: 'text', required: false },
+  { name: 'metadata', type: 'json', required: false },
+];
+
+const FTB_PB_AUTH_RULE = '@request.auth.id != ""';
+let ftbSchemaSyncedInProcess = false;
+
+async function syncFtbCollectionSchema(suToken: string): Promise<{
+  ok: boolean;
+  created?: boolean;
+  addedFields: string[];
+  existingFields: string[];
+  rulesUpdated: boolean;
+  error?: string;
+}> {
+  const existingRes = await pbRequest<any>(`/api/collections/${FTB_PB_COLLECTION}`, {
+    method: 'GET',
+    token: suToken,
+  });
+
+  if (!existingRes.ok && existingRes.status === 404) {
+    const createBody = {
+      name: FTB_PB_COLLECTION,
+      type: 'base',
+      listRule: FTB_PB_AUTH_RULE,
+      viewRule: FTB_PB_AUTH_RULE,
+      createRule: FTB_PB_AUTH_RULE,
+      updateRule: FTB_PB_AUTH_RULE,
+      deleteRule: FTB_PB_AUTH_RULE,
+      fields: [
+        ...FTB_PB_FORM_FIELDS,
+        { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
+        { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true },
+      ],
+      indexes: [
+        `CREATE INDEX idx_${FTB_PB_COLLECTION}_prn ON ${FTB_PB_COLLECTION} (prn)`,
+        `CREATE INDEX idx_${FTB_PB_COLLECTION}_branch_id ON ${FTB_PB_COLLECTION} (branch_id)`,
+      ],
+    };
+    const createRes = await pbRequest<any>('/api/collections', {
+      method: 'POST',
+      token: suToken,
+      body: createBody,
+    });
+    if (!createRes.ok) {
+      return {
+        ok: false,
+        addedFields: [],
+        existingFields: [],
+        rulesUpdated: false,
+        error: formatServerPbError(createRes, 'Failed to create ftb_mortgages collection.'),
+      };
+    }
+    ftbSchemaSyncedInProcess = true;
+    return {
+      ok: true,
+      created: true,
+      addedFields: FTB_PB_FORM_FIELDS.map((f) => f.name),
+      existingFields: [],
+      rulesUpdated: true,
+    };
+  }
+
+  if (!existingRes.ok || !existingRes.data) {
+    return {
+      ok: false,
+      addedFields: [],
+      existingFields: [],
+      rulesUpdated: false,
+      error: formatServerPbError(existingRes, 'Failed to inspect ftb_mortgages collection.'),
+    };
+  }
+
+  const col = existingRes.data;
+  const usesV23Fields = Array.isArray(col.fields);
+  const currentList: any[] = usesV23Fields
+    ? [...col.fields]
+    : Array.isArray(col.schema)
+      ? [...col.schema]
+      : [];
+  const existingNames = new Set(
+    currentList.map((f: any) => String(f?.name || '').trim()).filter(Boolean)
+  );
+
+  const addedFields: string[] = [];
+  const mergedList = [...currentList];
+  for (const fieldDef of FTB_PB_FORM_FIELDS) {
+    if (!existingNames.has(fieldDef.name)) {
+      if (usesV23Fields) {
+        mergedList.push({ ...fieldDef });
+      } else {
+        const legacyOptions: Record<string, any> = {};
+        if (fieldDef.type === 'select') {
+          legacyOptions.maxSelect = fieldDef.maxSelect ?? 1;
+          legacyOptions.values = fieldDef.values ?? [];
+        } else if (fieldDef.type === 'number' && fieldDef.onlyInt) {
+          legacyOptions.noDecimal = true;
+        }
+        mergedList.push({
+          name: fieldDef.name,
+          type: fieldDef.type,
+          required: Boolean(fieldDef.required),
+          options: legacyOptions,
+        });
+      }
+      addedFields.push(fieldDef.name);
+      existingNames.add(fieldDef.name);
+    }
+  }
+
+  if (usesV23Fields) {
+    if (!existingNames.has('created')) {
+      mergedList.push({ name: 'created', type: 'autodate', onCreate: true, onUpdate: false });
+    }
+    if (!existingNames.has('updated')) {
+      mergedList.push({ name: 'updated', type: 'autodate', onCreate: true, onUpdate: true });
+    }
+  }
+
+  const ruleKeys = ['listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule'] as const;
+  const patchBody: Record<string, any> = usesV23Fields
+    ? { fields: mergedList }
+    : { schema: mergedList };
+  let rulesUpdated = false;
+  for (const rk of ruleKeys) {
+    if (col[rk] === null || col[rk] === undefined) {
+      patchBody[rk] = FTB_PB_AUTH_RULE;
+      rulesUpdated = true;
+    }
+  }
+
+  if (addedFields.length === 0 && !rulesUpdated) {
+    ftbSchemaSyncedInProcess = true;
+    return {
+      ok: true,
+      addedFields: [],
+      existingFields: Array.from(existingNames),
+      rulesUpdated: false,
+    };
+  }
+
+  const patchRes = await pbRequest<any>(`/api/collections/${encodeURIComponent(col.id || FTB_PB_COLLECTION)}`, {
+    method: 'PATCH',
+    token: suToken,
+    body: patchBody,
+  });
+
+  if (!patchRes.ok) {
+    return {
+      ok: false,
+      addedFields: [],
+      existingFields: Array.from(existingNames),
+      rulesUpdated: false,
+      error: formatServerPbError(patchRes, 'Failed to sync fields onto ftb_mortgages.'),
+    };
+  }
+
+  ftbSchemaSyncedInProcess = true;
+  return {
+    ok: true,
+    addedFields,
+    existingFields: Array.from(existingNames),
+    rulesUpdated,
+  };
+}
+
+async function ensureFtbSchemaSyncedOnce(suToken: string | null): Promise<void> {
+  if (!suToken || ftbSchemaSyncedInProcess) return;
+  try {
+    await syncFtbCollectionSchema(suToken);
+  } catch (err) {
+    console.warn('[ftb_mortgages] Automatic schema sync notice:', err);
+  }
+}
+
 function formatServerFtbPbError(
   res: { status: number; data: any; error?: string },
   fallback: string
@@ -4565,6 +4776,9 @@ function formatServerFtbPbError(
     rawLower.includes('missing or invalid collection context')
   ) {
     return 'Collection ftb_mortgages has not been created in the central database yet. Saved to the firm register; create the ftb_mortgages collection to enable cross-computer sync.';
+  }
+  if (res?.status === 403 && rawLower.includes('only superusers can perform this action')) {
+    return 'Collection ftb_mortgages API rules are currently restricted to Superusers only in the central database. Unlock the 5 API rules to @request.auth.id != "" to enable staff sync.';
   }
   return formatServerPbError(res, fallback);
 }
@@ -4703,6 +4917,7 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
     if (!alreadySavedToPb) {
       const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
       const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      await ensureFtbSchemaSyncedOnce(suToken);
       const pbRes = await pbWriteFtbWithFieldPruning(
         'POST',
         `/api/collections/${FTB_PB_COLLECTION}/records`,
@@ -4808,6 +5023,7 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
     if (!alreadySavedToPb) {
       const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
       const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      await ensureFtbSchemaSyncedOnce(suToken);
       const isExistingPbRecord = isValidPbRecordIdServer(promotedClientId);
       const pbRes = await pbWriteFtbWithFieldPruning(
         isExistingPbRecord ? 'PATCH' : 'POST',
@@ -4967,6 +5183,7 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
 
     const currentFtb: any[] = Array.isArray((db as any).ftb_mortgages) ? (db as any).ftb_mortgages : [];
     const suToken = verifiedPbImporter ? await getPbSuperuserToken() : null;
+    await ensureFtbSchemaSyncedOnce(suToken);
     const now = new Date().toISOString();
 
     const normalizedIncoming: any[] = [];
@@ -5083,6 +5300,44 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/ftb-mortgages/sync-schema', async (req: Request, res: Response) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const verifiedUser = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+    if (!verifiedUser) {
+      return res.status(401).json({ success: false, error: 'Valid authenticated session required.' });
+    }
+    const roleMeta = resolveCanonicalRole(
+      verifiedUser.role_id || verifiedUser.role,
+      verifiedUser.role_title,
+      verifiedUser.is_super_admin,
+      verifiedUser.email
+    );
+    if (!roleMeta.isSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Only a Super Admin can sync the ftb_mortgages schema.',
+      });
+    }
+    const suToken = await getPbSuperuserToken();
+    if (!suToken) {
+      return res.status(412).json({
+        success: false,
+        error:
+          'POCKETBASE_ADMIN_EMAIL and POCKETBASE_ADMIN_PASSWORD are not configured in server environment variables, so the server cannot modify collection schemas on pb.mkadvocates.ug directly.',
+        expectedFields: FTB_PB_FORM_FIELDS,
+      });
+    }
+    const result = await syncFtbCollectionSchema(suToken);
+    if (!result.ok) {
+      return res.status(502).json({ success: false, ...result });
+    }
+    return res.json({ success: true, collection: FTB_PB_COLLECTION, ...result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to sync ftb_mortgages schema.' });
   }
 });
 
