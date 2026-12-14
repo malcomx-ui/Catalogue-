@@ -315,82 +315,112 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+            <table className="w-full text-left text-xs border-collapse table-auto">
               <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#8A9DB2] uppercase tracking-wider text-[11px]">
                 <tr>
-                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Date of Instruction</th>
-                  <th className="py-3 px-4 font-semibold whitespace-nowrap">PRN</th>
-                  <th className="py-3 px-4 font-semibold">Borrower Name</th>
-                  <th className="py-3 px-4 font-semibold">Bank Branch</th>
-                  <th className="py-3 px-4 font-semibold">MK Firm Branch</th>
-                  <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">Loan Amount</th>
-                  <th className="py-3 px-4 font-semibold">Period</th>
-                  <th className="py-3 px-4 font-semibold">Status</th>
-                  <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                    Date of Instruction
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                    PRN
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                    Borrower Name &amp; Description
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                    Bank Branch
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                    MK Firm Branch
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap tabular-nums">
+                    Loan Amount
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                    Period
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                    Status
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap">
+                    Actions
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EBEEF2] dark:divide-[#2E3742]">
-                {filteredRecords.map((rec) => (
-                  <tr
-                    key={rec.id}
-                    className="hover:bg-[#F5F6F7]/70 dark:hover:bg-[#24394E]/25 transition-colors"
-                  >
-                    <td className="py-3 px-4 font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap">
-                      {rec.date_of_instruction || rec.date_of_receipt
-                        ? String(rec.date_of_instruction || rec.date_of_receipt).slice(0, 10)
-                        : '-'}
-                    </td>
-                    <td className="py-3 px-4 font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] whitespace-nowrap">
-                      {rec.prn || '-'}
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-                        {rec.borrower_name || '-'}
-                      </div>
-                      {rec.property_description && (
-                        <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] truncate max-w-xs">
-                          {rec.property_description}
+                {filteredRecords.map((rec) => {
+                  const rawInstructionDate = String(
+                    rec.date_of_instruction || rec.date_of_receipt || ''
+                  ).trim();
+                  const formattedInstructionDate = /^\d{4}-\d{2}-\d{2}/.test(rawInstructionDate)
+                    ? rawInstructionDate.slice(0, 10)
+                    : rawInstructionDate;
+
+                  return (
+                    <tr
+                      key={rec.id}
+                      className="hover:bg-[#F5F6F7]/70 dark:hover:bg-[#24394E]/25 transition-colors"
+                    >
+                      <td className="py-3 px-4 text-left align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[108px] max-w-[140px]">
+                        {formattedInstructionDate || '-'}
+                      </td>
+                      <td className="py-3 px-4 text-left align-top font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] whitespace-normal break-all min-w-[120px] max-w-[170px]">
+                        {rec.prn || '-'}
+                      </td>
+                      <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[200px] max-w-[300px]">
+                        <div className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug break-words">
+                          {rec.borrower_name || '-'}
                         </div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-[#1D2D3E] dark:text-[#EAECEE]">
-                      {rec.bank_branch_station || '-'}
-                    </td>
-                    <td className="py-3 px-4 text-[#556B82] dark:text-[#8A9DB2]">
-                      {rec.firm_branch_station || rec.branch_name || '-'}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
-                      {formatUgx(rec.loan_amount)}
-                    </td>
-                    <td className="py-3 px-4 font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap">
-                      {[rec.month_sheet, rec.record_year].filter(Boolean).join(' ') || '-'}
-                    </td>
-                    <td className="py-3 px-4 text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
-                      {rec.status || 'Active'}
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setEditingRecord(rec)}
-                          className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
-                          title="Edit record"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingId === rec.id}
-                          onClick={() => handleDelete(rec)}
-                          className="p-1.5 rounded-md border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
-                          title="Delete record"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                        {rec.property_description && (
+                          <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1 leading-snug whitespace-normal break-words">
+                            {rec.property_description}
+                          </div>
+                        )}
+                        {rec.comments && (
+                          <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1 italic leading-snug whitespace-normal break-words">
+                            Note: {rec.comments}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-left align-top text-[#1D2D3E] dark:text-[#EAECEE] whitespace-normal break-words min-w-[130px] max-w-[180px]">
+                        {rec.bank_branch_station || '-'}
+                      </td>
+                      <td className="py-3 px-4 text-left align-top text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[130px] max-w-[180px]">
+                        {rec.firm_branch_station || rec.branch_name || '-'}
+                      </td>
+                      <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
+                        {formatUgx(rec.loan_amount)}
+                      </td>
+                      <td className="py-3 px-4 text-left align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[96px]">
+                        {[rec.month_sheet, rec.record_year].filter(Boolean).join(' ') || '-'}
+                      </td>
+                      <td className="py-3 px-4 text-left align-top text-[#1D2D3E] dark:text-[#EAECEE] whitespace-normal break-words min-w-[110px] max-w-[150px]">
+                        {rec.status || 'Active'}
+                      </td>
+                      <td className="py-3 px-4 text-right align-top whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingRecord(rec)}
+                            className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
+                            title="Edit record"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingId === rec.id}
+                            onClick={() => handleDelete(rec)}
+                            className="p-1.5 rounded-md border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
+                            title="Delete record"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

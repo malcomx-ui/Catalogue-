@@ -460,13 +460,13 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
           <fieldset disabled={isEditMode && !canModifyRecord} className="space-y-5">
             {/* Reporting Period: Lending Partner (when selectable), Record Year & Month Sheet */}
             <div
-              className={`grid grid-cols-1 ${
+              className={`grid grid-cols-1 items-start ${
                 allowBankSelection && onBankChange && !isEditMode ? 'md:grid-cols-3' : 'md:grid-cols-2'
               } gap-4 bg-blue-50/60 dark:bg-blue-950/30 p-5 rounded-2xl border border-blue-100 dark:border-blue-900/60`}
             >
               {allowBankSelection && onBankChange && !isEditMode && (
                 <div>
-                  <label className="block font-bold text-blue-900 dark:text-blue-200 mb-1">
+                  <label className="block font-bold text-blue-900 dark:text-blue-200 mb-1 leading-snug">
                     Lending Bank / SACCO <span className="text-rose-500">*</span>
                   </label>
                   <select
@@ -474,7 +474,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     required
                     value={FTB_BANK_NAME}
                     onChange={(e) => onBankChange(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   >
                     {visibleBanks.map((b) => (
                       <option key={b} value={b}>
@@ -485,7 +485,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                 </div>
               )}
               <div>
-                <label className="block font-bold text-blue-900 dark:text-blue-200 mb-1">
+                <label className="block font-bold text-blue-900 dark:text-blue-200 mb-1 leading-snug">
                   Record Year <span className="text-rose-500">*</span>
                 </label>
                 <input
@@ -496,7 +496,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                   onChange={(e) =>
                     setRecordYear(parseInt(e.target.value, 10) || new Date().getFullYear())
                   }
-                  className="w-full bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-semibold tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  className="w-full text-right bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-mono font-semibold tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
                 />
               </div>
               <div>
@@ -526,10 +526,10 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                 <span>1. Basic File Particulars &amp; Receipt</span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5 items-start">
                 {/* 1. date_of_instruction / date_of_receipt */}
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Date of Instruction <span className="text-rose-500">*</span>
                   </label>
                   <input
@@ -538,13 +538,13 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     required
                     value={dateOfReceipt}
                     onChange={(e) => setDateOfReceipt(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 font-medium tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 font-medium tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
 
                 {/* 2a. bank_branch_station */}
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Bank Branch Station
                   </label>
                   <input
@@ -553,16 +553,16 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="e.g. Finance Trust Bank Ntinda Branch"
                     value={bankBranchStation}
                     onChange={(e) => setBankBranchStation(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
-                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
                     Bank handling branch (editable)
                   </p>
                 </div>
 
                 {/* 2b. firm_branch_station */}
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     MK Firm Branch (MK Office)
                   </label>
                   {isGlobalAdmin ? (
@@ -570,7 +570,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                       name="firm_branch_station"
                       value={firmBranchStation}
                       onChange={(e) => setFirmBranchStation(e.target.value)}
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                     >
                       {firmBranchOptions.map((b) => (
                         <option key={b.id} value={b.name}>
@@ -585,11 +585,11 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                       value={assignedBranchLabel}
                       disabled
                       readOnly
-                      className="w-full border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 font-medium cursor-not-allowed"
+                      className="w-full text-left border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 font-medium cursor-not-allowed"
                     />
                   )}
                   <p
-                    className={`text-[10px] mt-1 ${
+                    className={`text-[10px] mt-1 leading-snug ${
                       !isGlobalAdmin
                         ? 'text-amber-700 dark:text-amber-400'
                         : 'text-slate-500 dark:text-slate-400'
@@ -603,7 +603,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
 
                 {/* 4. prn (replaces Mortgage / RIM NO. *) */}
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     PRN <span className="text-rose-500">*</span>
                   </label>
                   <input
@@ -619,14 +619,14 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                       }
                     }}
                     aria-invalid={Boolean(fieldErrors.prn)}
-                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:outline-none ${
+                    className={`w-full text-left bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:outline-none ${
                       fieldErrors.prn
                         ? 'border-rose-500 ring-1 ring-rose-400 focus:ring-rose-500'
                         : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
                     }`}
                   />
                   {fieldErrors.prn && (
-                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium leading-snug">
                       {fieldErrors.prn}
                     </p>
                   )}
@@ -634,7 +634,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
 
                 {/* 3. borrower_name */}
                 <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Client / Borrower Name <span className="text-rose-500">* (Required)</span>
                   </label>
                   <input
@@ -650,14 +650,14 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                       }
                     }}
                     aria-invalid={Boolean(fieldErrors.borrower_name)}
-                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:outline-none ${
+                    className={`w-full text-left bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:outline-none ${
                       fieldErrors.borrower_name
                         ? 'border-rose-500 ring-1 ring-rose-400 focus:ring-rose-500'
                         : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
                     }`}
                   />
                   {fieldErrors.borrower_name && (
-                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium leading-snug">
                       {fieldErrors.borrower_name}
                     </p>
                   )}
@@ -665,11 +665,11 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
 
                 {/* 6. loan_amount */}
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Loan Amount (UGX)
                   </label>
                   <div className="relative">
-                    <span className="absolute left-2.5 top-2 text-slate-400 font-mono text-[10px]">
+                    <span className="absolute left-2.5 top-2.5 text-slate-400 font-mono text-[10px]">
                       UGX
                     </span>
                     <input
@@ -680,21 +680,21 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                       placeholder="0"
                       value={loanAmount}
                       onChange={(e) => setLoanAmount(e.target.value)}
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg pl-10 pr-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg pl-10 pr-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
                     />
                   </div>
                 </div>
 
                 {/* status */}
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     File Status
                   </label>
                   <select
                     name="status"
                     value={status}
                     onChange={(e) => setStatus(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   >
                     {FTB_STATUS_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -706,7 +706,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
 
                 {/* 5. property_description */}
                 <div className="sm:col-span-4">
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Property Description / Description
                   </label>
                   <input
@@ -715,7 +715,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="e.g. Kyadondo Block 214 Plot 892 situated at Kyanja..."
                     value={propertyDescription}
                     onChange={(e) => setPropertyDescription(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
               </div>
@@ -739,9 +739,9 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                 </label>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 items-start">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Stamp Duty
                   </label>
                   <input
@@ -752,12 +752,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="0"
                     value={stampDuty}
                     onChange={(e) => setStampDuty(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Extra Copies
                   </label>
                   <input
@@ -768,12 +768,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="0"
                     value={extraCopies}
                     onChange={(e) => setExtraCopies(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Registration
                   </label>
                   <input
@@ -784,12 +784,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="0"
                     value={registrationFee}
                     onChange={(e) => setRegistrationFee(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Other
                   </label>
                   <input
@@ -800,12 +800,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="0"
                     value={otherFees}
                     onChange={(e) => setOtherFees(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Bank Charges
                   </label>
                   <input
@@ -816,12 +816,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="0"
                     value={bankCharges}
                     onChange={(e) => setBankCharges(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Transport
                   </label>
                   <input
@@ -832,7 +832,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="0"
                     value={transport}
                     onChange={(e) => setTransport(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
               </div>
@@ -892,9 +892,9 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-start">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     14. Legal Fees (UGX)
                   </label>
                   <input
@@ -905,12 +905,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="0"
                     value={legalFees}
                     onChange={(e) => setLegalFees(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     15. VAT 18% (UGX)
                   </label>
                   <input
@@ -921,7 +921,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     disabled={autoCalcVat}
                     value={autoCalcVat ? calculatedVat : manualVat}
                     onChange={(e) => setManualVat(e.target.value)}
-                    className={`w-full border rounded-lg px-3 py-2 font-mono tabular-nums font-medium focus:outline-none ${
+                    className={`w-full text-right border rounded-lg px-3 py-2 font-mono tabular-nums font-medium focus:outline-none ${
                       autoCalcVat
                         ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                         : 'bg-white dark:bg-slate-900 border-blue-400 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500'
@@ -930,7 +930,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     16. Grand Total (UGX)
                   </label>
                   <input
@@ -941,7 +941,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     disabled={autoCalcGrandTotal}
                     value={autoCalcGrandTotal ? calculatedGrandTotal : manualGrandTotal}
                     onChange={(e) => setManualGrandTotal(e.target.value)}
-                    className={`w-full border rounded-lg px-3 py-2 font-mono tabular-nums font-bold text-base focus:outline-none ${
+                    className={`w-full text-right border rounded-lg px-3 py-2 font-mono tabular-nums font-bold text-base focus:outline-none ${
                       autoCalcGrandTotal
                         ? 'bg-gradient-to-r from-blue-900 to-indigo-900 text-white border-blue-700'
                         : 'bg-white dark:bg-slate-900 border-blue-400 text-blue-900 dark:text-blue-300 focus:ring-2 focus:ring-blue-500'
@@ -958,9 +958,9 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                 <span>4. Payment, Return Dates &amp; Comments</span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-start">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     17. Date of Payment
                   </label>
                   <input
@@ -968,12 +968,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     name="date_of_payment"
                     value={dateOfPayment}
                     onChange={(e) => setDateOfPayment(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     18. Date of Return
                   </label>
                   <input
@@ -981,12 +981,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     name="date_of_return"
                     value={dateOfReturn}
                     onChange={(e) => setDateOfReturn(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     19. Comments
                   </label>
                   <input
@@ -995,7 +995,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="e.g. Cleared and returned to bank registry"
                     value={comments}
                     onChange={(e) => setComments(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
               </div>

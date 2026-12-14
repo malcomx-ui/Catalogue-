@@ -957,20 +957,21 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                   <div className="w-full max-w-full overflow-x-auto overscroll-x-contain border border-slate-200/80 dark:border-slate-800 rounded-2xl">
                     <table className="w-full min-w-max text-left text-[11px] border-collapse">
                       <thead className="bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-slate-800">
-                        <tr className="divide-x divide-slate-200/60 dark:divide-slate-800 whitespace-nowrap">
-                          <th className="py-2.5 px-3 font-semibold">Row</th>
-                          <th className="py-2.5 px-3.5 font-semibold">Date of Instruction</th>
-                          <th className="py-2.5 px-3.5 font-semibold">Client / Borrower Name *</th>
-                          <th className="py-2.5 px-3.5 font-semibold">PRN *</th>
-                          <th className="py-2.5 px-3.5 font-semibold">Status</th>
-                          <th className="py-2.5 px-3.5 font-semibold">Bank Branch</th>
-                          <th className="py-2.5 px-3.5 font-semibold">MK Firm Branch</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right">Loan Amount</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right">Disbursements</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right">Legal Fees</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right">VAT 18%</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right">Grand Total</th>
-                          <th className="py-2.5 px-3.5 font-semibold">Comments</th>
+                        <tr className="divide-x divide-slate-200/60 dark:divide-slate-800">
+                          <th className="py-2.5 px-3 font-semibold text-right align-top tabular-nums whitespace-nowrap">Row</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Date of Instruction</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Client / Borrower Name *</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[115px]">PRN *</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[100px]">Status</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">Bank Branch</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">MK Firm Branch</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[180px]">Property Description</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Loan Amount</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Disbursements</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Legal Fees</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">VAT 18%</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Grand Total</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Comments</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
@@ -978,21 +979,27 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                           const isInvalidRow = missing.length > 0;
                           const missingName = !String(rec.borrower_name || '').trim();
                           const missingPrn = !String(rec.prn || '').trim();
+                          const rawInstr = String(rec.date_of_instruction || '').trim();
+                          const formattedInstr = /^\d{4}-\d{2}-\d{2}/.test(rawInstr)
+                            ? rawInstr.slice(0, 10)
+                            : rawInstr;
                           return (
                             <tr
                               key={`${rowNum}-${i}`}
-                              className={`divide-x divide-slate-100/70 dark:divide-slate-800/70 whitespace-nowrap ${
+                              className={`divide-x divide-slate-100/70 dark:divide-slate-800/70 ${
                                 isInvalidRow
                                   ? 'bg-rose-50/70 dark:bg-rose-950/30'
                                   : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
                               }`}
                             >
-                              <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">{rowNum}</td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums">
-                                {rec.date_of_instruction ? String(rec.date_of_instruction).slice(0, 10) : '-'}
+                              <td className="py-2.5 px-3 text-right align-top font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                                {rowNum}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[130px]">
+                                {formattedInstr || '-'}
                               </td>
                               <td
-                                className={`py-2.5 px-3.5 font-semibold ${
+                                className={`py-2.5 px-3.5 text-left align-top font-semibold whitespace-normal break-words max-w-[220px] ${
                                   missingName
                                     ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40'
                                     : 'text-slate-900 dark:text-slate-100'
@@ -1001,7 +1008,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                                 {missingName ? 'Missing Borrower Name' : rec.borrower_name}
                               </td>
                               <td
-                                className={`py-2.5 px-3.5 font-mono tabular-nums ${
+                                className={`py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-all max-w-[160px] ${
                                   missingPrn
                                     ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40 font-semibold'
                                     : ''
@@ -1009,27 +1016,34 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                               >
                                 {missingPrn ? 'Missing PRN' : rec.prn}
                               </td>
-                              <td className="py-2.5 px-3.5 font-medium">{rec.status}</td>
-                              <td className="py-2.5 px-3.5">{rec.bank_branch_station || '-'}</td>
-                              <td className="py-2.5 px-3.5 text-slate-500 dark:text-slate-400">
+                              <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[130px]">
+                                {rec.status}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-left align-top whitespace-normal break-words max-w-[160px]">
+                                {rec.bank_branch_station || '-'}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-left align-top text-slate-500 dark:text-slate-400 whitespace-normal break-words max-w-[160px]">
                                 {rec.firm_branch_station || firmBranchStation}
                               </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right">
+                              <td className="py-2.5 px-3.5 text-left align-top text-slate-600 dark:text-slate-300 whitespace-normal break-words max-w-[240px]">
+                                {rec.property_description || '-'}
+                              </td>
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
                                 UGX {Number(rec.loan_amount || 0).toLocaleString()}
                               </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right">
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
                                 UGX {Number(rec.total_disbursements || 0).toLocaleString()}
                               </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right">
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
                                 UGX {Number(rec.legal_fees || 0).toLocaleString()}
                               </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right">
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
                                 UGX {Number(rec.vat_18 || 0).toLocaleString()}
                               </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right font-semibold text-blue-700 dark:text-blue-400">
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
                                 UGX {Number(rec.grand_total || 0).toLocaleString()}
                               </td>
-                              <td className="py-2.5 px-3.5 text-slate-600 dark:text-slate-400">
+                              <td className="py-2.5 px-3.5 text-left align-top text-slate-600 dark:text-slate-400 whitespace-normal break-words max-w-[220px]">
                                 {rec.comments || '-'}
                               </td>
                             </tr>
