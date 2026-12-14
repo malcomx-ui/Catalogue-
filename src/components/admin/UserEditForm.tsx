@@ -8,6 +8,8 @@ export interface UserEditFormProps {
     full_name: string;
     email: string;
     roleId?: string;
+    role_title?: string;
+    roleTitle?: string;
     job_title?: string;
     jobTitle?: string;
     branch_id?: string;
@@ -72,13 +74,20 @@ export const UserEditForm: React.FC<UserEditFormProps> = ({ initialData, branche
     setLoading(true);
 
     try {
+      const preservedRoleTitle = String(
+        initialData.role_title ||
+          initialData.roleTitle ||
+          initialData.job_title ||
+          initialData.jobTitle ||
+          ''
+      ).trim();
       await onSave({
         id: initialData.id,
         ...formData,
-        ...(initialData.job_title || initialData.jobTitle
+        ...(preservedRoleTitle
           ? {
-              job_title: initialData.job_title || initialData.jobTitle,
-              jobTitle: initialData.jobTitle || initialData.job_title,
+              role_title: preservedRoleTitle,
+              roleTitle: preservedRoleTitle,
             }
           : {}),
         branch_id: resolvedBranch.id,

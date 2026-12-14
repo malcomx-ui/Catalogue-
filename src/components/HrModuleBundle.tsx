@@ -281,7 +281,15 @@ function computeDaysUntilBirthday(dob?: string | null): { daysUntil: number; isT
 
 function resolveEmployeeJobTitleValue(emp: any): string {
   if (!emp || typeof emp !== 'object') return '';
-  const candidates = [emp.job_title, emp.jobTitle, emp.title, emp.position, emp.designation];
+  const candidates = [
+    emp.role_title,
+    emp.roleTitle,
+    emp.job_title,
+    emp.jobTitle,
+    emp.title,
+    emp.position,
+    emp.designation,
+  ];
   for (const candidate of candidates) {
     const clean = sanitizeRoleInputValue(candidate);
     if (clean) return clean;
@@ -3087,7 +3095,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       return (
         fullName.includes(q) ||
         (e.email || '').toLowerCase().includes(q) ||
-        (e.job_title || '').toLowerCase().includes(q) ||
+        resolveEmployeeJobTitleValue(e).toLowerCase().includes(q) ||
         (e.department || '').toLowerCase().includes(q) ||
         (e.phone_number || '').toLowerCase().includes(q)
       );
@@ -3209,10 +3217,15 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       email: emp.email || '',
       phone_number: emp.phone_number || '',
       date_of_birth: toDobInputValue(extractDobFromRecord(emp)),
-      job_title: cleanEmpJobTitle || sanitizeRoleInputValue(matchedUser?.jobTitle || matchedUser?.job_title) || '',
+      job_title:
+        cleanEmpRoleTitle ||
+        cleanUserRoleTitle ||
+        cleanEmpJobTitle ||
+        sanitizeRoleInputValue(matchedUser?.jobTitle || matchedUser?.job_title) ||
+        '',
       department: resolveFirmDepartment(
         emp.department,
-        cleanEmpJobTitle || cleanEmpRoleTitle || cleanEmpRole || cleanUserRoleTitle || cleanUserRole,
+        cleanEmpRoleTitle || cleanUserRoleTitle || cleanEmpJobTitle || cleanEmpRole || cleanUserRole,
         canonicalBranchOptions
       ),
       status: hasLinkedAccount ? resolveHrEmployeeDisplayStatus(emp, availableUsers) : 'Inactive',
@@ -3312,12 +3325,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       cleanEmail,
       sanitizeRoleInputValue(emp.role_title)
     );
-    const persistRoleTitle = resolveRoleDisplayTitle(
-      persistRoleMeta.role,
-      sanitizeRoleInputValue(emp.role_title) || persistRoleMeta.roleTitle,
-      persistRoleMeta.roleId
-    );
-    const persistJobTitle = resolveEmployeeJobTitleValue(emp) || null;
+    const persistRoleTitle =
+      resolveEmployeeJobTitleValue(emp) ||
+      resolveRoleDisplayTitle(
+        persistRoleMeta.role,
+        sanitizeRoleInputValue(emp.role_title) || persistRoleMeta.roleTitle,
+        persistRoleMeta.roleId
+      );
     const persistDepartment =
       resolveEmployeeDepartmentValue(emp.department, canonicalBranchOptions) || null;
     const row: Record<string, any> = {
@@ -3330,7 +3344,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       role: persistRoleMeta.role,
       role_id: persistRoleMeta.roleId,
       role_title: persistRoleTitle,
-      job_title: persistJobTitle,
       department: persistDepartment,
       status: resolveHrEmployeeDisplayStatus(emp, availableUsers),
       is_active: !['inactive', 'terminated'].includes(
@@ -3515,7 +3528,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         )
       : Boolean(effectiveL1 || effectiveL2 || effectiveFinal);
 
-    // Separate HR placement title (`job_title`) from Super Admin system permission role (`role`/`role_id`/`role_title`).
+    // Unify canonical `role_title` while keeping HR typed title strictly separate from Super Admin system access role (`role`/`role_id`).
     // HR Add/Edit Employee never assigns or modifies system access roles; Super Admin manages roles in Access & Roles.
     const linkedUserForRolePreserve = !isCreatingNewEmployee
       ? existingMatchedUser ||
@@ -3532,7 +3545,11 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       linkedUserForRolePreserve?.roleId || editingEmployee?.role_id
     );
     const existingEmpRoleTitleClean = sanitizeRoleInputValue(
-      linkedUserForRolePreserve?.roleTitle || editingEmployee?.role_title
+      editingEmployee?.role_title ||
+        linkedUserForRolePreserve?.roleTitle ||
+        editingEmployee?.job_title ||
+        linkedUserForRolePreserve?.jobTitle ||
+        linkedUserForRolePreserve?.job_title
     );
     const existingRoleMetaForPreserve = !isCreatingNewEmployee
       ? resolveCanonicalRoleMeta(
@@ -3549,10 +3566,10 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
     const effectiveRoleIdForSave = isCreatingNewEmployee
       ? 'role-advocate'
       : existingRoleMetaForPreserve.roleId || existingEmpRoleIdClean || 'role-advocate';
+    // Never overwrite canonical `role_title` with blank or placeholder/'N/A' values.
     const effectiveRoleTitleForSave = isCreatingNewEmployee
-      ? CANONICAL_ROLE_TITLES.lawyer
-      : existingEmpRoleTitleClean || existingRoleMetaForPreserve.roleTitle || CANONICAL_ROLE_TITLES.lawyer;
-    const effectiveJobTitleForSave = explicitJobTitleInput || '';
+      ? explicitJobTitleInput || ''
+      : explicitJobTitleInput || existingEmpRoleTitleClean || '';
 
     const effectiveStatusForSave =
       isCreatingNewEmployee || !effectiveHasUserAccount
@@ -3569,19 +3586,18 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       email: cleanEmail || null,
       phone_number: empForm.phone_number.trim() || null,
       ...dobPersistencePayload,
-      job_title: effectiveJobTitleForSave || null,
+      ...(effectiveRoleTitleForSave ? { role_title: effectiveRoleTitleForSave } : {}),
       ...(isCreatingNewEmployee
         ? {
             role: effectiveRoleForSave,
             role_id: effectiveRoleIdForSave,
-            role_title: effectiveRoleTitleForSave,
           }
         : {}),
       branch_id: resolvedBranchMeta.id,
       branch_name: canonicalBranchName,
       department: resolveFirmDepartment(
         empForm.department,
-        effectiveJobTitleForSave || effectiveRoleTitleForSave || effectiveRoleForSave,
+        effectiveRoleTitleForSave || effectiveRoleForSave,
         canonicalBranchOptions
       ),
       status: effectiveStatusForSave,
@@ -3652,7 +3668,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       trimmedLast === (editingEmployee.last_name || '').trim() &&
       cleanEmail === (editingEmployee.email || '').trim().toLowerCase() &&
       empForm.phone_number.trim() === (editingEmployee.phone_number || '').trim() &&
-      empForm.job_title.trim() === (editingEmployee.job_title || '').trim() &&
+      empForm.job_title.trim() === resolveEmployeeJobTitleValue(editingEmployee) &&
       empForm.department.trim() === (editingEmployee.department || '').trim() &&
       resolvedBranchMeta.id === previousBranchIdForDiff &&
       effectiveRoleIdForSave === previousRoleIdForDiff &&
@@ -3779,7 +3795,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           fullName: payload.full_name,
           firstName: payload.first_name,
           lastName: payload.last_name,
-          role: payload.job_title,
+          role: payload.role_title || effectiveRoleTitleForSave || null,
           department: payload.department,
           dateOfBirth: returnedDob,
           status: payload.status,
@@ -3922,7 +3938,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           ...(nextDobInput !== previousDobInput ? dobPersistencePayload : {}),
           branch_id: resolvedBranchMeta.id,
           branch_name: canonicalBranchName,
-          ...(payload.job_title !== undefined ? { job_title: payload.job_title || '' } : {}),
+          ...(explicitJobTitleInput ? { role_title: explicitJobTitleInput } : {}),
           ...(!isFinanceAssistant
             ? {
                 can_approve_leave: effectiveCanApproveLeave,
@@ -4017,13 +4033,13 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         email: payload.email,
         phone_number: payload.phone_number,
         date_of_birth: returnedDob,
-        job_title: payload.job_title,
+        job_title: effectiveRoleTitleForSave || null,
         department: payload.department,
         branch_id: resolvedBranchMeta.id,
         branch_name: canonicalBranchName,
         role: effectiveRoleForSave,
         role_id: effectiveRoleIdForSave,
-        role_title: effectiveRoleTitleForSave,
+        role_title: effectiveRoleTitleForSave || null,
         status: rowHasSystemAccount ? payload.status : 'Inactive',
         is_active: rowHasSystemAccount ? String(payload.status || 'Active').toLowerCase() !== 'inactive' : false,
         is_employee: effectiveIsEmployee,
@@ -4069,7 +4085,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           const matchesQuery =
             `${updatedRow.first_name || ''} ${updatedRow.last_name || ''}`.toLowerCase().includes(activeQuery) ||
             (updatedRow.email || '').toLowerCase().includes(activeQuery) ||
-            (updatedRow.job_title || '').toLowerCase().includes(activeQuery) ||
+            resolveEmployeeJobTitleValue(updatedRow).toLowerCase().includes(activeQuery) ||
             (updatedRow.department || '').toLowerCase().includes(activeQuery) ||
             (updatedRow.phone_number || '').toLowerCase().includes(activeQuery);
           if (!matchesQuery) {
@@ -4092,7 +4108,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         persistedRecord &&
           String(persistedRecord.branch_id || '').trim() === resolvedBranchMeta.id &&
           (!isCreatingNewEmployee || String(persistedRecord.role_id || '').trim() === effectiveRoleIdForSave) &&
-          (!payload.job_title || sanitizeRoleInputValue(persistedRecord.job_title) === String(payload.job_title || '')) &&
+          (!payload.role_title || sanitizeRoleInputValue(persistedRecord.role_title) === String(payload.role_title || '')) &&
           (!payload.department || String(persistedRecord.department || '').trim() === String(payload.department || '')) &&
           (!rowHasSystemAccount || !payload.status || String(persistedRecord.status || '').trim() === String(payload.status))
       );
@@ -4111,10 +4127,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             ? {
                 role: effectiveRoleForSave,
                 role_id: effectiveRoleIdForSave,
-                role_title: effectiveRoleTitleForSave,
               }
             : {}),
-          job_title: effectiveJobTitleForSave || '',
+          ...(effectiveRoleTitleForSave ? { role_title: effectiveRoleTitleForSave } : {}),
           ...(!isFinanceAssistant
             ? {
                 can_approve_leave: effectiveCanApproveLeave,
@@ -4131,7 +4146,9 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
       }
 
       const finalRoleMetaForCache = resolvedLinkRoleMeta || existingRoleMetaForPreserve;
-      const finalRoleTitleForCache = resolvedLinkRoleTitle || effectiveRoleTitleForSave || 'Litigation Advocate';
+      const finalRoleTitleForCache =
+        effectiveRoleTitleForSave ||
+        (rowHasSystemAccount ? resolvedLinkRoleTitle || finalRoleMetaForCache.roleTitle : '');
       const cachedUnifiedMember: UnifiedStaffMember = {
         key: `emp:${updatedRow.id}`,
         id: updatedRow.id,
@@ -4147,7 +4164,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         role: (finalRoleMetaForCache.role || effectiveRoleForSave || 'lawyer') as any,
         roleId: finalRoleMetaForCache.roleId || effectiveRoleIdForSave,
         roleTitle: finalRoleTitleForCache,
-        jobTitle: updatedRow.job_title || '',
+        jobTitle: finalRoleTitleForCache,
         branchId: resolvedBranchMeta.id,
         branchName: canonicalBranchName,
         department: updatedRow.department || '',

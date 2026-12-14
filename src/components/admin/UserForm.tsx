@@ -14,6 +14,8 @@ export interface UserFormProps {
     full_name?: string;
     email?: string;
     roleId?: string;
+    role_title?: string;
+    roleTitle?: string;
     job_title?: string;
     jobTitle?: string;
     branch_id?: string;
@@ -40,8 +42,15 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
   const [roleId, setRoleId] = useState<string>(
     () => resolveCanonicalRoleKey(initialData?.roleId, initialData?.roleId) || 'branch_admin'
   );
-  const [jobTitle, setJobTitle] = useState<string>(
-    () => String(initialData?.job_title || initialData?.jobTitle || '').trim()
+  const [roleTitle, setRoleTitle] = useState<string>(
+    () =>
+      String(
+        initialData?.role_title ||
+          initialData?.roleTitle ||
+          initialData?.job_title ||
+          initialData?.jobTitle ||
+          ''
+      ).trim()
   );
   const [branchId, setBranchId] = useState(defaultBranchMeta.id);
   const [loading, setLoading] = useState(false);
@@ -89,6 +98,8 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
       const canonicalBranchName = selectedBranch?.name || resolvedBranch.name;
       const roleMeta = resolveUserRoleMeta(roleId, roleId, undefined, email.trim().toLowerCase());
       const actorIsSuperAdmin = isStrictSuperAdmin(getEffectiveUser());
+      const trimmedTitle = roleTitle.trim();
+      const canonicalRoleTitle = trimmedTitle || roleMeta.roleTitle;
       const payload = {
         ...(initialData?.id ? { id: initialData.id } : {}),
         full_name: fullName.trim(),
@@ -99,13 +110,17 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
               roleId: roleMeta.roleId,
               role_id: roleMeta.roleId,
               role: roleMeta.role,
-              roleTitle: roleMeta.roleTitle,
-              role_title: roleMeta.roleTitle,
+              roleTitle: canonicalRoleTitle,
+              role_title: canonicalRoleTitle,
               is_super_admin: roleMeta.isSuperAdmin,
               is_branch_admin: roleMeta.isBranchAdmin,
             }
+          : trimmedTitle
+          ? {
+              roleTitle: trimmedTitle,
+              role_title: trimmedTitle,
+            }
           : {}),
-        ...(jobTitle.trim() ? { jobTitle: jobTitle.trim(), job_title: jobTitle.trim() } : {}),
         // Always assign a valid branch_id & matching branch_name from the mandatory branch selector
         branch_id: resolvedBranch.id,
         branch_name: canonicalBranchName,
@@ -190,13 +205,13 @@ export const UserForm: React.FC<UserFormProps> = ({ initialData, branches, onSav
         </p>
       </div>
 
-      {/* Independent HR Job Title */}
+      {/* Canonical Role / Job Title */}
       <div>
-        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">Job Title / Designation (Optional)</label>
+        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">Role / Job Title (Optional)</label>
         <input
           type="text"
-          value={jobTitle}
-          onChange={(e) => setJobTitle(e.target.value)}
+          value={roleTitle}
+          onChange={(e) => setRoleTitle(e.target.value)}
           className="mt-1 block w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-3 py-2 shadow-xs focus:border-blue-500 focus:outline-none"
           placeholder="e.g. Legal Associate"
         />

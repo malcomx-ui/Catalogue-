@@ -66,13 +66,12 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   })();
   const [roleId, setRoleId] = useState(initialRoleId);
   const [roleTitle, setRoleTitle] = useState(() => {
-    const existing = sanitizeRoleInputValue(user.roleTitle);
+    const existing = sanitizeRoleInputValue(
+      user.roleTitle || (user as any).role_title || user.jobTitle || user.job_title
+    );
     if (existing) return existing;
     const matchedRole = roles.find((r) => r.id === initialRoleId);
     return matchedRole?.name || '';
-  });
-  const [jobTitle, setJobTitle] = useState(() => {
-    return sanitizeRoleInputValue(user.jobTitle || user.job_title) || '';
   });
   const branchOptions = React.useMemo(() => {
     const byId = new Map<string, { id: string; name: string }>();
@@ -200,16 +199,12 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
     const fallbackUserBranchLabel = user.branchName || (user as any).branch_name || (user as any).branch;
     const resolvedBranchMeta = resolveBranchMeta(selectedBranch.id, selectedBranch.name || fallbackUserBranchLabel);
     const canonicalBranchName = selectedBranch.name || resolvedBranchMeta.name || fallbackUserBranchLabel;
-    const cleanJobTitle = sanitizeRoleInputValue(jobTitle);
-
     const updates: Partial<User> = hideSystemAccessRoleFields
       ? {
           name: name.trim(),
           email: email.trim().toLowerCase(),
-          ...(cleanJobTitle
-            ? { jobTitle: cleanJobTitle, job_title: cleanJobTitle }
-            : sanitizeRoleInputValue(user.jobTitle || user.job_title)
-            ? { jobTitle: '', job_title: '' }
+          ...(trimmedRoleTitle
+            ? { roleTitle: trimmedRoleTitle, role_title: trimmedRoleTitle }
             : {}),
           branchId: resolvedBranchMeta.id,
           branchName: canonicalBranchName,
@@ -227,11 +222,6 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
           role: resolvedRole,
           roleTitle: resolvedRoleTitle,
           role_title: resolvedRoleTitle,
-          ...(cleanJobTitle
-            ? { jobTitle: cleanJobTitle, job_title: cleanJobTitle }
-            : sanitizeRoleInputValue(user.jobTitle || user.job_title)
-            ? { jobTitle: '', job_title: '' }
-            : {}),
           isSuperAdmin: resolvedIsSuperAdmin,
           isBranchAdmin: resolvedIsBranchAdmin,
           can_import_mortgages: resolvedIsSuperAdmin || isRoleSuperAdmin ? true : canImportMortgagesFlag,
@@ -470,9 +460,15 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                   value={roleId}
                   onChange={(e) => {
                     const nextRoleId = e.target.value;
+                    const prevRole = roles.find((r) => r.id === roleId);
                     const nextRole = roles.find((r) => r.id === nextRoleId);
                     setRoleId(nextRoleId);
-                    if (nextRole?.name) {
+                    const currentTitleClean = sanitizeRoleInputValue(roleTitle);
+                    const matchesPreviousRoleName =
+                      !currentTitleClean ||
+                      (prevRole?.name && currentTitleClean.toLowerCase() === prevRole.name.trim().toLowerCase()) ||
+                      roles.some((r) => r.name.trim().toLowerCase() === currentTitleClean.toLowerCase());
+                    if (nextRole?.name && matchesPreviousRoleName) {
                       setRoleTitle(nextRole.name);
                     }
                   }}
@@ -515,34 +511,18 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {!hideSystemAccessRoleFields && (
-              <div>
-                <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
-                  System Role Display Label
-                </label>
-                <input
-                  type="text"
-                  disabled={isPrimaryOwner}
-                  value={roleTitle}
-                  onChange={(e) => setRoleTitle(e.target.value)}
-                  placeholder="e.g. Branch Administrator, Litigation Advocate"
-                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400 focus:bg-white dark:focus:bg-slate-800"
-                />
-              </div>
-            )}
-            <div className={hideSystemAccessRoleFields ? 'sm:col-span-2' : ''}>
-              <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
-                HR Job Title / Position
-              </label>
-              <input
-                type="text"
-                value={jobTitle}
-                onChange={(e) => setJobTitle(e.target.value)}
-                placeholder="e.g. Legal Associate, Senior Counsel"
-                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400 focus:bg-white dark:focus:bg-slate-800"
-              />
-            </div>
+          <div>
+            <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
+              Role / Job Title
+            </label>
+            <input
+              type="text"
+              disabled={isPrimaryOwner && !hideSystemAccessRoleFields}
+              value={roleTitle}
+              onChange={(e) => setRoleTitle(e.target.value)}
+              placeholder="e.g. Branch Administrator, Legal Associate, Senior Counsel"
+              className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400 focus:bg-white dark:focus:bg-slate-800"
+            />
           </div>
 
           {/* Advocate Roll / Bar No */}

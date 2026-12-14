@@ -834,13 +834,13 @@ export function mergeUnifiedStaffRecords(
 
     const rawUserRole = sanitizeRoleInputValue(u.role);
     const rawUserRoleId = sanitizeRoleInputValue(u.role_id || u.roleId);
-    const rawUserTitle = sanitizeRoleInputValue(u.role_title || u.roleTitle);
+    const rawUserTitle = sanitizeRoleInputValue(u.role_title || u.roleTitle || u.job_title || u.jobTitle);
     const rawOvRole = sanitizeRoleInputValue(ov.role);
     const rawOvRoleId = sanitizeRoleInputValue(ov.role_id || ov.roleId);
-    const rawOvTitle = sanitizeRoleInputValue(ov.role_title || ov.roleTitle);
+    const rawOvTitle = sanitizeRoleInputValue(ov.role_title || ov.roleTitle || ov.job_title || ov.jobTitle);
     const rawEmpRole = sanitizeRoleInputValue(e.role);
     const rawEmpRoleId = sanitizeRoleInputValue(e.role_id || e.roleId);
-    const rawEmpTitle = sanitizeRoleInputValue(e.role_title);
+    const rawEmpTitle = sanitizeRoleInputValue(e.role_title || e.roleTitle || e.job_title || e.jobTitle || e.title || e.position);
 
     const isNonDefaultRoleValue = (r: string, rid: string, rt: string): boolean => {
       const rl = r.toLowerCase();
@@ -875,11 +875,17 @@ export function mergeUnifiedStaffRecords(
         ((!hasAccountFlag && empRowUpdatedMs > 0 && empRowUpdatedMs > effectiveUserMs + 2000) ||
           !userHasExplicitNonFallbackRole)
     );
+    const preferEmpTitle = Boolean(
+      !preferOvRole &&
+        !userHasSuperAdminRoleEdit &&
+        rawEmpTitle &&
+        (preferEmpRole || (empRowUpdatedMs > 0 && empRowUpdatedMs > effectiveUserMs + 2000))
+    );
 
     const explicitRoleTitleHint = String(
       preferOvRole
-        ? (rawOvTitle || (preferEmpRole ? rawEmpTitle : rawUserTitle) || rawUserTitle || rawEmpTitle)
-        : preferEmpRole
+        ? (rawOvTitle || (preferEmpTitle ? rawEmpTitle : rawUserTitle) || rawUserTitle || rawEmpTitle)
+        : preferEmpTitle
         ? (rawEmpTitle || rawUserTitle || rawOvTitle || '')
         : (rawUserTitle || rawOvTitle || rawEmpTitle || '')
     ).trim();
@@ -918,9 +924,10 @@ export function mergeUnifiedStaffRecords(
           preferredCustomTitle || explicitRoleTitleHint || roleMeta.roleTitle,
           roleMeta.roleId
         )
-      : resolveRoleDisplayTitle(
+      : (preferOvRole ? rawOvTitle || rawEmpTitle : rawEmpTitle || rawOvTitle) ||
+        resolveRoleDisplayTitle(
           rawEmpRole || rawOvRole || roleMeta.role,
-          rawEmpTitle || rawOvTitle || roleMeta.roleTitle,
+          rawEmpTitle || rawOvTitle || '',
           rawEmpRoleId || rawOvRoleId || roleMeta.roleId,
           'Unassigned Role'
         );
@@ -1181,26 +1188,7 @@ export function mergeUnifiedStaffRecords(
       role: (roleMeta.role || 'lawyer') as User['role'],
       roleId: roleMeta.roleId,
       roleTitle: resolvedRoleTitle,
-      jobTitle: (() => {
-        if (
-          ov &&
-          ('job_title' in ov || 'jobTitle' in ov) &&
-          ovUpdatedMs >= Math.max(userUpdatedMs, empRowUpdatedMs) - 5000
-        ) {
-          return sanitizeRoleInputValue(ov.job_title ?? ov.jobTitle) || '';
-        }
-        if (cluster.empRow && empRowUpdatedMs > userUpdatedMs + 2000 && 'job_title' in e) {
-          return sanitizeRoleInputValue(e.job_title ?? e.title ?? e.position) || '';
-        }
-        if (cluster.userRow && userUpdatedMs > empRowUpdatedMs + 2000 && ('job_title' in u || 'jobTitle' in u)) {
-          return sanitizeRoleInputValue(u.job_title ?? u.jobTitle) || '';
-        }
-        return (
-          sanitizeRoleInputValue(
-            ov.job_title || e.job_title || e.title || e.position || u.job_title || u.jobTitle
-          ) || ''
-        );
-      })(),
+      jobTitle: resolvedRoleTitle === 'Unassigned Role' ? '' : resolvedRoleTitle,
       branchId: branchMeta.id,
       branchName: branchMeta.name,
       department,

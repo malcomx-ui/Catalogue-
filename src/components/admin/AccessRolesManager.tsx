@@ -176,7 +176,6 @@ export const AccessRolesManager: React.FC = () => {
     roles.find((r) => r.id === 'role-advocate')?.id || 'role-advocate'
   );
   const [userRoleTitle, setUserRoleTitle] = useState('');
-  const [userJobTitle, setUserJobTitle] = useState('');
   const [userBranchId, setUserBranchId] = useState(branches[0]?.id || 'kla-hq');
   const [userRollNo, setUserRollNo] = useState('');
   const [userIsEmployee, setUserIsEmployee] = useState(true);
@@ -358,8 +357,9 @@ export const AccessRolesManager: React.FC = () => {
     setUserEmail(emp.email || '');
     setUserPassword('MK@Law2026');
     setUserRoleId(matchedRole?.id || 'role-advocate');
-    setUserRoleTitle(matchedRole?.name || sanitizeRoleInputValue(emp.roleTitle) || '');
-    setUserJobTitle(sanitizeRoleInputValue(emp.jobTitle) || '');
+    setUserRoleTitle(
+      sanitizeRoleInputValue(emp.roleTitle || emp.jobTitle) || matchedRole?.name || ''
+    );
     setUserBranchId(matchedBranch?.id || 'kla-hq');
     setUserRollNo(emp.advocateRollNo || '');
     setUserIsEmployee(true);
@@ -405,9 +405,18 @@ export const AccessRolesManager: React.FC = () => {
       const selectedRole = roles.find((r) => r.id === newRoleId);
       const isCustom = newRoleId.startsWith('role-custom-');
       const roleMeta = resolveUserRoleMeta(newRoleId, newRoleId, selectedRole?.isSuperAdmin, user.email);
-      const resolvedRoleTitle = isCustom
+      const defaultNextTitle = isCustom
         ? (selectedRole?.name || roleMeta.roleTitle)
         : roleMeta.roleTitle;
+      const existingRoleTitle = sanitizeRoleInputValue(
+        user.roleTitle || (user as any).role_title || user.jobTitle || user.job_title
+      );
+      const existingMatchesKnownRoleName =
+        !existingRoleTitle ||
+        roles.some((r) => r.name.trim().toLowerCase() === existingRoleTitle.toLowerCase()) ||
+        existingRoleTitle.toLowerCase() === 'litigation advocate' ||
+        existingRoleTitle.toLowerCase() === 'unassigned role';
+      const resolvedRoleTitle = existingMatchesKnownRoleName ? defaultNextTitle : existingRoleTitle;
       const resolvedRoleId = isCustom ? newRoleId : roleMeta.roleId;
       const res = await updateUser(user.id, {
         roleId: resolvedRoleId,
@@ -514,7 +523,6 @@ export const AccessRolesManager: React.FC = () => {
       const selectedRole = roles.find((r) => r.id === userRoleId);
       const isCustomRole = userRoleId.startsWith('role-custom-');
       const cleanUserRoleTitle = sanitizeRoleInputValue(userRoleTitle);
-      const cleanUserJobTitle = sanitizeRoleInputValue(userJobTitle);
       const roleMeta = resolveUserRoleMeta(
         userRoleId,
         userRoleId,
@@ -522,6 +530,9 @@ export const AccessRolesManager: React.FC = () => {
         userEmail,
         cleanUserRoleTitle || selectedRole?.name || undefined
       );
+      const canonicalCreatedTitle = isCustomRole
+        ? cleanUserRoleTitle || selectedRole?.name || roleMeta.roleTitle
+        : cleanUserRoleTitle || selectedRole?.name || roleMeta.roleTitle;
       const result = await addUser({
         name: userName.trim(),
         email: userEmail.trim(),
@@ -529,10 +540,8 @@ export const AccessRolesManager: React.FC = () => {
         mustChangePassword: true,
         roleId: isCustomRole ? userRoleId : roleMeta.roleId,
         role: (isCustomRole ? userRoleId : roleMeta.role) as any,
-        roleTitle: isCustomRole
-          ? selectedRole?.name || roleMeta.roleTitle
-          : cleanUserRoleTitle || selectedRole?.name || roleMeta.roleTitle,
-        ...(cleanUserJobTitle ? { jobTitle: cleanUserJobTitle, job_title: cleanUserJobTitle } : {}),
+        roleTitle: canonicalCreatedTitle,
+        role_title: canonicalCreatedTitle,
         isSuperAdmin: isCustomRole ? false : roleMeta.isSuperAdmin,
         isBranchAdmin: isCustomRole ? false : roleMeta.isBranchAdmin,
         branchId: resolvedBranchMeta.id,
@@ -604,7 +613,6 @@ export const AccessRolesManager: React.FC = () => {
         setUserEmail('');
         setUserRollNo('');
         setUserRoleTitle('');
-        setUserJobTitle('');
         setUserPassword('MK@Law2026');
         setUserIsEmployee(true);
         setUserIsLevel1Approver(false);
@@ -1222,13 +1230,15 @@ NOTIFY pgrst, 'reload schema';`;
                                   {displayRoleLabel}
                                 </span>
                                 {(() => {
-                                  const displayJobTitle = sanitizeRoleInputValue(user.jobTitle || user.job_title);
-                                  if (!displayJobTitle || displayJobTitle.toLowerCase() === displayRoleLabel.toLowerCase()) {
+                                  const canonicalTitle = sanitizeRoleInputValue(
+                                    user.roleTitle || (user as any).role_title || user.jobTitle || user.job_title
+                                  );
+                                  if (!canonicalTitle || canonicalTitle.toLowerCase() === displayRoleLabel.toLowerCase()) {
                                     return null;
                                   }
                                   return (
                                     <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                      Title: <span className="font-medium text-slate-700 dark:text-slate-300">{displayJobTitle}</span>
+                                      Title: <span className="font-medium text-slate-700 dark:text-slate-300">{canonicalTitle}</span>
                                     </div>
                                   );
                                 })()}
@@ -1372,7 +1382,7 @@ NOTIFY pgrst, 'reload schema';`;
                           <td className="py-3 px-4">
                             <div className="space-y-1">
                               <span className="inline-block text-[10px] font-semibold px-2.5 py-0.5 rounded-full border bg-violet-100/80 text-violet-800 border-violet-300 dark:bg-violet-950/60 dark:text-violet-300 dark:border-violet-700">
-                                {sanitizeRoleInputValue(emp.jobTitle) || 'Title Not Set'}
+                                {sanitizeRoleInputValue(emp.roleTitle || emp.jobTitle) || 'Title Not Set'}
                               </span>
                               <div className="text-[10px] text-violet-700/80 dark:text-violet-300/80">
                                 {emp.department ? `${emp.department} · ` : ''}HR Employee Only
@@ -1938,9 +1948,17 @@ NOTIFY pgrst, 'reload schema';`;
                     value={userRoleId}
                     onChange={(e) => {
                       const nextId = e.target.value;
+                      const prevRole = roles.find((r) => r.id === userRoleId);
                       const nextRole = roles.find((r) => r.id === nextId);
                       setUserRoleId(nextId);
-                      setUserRoleTitle(nextRole?.name || '');
+                      const currentTitleClean = sanitizeRoleInputValue(userRoleTitle);
+                      const shouldAutoSyncTitle =
+                        !currentTitleClean ||
+                        (prevRole?.name && currentTitleClean.toLowerCase() === prevRole.name.trim().toLowerCase()) ||
+                        roles.some((r) => r.name.trim().toLowerCase() === currentTitleClean.toLowerCase());
+                      if (shouldAutoSyncTitle) {
+                        setUserRoleTitle(nextRole?.name || '');
+                      }
                     }}
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg px-2.5 py-2 text-xs"
                   >
@@ -1951,12 +1969,12 @@ NOTIFY pgrst, 'reload schema';`;
                 </div>
 
                 <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">HR Job Title / Position</label>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Role / Job Title</label>
                   <input
                     type="text"
-                    value={userJobTitle}
-                    onChange={(e) => setUserJobTitle(e.target.value)}
-                    placeholder="e.g. Legal Associate (preserved independently of role)"
+                    value={userRoleTitle}
+                    onChange={(e) => setUserRoleTitle(e.target.value)}
+                    placeholder="e.g. Legal Associate, Branch Administrator"
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-2 text-xs"
                   />
                 </div>

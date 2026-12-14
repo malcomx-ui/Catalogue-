@@ -510,20 +510,24 @@ export async function reconcileUserEmployeeLinks(
       sanitizeRoleInputValue(u?.role_id || u?.roleId),
       Boolean(u?.is_super_admin ?? u?.isSuperAdmin),
       cleanEmail,
-      sanitizeRoleInputValue(u?.role_title || u?.roleTitle || matched?.role_title)
+      sanitizeRoleInputValue(u?.role_title || u?.roleTitle || u?.job_title || u?.jobTitle || matched?.role_title || matched?.job_title)
     );
     const expectedRoleTitle = resolveRoleDisplayTitle(
       expectedUserRoleMeta.role,
-      sanitizeRoleInputValue(u?.role_title || u?.roleTitle) || expectedUserRoleMeta.roleTitle,
+      sanitizeRoleInputValue(u?.role_title || u?.roleTitle || u?.job_title || u?.jobTitle) || expectedUserRoleMeta.roleTitle,
       expectedUserRoleMeta.roleId
     );
-    const matchedJobTitleClean = sanitizeRoleInputValue(matched.job_title);
-    const matchedRoleTitleClean = sanitizeRoleInputValue(matched.role_title);
+    const matchedRoleTitleClean = sanitizeRoleInputValue(matched.role_title || matched.job_title);
     const matchedRoleClean = sanitizeRoleInputValue(matched.role);
     const matchedRoleIdClean = sanitizeRoleInputValue(matched.role_id || matched.roleId);
-    const matchedJobTitleIsPlaceholder = !matchedJobTitleClean;
     const matchedUpdatedMs = Date.parse(String(matched.updated || matched.updated_at || '')) || 0;
     const userUpdatedMs = Date.parse(String(u?.updated || u?.updated_at || '')) || 0;
+    const matchedHasNewerTitle = Boolean(
+      matchedRoleTitleClean &&
+        !isPlaceholderRoleValue(matched.role_title) &&
+        matchedUpdatedMs > 0 &&
+        matchedUpdatedMs > userUpdatedMs + 2000
+    );
     const matchedHasExplicitRole = Boolean(matchedRoleClean || matchedRoleIdClean || matchedRoleTitleClean);
     const matchedRoleMeta = matchedHasExplicitRole
       ? resolveCanonicalRoleMeta(
@@ -540,7 +544,8 @@ export async function reconcileUserEmployeeLinks(
           matchedRoleMeta.roleId !== expectedUserRoleMeta.roleId)) ||
         matchedRoleClean !== expectedUserRoleMeta.role ||
         matchedRoleIdClean !== expectedUserRoleMeta.roleId ||
-        matchedRoleTitleClean !== expectedRoleTitle ||
+        (!matchedHasNewerTitle && matchedRoleTitleClean !== expectedRoleTitle) ||
+        !matchedRoleTitleClean ||
         isPlaceholderRoleValue(matched.role_title) ||
         isPlaceholderRoleValue(matched.role)
     );
@@ -556,7 +561,6 @@ export async function reconcileUserEmployeeLinks(
         !matched.is_system_user ||
         !matched.has_user_account ||
         !String(matched.full_name || '').trim() ||
-        matchedJobTitleIsPlaceholder ||
         roleMismatch ||
         statusActiveMismatch
     );
@@ -626,26 +630,31 @@ export async function reconcileUserEmployeeLinks(
         sanitizeRoleInputValue(u?.role_id || u?.roleId),
         Boolean(u?.is_super_admin ?? u?.isSuperAdmin),
         cleanEmail,
-        sanitizeRoleInputValue(u?.role_title || u?.roleTitle || matched?.role_title)
+        sanitizeRoleInputValue(u?.role_title || u?.roleTitle || u?.job_title || u?.jobTitle || matched?.role_title || matched?.job_title)
       );
       const expectedRoleTitle = resolveRoleDisplayTitle(
         expectedUserRoleMeta.role,
-        sanitizeRoleInputValue(u?.role_title || u?.roleTitle) || expectedUserRoleMeta.roleTitle,
+        sanitizeRoleInputValue(u?.role_title || u?.roleTitle || u?.job_title || u?.jobTitle) || expectedUserRoleMeta.roleTitle,
         expectedUserRoleMeta.roleId
       );
-      const matchedJobTitleClean = sanitizeRoleInputValue(matched?.job_title);
-      const matchedRoleTitleClean = sanitizeRoleInputValue(matched?.role_title);
+      const matchedRoleTitleClean = sanitizeRoleInputValue(matched?.role_title || matched?.job_title);
       const matchedRoleClean = sanitizeRoleInputValue(matched?.role);
       const matchedRoleIdClean = sanitizeRoleInputValue(matched?.role_id || matched?.roleId);
-      const matchedJobTitleIsPlaceholder = !matchedJobTitleClean;
       const matchedUpdatedMs = Date.parse(String(matched?.updated || matched?.updated_at || '')) || 0;
       const userUpdatedMs = Date.parse(String(u?.updated || u?.updated_at || '')) || 0;
-      const matchedHasExplicitRole = Boolean(matchedRoleClean || matchedRoleIdClean || matchedRoleTitleClean);
+      const matchedHasNewerTitle = Boolean(
+        matched?.id &&
+          matchedRoleTitleClean &&
+          !isPlaceholderRoleValue(matched.role_title) &&
+          matchedUpdatedMs > 0 &&
+          matchedUpdatedMs > userUpdatedMs + 2000
+      );
       const roleMismatch = Boolean(
         matched?.id &&
           (matchedRoleClean !== expectedUserRoleMeta.role ||
             matchedRoleIdClean !== expectedUserRoleMeta.roleId ||
-            matchedRoleTitleClean !== expectedRoleTitle ||
+            (!matchedHasNewerTitle && matchedRoleTitleClean !== expectedRoleTitle) ||
+            !matchedRoleTitleClean ||
             isPlaceholderRoleValue(matched.role_title) ||
             isPlaceholderRoleValue(matched.role))
       );
@@ -664,7 +673,6 @@ export async function reconcileUserEmployeeLinks(
           !matched.is_system_user ||
           !matched.has_user_account ||
           !String(matched.full_name || '').trim() ||
-          matchedJobTitleIsPlaceholder ||
           roleMismatch ||
           statusActiveMismatch
       );
@@ -793,11 +801,12 @@ export async function ensureEmployeeForUser(
     'Kampala Central (Head Office)';
   const rawUserRole = sanitizeRoleInputValue(userRecord?.role);
   const rawUserRoleId = sanitizeRoleInputValue(userRecord?.role_id || userRecord?.roleId);
-  const rawUserTitle = sanitizeRoleInputValue(userRecord?.role_title || userRecord?.roleTitle);
-  const explicitUserJobTitle = sanitizeRoleInputValue(userRecord?.job_title || userRecord?.jobTitle);
+  const rawUserTitle = sanitizeRoleInputValue(
+    userRecord?.role_title || userRecord?.roleTitle || userRecord?.job_title || userRecord?.jobTitle
+  );
   const rawEmpRole = sanitizeRoleInputValue(matched?.role);
   const rawEmpRoleId = sanitizeRoleInputValue(matched?.role_id || matched?.roleId);
-  const rawEmpTitle = sanitizeRoleInputValue(matched?.role_title);
+  const rawEmpTitle = sanitizeRoleInputValue(matched?.role_title || matched?.job_title);
 
   const userUpdatedMs = Date.parse(String(userRecord?.updated || userRecord?.updated_at || userRecord?.updatedAt || '')) || 0;
   const matchedUpdatedMs = Date.parse(String(matched?.updated || matched?.updated_at || matched?.updatedAt || '')) || 0;
@@ -814,10 +823,16 @@ export async function ensureEmployeeForUser(
       empHasExplicitRole &&
       !userHasExplicitRole
   );
+  const preferEmpTitle = Boolean(
+    !options?.forceRoleSync &&
+      matched?.id &&
+      rawEmpTitle &&
+      (preferEmpRole || (matchedUpdatedMs > 0 && matchedUpdatedMs > userUpdatedMs + 2000))
+  );
 
   const effectiveRawRole = preferEmpRole ? (rawEmpRole || rawUserRole) : (rawUserRole || rawEmpRole);
   const effectiveRawRoleId = preferEmpRole ? (rawEmpRoleId || rawUserRoleId) : (rawUserRoleId || rawEmpRoleId);
-  const explicitUserTitle = preferEmpRole
+  const explicitUserTitle = preferEmpTitle
     ? (rawEmpTitle || rawUserTitle)
     : (rawUserTitle || (!options?.forceRoleSync ? rawEmpTitle : ''));
   const roleMeta = resolveCanonicalRoleMeta(
@@ -853,7 +868,6 @@ export async function ensureEmployeeForUser(
           last_name: String(matched.last_name || '').trim() || split.last_name,
         };
 
-    const existingJobTitle = sanitizeRoleInputValue(matched.job_title);
     const existingEmpRole = sanitizeRoleInputValue(matched.role);
     const existingEmpRoleId = sanitizeRoleInputValue(matched.role_id || matched.roleId);
     const existingEmpRoleTitle = sanitizeRoleInputValue(matched.role_title);
@@ -864,13 +878,6 @@ export async function ensureEmployeeForUser(
         existingEmpRole !== roleMeta.role ||
         existingEmpRoleId !== roleMeta.roleId ||
         existingEmpRoleTitle !== jobTitleLabel
-    );
-    const hasExplicitUserJobTitle =
-      userRecord?.job_title !== undefined || userRecord?.jobTitle !== undefined;
-    const shouldInitJobTitle = Boolean(
-      !existingJobTitle ||
-        isPlaceholderRoleValue(matched.job_title) ||
-        (hasExplicitUserJobTitle && explicitUserJobTitle !== existingJobTitle)
     );
 
     const normalizedExistingEmail = matched.email ? String(matched.email).trim().toLowerCase() : null;
@@ -894,9 +901,6 @@ export async function ensureEmployeeForUser(
       updatePayload.role_id = roleMeta.roleId;
       updatePayload.role_title = jobTitleLabel;
     }
-    if (shouldInitJobTitle && (explicitUserJobTitle || hasExplicitUserJobTitle)) {
-      updatePayload.job_title = explicitUserJobTitle || '';
-    }
     if (options?.forceBranchSync || !String(matched.branch_id || '').trim() || !String(matched.branch_name || '').trim()) {
       if (branchIdVal) updatePayload.branch_id = branchIdVal;
       updatePayload.branch_name = branchLabel;
@@ -909,7 +913,7 @@ export async function ensureEmployeeForUser(
     ) {
       updatePayload.department = resolveFirmDepartment(
         undefined,
-        explicitUserJobTitle || jobTitleLabel
+        jobTitleLabel
       );
     }
     const wasNonSystemEmployee = !matched.has_user_account && !matched.is_system_user;
@@ -1026,6 +1030,7 @@ export async function ensureEmployeeForUser(
         (!rawUserRole ||
           !rawUserRoleId ||
           !rawUserTitle ||
+          (preferEmpTitle && rawUserTitle !== jobTitleLabel) ||
           (preferEmpRole &&
             (rawUserRole !== roleMeta.role ||
               rawUserRoleId !== roleMeta.roleId ||
@@ -1086,12 +1091,11 @@ export async function ensureEmployeeForUser(
     role: roleMeta.role,
     role_id: roleMeta.roleId,
     role_title: jobTitleLabel,
-    ...(explicitUserJobTitle ? { job_title: explicitUserJobTitle } : {}),
     ...(branchIdVal ? { branch_id: branchIdVal } : {}),
     branch_name: branchLabel,
     department: resolveFirmDepartment(
       userRecord?.department,
-      explicitUserJobTitle || jobTitleLabel
+      jobTitleLabel
     ),
     status: derivedStatus,
     is_active: derivedStatus.toLowerCase() !== 'inactive',
@@ -1434,14 +1438,15 @@ export async function ensureUserForEmployee(
   const optTitle = sanitizeRoleInputValue(options?.roleTitle);
   const empRole = sanitizeRoleInputValue(employeeRecord?.role);
   const empRoleId = sanitizeRoleInputValue(employeeRecord?.role_id || employeeRecord?.roleId);
-  const empTitle = sanitizeRoleInputValue(employeeRecord?.role_title);
-  const empJobTitle = sanitizeRoleInputValue(employeeRecord?.job_title);
+  const empTitle = sanitizeRoleInputValue(employeeRecord?.role_title || employeeRecord?.job_title);
   const hasExplicitOptionRole = Boolean(optRole || optRoleId || optTitle);
   const hasExplicitEmpRole = Boolean(empRole || empRoleId || empTitle);
 
   const matchedUserRole = sanitizeRoleInputValue(matchedUser?.role);
   const matchedUserRoleId = sanitizeRoleInputValue(matchedUser?.role_id || matchedUser?.roleId);
-  const matchedUserTitle = sanitizeRoleInputValue(matchedUser?.role_title || matchedUser?.roleTitle);
+  const matchedUserTitle = sanitizeRoleInputValue(
+    matchedUser?.role_title || matchedUser?.roleTitle || matchedUser?.job_title || matchedUser?.jobTitle
+  );
   const matchedUserHasExplicitRole = Boolean(
     matchedUserRoleId ||
       matchedUserTitle ||
@@ -1515,9 +1520,6 @@ export async function ensureUserForEmployee(
       updatePayload.is_super_admin = roleMeta.isSuperAdmin;
       updatePayload.is_branch_admin = roleMeta.isBranchAdmin;
     }
-    if (empJobTitle) {
-      updatePayload.job_title = empJobTitle;
-    }
     if (options?.branchId || options?.branchName) {
       updatePayload.branch_id = branchMeta.id;
       updatePayload.branch_name = branchMeta.name;
@@ -1569,7 +1571,6 @@ export async function ensureUserForEmployee(
           role: finalRole,
           role_id: finalRoleId,
           role_title: syncedTitle,
-          ...(empJobTitle && !isPlaceholderRoleValue(empJobTitle) ? {} : { job_title: syncedTitle }),
         });
       }
       invalidatePbCache('pb:list:users');
@@ -1630,7 +1631,6 @@ export async function ensureUserForEmployee(
           role: finalRole,
           role_id: finalRoleId,
           role_title: syncedTitle,
-          ...(empJobTitle && !isPlaceholderRoleValue(empJobTitle) ? {} : { job_title: syncedTitle }),
         });
       }
       invalidatePbCache('pb:list:users');
@@ -1670,9 +1670,12 @@ export async function ensureUserForEmployee(
   }
 
   try {
-    const canonicalCreatedTitle = roleMeta.isCustom
-      ? (options?.roleTitle || roleMeta.roleTitle)
-      : roleMeta.roleTitle;
+    const canonicalCreatedTitle = resolveRoleDisplayTitle(
+      roleMeta.role,
+      optTitle || empTitle || roleMeta.roleTitle,
+      roleMeta.roleId,
+      roleMeta.roleTitle
+    );
     const createPayload: Record<string, any> = {
       email: cleanEmail,
       emailVisibility: true,
@@ -1683,7 +1686,6 @@ export async function ensureUserForEmployee(
       role: roleMeta.role,
       role_id: roleMeta.roleId,
       role_title: canonicalCreatedTitle,
-      ...(empJobTitle ? { job_title: empJobTitle } : {}),
       branch_name: branchMeta.name,
       branch_id: branchMeta.id,
       is_super_admin: roleMeta.isSuperAdmin,
@@ -1740,9 +1742,6 @@ export async function ensureUserForEmployee(
         role: sanitizeRoleInputValue(createdUser.role) || roleMeta.role,
         role_id: sanitizeRoleInputValue(createdUser.role_id) || roleMeta.roleId,
         role_title: sanitizeRoleInputValue(createdUser.role_title) || canonicalCreatedTitle,
-        ...(empJobTitle && !isPlaceholderRoleValue(empJobTitle)
-          ? {}
-          : { job_title: sanitizeRoleInputValue(createdUser.role_title) || canonicalCreatedTitle }),
       });
     }
 
