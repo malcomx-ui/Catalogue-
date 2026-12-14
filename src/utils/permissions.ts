@@ -781,3 +781,78 @@ export function canAccessGlobalSettings(user: UserProfile | null | undefined): b
  * Backward-compatible alias for canAccessGlobalSettings
  */
 export const canManageFirm = canAccessGlobalSettings;
+
+/**
+ * Restricts visibility of "Total Portfolio Value" / portfolio valuation metrics
+ * strictly to Super Admin (`is_super_admin === true` or `role === 'super_admin'`),
+ * Managing Partner (`charlesmuhumuza@mkadvocates.ug` / `managing_partner` role),
+ * and Barbara Nyangoma (`barbaranyangoma@mkadvocates.ug` or her Administration & Finance role).
+ */
+export function canViewTotalPortfolioValue(
+  user: UserProfile | Record<string, any> | null | undefined
+): boolean {
+  if (!user) return false;
+
+  const role = String((user as any).role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+
+  if (
+    isStrictSuperAdmin(user as UserProfile) ||
+    (user as any).is_super_admin === true ||
+    (user as any).isSuperAdmin === true ||
+    role === 'super_admin'
+  ) {
+    return true;
+  }
+
+  if (isManagingPartner(user as UserProfile)) {
+    return true;
+  }
+
+  if (isBarbaraNyangomaUser(user)) {
+    return true;
+  }
+
+  const roleId = String((user as any).roleId || (user as any).role_id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const title = String((user as any).roleTitle || (user as any).role_title || '')
+    .trim()
+    .toLowerCase();
+
+  // Exclude assistants so only Barbara Nyangoma's Administration & Finance / Finance Admin role matches
+  if (
+    role === 'finance_assistant' ||
+    role === 'admin_finance_assistant' ||
+    roleId === 'role_finance_assistant' ||
+    roleId === 'finance_assistant' ||
+    roleId === 'role_admin_finance_assistant' ||
+    roleId === 'admin_finance_assistant' ||
+    title.includes('assistant')
+  ) {
+    return false;
+  }
+
+  return Boolean(
+    role === 'administration_finance' ||
+      role === 'finance_admin' ||
+      role === 'finance_administration' ||
+      roleId === 'role_administration_finance' ||
+      roleId === 'administration_finance' ||
+      roleId === 'role_finance_admin' ||
+      roleId === 'finance_admin' ||
+      roleId === 'finance_administration' ||
+      title === 'administration & finance' ||
+      title === 'administration and finance' ||
+      title === 'finance & administration' ||
+      title === 'finance and administration' ||
+      title === 'finance admin' ||
+      title === 'finance_admin' ||
+      title === 'finance-admin' ||
+      (title.includes('administration') && title.includes('finance') && !title.includes('assistant'))
+  );
+}
+

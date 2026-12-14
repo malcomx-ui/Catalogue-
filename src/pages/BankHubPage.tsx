@@ -6,6 +6,7 @@ import { AddMortgageModal } from '../components/AddMortgageModal';
 import { hasIndependentModule, isSuperAdminOnlyBank } from '../components/mortgages/banks/bankConfigs';
 import { useApp, MortgageViewAction } from '../context/AppContext';
 import { getEffectiveUser, canUserImportMortgages, isStrictSuperAdmin } from '../lib/supabase';
+import { canViewTotalPortfolioValue } from '../utils/permissions';
 import { showCleanMessage } from '../utils/notification';
 
 export const BankHubPage: React.FC<{
@@ -16,6 +17,7 @@ export const BankHubPage: React.FC<{
   const { currentUser, userPermissions, selectedBranchFilter, branches } = useApp();
   const effectiveUser = getEffectiveUser(currentUser);
   const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
+  const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
   const canBulkImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
   const [banksSummary, setBanksSummary] = useState<BankSummary[]>(() =>
     DEFAULT_BANKS.filter((b) => canSeeRestrictedBanks || !isSuperAdminOnlyBank(b)).map((bank_name) => ({
@@ -200,17 +202,23 @@ export const BankHubPage: React.FC<{
                     {b.bank_name}
                   </h3>
                 </div>
-              <div className="border-t border-slate-100 dark:border-slate-800 pt-4 grid grid-cols-2 gap-2">
+              <div
+                className={`border-t border-slate-100 dark:border-slate-800 pt-4 grid ${
+                  canViewPortfolioValue ? 'grid-cols-2' : 'grid-cols-1'
+                } gap-2`}
+              >
                 <div>
                   <span className="text-xs text-slate-500 dark:text-slate-400 block">Active Files ({selectedYear})</span>
                   <span className="text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums">{b.file_count}</span>
                 </div>
-                <div>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 block">Portfolio Value</span>
-                  <span className="text-sm font-bold text-blue-600 dark:text-blue-400 font-mono tabular-nums">
-                    {b.total_loan > 0 ? `UGX ${(b.total_loan / 1e9).toFixed(2)}B` : 'UGX 0'}
-                  </span>
-                </div>
+                {canViewPortfolioValue && (
+                  <div>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 block">Portfolio Value</span>
+                    <span className="text-sm font-bold text-blue-600 dark:text-blue-400 font-mono tabular-nums">
+                      {b.total_loan > 0 ? `UGX ${(b.total_loan / 1e9).toFixed(2)}B` : 'UGX 0'}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
             );

@@ -30,6 +30,7 @@ import {
   resolveBranchId,
   isFirmBranchName,
 } from '../lib/supabase';
+import { canViewTotalPortfolioValue } from '../utils/permissions';
 import { useApp } from '../context/AppContext';
 import { showCleanMessage } from '../utils/notification';
 import { StatusBadge } from './common/StatusBadge';
@@ -124,6 +125,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   const activeBranchName =
     branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
   const canImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
+  const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
   const isFinanceAssistant = isAdminFinanceAssistant(effectiveUser);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -863,12 +865,14 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 w-full lg:w-auto lg:justify-end">
-          <div className="text-left sm:text-right sm:border-r sm:border-[#E5E8EC] dark:sm:border-[#2E3742] sm:pr-4 mr-auto lg:mr-0">
-            <span className="text-xs text-[#556B82] dark:text-[#8A9DB2] block">Total Portfolio Value</span>
-            <span className="text-sm font-bold text-[#0070F2] dark:text-[#4DB1FF] font-mono tabular-nums whitespace-nowrap">
-              {totalValue > 0 ? `UGX ${(totalValue / 1e9).toFixed(2)}B` : 'UGX 0'}
-            </span>
-          </div>
+          {canViewPortfolioValue && (
+            <div className="text-left sm:text-right sm:border-r sm:border-[#E5E8EC] dark:sm:border-[#2E3742] sm:pr-4 mr-auto lg:mr-0">
+              <span className="text-xs text-[#556B82] dark:text-[#8A9DB2] block">Total Portfolio Value</span>
+              <span className="text-sm font-bold text-[#0070F2] dark:text-[#4DB1FF] font-mono tabular-nums whitespace-nowrap">
+                {totalValue > 0 ? `UGX ${(totalValue / 1e9).toFixed(2)}B` : 'UGX 0'}
+              </span>
+            </div>
+          )}
 
           <button
             type="button"
