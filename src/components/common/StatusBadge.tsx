@@ -125,13 +125,13 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
 
   const sizeClass =
     size === 'xs'
-      ? 'px-2 py-0.5 text-[11px] font-medium gap-1'
+      ? 'px-2 py-0.5 text-[11.5px] font-medium gap-1'
       : 'px-2.5 py-0.5 text-xs font-medium gap-1.5';
 
   return (
     <span
       title={title}
-      className={`inline-flex items-center rounded-full border whitespace-nowrap leading-tight ${sizeClass} ${styles.pill} ${className}`}
+      className={`inline-flex items-center rounded-full border whitespace-nowrap leading-snug tabular-nums ${sizeClass} ${styles.pill} ${className}`}
     >
       {icon ? (
         <span className="shrink-0 flex items-center">{icon}</span>

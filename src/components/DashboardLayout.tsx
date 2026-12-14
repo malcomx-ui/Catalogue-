@@ -860,10 +860,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             )}
           </div>
           <div className="min-w-0">
-            <p className="font-display text-[14px] font-bold text-white tracking-[-0.015em] truncate leading-tight">
+            <p className="font-display text-[14.5px] font-semibold text-white tracking-[-0.015em] truncate leading-tight">
               MK Case Catalogue
             </p>
-            <p className="font-sans text-[9px] font-semibold text-[#94A7BB] uppercase tracking-[0.09em] leading-none mt-1 whitespace-nowrap">
+            <p className="font-sans text-[11px] font-medium text-[#94A7BB] uppercase tracking-[0.06em] leading-tight mt-0.5 whitespace-nowrap">
               MUHUMUZA - KIIZA ADVOCATES
             </p>
           </div>
@@ -884,7 +884,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       <nav aria-label="Primary Workspace Navigation" className="sidebar-scroll flex-1 overflow-y-auto px-3 py-4 space-y-5">
         {navGroups.map((group) => (
           <div key={group.id} className="space-y-1">
-            <p className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-[#8FA3B8]">
+            <p className="px-2.5 pb-1 text-[11.5px] font-semibold uppercase tracking-[0.07em] text-[#8FA3B8] leading-snug">
               {group.label}
             </p>
 
@@ -899,7 +899,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => handleNavClick(item)}
-                    className={`relative w-full h-9 flex items-center justify-between px-2.5 rounded-lg text-[13px] tracking-[-0.005em] transition-all duration-150 cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4DB1FF]/60 ${
+                    className={`relative w-full h-9 flex items-center justify-between px-2.5 rounded-lg text-[13.5px] tracking-[-0.005em] transition-all duration-150 cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4DB1FF]/60 ${
                       isActive
                         ? 'bg-[#24394E] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ring-1 ring-white/[0.12]'
                         : 'text-[#C8D4E0] hover:bg-white/[0.07] hover:text-white'
@@ -923,7 +923,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                         }`}
                       />
                       <span
-                        className={`truncate leading-none ${
+                        className={`truncate leading-snug ${
                           isActive ? 'font-semibold text-white' : 'font-medium'
                         }`}
                       >
@@ -933,7 +933,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
                     {item.badge !== undefined ? (
                       <span
-                        className={`inline-flex items-center justify-center px-1.5 h-[18px] min-w-[20px] rounded-[4px] font-mono text-[10.5px] font-semibold tabular-nums leading-none shrink-0 transition-colors duration-150 ${
+                        className={`inline-flex items-center justify-center px-1.5 h-[19px] min-w-[21px] rounded-[4px] font-mono text-[11px] font-semibold tabular-nums leading-none shrink-0 transition-colors duration-150 ${
                           isActive
                             ? 'bg-[#0070F2] text-white'
                             : 'bg-white/[0.11] text-[#E2E8F0] group-hover:bg-white/[0.18] group-hover:text-white'
@@ -942,7 +942,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                         {item.badge}
                       </span>
                     ) : isActionItem ? (
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8FA3B8] group-hover:text-[#4DB1FF] transition-colors shrink-0">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8FA3B8] group-hover:text-[#4DB1FF] transition-colors shrink-0">
                         + New
                       </span>
                     ) : null}
@@ -958,14 +958,14 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       <div className="p-3 border-t border-white/[0.08] bg-[#15222E] shrink-0">
         <div className="flex items-center justify-between gap-2.5 p-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.07] ring-1 ring-white/[0.08] transition-colors duration-150">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[#0070F2] text-white text-[11px] font-display font-bold flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-[#0070F2] text-white text-[11.5px] font-display font-semibold flex items-center justify-center shrink-0">
               {getUserInitials(effectiveUser?.name)}
             </div>
             <div className="min-w-0">
-              <p className="text-[12.5px] font-semibold text-white truncate leading-tight">
+              <p className="text-[13px] font-semibold text-white truncate leading-snug">
                 {effectiveUser?.name || 'Firm Staff'}
               </p>
-              <p className="text-[11px] text-[#94A7BB] truncate leading-tight mt-0.5">
+              <p className="text-[11.5px] text-[#94A7BB] truncate leading-snug mt-0.5">
                 {resolveRoleDisplayTitle(effectiveUser?.role, effectiveUser?.roleTitle, effectiveUser?.roleId)}
               </p>
             </div>
@@ -1022,17 +1022,17 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
             <div className="min-w-0">
               <div className="flex items-center gap-2 min-w-0">
-                <h1 className="font-display text-[15px] sm:text-base font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                <h1 className="font-display text-base sm:text-lg font-semibold text-[#1D2D3E] dark:text-white tracking-tight truncate leading-snug">
                   {activeViewTitle}
                 </h1>
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-[#556B82] dark:text-slate-400 min-w-0">
+              <div className="flex items-center gap-1.5 text-xs text-[#556B82] dark:text-slate-400 min-w-0 leading-snug">
                 <div className="relative inline-flex items-center max-w-[190px]">
                   <select
                     aria-label="Select active branch"
                     value={selectedBranchFilter || 'all'}
                     onChange={(e) => setSelectedBranchFilter(e.target.value)}
-                    className="appearance-none bg-transparent pr-4 font-semibold text-[#0064D9] dark:text-[#4DB1FF] hover:text-[#0040B0] dark:hover:text-white focus:outline-none cursor-pointer truncate max-w-[180px]"
+                    className="appearance-none bg-transparent pr-4 text-xs font-semibold text-[#0064D9] dark:text-[#4DB1FF] hover:text-[#0040B0] dark:hover:text-white focus:outline-none cursor-pointer truncate max-w-[180px]"
                   >
                     {branchOptions.map((b) => (
                       <option key={b.id} value={b.id}>
@@ -1059,14 +1059,14 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           >
             <div className="flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-              <span className="text-xs font-semibold text-[#1D2D3E] dark:text-slate-200 whitespace-nowrap">
+              <span className="text-xs font-medium text-[#1D2D3E] dark:text-slate-200 whitespace-nowrap tabular-nums">
                 {formattedDate}
               </span>
             </div>
             <span aria-hidden="true" className="h-3.5 w-px bg-[#D9DFE6] dark:bg-slate-700 shrink-0" />
             <div className="flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-[#556B82] dark:text-[#4DB1FF] shrink-0" />
-              <span className="font-mono text-xs font-bold text-[#0057D2] dark:text-[#4DB1FF] tracking-tight whitespace-nowrap">
+              <span className="font-mono text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF] tracking-tight whitespace-nowrap tabular-nums">
                 {formattedTime24}
               </span>
             </div>
@@ -1088,7 +1088,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 onChange={(e) => onSearchChange?.(e.target.value)}
                 placeholder="Search Case ID, client, branch code..."
                 aria-label="Global search across Case ID, client names, and branch codes"
-                className={`w-full h-9 pl-9 pr-8 text-xs rounded-lg text-[#1D2D3E] dark:text-slate-100 placeholder:text-[#556B82]/75 focus:outline-none transition-all duration-150 border ${
+                className={`w-full h-9 pl-9 pr-8 text-[13px] rounded-lg text-[#1D2D3E] dark:text-slate-100 placeholder:text-[#556B82]/75 focus:outline-none transition-all duration-150 border ${
                   searchQuery
                     ? 'bg-white dark:bg-[#242C35] border-[#0070F2] ring-2 ring-[#0070F2]/15'
                     : 'bg-[#F5F6F7] dark:bg-[#242C35] border-[#D9DFE6] dark:border-[#2E3742] hover:border-[#BCC6D2] focus:bg-white dark:focus:bg-[#242C35] focus:border-[#0070F2] focus:ring-2 focus:ring-[#0070F2]/15'
@@ -1104,7 +1104,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                   <X className="w-3.5 h-3.5" />
                 </button>
               ) : (
-                <kbd className="hidden lg:inline-flex items-center justify-center absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[#556B82] bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded pointer-events-none">
+                <kbd className="hidden lg:inline-flex items-center justify-center absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[11px] font-mono font-semibold text-[#556B82] bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded pointer-events-none">
                   /
                 </kbd>
               )}
@@ -1121,7 +1121,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
               >
                 <Bell className="w-4 h-4" />
                 {bellUnreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-[4px] bg-[#0070F2] text-white font-mono text-[10px] font-bold flex items-center justify-center tabular-nums ring-2 ring-white dark:ring-[#1D232A]">
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-[4px] bg-[#0070F2] text-white font-mono text-[11px] font-semibold flex items-center justify-center tabular-nums ring-2 ring-white dark:ring-[#1D232A]">
                     {bellUnreadCount > 9 ? '9+' : bellUnreadCount}
                   </span>
                 )}
@@ -1131,12 +1131,12 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 <div className="absolute right-0 mt-2 w-80 sm:w-96 max-w-[90vw] bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg shadow-[0_18px_40px_-14px_rgba(29,45,62,0.22)] z-50 overflow-hidden">
                   <div className="px-4 py-3 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7] dark:bg-[#242C35] flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="font-display text-xs font-bold text-[#1D2D3E] dark:text-white">
+                      <p className="font-display text-[13.5px] font-semibold text-[#1D2D3E] dark:text-white leading-snug">
                         {canAccessApprovals || canAccessRestrictedWorkflow || canAccessCashRequisitions || canApproveRequisitions
                           ? 'Firm & Workflow Notifications'
                           : 'Court & Matter Notifications'}
                       </p>
-                      <p className="text-[11px] text-[#556B82] dark:text-slate-400 tabular-nums">
+                      <p className="text-xs text-[#556B82] dark:text-slate-400 tabular-nums leading-snug">
                         {bellUnreadCount} unread · {activeNotificationRules.hearingLeadDays}d lead window
                         {activeNotificationRules.branchScopedAlerts ? ` · ${activeBranchLabel}` : ' · All branches'}
                       </p>

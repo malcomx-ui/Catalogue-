@@ -55,23 +55,23 @@ export default function Header({
       <div className="flex items-center space-x-3">
         <img src="/seal.png" alt="Muhumuza-Kiiza Seal" className="h-10 w-10" />
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 leading-snug">
             {displayTitle}
           </h1>
-          <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
+          <p className="text-xs font-medium tracking-wide text-slate-600 dark:text-slate-400 leading-snug">
             {displaySubtitle}
           </p>
         </div>
       </div>
 
-      <div className="mt-2 md:mt-0 text-sm text-slate-500 dark:text-slate-400 flex items-center gap-2">
+      <div className="mt-2 md:mt-0 text-[13px] text-slate-500 dark:text-slate-400 flex items-center gap-2 leading-snug">
         <span className="tabular-nums">{displayDate}</span>
         <span>·</span>
         <span>Station: {displayStation}</span>
         {displayFiltered && (
           <>
             <span>·</span>
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/80">
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/80 leading-snug">
               Filtered Scope
             </span>
           </>

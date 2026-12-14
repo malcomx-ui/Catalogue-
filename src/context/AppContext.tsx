@@ -1644,10 +1644,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return pruneMissing ? [] : cleanPrev;
     }
 
-    const findExistingInPrev = (u: User) =>
-      cleanPrev.find(
-        (p) => (u.email && p.email.toLowerCase() === u.email.toLowerCase()) || (u.id && p.id === u.id)
+    const matchesSameStaff = (a: User, b: User): boolean => {
+      const aEm = String(a?.email || '').trim().toLowerCase();
+      const bEm = String(b?.email || '').trim().toLowerCase();
+      if (aEm && bEm && aEm === bEm) return true;
+      const aIds = [a?.id, a?.userId, (a as any)?.user_id, a?.employeeId, (a as any)?.employee_id]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      const bIds = new Set(
+        [b?.id, b?.userId, (b as any)?.user_id, b?.employeeId, (b as any)?.employee_id]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
       );
+      return aIds.some((id) => bIds.has(id));
+    };
+
+    const dedupeUsers = (list: User[]): User[] => {
+      const out: User[] = [];
+      list.forEach((item) => {
+        const idx = out.findIndex((existing) => matchesSameStaff(existing, item));
+        if (idx >= 0) {
+          const prevItem = out[idx];
+          out[idx] = {
+            ...prevItem,
+            ...item,
+            id: item.userId || prevItem.userId || item.id || prevItem.id,
+            userId: item.userId || prevItem.userId,
+            employeeId: item.employeeId || prevItem.employeeId,
+            employee_id: item.employee_id || prevItem.employee_id || item.employeeId || prevItem.employeeId,
+          };
+        } else {
+          out.push(item);
+        }
+      });
+      return out;
+    };
+
+    const dedupedPrev = dedupeUsers(cleanPrev);
+    const dedupedLive = dedupeUsers(cleanLive);
+
+    const findExistingInPrev = (u: User) =>
+      dedupedPrev.find((p) => matchesSameStaff(p, u));
 
     const enrichWithSavedPasswords = (u: User) => {
       const existing = findExistingInPrev(u);
@@ -1709,22 +1746,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     if (pruneMissing) {
-      return cleanLive.map((fresh) => {
+      return dedupedLive.map((fresh) => {
         const existingItem = findExistingInPrev(fresh) as (User & { updatedAt?: string }) | undefined;
         const enriched = enrichWithSavedPasswords(fresh);
         return mergeRecordWithOptimisticGuard(existingItem, enriched);
       });
     }
 
-    // When listRule restricts visibility to self, merge live records into cleanPrev without dropping other cached staff
-    const next = [...cleanPrev];
-    cleanLive.forEach((fresh) => {
+    // When listRule restricts visibility to self, merge live records into dedupedPrev without dropping other cached staff
+    const next = [...dedupedPrev];
+    dedupedLive.forEach((fresh) => {
       const enriched = enrichWithSavedPasswords(fresh);
-      const idx = next.findIndex(
-        (p) =>
-          (enriched.email && p.email.toLowerCase() === enriched.email.toLowerCase()) ||
-          (enriched.id && p.id === enriched.id)
-      );
+      const idx = next.findIndex((p) => matchesSameStaff(p, enriched));
       if (idx >= 0) {
         const existingItem = next[idx] as User & { updatedAt?: string };
         next[idx] = mergeRecordWithOptimisticGuard(existingItem, enriched);
@@ -1732,7 +1765,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         next.unshift(enriched);
       }
     });
-    return next;
+    return dedupeUsers(next);
   };
 
   // Initial Data Loader: Fetches live rows from PocketBase once authenticated

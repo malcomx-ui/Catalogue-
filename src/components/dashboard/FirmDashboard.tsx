@@ -447,14 +447,14 @@ export const FirmDashboard: React.FC = () => {
 
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white font-serif-legal">
+              <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-white font-display">
                 Muhumuza-Kiiza
               </h1>
             </div>
-            <p className="text-[11px] font-semibold tracking-wider text-slate-300 uppercase mt-0.5">
+            <p className="text-[11.5px] font-semibold tracking-wider text-slate-300 uppercase mt-0.5">
               ADVOCATES &amp; LEGAL CONSULTANTS
             </p>
-            <div className="flex items-center gap-2 text-xs text-slate-400 mt-1.5">
+            <div className="flex items-center gap-2 text-xs text-slate-400 mt-1.5 tabular-nums">
               <span>{formattedToday}</span>
               <span aria-hidden="true">·</span>
               <span className="text-slate-300 font-medium">Station: {userBranchName}</span>
@@ -570,7 +570,7 @@ export const FirmDashboard: React.FC = () => {
           className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xs hover:shadow-md hover:border-slate-300 dark:hover:border-slate-700 transition-all duration-200 cursor-pointer flex flex-col justify-between group"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+            <span className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
               TOTAL CASES
             </span>
             <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-300 group-hover:bg-slate-200 dark:group-hover:bg-slate-700 transition-colors">
@@ -578,7 +578,7 @@ export const FirmDashboard: React.FC = () => {
             </div>
           </div>
           <div className="mt-3">
-            <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100 tabular-nums tracking-tight">
+            <div className="text-2xl sm:text-3xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums tracking-tight">
               {branchScopedCases.length}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -596,7 +596,7 @@ export const FirmDashboard: React.FC = () => {
           className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xs hover:shadow-md hover:border-slate-300 dark:hover:border-slate-700 transition-all duration-200 cursor-pointer flex flex-col justify-between group"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+            <span className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
               ACTIVE
             </span>
             <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 group-hover:bg-emerald-100 dark:group-hover:bg-emerald-900/60 transition-colors">
@@ -604,7 +604,7 @@ export const FirmDashboard: React.FC = () => {
             </div>
           </div>
           <div className="mt-3">
-            <div className="text-2xl sm:text-3xl font-extrabold text-emerald-950 dark:text-emerald-300 tabular-nums tracking-tight">
+            <div className="text-2xl sm:text-3xl font-semibold text-emerald-950 dark:text-emerald-300 tabular-nums tracking-tight">
               {activeCases.length}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -619,7 +619,7 @@ export const FirmDashboard: React.FC = () => {
           className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xs hover:shadow-md hover:border-slate-300 dark:hover:border-slate-700 transition-all duration-200 cursor-pointer flex flex-col justify-between group"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+            <span className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
               UPCOMING
             </span>
             <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 flex items-center justify-center text-amber-600 dark:text-amber-400 group-hover:bg-amber-100 dark:group-hover:bg-amber-900/60 transition-colors">
@@ -627,7 +627,7 @@ export const FirmDashboard: React.FC = () => {
             </div>
           </div>
           <div className="mt-3">
-            <div className="text-2xl sm:text-3xl font-extrabold text-amber-950 dark:text-amber-300 tabular-nums tracking-tight">
+            <div className="text-2xl sm:text-3xl font-semibold text-amber-950 dark:text-amber-300 tabular-nums tracking-tight">
               {upcomingHearings.length}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -645,7 +645,7 @@ export const FirmDashboard: React.FC = () => {
           className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xs hover:shadow-md hover:border-slate-300 dark:hover:border-slate-700 transition-all duration-200 cursor-pointer flex flex-col justify-between group"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+            <span className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
               CLOSED
             </span>
             <div className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-950/60 flex items-center justify-center text-rose-600 dark:text-rose-400 group-hover:bg-rose-100 dark:group-hover:bg-rose-900/60 transition-colors">
@@ -653,7 +653,7 @@ export const FirmDashboard: React.FC = () => {
             </div>
           </div>
           <div className="mt-3">
-            <div className="text-2xl sm:text-3xl font-extrabold text-rose-950 dark:text-rose-300 tabular-nums tracking-tight">
+            <div className="text-2xl sm:text-3xl font-semibold text-rose-950 dark:text-rose-300 tabular-nums tracking-tight">
               {closedCases.length}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -671,7 +671,7 @@ export const FirmDashboard: React.FC = () => {
           className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xs hover:shadow-md hover:border-slate-300 dark:hover:border-slate-700 transition-all duration-200 cursor-pointer flex flex-col justify-between group"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+            <span className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
               ARCHIVED
             </span>
             <div className="w-8 h-8 rounded-xl bg-zinc-100 dark:bg-slate-800 flex items-center justify-center text-zinc-600 dark:text-slate-300 group-hover:bg-zinc-200 dark:group-hover:bg-slate-700 transition-colors">
@@ -679,7 +679,7 @@ export const FirmDashboard: React.FC = () => {
             </div>
           </div>
           <div className="mt-3">
-            <div className="text-2xl sm:text-3xl font-extrabold text-zinc-900 dark:text-slate-100 tabular-nums tracking-tight">
+            <div className="text-2xl sm:text-3xl font-semibold text-zinc-900 dark:text-slate-100 tabular-nums tracking-tight">
               {archivedCases.length}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -693,7 +693,7 @@ export const FirmDashboard: React.FC = () => {
       <section className="space-y-3.5">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
               Branch Overview
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -746,7 +746,7 @@ export const FirmDashboard: React.FC = () => {
                           {b.name}
                         </h3>
                         {b.isHeadquarters && (
-                          <span className="text-[9px] font-mono font-bold text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/80 px-1.5 py-0.2 rounded-full shrink-0">
+                          <span className="text-[11px] font-mono font-semibold text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/80 px-1.5 py-0.2 rounded-full shrink-0">
                             HQ
                           </span>
                         )}
@@ -774,7 +774,7 @@ export const FirmDashboard: React.FC = () => {
                   {/* Body: Large Total Case Count + Upcoming Hearings */}
                   <div className="mt-4 flex items-baseline justify-between pt-1">
                     <div>
-                      <span className="text-3xl font-extrabold text-slate-900 dark:text-slate-100 tabular-nums tracking-tight">
+                      <span className="text-3xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums tracking-tight">
                         {stats.total}
                       </span>
                       <span className="text-xs text-slate-500 dark:text-slate-400 font-normal ml-1.5">
@@ -826,7 +826,7 @@ export const FirmDashboard: React.FC = () => {
         <div className="lg:col-span-8 space-y-3.5">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
                 Recent Cases
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -892,9 +892,9 @@ export const FirmDashboard: React.FC = () => {
         {/* RIGHT COLUMN: Upcoming Hearings (4 cols) */}
         <div className="lg:col-span-4 space-y-3.5">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight flex items-center gap-1.5">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 tracking-tight flex items-center gap-1.5">
               <span>Upcoming Hearings</span>
-              <span className="text-xs font-mono tabular-nums font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 rounded-full">
+              <span className="text-xs font-mono tabular-nums font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 rounded-full">
                 {upcomingHearings.length}
               </span>
             </h2>

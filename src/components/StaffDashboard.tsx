@@ -1878,7 +1878,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                             {matchDims.map((dim) => (
                               <span
                                 key={dim}
-                                className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[9px] font-semibold uppercase tracking-wider"
+                                className="px-1.5 py-0.5 rounded bg-[#EBF5FF] dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-[#4DB1FF] text-[11px] font-semibold uppercase tracking-wider"
                               >
                                 {dim}
                               </span>
@@ -1906,7 +1906,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <Zap className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight leading-tight truncate">
+            <h2 className="font-display text-base font-semibold text-[#1D2D3E] dark:text-white tracking-tight leading-tight truncate">
               Launchpad Quick Actions
             </h2>
             <p className="text-[11px] text-[#556B82] dark:text-slate-400 truncate flex items-center gap-1 mt-0.5">
@@ -1988,7 +1988,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     <FolderClock className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <span className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
+                    <span className="font-display text-sm font-semibold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
                       Pending Cases
                     </span>
                     <p className="text-[11px] text-[#556B82] dark:text-slate-400">
@@ -1996,7 +1996,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </p>
                   </div>
                 </div>
-                <span className="font-display text-2xl font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
+                <span className="font-display text-2xl font-semibold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
                   {kpiMetrics.pendingCases}
                 </span>
               </div>
@@ -2028,7 +2028,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     <Award className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <span className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
+                    <span className="font-display text-sm font-semibold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
                       Accomplished Cases
                     </span>
                     <p className="text-[11px] text-[#556B82] dark:text-slate-400">
@@ -2036,7 +2036,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </p>
                   </div>
                 </div>
-                <span className="font-display text-2xl font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
+                <span className="font-display text-2xl font-semibold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
                   {kpiMetrics.accomplishedCases}
                 </span>
               </div>
@@ -2075,7 +2075,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     )}
                   </div>
                   <div className="min-w-0">
-                    <span className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
+                    <span className="font-display text-sm font-semibold text-[#1D2D3E] dark:text-white group-hover:text-[#0070F2] dark:group-hover:text-[#4DB1FF] transition-colors block truncate">
                       {showApprovalsNav ? 'Pending Approvals' : 'Branch Mortgages'}
                     </span>
                     <p className="text-[11px] text-[#556B82] dark:text-slate-400">
@@ -2083,7 +2083,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     </p>
                   </div>
                 </div>
-                <span className="font-display text-2xl font-bold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
+                <span className="font-display text-2xl font-semibold text-[#1D2D3E] dark:text-white tabular-nums tracking-tight leading-none shrink-0">
                   {showApprovalsNav ? kpiMetrics.approvals : kpiMetrics.mortgagesCount}
                 </span>
               </div>
@@ -2114,7 +2114,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0">
                 <Calendar className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                <h2 className="font-display text-base font-semibold text-[#1D2D3E] dark:text-white tracking-tight truncate">
                   Upcoming Cases
                 </h2>
                 <span className="text-xs text-[#556B82] font-semibold tabular-nums shrink-0">
@@ -2194,7 +2194,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-[#E5E8EC] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#1A2026] text-[10px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
+                      <tr className="border-b border-[#E5E8EC] dark:border-[#2E3742] bg-[#FAFBFC] dark:bg-[#1A2026] text-[11.5px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-slate-400">
                         <th className="py-2.5 px-4">Suit / File #</th>
                         <th className="py-2.5 px-4">Matter &amp; Client</th>
                         <th className="py-2.5 px-4">Branch</th>
@@ -2295,7 +2295,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <Building2 className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                <h2 className="font-display text-base font-semibold text-[#1D2D3E] dark:text-white tracking-tight truncate">
                   Branch Case Blocks
                 </h2>
               </div>
@@ -2425,7 +2425,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <Megaphone className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                <h2 className="font-display text-base font-semibold text-[#1D2D3E] dark:text-white tracking-tight truncate">
                   Firm Announcements
                 </h2>
               </div>
@@ -2519,7 +2519,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   }`}
                 />
                 <h2
-                  className={`font-display text-sm font-bold tracking-tight truncate ${
+                  className={`font-display text-base font-semibold tracking-tight truncate ${
                     hasBirthdayToday
                       ? 'text-[#0F2942] dark:text-white'
                       : 'text-[#1D2D3E] dark:text-white'
@@ -2730,7 +2730,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <div className="px-5 py-3.5 border-b border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/80 dark:bg-[#242C35] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <CalendarDays className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-                <h2 className="font-display text-sm font-bold text-[#1D2D3E] dark:text-white tracking-tight truncate">
+                <h2 className="font-display text-base font-semibold text-[#1D2D3E] dark:text-white tracking-tight truncate">
                   Firm Diary Calendar
                 </h2>
               </div>

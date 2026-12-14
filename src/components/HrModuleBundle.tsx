@@ -4885,7 +4885,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
           <ShieldAlert className="w-6 h-6" />
         </div>
-        <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+        <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
           HR Management Authorization Required
         </h2>
         <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -4991,8 +4991,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl font-bold tracking-tight">HR &amp; People Operations</h1>
-              <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[4px] bg-[#0070F2] text-white font-semibold">
+              <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">HR &amp; People Operations</h1>
+              <span className="text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[4px] bg-[#0070F2] text-white font-semibold">
                 {isSuperAdmin
                   ? 'Super Admin'
                   : isManagingPartner
@@ -5004,7 +5004,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                   : 'HR Manager'}
               </span>
             </div>
-            <p className="text-xs text-[#A9B9CA] mt-1">
+            <p className="text-[13px] leading-relaxed text-[#A9B9CA] mt-1">
               Centralized staff directory, leave approvals, and birthday milestone tracking across MK Advocates
             </p>
           </div>
@@ -5073,24 +5073,24 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               <Users className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums mt-3">
+          <div className="text-2xl font-semibold text-[#1D2D3E] dark:text-[#EAECEE] tabular-nums mt-3">
             {employees.length}
           </div>
-          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">
+          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1 tabular-nums">
             {firmProfilesCount > 0 ? `${firmProfilesCount} connected firm users` : 'Registered in HR directory'}
           </p>
         </div>
 
         <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+            <span className="text-[11.5px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
               Active Staff
             </span>
             <div className="w-8 h-8 rounded-md bg-[#EBF8EE] dark:bg-[#188918]/20 text-[#188918] dark:text-[#4CD964] flex items-center justify-center">
               <CheckCircle2 className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-bold text-[#188918] dark:text-[#4CD964] tabular-nums mt-3">
+          <div className="text-2xl font-semibold text-[#188918] dark:text-[#4CD964] tabular-nums mt-3">
             {activeStaffCount}
           </div>
           <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">Currently on active duty</p>
@@ -5101,14 +5101,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] transition cursor-pointer"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+            <span className="text-[11.5px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
               Pending Leave
             </span>
             <div className="w-8 h-8 rounded-md bg-[#FFF4E5] dark:bg-[#C35500]/20 text-[#C35500] dark:text-[#FFAC4B] flex items-center justify-center">
               <CalendarClock className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-bold text-[#C35500] dark:text-[#FFAC4B] tabular-nums mt-3">
+          <div className="text-2xl font-semibold text-[#C35500] dark:text-[#FFAC4B] tabular-nums mt-3">
             {pendingLeaveCount}
           </div>
           <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">Pending leave approval</p>
@@ -5119,14 +5119,14 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] hover:border-[#0070F2] dark:hover:border-[#4DB1FF] transition cursor-pointer"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+            <span className="text-[11.5px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
               Monthly Birthdays
             </span>
             <div className="w-8 h-8 rounded-md bg-[#EBF5FF] dark:bg-[#0070F2]/15 text-[#0070F2] dark:text-[#4DB1FF] flex items-center justify-center">
               <Cake className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-bold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums mt-3">
+          <div className="text-2xl font-semibold text-[#0070F2] dark:text-[#4DB1FF] tabular-nums mt-3">
             {upcomingBirthdaysCount}
           </div>
           <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">In {currentEatMonthInfo.monthName}</p>
@@ -5138,7 +5138,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         <button
           type="button"
           onClick={() => setActiveSubTab('employees')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition cursor-pointer ${
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold tabular-nums transition cursor-pointer ${
             activeSubTab === 'employees'
               ? 'bg-[#0070F2] text-white'
               : 'bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
@@ -5151,7 +5151,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         <button
           type="button"
           onClick={() => setActiveSubTab('leaves')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition cursor-pointer ${
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold tabular-nums transition cursor-pointer ${
             activeSubTab === 'leaves'
               ? 'bg-[#0070F2] text-white'
               : 'bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
@@ -5160,7 +5160,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           <CalendarClock className="w-4 h-4" />
           <span>Leave Requests ({leaveRequests.length})</span>
           {pendingLeaveCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold bg-[#FFF4E5] text-[#C35500] tabular-nums">
+            <span className="px-1.5 py-0.5 rounded-[4px] text-[11px] font-semibold bg-[#FFF4E5] text-[#C35500] tabular-nums">
               {pendingLeaveCount}
             </span>
           )}
@@ -5169,7 +5169,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         <button
           type="button"
           onClick={() => setActiveSubTab('policies')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition cursor-pointer ${
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold tabular-nums transition cursor-pointer ${
             activeSubTab === 'policies'
               ? 'bg-[#0070F2] text-white'
               : 'bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
@@ -5195,7 +5195,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         <button
           type="button"
           onClick={() => setActiveSubTab('erequisition')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition cursor-pointer ${
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold tabular-nums transition cursor-pointer ${
             activeSubTab === 'erequisition'
               ? 'bg-[#0070F2] text-white'
               : 'bg-white dark:bg-[#1D232A] text-[#556B82] dark:text-[#8A9DB2] border border-[#D9DFE6] dark:border-[#2E3742] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40'
@@ -5204,7 +5204,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           <Banknote className="w-4 h-4" />
           <span>eRequisition</span>
           {pendingRequisitionsCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold bg-[#FFF4E5] text-[#C35500] tabular-nums">
+            <span className="px-1.5 py-0.5 rounded-[4px] text-[11px] font-semibold bg-[#FFF4E5] text-[#C35500] tabular-nums">
               {pendingRequisitionsCount}
             </span>
           )}
@@ -5222,7 +5222,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search by name, email, role, or department..."
-                className="w-full pl-9 pr-3 py-2 text-xs rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
+                className="w-full pl-9 pr-3 py-2 text-[13px] rounded-md bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] focus:ring-2 focus:ring-[#0070F2]/25 focus:border-[#0070F2] focus:outline-none"
               />
             </div>
 
@@ -5230,7 +5230,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               <select
                 value={departmentFilter}
                 onChange={(e) => setDepartmentFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-medium focus:outline-none"
+                className="px-3 py-2 text-[13px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-medium focus:outline-none"
               >
                 <option value="ALL">All Departments</option>
                 {departmentsList.map((dept) => (
@@ -5243,7 +5243,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-medium focus:outline-none"
+                className="px-3 py-2 text-[13px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-medium focus:outline-none"
               >
                 <option value="ALL">All Statuses</option>
                 {EMPLOYEE_STATUSES.map((st) => (
@@ -5302,8 +5302,8 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[11px] uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+              <table className="w-full text-left border-collapse text-[13px] leading-snug tabular-nums">
+                <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[11.5px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                   <tr>
                     <th className="py-3 px-4 font-semibold">Employee</th>
                     <th className="py-3 px-4 font-semibold">Job Title &amp; Branch</th>

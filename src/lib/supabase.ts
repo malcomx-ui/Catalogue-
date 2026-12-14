@@ -2978,12 +2978,36 @@ export const PocketBaseService = {
       const user = mapRowToUser(row);
       if (isPlaceholderFirmStaffRecord(user)) return;
       const email = user.email.toLowerCase();
-      if (!email && !user.id) return;
-      const existingIndex = staffList.findIndex(
-        (existing) => (email && existing.email.toLowerCase() === email) || (user.id && existing.id === user.id)
-      );
+      const uid = String(user.userId || user.id || '').trim();
+      const empId = String(user.employeeId || '').trim();
+      if (!email && !uid && !empId) return;
+      const existingIndex = staffList.findIndex((existing) => {
+        const exEmail = String(existing.email || '').trim().toLowerCase();
+        const exId = String(existing.id || '').trim();
+        const exUid = String(existing.userId || '').trim();
+        const exEmpId = String(existing.employeeId || '').trim();
+        return Boolean(
+          (email && exEmail === email) ||
+            (uid && (exId === uid || exUid === uid)) ||
+            (user.id && (exId === user.id || exUid === user.id)) ||
+            (empId && (exEmpId === empId || exId === empId))
+        );
+      });
       if (existingIndex >= 0) {
-        staffList[existingIndex] = { ...staffList[existingIndex], ...user };
+        const prev = staffList[existingIndex];
+        const canonicalId = isValidPocketBaseId(prev.userId || prev.id)
+          ? (prev.userId || prev.id)
+          : isValidPocketBaseId(user.userId || user.id)
+          ? (user.userId || user.id)
+          : (prev.id || user.id);
+        staffList[existingIndex] = {
+          ...prev,
+          ...user,
+          id: canonicalId,
+          userId: prev.userId || user.userId || (isValidPocketBaseId(canonicalId) ? canonicalId : undefined),
+          employeeId: user.employeeId || prev.employeeId,
+          employee_id: user.employee_id || prev.employee_id || user.employeeId || prev.employeeId,
+        };
       } else {
         staffList.push(user);
       }
@@ -3238,10 +3262,13 @@ export const PocketBaseService = {
       }
     }
 
-    // PocketBase `users` listRule can restrict regular user tokens (returning 1 or a partial subset of rows)
-    // when no `_superusers` admin token is configured. Only treat the users list as authoritative when
-    // the server verified full visibility with a `_superusers` token.
-    const isAuthoritative = Boolean(serverAuthoritative);
+    // PocketBase `users` listRule can restrict regular user tokens (returning 1 row) when no `_superusers`
+    // admin token is configured. Treat the users list as authoritative when the server verified full visibility
+    // OR when a live Super Admin PocketBase query returned > 1 rows (proving listRule did not restrict to self).
+    const isAuthoritative = Boolean(
+      serverAuthoritative ||
+        (pbUsersFetchedOk && isStrictSuperAdmin(getEffectiveUser()) && rawPbUsers.length > 1)
+    );
 
     if (deletedEmailSet.size > 0 || deletedIdSet.size > 0) {
       rawPbUsers = rawPbUsers.filter((u: any) => !isDeletedUserMatch(u, deletedEmailSet, deletedIdSet));
@@ -3521,7 +3548,11 @@ export const PocketBaseService = {
       // Re-hydrate role, roleTitle, branch & suspension using timestamp-aware precedence across
       // local overrides, /api/profiles (db.users), PocketBase users, and linked employees.
       const ovUpdatedMs = Date.parse(String(ov?.updated_at || ov?.updatedAt || '')) || 0;
+      const ovSuperAdminMs = Date.parse(String(ov?.superAdminUpdatedAt || '')) || 0;
+      const effectiveOvMs = Math.max(ovUpdatedMs, ovSuperAdminMs);
       const serverUpdatedMs = Date.parse(String(serverProf?.updatedAt || serverProf?.updated_at || '')) || 0;
+      const serverSuperAdminMs = Date.parse(String(serverProf?.superAdminUpdatedAt || '')) || 0;
+      const effectiveServerMs = Math.max(serverUpdatedMs, serverSuperAdminMs);
       const pbUpdatedMs = Date.parse(String(rawPb?.updated || rawPb?.updated_at || '')) || 0;
       const empUpdatedMs = Date.parse(String(matchedEmp?.updated || matchedEmp?.updated_at || matchedEmp?.updatedAt || '')) || 0;
 
@@ -3538,47 +3569,55 @@ export const PocketBaseService = {
       const ovRoleId = sanitizeRoleInputValue(ov?.role_id || ov?.roleId);
       const ovRoleTitle = sanitizeRoleInputValue(ov?.role_title || ov?.roleTitle);
 
-      const pbHasExplicitNonFallbackRole = Boolean(
-        rawPbRoleId ||
-          rawPbRoleTitle ||
-          (rawPbRole &&
-            rawPbRole.toLowerCase() !== 'lawyer' &&
-            rawPbRole.toLowerCase() !== 'staff' &&
-            rawPbRole.toLowerCase() !== 'user')
-      );
+      const isNonDefaultRoleTuple = (r: string, rid: string, rt: string): boolean => {
+        const rl = r.toLowerCase();
+        const ridl = rid.toLowerCase();
+        const rtl = rt.toLowerCase();
+        const defaultR = !rl || rl === 'lawyer' || rl === 'staff' || rl === 'user';
+        const defaultRid = !ridl || ridl === 'role-advocate' || ridl === 'lawyer' || ridl === 'staff' || ridl === 'user';
+        const defaultRt =
+          !rtl || rtl === 'litigation advocate' || rtl === 'advocate' || rtl === 'lawyer' || rtl === 'staff' || rtl === 'user';
+        return !defaultR || !defaultRid || !defaultRt;
+      };
+
+      const pbHasExplicitNonFallbackRole = isNonDefaultRoleTuple(rawPbRole, rawPbRoleId, rawPbRoleTitle);
       const ovHasRole = Boolean(ovRole || ovRoleId || ovRoleTitle);
+      const ovHasExplicitNonFallbackRole = isNonDefaultRoleTuple(ovRole, ovRoleId, ovRoleTitle);
       const empHasRole = Boolean(empRole || empRoleId || empJobTitle);
+      const empHasExplicitNonFallbackRole = isNonDefaultRoleTuple(empRole, empRoleId, empJobTitle);
       const serverHasRole = Boolean(serverRole || serverRoleId || serverRoleTitle);
-      const serverHasExplicitNonFallbackRole = Boolean(
-        serverRoleId ||
-          serverRoleTitle ||
-          (serverRole &&
-            serverRole.toLowerCase() !== 'lawyer' &&
-            serverRole.toLowerCase() !== 'staff' &&
-            serverRole.toLowerCase() !== 'user')
+      const serverHasExplicitNonFallbackRole = isNonDefaultRoleTuple(serverRole, serverRoleId, serverRoleTitle);
+
+      const serverHasSuperAdminRoleEdit = Boolean(
+        serverSuperAdminMs > 0 && serverHasRole && serverSuperAdminMs >= Math.max(pbUpdatedMs, effectiveOvMs) - 5000
+      );
+      const ovHasSuperAdminRoleEdit = Boolean(
+        ovSuperAdminMs > 0 && ovHasRole && ovSuperAdminMs >= Math.max(pbUpdatedMs, effectiveServerMs) - 5000
       );
 
-      const preferOvRole =
+      const preferOvRole = Boolean(
         ovHasRole &&
-        (ovUpdatedMs >= Math.max(pbUpdatedMs, serverUpdatedMs, empUpdatedMs) - 5000 ||
-          (!pbHasExplicitNonFallbackRole && !serverHasExplicitNonFallbackRole && !empHasRole));
-      const serverHasSuperAdminRoleEdit = Boolean(serverProf?.superAdminUpdatedAt && serverHasRole);
+          !serverHasSuperAdminRoleEdit &&
+          (ovHasSuperAdminRoleEdit ||
+            effectiveOvMs >= Math.max(pbUpdatedMs, effectiveServerMs, empUpdatedMs) - 5000 ||
+            (ovHasExplicitNonFallbackRole && !pbHasExplicitNonFallbackRole && !serverHasExplicitNonFallbackRole))
+      );
       const preferEmpRole = Boolean(
         !preferOvRole &&
           !serverHasSuperAdminRoleEdit &&
-          empHasRole &&
+          empHasExplicitNonFallbackRole &&
           !pbHasExplicitNonFallbackRole &&
           !serverHasExplicitNonFallbackRole &&
-          !serverHasRole
+          !(serverSuperAdminMs > 0 && serverHasRole)
       );
-      const preferServerRole =
+      const preferServerRole = Boolean(
         !preferOvRole &&
-        !preferEmpRole &&
-        serverHasRole &&
-        (serverHasSuperAdminRoleEdit ||
-          serverUpdatedMs >= pbUpdatedMs - 5000 ||
-          !pbHasExplicitNonFallbackRole ||
-          (serverHasExplicitNonFallbackRole && !pbHasExplicitNonFallbackRole));
+          !preferEmpRole &&
+          serverHasRole &&
+          (serverHasSuperAdminRoleEdit ||
+            effectiveServerMs >= pbUpdatedMs - 5000 ||
+            (serverHasExplicitNonFallbackRole && !pbHasExplicitNonFallbackRole))
+      );
 
       const effectiveRawRole = preferOvRole
         ? (ovRole || (preferEmpRole ? empRole : serverRole) || serverRole || rawPbRole || empRole || u.role)
@@ -3588,7 +3627,7 @@ export const PocketBaseService = {
         ? (serverRole || rawPbRole || empRole || ovRole || u.role)
         : pbHasExplicitNonFallbackRole
         ? rawPbRole
-        : (ovRole || empRole || serverRole || rawPbRole || u.role);
+        : (ovRole || serverRole || empRole || rawPbRole || u.role);
       const effectiveRawRoleId = preferOvRole
         ? (ovRoleId || serverRoleId || rawPbRoleId || empRoleId || '')
         : preferEmpRole

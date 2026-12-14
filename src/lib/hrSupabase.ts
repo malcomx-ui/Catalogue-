@@ -411,7 +411,23 @@ export async function syncFirmUsersToHrModule(options?: {
               const spEm = String(sp.email || '').trim().toLowerCase();
               if (spEm) matchedServerEmails.add(spEm);
               const spMs = Date.parse(String(sp.updatedAt || sp.updated_at || '')) || 0;
+              const spSuperAdminMs = Date.parse(String(sp.superAdminUpdatedAt || '')) || 0;
+              const effectiveSpMs = Math.max(spMs, spSuperAdminMs);
               const pbMs = Date.parse(String(pbUser.updated || pbUser.updated_at || '')) || 0;
+              const pbRoleLow = sanitizeRoleInputValue(pbUser.role).toLowerCase();
+              const pbRoleIdLow = sanitizeRoleInputValue(pbUser.role_id || pbUser.roleId).toLowerCase();
+              const pbTitleLow = sanitizeRoleInputValue(pbUser.role_title || pbUser.roleTitle).toLowerCase();
+              const pbIsDefaultRole =
+                (!pbRoleLow || pbRoleLow === 'lawyer' || pbRoleLow === 'staff' || pbRoleLow === 'user') &&
+                (!pbRoleIdLow || pbRoleIdLow === 'role-advocate' || pbRoleIdLow === 'lawyer') &&
+                (!pbTitleLow || pbTitleLow === 'litigation advocate' || pbTitleLow === 'advocate');
+              const spRoleLow = sanitizeRoleInputValue(sp.role).toLowerCase();
+              const spRoleIdLow = sanitizeRoleInputValue(sp.role_id || sp.roleId).toLowerCase();
+              const spTitleLow = sanitizeRoleInputValue(sp.role_title || sp.roleTitle).toLowerCase();
+              const spHasNonDefaultRole =
+                (Boolean(spRoleLow) && spRoleLow !== 'lawyer' && spRoleLow !== 'staff' && spRoleLow !== 'user') ||
+                (Boolean(spRoleIdLow) && spRoleIdLow !== 'role-advocate' && spRoleIdLow !== 'lawyer') ||
+                (Boolean(spTitleLow) && spTitleLow !== 'litigation advocate' && spTitleLow !== 'advocate');
               const spFlagMs = Date.parse(String(sp.approverFlagsUpdatedAt || '')) || 0;
               const pbMissingApproverFlags =
                 pbUser.is_level1_approver === undefined &&
@@ -420,17 +436,15 @@ export async function syncFirmUsersToHrModule(options?: {
               const shouldMergeApproverFlags =
                 spFlagMs > 0 ||
                 pbMissingApproverFlags ||
-                spMs >= pbMs - 5000;
-              if (
-                spMs >= pbMs - 5000 ||
-                shouldMergeApproverFlags ||
-                (!pbUser.role_id && sp.role_id) ||
-                (!pbUser.role_title && sp.role_title)
-              ) {
-                const preferServerRole =
-                  spMs >= pbMs - 5000 ||
+                effectiveSpMs >= pbMs - 5000;
+              const preferServerRole = Boolean(
+                (spSuperAdminMs > 0 && spSuperAdminMs >= pbMs - 5000) ||
+                  effectiveSpMs >= pbMs - 5000 ||
+                  (pbIsDefaultRole && spHasNonDefaultRole) ||
                   (!pbUser.role_id && sp.role_id) ||
-                  (!pbUser.role_title && sp.role_title);
+                  (!pbUser.role_title && sp.role_title)
+              );
+              if (preferServerRole || shouldMergeApproverFlags) {
                 return {
                   ...pbUser,
                   ...(preferServerRole
@@ -466,6 +480,7 @@ export async function syncFirmUsersToHrModule(options?: {
                           : {}),
                       }
                     : {}),
+                  ...(sp.superAdminUpdatedAt ? { superAdminUpdatedAt: sp.superAdminUpdatedAt } : {}),
                   updatedAt: sp.updatedAt || pbUser.updatedAt,
                 };
               }
@@ -541,13 +556,25 @@ export async function syncFirmUsersToHrModule(options?: {
         const ct = String(apiRes.headers.get('content-type') || '').toLowerCase();
         if (apiRes.ok && ct.includes('application/json')) {
           const json = await apiRes.json().catch(() => null);
+          if (Array.isArray(json?.deletedEmails)) {
+            json.deletedEmails.forEach((em: any) => {
+              const clean = String(em || '').trim().toLowerCase();
+              if (clean && clean !== 'infosightug@gmail.com') deletedEmailSet.add(clean);
+            });
+          }
+          if (Array.isArray(json?.deletedIds)) {
+            json.deletedIds.forEach((id: any) => {
+              const clean = String(id || '').trim();
+              if (clean && clean !== 'user-admin') deletedIdSet.add(clean);
+            });
+          }
           if (Array.isArray(json?.data)) {
             existingEmployeesReadOk = true;
           }
           if (Array.isArray(json?.data) && json.data.length > 0) {
             const currentRows = Array.isArray(existingRes.data) ? [...existingRes.data] : [];
             json.data.forEach((item: any) => {
-              if (!item) return;
+              if (!item || isDeletedUserMatch(item, deletedEmailSet, deletedIdSet)) return;
               const id = String(item.id || '').trim();
               const uid = String(item.user_id || '').trim();
               const em = String(item.email || '').trim().toLowerCase();

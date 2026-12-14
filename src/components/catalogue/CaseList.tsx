@@ -230,10 +230,10 @@ export const CaseList: React.FC = () => {
       {/* Page Title & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
             Litigation Cases
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+          <p className="text-[13px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
             Managing {displayCases.length} matters {userPermissions.canViewAllBranches ? 'across all branches' : `in ${effectiveUser?.branchName || currentUser?.branchName || 'Assigned Branch'}`}
           </p>
         </div>
@@ -341,7 +341,7 @@ export const CaseList: React.FC = () => {
             <select
               value={selectedBranchFilter}
               onChange={(e) => setSelectedBranchFilter(e.target.value)}
-              className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-600 min-h-[38px] flex-1 sm:flex-initial"
+              className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-[13px] text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-600 min-h-[38px] flex-1 sm:flex-initial"
             >
               <option value="all">All Branches</option>
               {branches.map((b) => (
@@ -362,7 +362,7 @@ export const CaseList: React.FC = () => {
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-600 min-h-[38px] flex-1 sm:flex-initial font-medium"
+            className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-[13px] text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-600 min-h-[38px] flex-1 sm:flex-initial font-medium"
           >
             <option value="all">All Statuses ({filteredCases.length})</option>
             <option value="Active">Active ({filteredCases.filter(c => {
@@ -393,7 +393,7 @@ export const CaseList: React.FC = () => {
           <select
             value={divisionFilter}
             onChange={(e) => setDivisionFilter(e.target.value)}
-            className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-600 min-h-[38px] flex-1 sm:flex-initial"
+            className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-[13px] text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-600 min-h-[38px] flex-1 sm:flex-initial"
           >
             <option value="all">All Court Divisions</option>
             <option value="Commercial">Commercial Division</option>
@@ -408,7 +408,7 @@ export const CaseList: React.FC = () => {
             <select
               value={selectedLawyerFilter}
               onChange={(e) => setSelectedLawyerFilter(e.target.value)}
-              className={`w-full border rounded-lg pl-7 pr-3 py-2 text-xs focus:outline-none transition-colors min-h-[38px] ${
+              className={`w-full border rounded-lg pl-7 pr-3 py-2 text-[13px] focus:outline-none transition-colors min-h-[38px] ${
                 selectedLawyerFilter !== 'all'
                   ? 'border-indigo-400 dark:border-indigo-500 bg-indigo-50/50 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-200 font-semibold shadow-2xs'
                   : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:border-blue-600'
@@ -491,8 +491,8 @@ export const CaseList: React.FC = () => {
         <>
         <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead className="bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold uppercase text-[10px] tracking-wider">
+            <table className="w-full text-left text-[13px] leading-snug tabular-nums border-collapse">
+              <thead className="bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold uppercase text-[11.5px] tracking-wider">
                 <tr className="divide-x divide-slate-200/60 dark:divide-slate-800">
                   <th className="py-3.5 px-3 w-12 text-center">No.</th>
                   <th className="py-3.5 px-4">MK File No.</th>

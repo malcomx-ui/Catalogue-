@@ -51,7 +51,11 @@ import {
   isPlaceholderFirmStaffRecord,
   STAFF_EMPLOYEES_UPDATED_EVENT,
 } from '../../lib/staffEmployeeLink';
-import { loadUnifiedDirectory, type UnifiedStaffMember } from '../../lib/staffDirectory';
+import {
+  loadUnifiedDirectory,
+  readDeletedUsersLocally,
+  type UnifiedStaffMember,
+} from '../../lib/staffDirectory';
 import { StaffWelcomeModal } from './StaffWelcomeModal';
 import { EditStaffModal } from './EditStaffModal';
 import { StatusBadge } from '../common/StatusBadge';
@@ -227,19 +231,40 @@ export const AccessRolesManager: React.FC = () => {
 
   const isSuperAdmin = isStrictSuperAdmin(getEffectiveUser(currentUser)) || userPermissions.canManageRoles;
   const canDeleteStaff = isOnlySuperAdmin(getEffectiveUser(currentUser));
-  const visibleUsers = React.useMemo(
-    () =>
-      availableUsers.filter(
-        (u) =>
-          u &&
-          !isPlaceholderFirmStaffRecord(u) &&
-          u.hasUserAccount !== false &&
-          u.has_user_account !== false &&
-          u.isSystemUser !== false &&
-          u.is_system_user !== false
-      ),
-    [availableUsers]
-  );
+  const visibleUsers = React.useMemo(() => {
+    const deletedMarkers = readDeletedUsersLocally();
+    const delEmails = new Set(
+      deletedMarkers.map((d) => String(d?.email || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const delIds = new Set(
+      deletedMarkers.map((d) => String(d?.id || '').trim()).filter(Boolean)
+    );
+    const seenEmails = new Set<string>();
+    const seenIds = new Set<string>();
+    const out: User[] = [];
+    availableUsers.forEach((u) => {
+      if (
+        !u ||
+        isPlaceholderFirmStaffRecord(u) ||
+        u.hasUserAccount === false ||
+        u.has_user_account === false ||
+        u.isSystemUser === false ||
+        u.is_system_user === false
+      ) {
+        return;
+      }
+      const em = String(u.email || '').trim().toLowerCase();
+      const ids = [u.id, u.userId, u.user_id, u.employeeId, u.employee_id]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      if ((em && delEmails.has(em)) || ids.some((id) => delIds.has(id))) return;
+      if ((em && seenEmails.has(em)) || ids.some((id) => seenIds.has(id))) return;
+      if (em) seenEmails.add(em);
+      ids.forEach((id) => seenIds.add(id));
+      out.push(u);
+    });
+    return out;
+  }, [availableUsers]);
 
   const loadNonSystemDirectory = React.useCallback(
     async (forceRefresh = false) => {
@@ -273,6 +298,13 @@ export const AccessRolesManager: React.FC = () => {
   }, [loadNonSystemDirectory]);
 
   const nonSystemEmployees = React.useMemo(() => {
+    const deletedMarkers = readDeletedUsersLocally();
+    const delEmails = new Set(
+      deletedMarkers.map((d) => String(d?.email || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const delIds = new Set(
+      deletedMarkers.map((d) => String(d?.id || '').trim()).filter(Boolean)
+    );
     const sysEmails = new Set(
       visibleUsers.map((u) => String(u.email || '').trim().toLowerCase()).filter(Boolean)
     );
@@ -282,17 +314,25 @@ export const AccessRolesManager: React.FC = () => {
         .map((v) => String(v || '').trim())
         .filter(Boolean)
     );
-    return unifiedDirectoryStaff.filter((m) => {
-      if (!m || isPlaceholderFirmStaffRecord(m)) return false;
-      if (m.isSystemUser || m.hasUserAccount || m.source !== 'employee_only') return false;
+    const seenNonSysEmails = new Set<string>();
+    const seenNonSysIds = new Set<string>();
+    const out: UnifiedStaffMember[] = [];
+    unifiedDirectoryStaff.forEach((m) => {
+      if (!m || isPlaceholderFirmStaffRecord(m)) return;
+      if (m.isSystemUser || m.hasUserAccount || m.source !== 'employee_only') return;
       const em = String(m.email || '').trim().toLowerCase();
-      if (em && sysEmails.has(em)) return false;
       const candidateIds = [m.id, m.employeeId, m.userId]
         .map((v) => String(v || '').trim())
         .filter(Boolean);
-      if (candidateIds.some((id) => sysIds.has(id))) return false;
-      return true;
+      if ((em && delEmails.has(em)) || candidateIds.some((id) => delIds.has(id))) return;
+      if (em && sysEmails.has(em)) return;
+      if (candidateIds.some((id) => sysIds.has(id))) return;
+      if ((em && seenNonSysEmails.has(em)) || candidateIds.some((id) => seenNonSysIds.has(id))) return;
+      if (em) seenNonSysEmails.add(em);
+      candidateIds.forEach((id) => seenNonSysIds.add(id));
+      out.push(m);
     });
+    return out;
   }, [unifiedDirectoryStaff, visibleUsers]);
 
   const totalDirectoryStaffCount = visibleUsers.length + nonSystemEmployees.length;
@@ -872,12 +912,12 @@ NOTIFY pgrst, 'reload schema';`;
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-xl font-bold tracking-tight">Super Admin Security &amp; Access Roles Center</h1>
-                <span className="text-[10px] font-mono font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40 px-2 py-0.5 rounded-full uppercase">
+                <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">Super Admin Security &amp; Access Roles Center</h1>
+                <span className="text-[11px] font-mono font-semibold bg-amber-400/20 text-amber-300 border border-amber-400/40 px-2 py-0.5 rounded-full uppercase">
                   Sole Super Admin Authority
                 </span>
               </div>
-              <p className="text-xs text-slate-300 mt-1 max-w-2xl leading-relaxed">
+              <p className="text-[13px] text-slate-300 mt-1 max-w-2xl leading-relaxed">
                 Provision staff credentials, assign access roles and regional stations, restrict Branch Administrators to their local branch, and audit system security.
               </p>
             </div>
@@ -970,7 +1010,7 @@ NOTIFY pgrst, 'reload schema';`;
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Firm Staff Accounts &amp; Access Control</h2>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Firm Staff Accounts &amp; Access Control</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Create staff accounts with login credentials, reassign roles or regional stations directly, and manage account status.
               </p>
@@ -1094,8 +1134,8 @@ NOTIFY pgrst, 'reload schema';`;
 
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs hover:shadow-md transition-shadow overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold uppercase text-[10px] tracking-wider">
+              <table className="w-full text-left text-[13px] leading-snug tabular-nums">
+                <thead className="bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold uppercase text-[11.5px] tracking-wider">
                   <tr className="divide-x divide-slate-200/60 dark:divide-slate-700/60">
                     <th className="py-3.5 px-4">Staff Name &amp; Contact</th>
                     <th className="py-3.5 px-4">Assigned Role</th>
@@ -1110,21 +1150,36 @@ NOTIFY pgrst, 'reload schema';`;
                       const isSelf = user.id === currentUser?.id;
                       const isPrimaryOwner = user.email.toLowerCase() === 'infosightug@gmail.com';
                       const isRowUpdating = updatingUserId === user.id;
+                      const explicitRoleId = sanitizeRoleInputValue(user.roleId || user.role_id);
+                      const explicitRoleTitle = sanitizeRoleInputValue(user.roleTitle || (user as any).role_title);
                       const normalizedMeta = resolveUserRoleMeta(
                         user.role,
-                        user.roleId,
+                        explicitRoleId || undefined,
                         user.isSuperAdmin,
                         user.email,
-                        user.roleTitle
+                        explicitRoleTitle || undefined
                       );
                       const resolvedRoleValue =
-                        user.roleId?.startsWith('role-custom-') && roles.some((r) => r.id === user.roleId)
-                          ? user.roleId
+                        explicitRoleId &&
+                        explicitRoleId !== 'role-advocate' &&
+                        roles.some((r) => r.id === explicitRoleId)
+                          ? explicitRoleId
                           : roles.some((r) => r.id === normalizedMeta.roleId)
                           ? normalizedMeta.roleId
-                          : roles.some((r) => r.id === user.roleId)
-                          ? user.roleId!
-                          : 'role-advocate';
+                          : explicitRoleId && roles.some((r) => r.id === explicitRoleId)
+                          ? explicitRoleId
+                          : explicitRoleId || normalizedMeta.roleId || 'role-advocate';
+                      const matchedRoleDef = roles.find((r) => r.id === resolvedRoleValue);
+                      const displayRoleLabel =
+                        (explicitRoleTitle &&
+                        !(
+                          resolvedRoleValue !== 'role-advocate' &&
+                          explicitRoleTitle.toLowerCase() === 'litigation advocate'
+                        )
+                          ? explicitRoleTitle
+                          : '') ||
+                        matchedRoleDef?.name ||
+                        resolveRoleDisplayTitle(user.role, explicitRoleTitle, resolvedRoleValue);
                       const resolvedBranchValue =
                         branches.some((b) => b.id === user.branchId)
                           ? user.branchId
@@ -1155,17 +1210,19 @@ NOTIFY pgrst, 'reload schema';`;
                                 onChange={(e) => handleInlineRoleChange(user, e.target.value)}
                                 className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-700 dark:text-slate-200 font-medium disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-500"
                               >
+                                {!matchedRoleDef && resolvedRoleValue && (
+                                  <option value={resolvedRoleValue}>{displayRoleLabel}</option>
+                                )}
                                 {roles.map((r) => (
                                   <option key={r.id} value={r.id}>{r.name}</option>
                                 ))}
                               </select>
                               <div>
                                 <span className={`inline-block text-[10px] font-medium px-2.5 py-0.5 rounded-full border ${getUserRoleBadge(resolvedRoleValue)}`}>
-                                  {resolveRoleDisplayTitle(user.role, user.roleTitle, resolvedRoleValue)}
+                                  {displayRoleLabel}
                                 </span>
                                 {(() => {
                                   const displayJobTitle = sanitizeRoleInputValue(user.jobTitle || user.job_title);
-                                  const displayRoleLabel = resolveRoleDisplayTitle(user.role, user.roleTitle, resolvedRoleValue);
                                   if (!displayJobTitle || displayJobTitle.toLowerCase() === displayRoleLabel.toLowerCase()) {
                                     return null;
                                   }
@@ -1370,7 +1427,7 @@ NOTIFY pgrst, 'reload schema';`;
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Firm Access Roles &amp; Permission Tiers</h2>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Firm Access Roles &amp; Permission Tiers</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Branch Administrators are strictly isolated to their own branch and cannot access firm-wide analytics, roles, or system configuration.
               </p>
@@ -1451,7 +1508,7 @@ NOTIFY pgrst, 'reload schema';`;
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Regional Branch Registry</h2>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Regional Branch Registry</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">Managing {branches.length} active regional circuit offices across Uganda.</p>
             </div>
             <button
@@ -1550,7 +1607,7 @@ NOTIFY pgrst, 'reload schema';`;
           <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs hover:shadow-md transition-shadow space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Supabase Row Level Security (RLS)</h2>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Supabase Row Level Security (RLS)</h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Branch Administrators are strictly scoped to rows matching their assigned <code className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 px-1.5 py-0.5 rounded">branch_id</code>. Only Managing Partners / Super Admins have cross-branch privileges.
                 </p>
@@ -1769,7 +1826,7 @@ NOTIFY pgrst, 'reload schema';`;
                   <Plus className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-base font-bold">
+                  <h2 className="text-base font-semibold">
                     {provisioningEmployeeId ? 'Grant System Access to Employee' : 'Add New Staff Account'}
                   </h2>
                   <p className="text-xs text-slate-300">
@@ -2086,7 +2143,7 @@ NOTIFY pgrst, 'reload schema';`;
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-2xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-lg overflow-hidden">
             <div className="bg-slate-900 p-4 text-white flex items-center justify-between">
-              <h2 className="text-base font-bold">Create Custom Access Role</h2>
+              <h2 className="text-base font-semibold">Create Custom Access Role</h2>
               <button type="button" onClick={() => setIsRoleModalOpen(false)} className="text-slate-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>
@@ -2151,7 +2208,7 @@ NOTIFY pgrst, 'reload schema';`;
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-2xs flex items-center justify-center p-3 sm:p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-md overflow-hidden">
             <div className="bg-slate-900 p-4 text-white flex items-center justify-between">
-              <h2 className="text-base font-bold">Provision New Branch Station</h2>
+              <h2 className="text-base font-semibold">Provision New Branch Station</h2>
               <button type="button" onClick={() => setIsBranchModalOpen(false)} className="text-slate-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>

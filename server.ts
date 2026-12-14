@@ -1493,6 +1493,27 @@ function upsertMirroredEmployeesToDb(
   }
 }
 
+function isExplicitNonDefaultRoleServer(
+  roleVal?: any,
+  roleIdVal?: any,
+  roleTitleVal?: any
+): boolean {
+  const r = sanitizeRoleValueServer(roleVal).toLowerCase();
+  const rid = sanitizeRoleValueServer(roleIdVal).toLowerCase();
+  const rt = sanitizeRoleValueServer(roleTitleVal).toLowerCase();
+  const isDefaultRole = !r || r === 'lawyer' || r === 'staff' || r === 'user';
+  const isDefaultRoleId =
+    !rid || rid === 'role-advocate' || rid === 'lawyer' || rid === 'staff' || rid === 'user';
+  const isDefaultRoleTitle =
+    !rt ||
+    rt === 'litigation advocate' ||
+    rt === 'advocate' ||
+    rt === 'lawyer' ||
+    rt === 'staff' ||
+    rt === 'user';
+  return !isDefaultRole || !isDefaultRoleId || !isDefaultRoleTitle;
+}
+
 function upsertMirroredUsersToDb(pbUsers: any[]): void {
   if (!Array.isArray(pbUsers) || pbUsers.length === 0) return;
   try {
@@ -1521,11 +1542,26 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
         p.branch_name || p.branchName || p.branch
       );
       const fullName = String(p.full_name || p.name || em.split('@')[0] || 'Firm Staff').trim();
-      const idx = existing.findIndex(
-        (u: any) =>
-          (em && String(u?.email || '').trim().toLowerCase() === em) ||
-          (pid && String(u?.id || '').trim() === pid)
-      );
+      const matchingIndices: number[] = [];
+      existing.forEach((u: any, i: number) => {
+        const uEm = String(u?.email || '').trim().toLowerCase();
+        const uId = String(u?.id || '').trim();
+        const uPbId = String(u?.pbUserId || '').trim();
+        if (
+          (em && uEm === em) ||
+          (pid && (uId === pid || uPbId === pid))
+        ) {
+          matchingIndices.push(i);
+        }
+      });
+      const idx = matchingIndices.length > 0 ? matchingIndices[0] : -1;
+      // Remove any secondary duplicate rows in db.users matching this same user ID or email
+      if (matchingIndices.length > 1) {
+        for (let j = matchingIndices.length - 1; j >= 1; j -= 1) {
+          existing.splice(matchingIndices[j], 1);
+        }
+        changed = true;
+      }
       const dob = p.date_of_birth || p.birth_date || p.dob || p.birthday || undefined;
 
       if (idx >= 0) {
@@ -1534,13 +1570,15 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
         const pbUpdatedMs = Date.parse(String(p.updated || p.updated_at || '')) || 0;
         const cleanPrevRoleInput = sanitizeRoleValueServer(prev.roleId || prev.role_id || prev.role);
         const cleanPrevTitleInput = sanitizeRoleValueServer(prev.roleTitle || prev.role_title);
-        const pbHasExplicitRole = Boolean(
-          sanitizeRoleValueServer(p.role_id) ||
-            (cleanPbRoleInput &&
-              cleanPbRoleInput.toLowerCase() !== 'lawyer' &&
-              cleanPbRoleInput.toLowerCase() !== 'staff' &&
-              cleanPbRoleInput.toLowerCase() !== 'user') ||
-            cleanPbRoleTitleInput
+        const pbHasExplicitRole = isExplicitNonDefaultRoleServer(
+          p.role,
+          p.role_id,
+          p.role_title
+        );
+        const prevHasNonDefaultRole = isExplicitNonDefaultRoleServer(
+          prev.role,
+          prev.roleId || prev.role_id,
+          prev.roleTitle || prev.role_title
         );
         const prevSuperAdminMs = Date.parse(String(prev.superAdminUpdatedAt || '')) || 0;
         const effectivePrevMs = Math.max(prevUpdatedMs, prevSuperAdminMs);
@@ -1548,7 +1586,7 @@ function upsertMirroredUsersToDb(pbUsers: any[]): void {
           (cleanPrevRoleInput || cleanPrevTitleInput) &&
             (effectivePrevMs > pbUpdatedMs + 2000 ||
               (prevSuperAdminMs > 0 && prevSuperAdminMs >= pbUpdatedMs - 5000) ||
-              !pbHasExplicitRole)
+              (!pbHasExplicitRole && prevHasNonDefaultRole))
         );
         const resolvedRMeta = preferPrevRole
           ? resolveCanonicalRole(cleanPrevRoleInput, cleanPrevTitleInput, prev.isSuperAdmin ?? p.is_super_admin, em)
@@ -6094,10 +6132,17 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
           verifiedPbActor.email
         )
       : null;
-    // PocketBase `users` listRule can restrict regular user tokens (returning 1 or a partial subset of rows)
-    // when no `_superusers` admin token is configured. Only treat a users response as authoritative for
-    // pruning db.users into deletedUsers when a verified `_superusers` token was used.
-    const isAuthoritativePbList = Boolean(pbUsersResult.ok && superuserToken);
+    // PocketBase `users` listRule can restrict regular user tokens (returning 1 row) when no `_superusers`
+    // admin token is configured. Treat a live PocketBase list as authoritative when using `_superusers` OR
+    // when a verified Super Admin received multiple live rows (> 1 proves listRule did not restrict to self).
+    const isAuthoritativePbList = Boolean(
+      pbUsersResult.ok &&
+        (superuserToken || (verifiedRoleMeta?.isSuperAdmin && pbUsers.length > 1))
+    );
+    const isAuthoritativePbEmployees = Boolean(
+      pbEmployeesResult.ok &&
+        (superuserToken || (verifiedRoleMeta?.isSuperAdmin && pbEmployees.length > 1))
+    );
 
     // Mirror verified PocketBase users & employees into central firm_database.json so non-super-admin
     // devices (e.g. Janet on another computer) always have the full firm directory even without PB admin env vars.
@@ -6106,7 +6151,7 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
     }
     if (Array.isArray(pbEmployees) && pbEmployees.length > 0) {
       upsertMirroredEmployeesToDb(pbEmployees, {
-        pruneMissing: Boolean(superuserToken),
+        pruneMissing: isAuthoritativePbEmployees,
       });
     }
 
@@ -6294,6 +6339,19 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       const em = String(p.email || '').trim().toLowerCase();
       if (!em || em === 'staff@mkadvocates.ug') return;
       if (isRecentlyDeletedUser(p.id, em) || isPersistedDeletedUser(db, p.id, em)) return;
+      // Deduplicate: if an earlier entry exists in mergedByEmail with the same user ID or employee_id under a different email, remove it
+      const pidStr = String(p.id || '').trim();
+      const pEmpIdStr = String(p.employee_id || p.employeeId || '').trim();
+      if (pidStr || pEmpIdStr) {
+        for (const [existingEm, existingRec] of mergedByEmail.entries()) {
+          if (existingEm === em) continue;
+          const exId = String(existingRec?.id || '').trim();
+          const exEmpId = String(existingRec?.employee_id || existingRec?.employeeId || '').trim();
+          if ((pidStr && exId === pidStr) || (pEmpIdStr && exEmpId === pEmpIdStr)) {
+            mergedByEmail.delete(existingEm);
+          }
+        }
+      }
       const prev = dbUsersByEmail.get(em) || (p.id ? dbUsersById.get(String(p.id)) : undefined) || {};
       const matchedEmp =
         (p.id ? empByUserId.get(String(p.id)) : undefined) ||
@@ -6302,13 +6360,10 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       const rawPbRole = sanitizeRoleValueServer(p.role);
       const rawPbRoleId = sanitizeRoleValueServer(p.role_id);
       const rawPbRoleTitle = sanitizeRoleValueServer(p.role_title);
-      const pbHasExplicitRole = Boolean(
-        rawPbRoleId ||
-          (rawPbRole &&
-            rawPbRole.toLowerCase() !== 'lawyer' &&
-            rawPbRole.toLowerCase() !== 'staff' &&
-            rawPbRole.toLowerCase() !== 'user') ||
-          rawPbRoleTitle
+      const pbHasExplicitRole = isExplicitNonDefaultRoleServer(
+        rawPbRole,
+        rawPbRoleId,
+        rawPbRoleTitle
       );
       const prevUpdatedMs = Date.parse(String(prev.updatedAt || prev.updated_at || '')) || 0;
       const pbUpdatedMs = Date.parse(String(p.updated || p.updated_at || '')) || 0;
@@ -6316,23 +6371,18 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
       const prevRoleIdClean = sanitizeRoleValueServer(prev.roleId || prev.role_id);
       const prevRoleClean = sanitizeRoleValueServer(prev.role);
       const prevRoleTitleClean = sanitizeRoleValueServer(prev.roleTitle || prev.role_title);
-      const prevHasExplicitRole = Boolean(
-        prevRoleIdClean ||
-          (prevRoleClean &&
-            prevRoleClean.toLowerCase() !== 'lawyer' &&
-            prevRoleClean.toLowerCase() !== 'staff' &&
-            prevRoleClean.toLowerCase() !== 'user') ||
-          prevRoleTitleClean
+      const prevHasAnyRole = Boolean(prevRoleIdClean || prevRoleClean || prevRoleTitleClean);
+      const prevHasExplicitRole = isExplicitNonDefaultRoleServer(
+        prevRoleClean,
+        prevRoleIdClean,
+        prevRoleTitleClean
       );
       const empRoleIdClean = sanitizeRoleValueServer(matchedEmp?.role_id || matchedEmp?.role);
       const empRoleTitleClean = sanitizeRoleValueServer(matchedEmp?.role_title);
-      const empHasExplicitRole = Boolean(
-        sanitizeRoleValueServer(matchedEmp?.role_id) ||
-          (empRoleIdClean &&
-            empRoleIdClean.toLowerCase() !== 'lawyer' &&
-            empRoleIdClean.toLowerCase() !== 'staff' &&
-            empRoleIdClean.toLowerCase() !== 'user') ||
-          empRoleTitleClean
+      const empHasExplicitRole = isExplicitNonDefaultRoleServer(
+        matchedEmp?.role,
+        matchedEmp?.role_id,
+        matchedEmp?.role_title
       );
       const prevSuperAdminMs = Date.parse(String(prev.superAdminUpdatedAt || '')) || 0;
       const effectivePrevMs = Math.max(prevUpdatedMs, prevSuperAdminMs);
@@ -6341,14 +6391,15 @@ app.get(['/api/profiles', '/api/users/profiles'], async (req: Request, res: Resp
         matchedEmp &&
           empHasExplicitRole &&
           !pbHasExplicitRole &&
-          !prevHasExplicitRole
+          !prevHasExplicitRole &&
+          !(prevSuperAdminMs > 0 && prevHasAnyRole)
       );
       const preferDbUserRole = Boolean(
         !preferEmpRole &&
-          prevHasExplicitRole &&
-          (effectivePrevMs >= pbUpdatedMs - 5000 ||
-            (prevSuperAdminMs > 0 && prevSuperAdminMs >= pbUpdatedMs - 5000) ||
-            !pbHasExplicitRole)
+          prevHasAnyRole &&
+          ((prevSuperAdminMs > 0 && prevSuperAdminMs >= pbUpdatedMs - 5000) ||
+            (prevHasExplicitRole && (effectivePrevMs >= pbUpdatedMs - 5000 || !pbHasExplicitRole)) ||
+            effectivePrevMs > pbUpdatedMs + 2000)
       );
 
       const effectiveRoleId = preferEmpRole
@@ -6964,9 +7015,13 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
     const authMode = suToken ? 'superuser' : 'forwarded_user';
     const pbEmployeesRes = await pbListCollectionWithMeta<any>('employees', effectiveToken);
     const pbEmployees = pbEmployeesRes.items;
+    const isAuthoritativePbEmployees = Boolean(
+      pbEmployeesRes.ok &&
+        (suToken || (actorRole.isSuperAdmin && pbEmployees.length > 1))
+    );
     if (pbEmployeesRes.ok && pbEmployees.length > 0) {
       upsertMirroredEmployeesToDb(pbEmployees, {
-        pruneMissing: Boolean(suToken),
+        pruneMissing: isAuthoritativePbEmployees,
       });
     }
     const db = readDatabase();
@@ -7113,30 +7168,29 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
       // Align assigned role between employee record and linked dbUser using timestamps + explicit role check
       const empUpdatedMs = Date.parse(String(next.updated || next.updated_at || '')) || 0;
       const userUpdatedMs = Date.parse(String(linkedDbUser?.updatedAt || linkedDbUser?.updated_at || '')) || 0;
+      const userSuperAdminMs = Date.parse(String(linkedDbUser?.superAdminUpdatedAt || '')) || 0;
+      const effectiveUserMs = Math.max(userUpdatedMs, userSuperAdminMs);
       const empRoleIdClean = sanitizeRoleValueServer(next.role_id || next.role);
       const empRoleTitleClean = sanitizeRoleValueServer(next.role_title);
-      const empHasExplicitRole = Boolean(
-        sanitizeRoleValueServer(next.role_id) ||
-          (empRoleIdClean &&
-            empRoleIdClean.toLowerCase() !== 'lawyer' &&
-            empRoleIdClean.toLowerCase() !== 'staff' &&
-            empRoleIdClean.toLowerCase() !== 'user') ||
-          empRoleTitleClean
+      const empHasExplicitRole = isExplicitNonDefaultRoleServer(
+        next.role,
+        next.role_id,
+        next.role_title
       );
       const userRoleIdClean = sanitizeRoleValueServer(linkedDbUser?.roleId || linkedDbUser?.role_id || linkedDbUser?.role);
       const userRoleTitleClean = sanitizeRoleValueServer(linkedDbUser?.roleTitle || linkedDbUser?.role_title);
-      const userHasExplicitRole = Boolean(
-        sanitizeRoleValueServer(linkedDbUser?.roleId || linkedDbUser?.role_id) ||
-          (userRoleIdClean &&
-            userRoleIdClean.toLowerCase() !== 'lawyer' &&
-            userRoleIdClean.toLowerCase() !== 'staff' &&
-            userRoleIdClean.toLowerCase() !== 'user') ||
-          userRoleTitleClean
+      const userHasAnyRole = Boolean(userRoleIdClean || userRoleTitleClean);
+      const userHasExplicitRole = isExplicitNonDefaultRoleServer(
+        linkedDbUser?.role,
+        linkedDbUser?.roleId || linkedDbUser?.role_id,
+        linkedDbUser?.roleTitle || linkedDbUser?.role_title
       );
       const preferUserRole = Boolean(
         linkedDbUser &&
-          userHasExplicitRole &&
-          (userUpdatedMs > empUpdatedMs + 2000 || !empHasExplicitRole)
+          userHasAnyRole &&
+          ((userSuperAdminMs > 0 && userSuperAdminMs >= empUpdatedMs - 5000) ||
+            (userHasExplicitRole && (effectiveUserMs >= empUpdatedMs - 5000 || !empHasExplicitRole)) ||
+            effectiveUserMs > empUpdatedMs + 2000)
       );
       if (preferUserRole) {
         const uMeta = resolveCanonicalRole(userRoleIdClean, userRoleTitleClean, linkedDbUser?.isSuperAdmin, em);
@@ -7220,15 +7274,35 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
     (pbEmployees || []).forEach((emp) => mergeEmpRecord(emp, true));
 
     const filtered = Array.from(mergedByKey.values());
+    const empDeletedEmails = Array.from(
+      new Set(
+        (db.deletedUsers || [])
+          .map((d: any) => String(d?.email || '').trim().toLowerCase())
+          .filter((em: string) => em && em !== 'infosightug@gmail.com')
+      )
+    );
+    const empDeletedIds = Array.from(
+      new Set(
+        (db.deletedUsers || [])
+          .map((d: any) => String(d?.id || '').trim())
+          .filter((id: string) => id && id !== 'user-admin')
+      )
+    );
 
     return res.json({
       success: true,
       data: filtered,
-      authoritative: Boolean(pbEmployeesRes.ok && (suToken || (actorRole.isSuperAdmin && pbEmployees.length > 0))),
+      authoritative: isAuthoritativePbEmployees,
       authMode,
       pbOk: pbEmployeesRes.ok,
       pbStatus: pbEmployeesRes.status,
-      source: pbEmployeesRes.ok ? 'pocketbase_merged' : 'server_mirror',
+      deletedEmails: empDeletedEmails,
+      deletedIds: empDeletedIds,
+      source: isAuthoritativePbEmployees
+        ? 'pocketbase_authoritative'
+        : pbEmployeesRes.ok
+        ? 'pocketbase_merged'
+        : 'server_mirror',
     });
   } catch (err: any) {
     return res.status(500).json({

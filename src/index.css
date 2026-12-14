@@ -3,9 +3,28 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-sans: 'DM Sans', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Balanced Enterprise ERP Typography Scale */
+  --text-xs: 0.78125rem;          /* 12.5px — table rows, badges, subtitles */
+  --text-xs--line-height: 1.4;
+  --text-sm: 0.84375rem;          /* 13.5px — body copy, inputs, selects, buttons */
+  --text-sm--line-height: 1.45;
+  --text-base: 0.9375rem;         /* 15px — section & card titles */
+  --text-base--line-height: 1.45;
+  --text-lg: 1rem;                /* 16px — primary section & modal titles */
+  --text-lg--line-height: 1.4;
+  --text-xl: 1.25rem;             /* 20px — page headings */
+  --text-xl--line-height: 1.3;
+  --text-2xl: 1.375rem;           /* 22px — primary page / banner headings */
+  --text-2xl--line-height: 1.25;
+  --text-3xl: 1.625rem;           /* 26px — executive KPI figures */
+  --text-3xl--line-height: 1.2;
+  --text-4xl: 1.875rem;           /* 30px — highlight counters */
+  --text-4xl--line-height: 1.15;
+
   --color-mk-navy: #1D2D3E;
   --color-mk-royal: #0070F2;
   --color-mk-navy-mid: #0057D2;
@@ -22,9 +41,20 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-display: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-sans: 'DM Sans', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    /* Semantic Enterprise ERP Typography Tokens */
+    --erp-text-page: 1.3125rem;         /* 21px */
+    --erp-text-section: 0.96875rem;     /* 15.5px */
+    --erp-text-body: 0.84375rem;        /* 13.5px */
+    --erp-text-table-head: 0.71875rem;  /* 11.5px */
+    --erp-text-table-cell: 0.8125rem;   /* 13px */
+    --erp-leading-body: 1.45;
+    --erp-tracking-heading: -0.015em;
+    --erp-tracking-table-head: 0.045em;
+
     --mk-navy: #1D2D3E;
     --mk-royal: #0070F2;
     --mk-navy-mid: #0057D2;
@@ -40,23 +70,85 @@
 
   body {
     font-family: var(--font-sans);
+    font-size: var(--erp-text-body);
+    line-height: var(--erp-leading-body);
+    font-optical-sizing: auto;
+    text-rendering: optimizeLegibility;
     background-color: #F5F6F7;
     color: #1D2D3E;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
-  h1, h2, h3, h4 {
-    font-family: var(--font-display);
+  html.dark body {
+    letter-spacing: 0.005em;
   }
 
-  /* Enforce vertical alignment across all data tables, dates, and numeric controls */
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: var(--erp-tracking-heading);
+    text-wrap: balance;
+  }
+
+  h1 {
+    font-size: var(--erp-text-page);
+    line-height: 1.28;
+  }
+
+  h2 {
+    font-size: var(--erp-text-section);
+    line-height: 1.38;
+  }
+
+  h3 {
+    font-size: 0.90625rem;
+    line-height: 1.4;
+  }
+
+  input,
+  select,
+  textarea,
+  button {
+    font-family: inherit;
+    line-height: var(--erp-leading-body);
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: var(--erp-text-body);
+  }
+
+  /* Enforce enterprise ERP table rhythm & tabular numeric alignment */
+  table {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+    line-height: 1.42;
+  }
+
+  thead th {
+    font-size: var(--erp-text-table-head);
+    font-weight: 600;
+    letter-spacing: var(--erp-tracking-table-head);
+    line-height: 1.35;
+  }
+
+  tbody td {
+    line-height: 1.42;
+  }
+
   table,
   th,
   td,
+  time,
+  code,
+  kbd,
+  samp,
   input[type="number"],
   input[type="date"],
-  time {
+  input[type="time"],
+  [data-numeric="true"] {
     font-variant-numeric: tabular-nums;
   }
 }
@@ -73,6 +165,7 @@
   font-family: var(--font-sans);
 }
 
+.font-mono,
 .font-mono-legal {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -80,10 +173,19 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
 }
 
 .font-serif-legal {
-  font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+  font-family: Georgia, 'Times New Roman', serif;
+}
+
+/* Enterprise ERP minimum legibility floor: lift legacy micro-text utilities to crisp 11.5px */
+.text-\[9px\],
+.text-\[10px\],
+.text-\[10\.5px\] {
+  font-size: 0.71875rem;
+  line-height: 1.35;
 }
 
 /* Custom smooth scrollbar blended with SAP Fiori Horizon slate */

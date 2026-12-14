@@ -48,14 +48,21 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
   const [oldPassword, setOldPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const initialRoleId = (() => {
-    if (user.roleId?.startsWith('role-custom-') && roles.some((r) => r.id === user.roleId)) {
-      return user.roleId;
+    const explicitId = sanitizeRoleInputValue(user.roleId || (user as any).role_id);
+    if (explicitId && explicitId !== 'role-advocate' && roles.some((r) => r.id === explicitId)) {
+      return explicitId;
     }
-    const meta = resolveUserRoleMeta(user.role, user.roleId, user.isSuperAdmin, user.email, user.roleTitle);
+    const meta = resolveUserRoleMeta(
+      user.role,
+      explicitId || undefined,
+      user.isSuperAdmin,
+      user.email,
+      user.roleTitle
+    );
     if (roles.some((r) => r.id === meta.roleId)) {
       return meta.roleId;
     }
-    return user.roleId || roles.find((r) => r.id === 'role-advocate')?.id || 'role-advocate';
+    return explicitId || roles.find((r) => r.id === 'role-advocate')?.id || 'role-advocate';
   })();
   const [roleId, setRoleId] = useState(initialRoleId);
   const [roleTitle, setRoleTitle] = useState(() => {
@@ -471,6 +478,11 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
                   }}
                   className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 disabled:opacity-60 focus:outline-none focus:border-slate-900 dark:focus:border-slate-400"
                 >
+                  {!roles.some((r) => r.id === roleId) && roleId && (
+                    <option value={roleId}>
+                      {sanitizeRoleInputValue(roleTitle || user.roleTitle) || roleId}
+                    </option>
+                  )}
                   {roles.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name}

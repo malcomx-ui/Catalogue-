@@ -825,7 +825,11 @@ export function mergeUnifiedStaffRecords(
     const lastName = String(ov.last_name || e.last_name || '').trim() || split.last_name;
 
     const ovUpdatedMs = Date.parse(String(ov.updated_at || ov.updatedAt || '')) || 0;
+    const ovSuperAdminMs = Date.parse(String(ov.superAdminUpdatedAt || '')) || 0;
+    const effectiveOvMs = Math.max(ovUpdatedMs, ovSuperAdminMs);
     const userUpdatedMs = Date.parse(String(u.updatedAt || u.updated || u.updated_at || '')) || 0;
+    const userSuperAdminMs = Date.parse(String(u.superAdminUpdatedAt || '')) || 0;
+    const effectiveUserMs = Math.max(userUpdatedMs, userSuperAdminMs);
     const empRowUpdatedMs = Date.parse(String(e.updated || e.updated_at || e.updatedAt || '')) || 0;
 
     const rawUserRole = sanitizeRoleInputValue(u.role);
@@ -838,26 +842,38 @@ export function mergeUnifiedStaffRecords(
     const rawEmpRoleId = sanitizeRoleInputValue(e.role_id || e.roleId);
     const rawEmpTitle = sanitizeRoleInputValue(e.role_title);
 
-    const userHasExplicitNonFallbackRole = Boolean(
-      rawUserRoleId ||
-        rawUserTitle ||
-        (rawUserRole &&
-          rawUserRole.toLowerCase() !== 'lawyer' &&
-          rawUserRole.toLowerCase() !== 'staff' &&
-          rawUserRole.toLowerCase() !== 'user')
-    );
+    const isNonDefaultRoleValue = (r: string, rid: string, rt: string): boolean => {
+      const rl = r.toLowerCase();
+      const ridl = rid.toLowerCase();
+      const rtl = rt.toLowerCase();
+      const defaultR = !rl || rl === 'lawyer' || rl === 'staff' || rl === 'user';
+      const defaultRid = !ridl || ridl === 'role-advocate' || ridl === 'lawyer' || ridl === 'staff' || ridl === 'user';
+      const defaultRt =
+        !rtl || rtl === 'litigation advocate' || rtl === 'advocate' || rtl === 'lawyer' || rtl === 'staff' || rtl === 'user';
+      return !defaultR || !defaultRid || !defaultRt;
+    };
 
-    const empHasExplicitRole = Boolean(rawEmpRole || rawEmpRoleId || rawEmpTitle);
+    const userHasExplicitNonFallbackRole = isNonDefaultRoleValue(rawUserRole, rawUserRoleId, rawUserTitle);
+    const empHasExplicitRole = isNonDefaultRoleValue(rawEmpRole, rawEmpRoleId, rawEmpTitle);
     const ovHasRole = Boolean(rawOvRole || rawOvRoleId || rawOvTitle);
-    const preferOvRole =
+    const ovHasNonDefaultRole = isNonDefaultRoleValue(rawOvRole, rawOvRoleId, rawOvTitle);
+    const userHasSuperAdminRoleEdit = Boolean(
+      userSuperAdminMs > 0 &&
+        (rawUserRole || rawUserRoleId || rawUserTitle) &&
+        userSuperAdminMs >= Math.max(effectiveOvMs, empRowUpdatedMs) - 5000
+    );
+    const preferOvRole = Boolean(
       ovHasRole &&
-      (ovUpdatedMs >= Math.max(userUpdatedMs, empRowUpdatedMs) - 5000 ||
-        (!userHasExplicitNonFallbackRole && !rawUserTitle && !empHasExplicitRole));
+        !userHasSuperAdminRoleEdit &&
+        (effectiveOvMs >= Math.max(effectiveUserMs, empRowUpdatedMs) - 5000 ||
+          (ovHasNonDefaultRole && !userHasExplicitNonFallbackRole && !empHasExplicitRole))
+    );
     const preferEmpRole = Boolean(
       !preferOvRole &&
+        !userHasSuperAdminRoleEdit &&
         empHasExplicitRole &&
-        ((!hasAccountFlag && empRowUpdatedMs > 0 && empRowUpdatedMs > userUpdatedMs + 2000) ||
-          (!userHasExplicitNonFallbackRole && !rawUserTitle))
+        ((!hasAccountFlag && empRowUpdatedMs > 0 && empRowUpdatedMs > effectiveUserMs + 2000) ||
+          !userHasExplicitNonFallbackRole)
     );
 
     const explicitRoleTitleHint = String(
@@ -1575,31 +1591,48 @@ export async function loadUnifiedDirectory(options?: {
                     const existingDob = extractDobFromRecord(existingPb);
                     const serverDob = extractDobFromRecord(p);
                     const serverMs = Date.parse(String(p.updatedAt || p.updated_at || '')) || 0;
+                    const serverSuperAdminMs = Date.parse(String(p.superAdminUpdatedAt || '')) || 0;
+                    const effectiveServerMs = Math.max(serverMs, serverSuperAdminMs);
                     const pbMs = Date.parse(String(existingPb?.updated || existingPb?.updated_at || '')) || 0;
+                    const pbRoleLow = sanitizeRoleInputValue(existingPb?.role).toLowerCase();
+                    const pbRoleIdLow = sanitizeRoleInputValue(existingPb?.role_id || existingPb?.roleId).toLowerCase();
+                    const pbTitleLow = sanitizeRoleInputValue(existingPb?.role_title || existingPb?.roleTitle).toLowerCase();
+                    const existingPbIsDefaultRole =
+                      (!pbRoleLow || pbRoleLow === 'lawyer' || pbRoleLow === 'staff' || pbRoleLow === 'user') &&
+                      (!pbRoleIdLow || pbRoleIdLow === 'role-advocate' || pbRoleIdLow === 'lawyer') &&
+                      (!pbTitleLow || pbTitleLow === 'litigation advocate' || pbTitleLow === 'advocate');
+                    const pRoleLow = sanitizeRoleInputValue(p.role).toLowerCase();
+                    const pRoleIdLow = sanitizeRoleInputValue(p.role_id || p.roleId).toLowerCase();
+                    const pTitleLow = sanitizeRoleInputValue(p.role_title || p.roleTitle).toLowerCase();
+                    const serverHasNonDefaultRole =
+                      (Boolean(pRoleLow) && pRoleLow !== 'lawyer' && pRoleLow !== 'staff' && pRoleLow !== 'user') ||
+                      (Boolean(pRoleIdLow) && pRoleIdLow !== 'role-advocate' && pRoleIdLow !== 'lawyer') ||
+                      (Boolean(pTitleLow) && pTitleLow !== 'litigation advocate' && pTitleLow !== 'advocate');
                     const preferServerSuspension =
                       p.is_suspended !== undefined &&
-                      (serverMs >= pbMs - 5000 || existingPb?.is_suspended === undefined);
+                      (effectiveServerMs >= pbMs - 5000 || existingPb?.is_suspended === undefined);
                     const serverFlagMs = Date.parse(String(p.approverFlagsUpdatedAt || '')) || 0;
                     const pbMissingApproverFlags =
                       existingPb?.is_level1_approver === undefined &&
                       existingPb?.is_level2_approver === undefined &&
                       existingPb?.is_final_approver === undefined;
                     const preferServerApproverFlags = serverFlagMs > 0 || pbMissingApproverFlags;
+                    const preferServerRole = Boolean(
+                      (serverSuperAdminMs > 0 && serverSuperAdminMs >= pbMs - 5000) ||
+                        effectiveServerMs >= pbMs - 5000 ||
+                        (existingPbIsDefaultRole && serverHasNonDefaultRole) ||
+                        (!existingPb?.role_id && p.role_id) ||
+                        (!existingPb?.role_title && p.role_title)
+                    );
                     if (
-                      serverMs >= pbMs - 5000 ||
+                      preferServerRole ||
                       preferServerSuspension ||
                       preferServerApproverFlags ||
-                      (!existingPb?.role_id && p.role_id) ||
-                      (!existingPb?.role_title && p.role_title) ||
                       (!existingDob && serverDob)
                     ) {
                       const mergedDob = existingDob || serverDob || null;
-                      const preferServerRole =
-                        serverMs >= pbMs - 5000 ||
-                        (!existingPb?.role_id && p.role_id) ||
-                        (!existingPb?.role_title && p.role_title);
                       const mergedJobTitle =
-                        serverMs >= pbMs - 5000 && ('job_title' in p || 'jobTitle' in p)
+                        effectiveServerMs >= pbMs - 5000 && ('job_title' in p || 'jobTitle' in p)
                           ? sanitizeRoleInputValue(p.job_title ?? p.jobTitle)
                           : sanitizeRoleInputValue(p.job_title ?? p.jobTitle) ||
                             sanitizeRoleInputValue(existingPb?.job_title ?? existingPb?.jobTitle);
@@ -1626,7 +1659,7 @@ export async function loadUnifiedDirectory(options?: {
                                 existingPb.branch,
                             }
                           : {}),
-                        ...(mergedJobTitle || (serverMs >= pbMs - 5000 && ('job_title' in p || 'jobTitle' in p))
+                        ...(mergedJobTitle || (effectiveServerMs >= pbMs - 5000 && ('job_title' in p || 'jobTitle' in p))
                           ? { job_title: mergedJobTitle, jobTitle: mergedJobTitle }
                           : {}),
                         ...(mergedDepartment ? { department: mergedDepartment } : {}),
@@ -1648,6 +1681,9 @@ export async function loadUnifiedDirectory(options?: {
                           : {}),
                         ...(p.approverFlagsUpdatedAt
                           ? { approverFlagsUpdatedAt: p.approverFlagsUpdatedAt }
+                          : {}),
+                        ...(p.superAdminUpdatedAt
+                          ? { superAdminUpdatedAt: p.superAdminUpdatedAt }
                           : {}),
                         is_suspended: preferServerSuspension
                           ? Boolean(p.is_suspended)
@@ -1677,9 +1713,21 @@ export async function loadUnifiedDirectory(options?: {
       }
 
       const authRec = pb.authStore.record as Record<string, any> | null;
-      // Only treat PocketBase users as authoritative when server confirmed via a verified `_superusers` token.
-      // Regular user tokens can return 1 or a partial subset (e.g. 2 rows) under PocketBase `listRule`, which must NOT prune other staff.
-      const isAuthoritativeUsers = Boolean(serverAuthoritative);
+      const canReconcileWrites =
+        Boolean(
+          pb.authStore.isValid &&
+            authRec &&
+            (authRec.is_super_admin === true ||
+              String(authRec.email || '').trim().toLowerCase() === 'infosightug@gmail.com' ||
+              ['super_admin', 'superadmin', 'system_admin'].includes(
+                String(authRec.role || '').trim().toLowerCase()
+              ))
+        );
+      // Treat PocketBase users as authoritative when server confirmed OR when a live Super Admin PocketBase
+      // users query returned > 1 rows (proving listRule did not restrict visibility to self).
+      const isAuthoritativeUsers = Boolean(
+        serverAuthoritative || (canReconcileWrites && pbUsersFetchedOk && pbUsersCount > 1)
+      );
       lastUnifiedFetchWasAuthoritative = isAuthoritativeUsers;
 
       if (!isAuthoritativeUsers && pb.authStore.isValid && pb.authStore.record) {
@@ -1696,17 +1744,6 @@ export async function loadUnifiedDirectory(options?: {
       if (isAuthoritativeUsers) {
         pruneStaleUserLocalOverrides(pbUsers, { allowSingleUserPrune: serverAuthoritative });
       }
-
-      const canReconcileWrites =
-        Boolean(
-          pb.authStore.isValid &&
-            authRec &&
-            (authRec.is_super_admin === true ||
-              String(authRec.email || '').trim().toLowerCase() === 'infosightug@gmail.com' ||
-              ['super_admin', 'superadmin', 'system_admin'].includes(
-                String(authRec.role || '').trim().toLowerCase()
-              ))
-        );
       const empReadOk = Boolean(!empRes.error && !empRes.missingCollection);
       if (reconcile && canReconcileWrites && empReadOk && (pbUsers.length > 0 || isAuthoritativeUsers)) {
         try {

@@ -365,11 +365,11 @@ export const ApprovalsQueueView: React.FC<{
     <div className="space-y-5 max-w-7xl mx-auto">
       <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 pb-4 border-b border-[#E5E8EC] dark:border-[#2E3742]">
         <div>
-          <h1 className="text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight flex items-center gap-2">
+          <h1 className="text-xl sm:text-2xl font-semibold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight flex items-center gap-2">
             <ClipboardCheck className="w-5 h-5 text-[#0070F2] dark:text-[#4DB1FF]" />
             Approval Workflows
           </h1>
-          <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-1">
+          <p className="text-[13px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
             Review and authorize cash requisitions, leave requests, and chambers sign-offs.
           </p>
         </div>
@@ -459,7 +459,7 @@ export const ApprovalsQueueView: React.FC<{
         <section className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-              <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
+              <h2 className="text-base font-semibold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
                 <ClipboardCheck className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
                 <span>Vault Releases, Fee Notes &amp; Filing Clearances</span>
               </h2>
@@ -618,7 +618,7 @@ export const TeamMessengerView: React.FC<{
     <div className="max-w-6xl mx-auto space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight flex items-center gap-2.5">
+          <h1 className="text-xl sm:text-2xl font-semibold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight flex items-center gap-2.5">
             <MessageSquare className="w-5 h-5 text-[#0070F2] dark:text-[#4DB1FF]" />
             Team Messenger
           </h1>
@@ -676,7 +676,7 @@ export const TeamMessengerView: React.FC<{
 
         <div className="lg:col-span-8 bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg flex flex-col min-h-[420px] shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
           <div className="px-5 py-3.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE]">{activeChannel}</h2>
+            <h2 className="text-base font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">{activeChannel}</h2>
             <span className="text-xs text-[#188918] dark:text-[#4CD964] font-semibold">
               Encrypted Firm Channel
             </span>
@@ -930,7 +930,7 @@ export const AuditTrailSecurityView: React.FC = () => {
     <div className="max-w-6xl mx-auto space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight flex items-center gap-2.5">
+          <h1 className="text-xl sm:text-2xl font-semibold text-[#1D2D3E] dark:text-[#EAECEE] tracking-tight flex items-center gap-2.5">
             <ShieldCheck className="w-5 h-5 text-[#0070F2] dark:text-[#4DB1FF]" />
             Audit Trail &amp; Security Governance
           </h1>
@@ -1021,10 +1021,10 @@ export const AuditTrailSecurityView: React.FC = () => {
           {/* SAP Analytical KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+              <p className="text-[11.5px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                 Total Login Sessions
               </p>
-              <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1 tabular-nums">
+              <p className="text-2xl font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mt-1 tabular-nums">
                 {sessionMetrics.total}
               </p>
               <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
@@ -1033,10 +1033,10 @@ export const AuditTrailSecurityView: React.FC = () => {
             </div>
 
             <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+              <p className="text-[11.5px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                 Active Sessions
               </p>
-              <p className="text-2xl font-bold text-[#188918] dark:text-[#4CD964] mt-1 tabular-nums">
+              <p className="text-2xl font-semibold text-[#188918] dark:text-[#4CD964] mt-1 tabular-nums">
                 {sessionMetrics.activeCount}
               </p>
               <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
@@ -1045,10 +1045,10 @@ export const AuditTrailSecurityView: React.FC = () => {
             </div>
 
             <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+              <p className="text-[11.5px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                 Unique Staff Accounts
               </p>
-              <p className="text-2xl font-bold text-[#0070F2] dark:text-[#4DB1FF] mt-1 tabular-nums">
+              <p className="text-2xl font-semibold text-[#0070F2] dark:text-[#4DB1FF] mt-1 tabular-nums">
                 {sessionMetrics.uniqueUsers}
               </p>
               <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
@@ -1057,10 +1057,10 @@ export const AuditTrailSecurityView: React.FC = () => {
             </div>
 
             <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+              <p className="text-[11.5px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                 Distinct IP Addresses
               </p>
-              <p className="text-2xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] mt-1 tabular-nums">
+              <p className="text-2xl font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mt-1 tabular-nums">
                 {sessionMetrics.distinctIps}
               </p>
               <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
@@ -1182,7 +1182,7 @@ export const AuditTrailSecurityView: React.FC = () => {
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#E5E8EC] dark:border-[#2E3742] text-[11px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
+                    <tr className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#E5E8EC] dark:border-[#2E3742] text-[11.5px] font-semibold uppercase tracking-wider text-[#556B82] dark:text-[#8A9DB2]">
                       <th className="py-3 px-5">User &amp; Role</th>
                       <th className="py-3 px-4">IP Address</th>
                       <th className="py-3 px-4">Device Info</th>
@@ -1190,7 +1190,7 @@ export const AuditTrailSecurityView: React.FC = () => {
                       <th className="py-3 px-5 text-right">Status &amp; Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] text-xs">
+                  <tbody className="divide-y divide-[#E5E8EC] dark:divide-[#2E3742] text-[13px] leading-snug tabular-nums">
                     {filteredSessions.map((session) => {
                       const ts = formatSessionTimestamp(session.loginAt);
                       const initials = (session.userName || 'FS')
@@ -1327,7 +1327,7 @@ export const AuditTrailSecurityView: React.FC = () => {
       ) : (
         <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(29,45,62,0.04)]">
           <div className="px-5 py-3.5 border-b border-[#E5E8EC] dark:border-[#2E3742] flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2">
+            <h2 className="text-base font-semibold text-[#1D2D3E] dark:text-[#EAECEE] flex items-center gap-2 tabular-nums">
               <Lock className="w-4 h-4 text-[#0070F2] dark:text-[#4DB1FF]" />
               Recent Security &amp; Matter Events ({auditLogs.length})
             </h2>
