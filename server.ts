@@ -2538,12 +2538,232 @@ function isSuperAdminOnlyBank(bank?: string | null): boolean {
   );
 }
 
+let lastPbMortgagesSyncAt = 0;
+
+function isValidPbRecordIdServer(id?: any): boolean {
+  const clean = String(id || '').trim();
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+  if (
+    lower.startsWith('mort-') ||
+    lower.startsWith('mc-') ||
+    lower.startsWith('local-') ||
+    lower.startsWith('temp-')
+  ) {
+    return false;
+  }
+  return /^[a-z0-9]{15}$/i.test(clean);
+}
+
+function normalizeServerDateValue(val?: any): string {
+  if (!val) return '';
+  const str = String(val).trim();
+  if (!str) return '';
+  const isoMatch = str.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoMatch) return isoMatch[1];
+  const parsed = new Date(str);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  return '';
+}
+
+function parseServerMortgageMetadata(rawMeta: any): Record<string, any> {
+  if (!rawMeta) return {};
+  if (typeof rawMeta === 'object' && !Array.isArray(rawMeta)) return rawMeta;
+  if (typeof rawMeta === 'string') {
+    try {
+      const parsed = JSON.parse(rawMeta);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function normalizeServerPbMortgageRecord(rawRow: any, fallbackBankName = 'Centenary Bank'): Record<string, any> {
+  const meta = parseServerMortgageMetadata(rawRow?.metadata);
+  const bankSpecific = {
+    ...(meta?.bank_specific_data && typeof meta.bank_specific_data === 'object' ? meta.bank_specific_data : {}),
+    ...(rawRow?.bank_specific_data && typeof rawRow.bank_specific_data === 'object' ? rawRow.bank_specific_data : {}),
+  };
+  const merged: Record<string, any> = {
+    ...bankSpecific,
+    ...meta,
+    ...rawRow,
+  };
+  if (meta.status && ['active', 'pending', 'in_progress', 'completed', 'Active'].includes(String(rawRow?.status || ''))) {
+    merged.status = meta.status;
+  }
+  const targetBank = merged.client_bank_name || merged.bank_name || fallbackBankName;
+  const clientName = merged.client_name || merged.mortgagor_name || merged.borrower_name || merged.name || '';
+  const bankBranch = String(
+    merged.bank_branch_station ??
+      merged.bankBranchStation ??
+      merged.bank_branch ??
+      merged.client_branch_location ??
+      merged.branch ??
+      ''
+  ).trim();
+  const firmBranch = String(
+    merged.firm_branch_station || merged.firmBranchStation || merged.branch_name || merged.branchName || ''
+  ).trim();
+  const loanAmount =
+    Number(merged.loan_amount ?? 0) > 0
+      ? Number(merged.loan_amount)
+      : Number(merged.facility_amount ?? meta.loan_amount ?? 0);
+  const dateOfReceipt =
+    merged.date_of_receipt ||
+    (merged.instruction_date ? normalizeServerDateValue(merged.instruction_date) : null) ||
+    null;
+  const recordYear =
+    Number(merged.record_year || meta.record_year) ||
+    (dateOfReceipt ? parseInt(String(dateOfReceipt).slice(0, 4), 10) : 0) ||
+    (merged.created ? new Date(merged.created).getFullYear() : 0) ||
+    new Date().getFullYear();
+
+  return {
+    ...merged,
+    client_bank_name: targetBank,
+    bank_name: targetBank,
+    client_name: clientName,
+    mortgagor_name: clientName,
+    borrower_name: clientName,
+    name: merged.name || clientName,
+    bank_branch_station: bankBranch,
+    bank_branch: bankBranch,
+    client_branch_location: bankBranch,
+    branch: bankBranch,
+    firm_branch_station: firmBranch,
+    branch_name: firmBranch,
+    branch_id: String(merged.branch_id || merged.branchId || '').trim(),
+    rim_no: String(merged.rim_no || merged.file_number || merged.title_no || '').trim(),
+    file_number: String(merged.file_number || merged.rim_no || merged.title_no || '').trim(),
+    property_description: String(merged.property_description || merged.description || merged.title_no || '').trim(),
+    description: String(merged.description || merged.property_description || merged.title_no || '').trim(),
+    loan_amount: loanAmount,
+    facility_amount: loanAmount,
+    date_of_receipt: dateOfReceipt,
+    record_year: recordYear,
+    month_sheet: String(merged.month_sheet || '').trim(),
+    comments: String(merged.comments || merged.notes || '').trim(),
+    status: String(merged.status || (merged.date_of_return ? 'Completed / Cleared' : 'Active / Processing')).trim(),
+    created_at: merged.created_at || merged.created,
+    updated_at: merged.updated_at || merged.updated,
+  };
+}
+
+function buildServerPbMortgagePayload(r: any): Record<string, any> {
+  const normalized = normalizeServerPbMortgageRecord(r, r?.bank_name || r?.client_bank_name || 'Centenary Bank');
+  const isCentenary = String(normalized.bank_name || '').trim().toLowerCase() === 'centenary bank';
+  const dateOfReceipt =
+    normalizeServerDateValue(normalized.date_of_receipt || normalized.instruction_date) ||
+    new Date().toISOString().slice(0, 10);
+  const statusVal = String(
+    normalized.status || (normalized.date_of_return ? 'Completed / Cleared' : 'Active / Processing')
+  ).trim();
+  const stageVal = String(normalized.stage || normalized.perfection_stage || statusVal).trim();
+
+  const metadata: Record<string, any> = {
+    ...normalized,
+  };
+  delete metadata.id;
+  delete metadata.collectionId;
+  delete metadata.collectionName;
+  delete metadata.metadata;
+  delete metadata._clientCloudSaved;
+  delete metadata._rowIndex;
+  delete metadata._hasUuid;
+
+  return {
+    bank_name: normalized.bank_name,
+    client_bank_name: normalized.client_bank_name,
+    borrower_name: normalized.client_name || normalized.borrower_name || '',
+    bank_branch: normalized.bank_branch_station || '',
+    branch: normalized.bank_branch_station || '',
+    branch_name: isCentenary ? '' : normalized.firm_branch_station || '',
+    branch_id: isCentenary ? '' : normalized.branch_id || '',
+    facility_amount: Number(normalized.loan_amount || 0),
+    currency: String(normalized.currency || 'UGX').trim() || 'UGX',
+    instruction_date: dateOfReceipt ? `${dateOfReceipt} 00:00:00.000Z` : '',
+    title_no: String(normalized.title_no || normalized.rim_no || normalized.file_number || '').trim(),
+    stage: stageVal,
+    status: statusVal,
+    notes: String(normalized.comments || normalized.notes || '').trim(),
+    metadata,
+  };
+}
+
+async function pbWriteMortgageWithFieldPruning(
+  method: 'POST' | 'PATCH',
+  endpoint: string,
+  userToken: string,
+  superuserToken: string | null,
+  body: Record<string, any>
+): Promise<{ ok: boolean; status: number; data: any | null; error?: string }> {
+  const attemptWithToken = async (token: string) => {
+    let attemptBody: Record<string, any> = { ...body };
+    const statusFallbackQueue = ['active', 'pending', 'in_progress', 'completed', 'Active'];
+    let statusFallbackIdx = 0;
+
+    let res = await pbRequest<any>(endpoint, { method, token, body: attemptBody });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (res.ok || res.status !== 400 || !res.data?.data || typeof res.data.data !== 'object') {
+        break;
+      }
+      const rejectedFields = Object.keys(res.data.data);
+      if (rejectedFields.length === 0) break;
+      let changed = false;
+      const pruned = { ...attemptBody };
+      for (const field of rejectedFields) {
+        if (field === 'status' && statusFallbackIdx < statusFallbackQueue.length) {
+          pruned.status = statusFallbackQueue[statusFallbackIdx++];
+          changed = true;
+        } else if (
+          field === 'instruction_date' &&
+          typeof pruned.instruction_date === 'string' &&
+          pruned.instruction_date.includes('T')
+        ) {
+          pruned.instruction_date = pruned.instruction_date.replace('T', ' ');
+          changed = true;
+        } else if (field !== 'borrower_name' && field !== 'metadata' && field in pruned) {
+          delete pruned[field];
+          changed = true;
+        }
+      }
+      if (!changed) break;
+      attemptBody = pruned;
+      res = await pbRequest<any>(endpoint, { method, token, body: attemptBody });
+    }
+    return res;
+  };
+
+  let res: { ok: boolean; status: number; data: any | null; error?: string };
+  if (userToken) {
+    res = await attemptWithToken(userToken);
+    if (res.ok) return res;
+    if (superuserToken && (res.status === 401 || res.status === 403 || res.status === 404)) {
+      const suRes = await attemptWithToken(superuserToken);
+      if (suRes.ok) return suRes;
+      return suRes;
+    }
+    return res;
+  }
+
+  if (superuserToken) {
+    return await attemptWithToken(superuserToken);
+  }
+
+  // Last attempt without auth header (if collection createRule is open)
+  return await attemptWithToken('');
+}
+
 app.get('/api/mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
     const bearerToken = extractBearerToken(req);
     const verifiedPbActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-    const actor = resolveRequestActor(req, db);
     const verifiedRoleMeta = verifiedPbActor
       ? resolveCanonicalRole(
           verifiedPbActor.role_id || verifiedPbActor.role,
@@ -2554,29 +2774,48 @@ app.get('/api/mortgages', async (req: Request, res: Response) => {
       : null;
     const isVerifiedSuperAdmin = Boolean(verifiedRoleMeta?.isSuperAdmin);
 
-    let records: any[] = Array.isArray((db as any).mortgages) ? [...(db as any).mortgages] : [];
+    let records: any[] = Array.isArray((db as any).mortgages)
+      ? (db as any).mortgages.map((m: any) => normalizeServerPbMortgageRecord(m))
+      : [];
     const forcePbSync = String(req.query.sync || '') === '1';
+    const isSyncStale = Date.now() - lastPbMortgagesSyncAt > 15000;
 
-    if ((records.length === 0 || forcePbSync) && verifiedPbActor) {
-      const suToken = isVerifiedSuperAdmin ? await getPbSuperuserToken() : null;
+    if (records.length === 0 || forcePbSync || isSyncStale) {
+      const suToken = await getPbSuperuserToken();
       const effectiveToken = suToken || bearerToken || undefined;
-      const pbMortgages = await pbListCollection<any>('mortgage_cases', effectiveToken, {
-        sort: '-created',
-        perPage: '150',
-      }).catch(() => []);
-      if (pbMortgages.length > 0) {
+      const [pbMortgages, pbCentenary] = await Promise.all([
+        pbListCollection<any>('mortgage_cases', effectiveToken, {
+          sort: '-created',
+          perPage: '150',
+        }).catch(() => []),
+        pbListCollection<any>('centenary_mortgage_cases', effectiveToken, {
+          sort: '-created',
+          perPage: '150',
+        }).catch(() => []),
+      ]);
+      const allPb = [
+        ...pbMortgages.map((m: any) => normalizeServerPbMortgageRecord(m)),
+        ...pbCentenary.map((m: any) => normalizeServerPbMortgageRecord(m, 'Centenary Bank')),
+      ];
+      if (allPb.length > 0) {
         const byId = new Map<string, any>();
         records.forEach((m: any) => {
           const mid = String(m?.id || '').trim();
           if (mid) byId.set(mid, m);
         });
-        pbMortgages.forEach((m: any) => {
+        allPb.forEach((m: any) => {
           const mid = String(m?.id || '').trim();
-          if (mid) byId.set(mid, { ...(byId.get(mid) || {}), ...m });
+          if (mid) {
+            const existing = byId.get(mid) || {};
+            byId.set(mid, normalizeServerPbMortgageRecord({ ...existing, ...m }, m.bank_name));
+          }
         });
         records = Array.from(byId.values());
         (db as any).mortgages = records;
         writeDatabase(db);
+        lastPbMortgagesSyncAt = Date.now();
+      } else {
+        lastPbMortgagesSyncAt = Date.now();
       }
     }
 
@@ -2714,12 +2953,15 @@ function canActorModifyMortgage(actor: ReturnType<typeof resolveRequestActor>, r
   return recordBranchId === actor.branchId;
 }
 
-app.post('/api/mortgages', (req: Request, res: Response) => {
+app.post('/api/mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
     const actor = resolveRequestActor(req, db);
+    const bearerToken = extractBearerToken(req);
     const currentList: any[] = (db as any).mortgages || [];
     const payload = { ...(req.body || {}) };
+    const clientCloudSaved = Boolean(payload._clientCloudSaved);
+    delete payload._clientCloudSaved;
 
     const targetBank = payload.client_bank_name || payload.bank_name || 'Centenary Bank';
     if (actor.hasActor && !actor.isSuperAdmin && isSuperAdminOnlyBank(targetBank)) {
@@ -2767,11 +3009,11 @@ app.post('/api/mortgages', (req: Request, res: Response) => {
         ''
     ).trim();
 
-    const id = payload.id || `mort-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    let id = payload.id || `mort-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const clientName = payload.client_name || payload.mortgagor_name || payload.borrower_name || payload.name || '';
     const firmBranchLabel = isCentenary ? '' : rawFirmBranchName || resolvedFirmBranch.name;
 
-    const newRecord = {
+    let newRecord: Record<string, any> = {
       ...payload,
       id,
       client_bank_name: targetBank,
@@ -2790,6 +3032,44 @@ app.post('/api/mortgages', (req: Request, res: Response) => {
       updated_at: new Date().toISOString(),
     };
 
+    // Mirror to PocketBase `mortgage_cases` if not already saved directly by client
+    let cloudSaved = clientCloudSaved && isValidPbRecordIdServer(id);
+    if (!cloudSaved) {
+      const verifiedSessionActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+      const suToken = verifiedSessionActor ? await getPbSuperuserToken() : null;
+      const pbBody = buildServerPbMortgagePayload(newRecord);
+      const isExistingPbId = isValidPbRecordIdServer(id);
+      let pbRes = isExistingPbId
+        ? await pbWriteMortgageWithFieldPruning(
+            'PATCH',
+            `/api/collections/mortgage_cases/records/${encodeURIComponent(id)}`,
+            bearerToken,
+            suToken,
+            pbBody
+          )
+        : await pbWriteMortgageWithFieldPruning(
+            'POST',
+            '/api/collections/mortgage_cases/records',
+            bearerToken,
+            suToken,
+            pbBody
+          );
+      if (!pbRes.ok && isExistingPbId && pbRes.status === 404) {
+        pbRes = await pbWriteMortgageWithFieldPruning(
+          'POST',
+          '/api/collections/mortgage_cases/records',
+          bearerToken,
+          suToken,
+          pbBody
+        );
+      }
+      if (pbRes.ok && pbRes.data?.id) {
+        id = String(pbRes.data.id);
+        newRecord = normalizeServerPbMortgageRecord({ ...newRecord, ...pbRes.data, id }, targetBank);
+        cloudSaved = true;
+      }
+    }
+
     // Check if record already exists by ID
     const existingIndex = currentList.findIndex((m) => m.id === id);
     if (existingIndex >= 0) {
@@ -2806,23 +3086,27 @@ app.post('/api/mortgages', (req: Request, res: Response) => {
 
     (db as any).mortgages = currentList;
     writeDatabase(db);
+    lastPbMortgagesSyncAt = Date.now();
 
     res.json({
       success: true,
       data: newRecord,
-      message: 'Mortgage record saved successfully in workstation database.',
+      cloudSaved,
+      message: 'Mortgage record saved successfully.',
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-app.put('/api/mortgages/:id', (req: Request, res: Response) => {
+app.put('/api/mortgages/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const updates = { ...(req.body || {}) };
+    delete updates._clientCloudSaved;
     const db = readDatabase();
     const actor = resolveRequestActor(req, db);
+    const bearerToken = extractBearerToken(req);
     const currentList: any[] = (db as any).mortgages || [];
 
     const index = currentList.findIndex((m) => String(m.id) === String(id));
@@ -2890,18 +3174,36 @@ app.put('/api/mortgages/:id', (req: Request, res: Response) => {
       updates.branch_name = incomingFirmBranchName || targetFirmBranch.name;
     }
 
-    currentList[index] = {
+    const updatedMerged = {
       ...existing,
       ...updates,
       updated_at: new Date().toISOString(),
     };
+    currentList[index] = updatedMerged;
+
+    // Best-effort sync to PocketBase `mortgage_cases`
+    let cloudSaved = false;
+    if (isValidPbRecordIdServer(id)) {
+      const verifiedSessionActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+      const suToken = verifiedSessionActor ? await getPbSuperuserToken() : null;
+      const pbRes = await pbWriteMortgageWithFieldPruning(
+        'PATCH',
+        `/api/collections/mortgage_cases/records/${encodeURIComponent(id)}`,
+        bearerToken,
+        suToken,
+        buildServerPbMortgagePayload(updatedMerged)
+      );
+      if (pbRes.ok) cloudSaved = true;
+    }
 
     (db as any).mortgages = currentList;
     writeDatabase(db);
+    lastPbMortgagesSyncAt = Date.now();
 
     res.json({
       success: true,
       data: currentList[index],
+      cloudSaved,
       message: 'Mortgage record updated successfully.',
     });
   } catch (err: any) {
@@ -2909,11 +3211,12 @@ app.put('/api/mortgages/:id', (req: Request, res: Response) => {
   }
 });
 
-app.delete('/api/mortgages/:id', (req: Request, res: Response) => {
+app.delete('/api/mortgages/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const db = readDatabase();
     const actor = resolveRequestActor(req, db);
+    const bearerToken = extractBearerToken(req);
     const currentList: any[] = (db as any).mortgages || [];
 
     const target = currentList.find((m) => String(m.id) === String(id));
@@ -2936,9 +3239,26 @@ app.delete('/api/mortgages/:id', (req: Request, res: Response) => {
       });
     }
 
+    if (isValidPbRecordIdServer(id)) {
+      const verifiedSessionActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+      const suToken = verifiedSessionActor ? await getPbSuperuserToken() : null;
+      const delToken = bearerToken || suToken || '';
+      const delRes = await pbRequest(`/api/collections/mortgage_cases/records/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        token: delToken,
+      });
+      if (!delRes.ok && suToken && delToken !== suToken && (delRes.status === 401 || delRes.status === 403 || delRes.status === 404)) {
+        await pbRequest(`/api/collections/mortgage_cases/records/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          token: suToken,
+        });
+      }
+    }
+
     const filtered = currentList.filter((m) => String(m.id) !== String(id));
     (db as any).mortgages = filtered;
     writeDatabase(db);
+    lastPbMortgagesSyncAt = Date.now();
 
     res.json({
       success: true,
@@ -2949,7 +3269,7 @@ app.delete('/api/mortgages/:id', (req: Request, res: Response) => {
   }
 });
 
-// Bulk batch insert endpoint for centenary_mortgage_cases / mortgages
+// Bulk batch insert endpoint for mortgages (persists authoritatively to PocketBase `mortgage_cases` & firm_database.json)
 app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
@@ -2958,9 +3278,11 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
 
     // Verify authoritative PocketBase user record when bearer token or actor identity is provided
     const bearerToken = extractBearerToken(req);
+    let verifiedPbImporter: any = null;
     if (actor.hasActor && (bearerToken || actor.id || actor.email)) {
       try {
         let prof: any = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+        if (prof) verifiedPbImporter = prof;
         if (!prof && actor.email && bearerToken) {
           const items = await pbListCollection<any>('users', bearerToken, {
             filter: `email="${escapePbFilter(actor.email)}"`,
@@ -2991,7 +3313,7 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
           );
         }
       } catch (authCheckErr) {
-        console.warn('[POST /api/mortgages/batch] PocketBase RBAC verification notice:', authCheckErr);
+        console.warn('[POST /api/mortgages/batch] RBAC verification notice:', authCheckErr);
       }
     }
 
@@ -3021,14 +3343,22 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
 
     const currentMortgages: any[] = (db as any).mortgages || [];
     const centenaryCases: any[] = (db as any).centenary_mortgage_cases || [];
+    const suToken = verifiedPbImporter ? await getPbSuperuserToken() : null;
 
     const now = new Date().toISOString();
     const normalizedNewMortgages: any[] = [];
     const normalizedCentenary: any[] = [];
+    let pbSavedCount = 0;
+    let pbFailedCount = 0;
+    const pbErrors: Array<{ rowIndex: number; clientName: string; error: string }> = [];
 
-    records.forEach((r: any) => {
-      const id = r.id || `mort-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const clientName = r.client_name || r.borrower_name || r.name || 'Unknown Client';
+    for (let idx = 0; idx < records.length; idx += 1) {
+      const r = records[idx] || {};
+      const rowIndex = Number(r._rowIndex || idx + 1);
+      const alreadySavedToPb = Boolean(r._clientCloudSaved) && isValidPbRecordIdServer(r.id);
+
+      let id = r.id || `mort-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
+      const clientName = String(r.client_name || r.mortgagor_name || r.borrower_name || r.name || 'Unknown Client').trim();
       const targetBank = r.bank_name || r.client_bank_name || bank_name || 'Centenary Bank';
       const isCentenary = String(targetBank).trim().toLowerCase() === 'centenary bank';
       const bankBranchName = String(
@@ -3042,42 +3372,21 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
       const resolvedFirmBranch = isCentenary
         ? { id: '', name: '' }
         : resolveCanonicalBranch(r.branch_id || r.branchId, rawFirmBranchName);
-      const loanAmount = Number(r.loan_amount) || 0;
+      const loanAmount = Number(r.loan_amount ?? r.facility_amount ?? 0) || 0;
       const grandTotal = Number(r.grand_total) || 0;
-      const rimNo = String(r.rim_no || '');
-      const propDesc = String(r.property_description || r.description || r.property || '');
-      const comments = String(r.comments || '');
-      const sourceSheet = String(r.source_sheet || 'Bulk Import');
-      const monthSheet = String(r.month_sheet || '');
+      const rimNo = String(r.rim_no || r.file_number || '').trim();
+      const propDesc = String(r.property_description || r.description || r.property || '').trim();
+      const comments = String(r.comments || r.notes || '').trim();
+      const sourceSheet = String(r.source_sheet || 'Bulk Import').trim();
+      const monthSheet = String(r.month_sheet || '').trim();
       const recordYear = Number(r.record_year) || new Date().getFullYear();
       const regVal = Number(r.registration_fee ?? r.registration ?? 0);
       const otherVal = Number(r.other_fees ?? r.other_disbursements ?? r.other ?? 0);
 
-      normalizedCentenary.push({
-        ...r,
-        id,
-        bank_name: targetBank,
-        bank_branch_station: bankBranchName,
-        branch: bankBranchName,
-        firm_branch_station: isCentenary ? '' : rawFirmBranchName || resolvedFirmBranch.name,
-        branch_id: isCentenary ? '' : resolvedFirmBranch.id,
-        branch_name: isCentenary ? '' : rawFirmBranchName || resolvedFirmBranch.name,
-        client_name: clientName,
-        rim_no: rimNo,
-        property_description: propDesc,
-        loan_amount: loanAmount,
-        grand_total: grandTotal,
-        comments,
-        source_sheet: sourceSheet,
-        month_sheet: monthSheet,
-        record_year: recordYear,
-        status: r.status || 'Active / Processing',
-        created_at: r.created_at || now,
-      });
+      const { _clientCloudSaved, _rowIndex, _hasUuid, ...cleanIncoming } = r;
 
-      // Also register into central mortgages table under the selected bank
-      normalizedNewMortgages.push({
-        ...r,
+      let recordForMirror: Record<string, any> = {
+        ...cleanIncoming,
         id,
         client_bank_name: targetBank,
         bank_name: targetBank,
@@ -3099,6 +3408,7 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
         client_name: clientName,
         name: clientName,
         loan_amount: loanAmount,
+        facility_amount: loanAmount,
         stamp_duty: Number(r.stamp_duty) || 0,
         extra_copies: Number(r.extra_copies) || 0,
         registration: regVal,
@@ -3121,8 +3431,58 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
         status: r.status || (r.date_of_return ? 'Completed / Cleared' : 'Active / Processing'),
         comments,
         created_at: r.created_at || now,
-      });
-    });
+        updated_at: now,
+      };
+
+      if (alreadySavedToPb) {
+        pbSavedCount += 1;
+      } else {
+        const pbBody = buildServerPbMortgagePayload(recordForMirror);
+        const hasPbId = isValidPbRecordIdServer(id);
+        let pbRes = hasPbId
+          ? await pbWriteMortgageWithFieldPruning(
+              'PATCH',
+              `/api/collections/mortgage_cases/records/${encodeURIComponent(id)}`,
+              bearerToken,
+              suToken,
+              pbBody
+            )
+          : await pbWriteMortgageWithFieldPruning(
+              'POST',
+              '/api/collections/mortgage_cases/records',
+              bearerToken,
+              suToken,
+              pbBody
+            );
+        if (!pbRes.ok && hasPbId && pbRes.status === 404) {
+          pbRes = await pbWriteMortgageWithFieldPruning(
+            'POST',
+            '/api/collections/mortgage_cases/records',
+            bearerToken,
+            suToken,
+            pbBody
+          );
+        }
+
+        if (pbRes.ok && pbRes.data?.id) {
+          id = String(pbRes.data.id);
+          recordForMirror = normalizeServerPbMortgageRecord({ ...recordForMirror, ...pbRes.data, id }, targetBank);
+          pbSavedCount += 1;
+        } else {
+          pbFailedCount += 1;
+          pbErrors.push({
+            rowIndex,
+            clientName,
+            error: formatServerPbError(pbRes, 'Failed to write mortgage record to central database.'),
+          });
+        }
+      }
+
+      if (isCentenary) {
+        normalizedCentenary.push(recordForMirror);
+      }
+      normalizedNewMortgages.push(recordForMirror);
+    }
 
     const mergeAdditiveById = (existing: any[], incoming: any[]) => {
       const merged = [...existing];
@@ -3146,13 +3506,24 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
     };
 
     (db as any).mortgages = mergeAdditiveById(currentMortgages, normalizedNewMortgages);
-    (db as any).centenary_mortgage_cases = mergeAdditiveById(centenaryCases, normalizedCentenary);
+    if (normalizedCentenary.length > 0) {
+      (db as any).centenary_mortgage_cases = mergeAdditiveById(centenaryCases, normalizedCentenary);
+    }
     writeDatabase(db);
+    lastPbMortgagesSyncAt = Date.now();
 
     res.json({
       success: true,
-      count: records.length,
-      message: `Successfully batch inserted ${records.length} mortgage records into database.`,
+      count: normalizedNewMortgages.length,
+      pbSavedCount,
+      pbFailedCount,
+      pbErrors: pbErrors.slice(0, 25),
+      cloudSaved: pbFailedCount === 0 && pbSavedCount > 0,
+      records: normalizedNewMortgages,
+      message:
+        pbFailedCount === 0
+          ? `Successfully synced ${pbSavedCount} mortgage records to central database.`
+          : `Synced ${pbSavedCount} of ${normalizedNewMortgages.length} records to central database (${pbFailedCount} failed).`,
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });

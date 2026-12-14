@@ -37,7 +37,13 @@ export interface ImportMortgagesModalProps {
   currentUser?: any;
   userPermissions?: any;
   onClose: () => void;
-  onSuccess: (meta?: { count?: number; cloudSaved?: boolean; cloudError?: string }) => void;
+  onSuccess: (meta?: {
+    count?: number;
+    cloudSaved?: boolean;
+    cloudSavedCount?: number;
+    failedCount?: number;
+    cloudError?: string;
+  }) => void;
 }
 
 export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
@@ -221,22 +227,47 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
         userPermissions
       );
 
-      if (result.success) {
+      if (result.success && result.cloudSaved && !result.failedCount) {
         setSuccessMsg(
-          result.cloudSaved
-            ? `Successfully imported ${result.count} mortgage records to ${selectedBank} for ${selectedMonth} ${recordYear}.`
-            : `Imported ${result.count} mortgage records to workstation register for ${selectedBank} (${selectedMonth} ${recordYear}).`
+          `Successfully saved ${result.count} mortgage records to ${selectedBank} (${selectedMonth} ${recordYear}).`
         );
         setTimeout(() => {
           onSuccess({
             count: result.count,
-            cloudSaved: result.cloudSaved,
-            cloudError: result.cloudError,
+            cloudSaved: true,
+            cloudSavedCount: result.cloudSavedCount ?? result.count,
+            failedCount: 0,
           });
           onClose();
-        }, 850);
+        }, 900);
+      } else if (result.success && result.count > 0) {
+        const failedSample = (result.failedRows || [])
+          .slice(0, 3)
+          .map((f) => `Row ${f.rowIndex} (${f.clientName}): ${f.error}`)
+          .join(' • ');
+        const warningText =
+          result.failedCount && result.failedCount > 0
+            ? `Saved ${result.count} of ${result.totalAttempted || parsedRecords.length} records, but ${result.failedCount} row(s) failed to sync.${failedSample ? ` ${failedSample}` : ''}`
+            : result.cloudError || 'Some rows could not be synced to the central database.';
+        setSuccessMsg(`Saved ${result.count} records to ${selectedBank}.`);
+        setErrorMsg(warningText);
+        onSuccess({
+          count: result.count,
+          cloudSaved: false,
+          cloudSavedCount: result.cloudSavedCount ?? result.count,
+          failedCount: result.failedCount,
+          cloudError: warningText,
+        });
       } else {
-        setErrorMsg(result.error || 'Import failed. Please check the Excel format and try again.');
+        const failedSample = (result.failedRows || [])
+          .slice(0, 3)
+          .map((f) => `Row ${f.rowIndex} (${f.clientName}): ${f.error}`)
+          .join(' • ');
+        setErrorMsg(
+          failedSample
+            ? `${result.error || 'Import failed to sync to the central database.'} (${failedSample})`
+            : result.error || 'Import failed. Please check the file format and permissions, then try again.'
+        );
       }
     } catch (err: any) {
       console.error('Mortgage import error:', err);

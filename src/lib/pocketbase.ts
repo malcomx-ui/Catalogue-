@@ -123,13 +123,10 @@ export function isValidPocketBaseId(val?: string | null): boolean {
 export function isMissingCollectionError(err: any): boolean {
   if (!err) return false;
   const status = Number(err?.status ?? err?.response?.code ?? 0);
-  const msg = String(err?.message || err?.response?.message || '').toLowerCase();
-  return (
-    status === 404 ||
-    msg.includes('missing collection context') ||
-    msg.includes("the requested resource wasn't found") ||
-    msg.includes('not found')
-  );
+  const msg = String(err?.response?.message || err?.message || '').toLowerCase();
+  if (msg.includes('missing collection context')) return true;
+  if (msg.includes("the requested resource wasn't found")) return false;
+  return status === 404 && !msg;
 }
 
 export function formatPocketBaseError(err: any, fallback = 'Request failed'): string {

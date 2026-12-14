@@ -335,7 +335,11 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
     loadLawyers();
   }, []);
 
-  const loadBankData = async (targetPage: number = page, targetPageSize: number = pageSize) => {
+  const loadBankData = async (
+    targetPage: number = page,
+    targetPageSize: number = pageSize,
+    forceRefresh: boolean = false
+  ) => {
     if (isRestrictedBankForUser) {
       setMortgages([]);
       setTotalCount(0);
@@ -351,9 +355,10 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
           branch: filters.branch,
           status: filters.status,
         };
+        const fetchOpts = { forceRefresh, userProfile: effectiveUser };
         const [pageResult, summaryResult] = await Promise.all([
-          MortgageService.fetchCentenaryMortgagesPage(targetPage, targetPageSize, activeFilters),
-          MortgageService.fetchCentenarySummary(activeFilters),
+          MortgageService.fetchCentenaryMortgagesPage(targetPage, targetPageSize, activeFilters, fetchOpts),
+          MortgageService.fetchCentenarySummary(activeFilters, fetchOpts),
         ]);
         setMortgages(pageResult.data || []);
         setTotalCount(pageResult.count || 0);
@@ -362,6 +367,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
         const data = await MortgageService.fetchMortgages(bankName, effectiveUser, {
           branchId: activeBranchId,
           branchName: activeBranchName,
+          forceRefresh,
         });
         setMortgages(data || []);
         setTotalCount((data || []).length);
@@ -948,52 +954,30 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Supabase RLS Non-Blocking Sync Notice */}
+      {/* Central Database Non-Blocking Sync Notice */}
       {cloudRlsNotice && (
-        <div className="no-print bg-amber-50 border border-amber-300 rounded-xl p-4 text-xs text-amber-950 shadow-xs space-y-2.5">
+        <div className="no-print bg-amber-50 border border-amber-300 rounded-xl p-4 text-xs text-amber-950 shadow-xs">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
                 <p className="font-bold text-amber-900">
-                  Saved to Workstation Register · Supabase Cloud RLS Policy Blocked Direct Cloud Write
+                  Central Database Sync Notice
                 </p>
                 <p className="text-amber-800 mt-0.5">
-                  Your mortgage record is saved and visible below, but Supabase returned:{' '}
-                  <span className="font-mono font-semibold">{cloudRlsNotice}</span>. Run the SQL fix once in your Supabase SQL Editor to enable cloud sync.
+                  {cloudRlsNotice}
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(MORTGAGE_RLS_FIX_SQL);
-                    setCopiedSql(true);
-                    setTimeout(() => setCopiedSql(false), 2500);
-                  } catch {
-                    // ignore clipboard fallback
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold transition"
-              >
-                {copiedSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedSql ? 'Copied SQL!' : 'Copy Supabase RLS Fix SQL'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setCloudRlsNotice(null)}
-                className="p-1 text-amber-700 hover:text-amber-950 rounded-lg hover:bg-amber-100 transition"
-                aria-label="Dismiss notice"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setCloudRlsNotice(null)}
+              className="p-1 text-amber-700 hover:text-amber-950 rounded-lg hover:bg-amber-100 transition shrink-0"
+              aria-label="Dismiss notice"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <pre className="bg-white/80 dark:bg-slate-900/90 border border-amber-200 dark:border-amber-800/60 rounded-lg p-2.5 text-[11px] font-mono text-slate-800 dark:text-slate-200 overflow-x-auto select-all">
-            {MORTGAGE_RLS_FIX_SQL}
-          </pre>
         </div>
       )}
 
@@ -2071,7 +2055,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
               } else if (meta?.cloudSaved) {
                 setCloudRlsNotice(null);
               }
-              loadBankData();
+              loadBankData(1, pageSize, true);
             }} 
           />
         </div>
@@ -2099,7 +2083,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
               } else if (meta?.cloudSaved) {
                 setCloudRlsNotice(null);
               }
-              loadBankData();
+              loadBankData(page, pageSize, true);
             }} 
           />
         </div>
@@ -2121,7 +2105,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
               } else if (meta?.cloudSaved) {
                 setCloudRlsNotice(null);
               }
-              loadBankData();
+              loadBankData(1, pageSize, true);
             }}
           />
         </div>
