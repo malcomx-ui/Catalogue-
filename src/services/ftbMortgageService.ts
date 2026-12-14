@@ -87,6 +87,7 @@ export interface FtbMortgageRecord {
   client_bank_name: string;
   record_year: number;
   month_sheet: string;
+  date_of_instruction?: string;
   date_of_receipt: string;
   bank_branch_station: string;
   firm_branch_station: string;
@@ -251,6 +252,19 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     raw?.borrower_name ?? meta.borrower_name ?? raw?.client_name ?? meta.client_name ?? ''
   ).trim();
 
+  const dateOfInstruction = String(
+    raw?.date_of_instruction ??
+      raw?.date_of_instructions ??
+      raw?.instruction_date ??
+      meta.date_of_instruction ??
+      raw?.date_of_receipt ??
+      meta.date_of_receipt ??
+      ''
+  ).trim();
+  const dateOfReceipt = String(
+    raw?.date_of_receipt ?? meta.date_of_receipt ?? dateOfInstruction
+  ).trim();
+
   return {
     ...meta,
     ...raw,
@@ -259,7 +273,8 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     client_bank_name: FTB_BANK_NAME,
     record_year: yearVal,
     month_sheet: String(raw?.month_sheet ?? meta.month_sheet ?? '').trim(),
-    date_of_receipt: String(raw?.date_of_receipt ?? meta.date_of_receipt ?? '').trim(),
+    date_of_instruction: dateOfInstruction,
+    date_of_receipt: dateOfReceipt,
     bank_branch_station: String(raw?.bank_branch_station ?? meta.bank_branch_station ?? '').trim(),
     firm_branch_station: firmBranch,
     branch_id: String(raw?.branch_id ?? meta.branch_id ?? '').trim(),
@@ -300,7 +315,8 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
     bank_name: FTB_BANK_NAME,
     record_year: norm.record_year,
     month_sheet: norm.month_sheet,
-    date_of_receipt: norm.date_of_receipt,
+    date_of_instruction: norm.date_of_instruction || norm.date_of_receipt || '',
+    date_of_receipt: norm.date_of_receipt || norm.date_of_instruction || '',
     bank_branch_station: norm.bank_branch_station,
     firm_branch_station: norm.firm_branch_station,
     branch_id: norm.branch_id,
@@ -866,12 +882,17 @@ export const FtbMortgageService = {
       const resolvedBranchName = String(
         raw.branch_name || raw.firm_branch_station || userBranchMeta.name
       ).trim();
+      const resolvedDateInstruction = String(
+        raw.date_of_instruction ?? raw.date_of_instructions ?? raw.instruction_date ?? raw.date_of_receipt ?? ''
+      ).trim();
       const prepared = {
         ...raw,
         bank_name: FTB_BANK_NAME,
         client_bank_name: FTB_BANK_NAME,
         prn: resolvedPrn,
         borrower_name: resolvedBorrower,
+        date_of_instruction: resolvedDateInstruction,
+        date_of_receipt: String(raw.date_of_receipt ?? resolvedDateInstruction).trim(),
         branch_id: String(raw.branch_id || userBranchMeta.id).trim(),
         branch_name: resolvedBranchName,
         firm_branch_station: String(raw.firm_branch_station || resolvedBranchName).trim(),
@@ -968,18 +989,19 @@ export const FtbMortgageService = {
       }
     }
 
-    const totalSaved = Math.max(directSavedCount, serverSavedCount);
+    const totalCloudSaved = Math.max(directSavedCount, serverSavedCount);
+    const totalEffectiveSaved = totalCloudSaved > 0 ? totalCloudSaved : serverOk ? persistedRecords.length : 0;
     const failedRows = serverOk
       ? [...clientValidationFailed, ...serverErrors]
       : directFailed;
-    const fullySaved = totalSaved >= records.length && failedRows.length === 0;
+    const fullySaved = totalCloudSaved >= records.length && failedRows.length === 0;
 
     if (persistedRecords.length > 0) {
       upsertLocalFtbBatch(persistedRecords);
     }
     invalidateFtbMortgageCache();
 
-    if (totalSaved === 0) {
+    if (totalEffectiveSaved === 0) {
       const msg = firstError || 'Failed to save Finance Trust records to ftb_mortgages.';
       return {
         success: false,
@@ -996,10 +1018,10 @@ export const FtbMortgageService = {
 
     return {
       success: true,
-      count: totalSaved,
+      count: totalEffectiveSaved,
       totalAttempted: records.length,
       cloudSaved: fullySaved,
-      cloudSavedCount: totalSaved,
+      cloudSavedCount: totalCloudSaved,
       failedCount: failedRows.length,
       failedRows,
       cloudError: fullySaved ? undefined : firstError,

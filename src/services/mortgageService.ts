@@ -553,45 +553,61 @@ const extractRecordsFromWorkbook = (
         ['firm branch', 'mk office', 'mk branch']
       );
       const firmBranchIdVal = getVal(['branch_id', 'Firm Branch ID'], []);
-      const rimVal = getVal(
+      const prnVal = getVal(
         [
-          'Mortgage No',
-          'Mortgage No.',
-          'mortgage_no',
-          'Mortgage Number',
-          'Mortgage Ref',
-          'RIM NO',
-          'RIM NO.',
-          'RIM Number',
-          'RIM #',
-          'RIM',
-          'rim_no',
-          'File No',
-          'File No.',
-          'File Number',
-          'file_number',
-          'Loan No',
-          'Loan Number',
-          'Loan Ref',
-          'Ref No',
-          'Reference No',
-          'Reference',
-          'Facility Ref',
-          'Facility Reference',
-          'facility_reference',
-          'Account No',
-          'Account Number',
-          'baroda_account_no',
-          'Panel Instruction No',
-          'panel_instruction_no',
-          'CIF',
-          'Customer CIF',
-          'customer_cif',
-          'KCB Customer ID',
-          'kcb_customer_id',
+          'PRN',
+          'PRN No',
+          'PRN No.',
+          'PRN Number',
+          'PRN #',
+          'prn',
+          'Payment Reference',
+          'Payment Reference Number',
+          'Payment Ref',
         ],
-        ['mortgage no', 'rim', 'file no', 'loan no', 'account no', 'cif']
+        ['prn']
       );
+      const rimVal =
+        prnVal ||
+        getVal(
+          [
+            'Mortgage No',
+            'Mortgage No.',
+            'mortgage_no',
+            'Mortgage Number',
+            'Mortgage Ref',
+            'RIM NO',
+            'RIM NO.',
+            'RIM Number',
+            'RIM #',
+            'RIM',
+            'rim_no',
+            'File No',
+            'File No.',
+            'File Number',
+            'file_number',
+            'Loan No',
+            'Loan Number',
+            'Loan Ref',
+            'Ref No',
+            'Reference No',
+            'Reference',
+            'Facility Ref',
+            'Facility Reference',
+            'facility_reference',
+            'Account No',
+            'Account Number',
+            'baroda_account_no',
+            'Panel Instruction No',
+            'panel_instruction_no',
+            'CIF',
+            'Customer CIF',
+            'customer_cif',
+            'KCB Customer ID',
+            'kcb_customer_id',
+          ],
+          ['mortgage no', 'rim', 'file no', 'loan no', 'account no', 'cif']
+        );
       const rawStatusVal = getVal(
         ['Status', 'File Status', 'Registration Status', 'Mortgage Status', 'status'],
         ['status']
@@ -616,9 +632,24 @@ const extractRecordsFromWorkbook = (
         ],
         ['property', 'description', 'security', 'collateral', 'particular']
       );
-      const dateReceipt = parseExcelDate(
-        getVal(['Date of Receipt', 'date_of_receipt', 'Date Received', 'Receipt Date', 'Date'], ['receipt'])
+      const dateInstruction = parseExcelDate(
+        getVal(
+          [
+            'Date of Instruction',
+            'Date of Instructions',
+            'date_of_instruction',
+            'date_of_instructions',
+            'Instruction Date',
+            'Instructions Date',
+            'DOI',
+          ],
+          ['instruction']
+        )
       );
+      const dateReceipt =
+        parseExcelDate(
+          getVal(['Date of Receipt', 'date_of_receipt', 'Date Received', 'Receipt Date', 'Date'], ['receipt'])
+        ) || dateInstruction;
       const datePayment = parseExcelDate(
         getVal(['Date of Payment', 'date_of_payment', 'Payment Date', 'Date Paid'], ['payment'])
       );
@@ -671,6 +702,7 @@ const extractRecordsFromWorkbook = (
           ? resolveBranchMeta(rawFirmBranchId || undefined, rawFirmBranchStr || undefined)
           : null;
       const descStr = descVal ? String(descVal).trim() : '';
+      const prnStr = prnVal ? String(prnVal).trim() : '';
       const mortgageNoStr = rimVal ? String(rimVal).trim() : '';
 
       // Skip trailing total/subtotal/footer rows that lack a borrower name and reference number
@@ -694,6 +726,7 @@ const extractRecordsFromWorkbook = (
         record_year: options.recordYear,
         month_sheet: options.monthSheet,
         source_sheet: sheetName,
+        date_of_instruction: dateInstruction || dateReceipt || null,
         date_of_receipt: dateReceipt || null,
         bank_branch_station: bankBranchStr,
         bank_branch: bankBranchStr,
@@ -706,6 +739,7 @@ const extractRecordsFromWorkbook = (
         borrower_name: clientName,
         mortgagor_name: clientName,
         name: clientName,
+        prn: prnStr || mortgageNoStr,
         mortgage_no: mortgageNoStr,
         rim_no: mortgageNoStr,
         file_number: mortgageNoStr,

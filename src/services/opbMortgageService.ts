@@ -1,6 +1,7 @@
 import {
   pb,
   isMissingCollectionError,
+  clearCollectionMissing,
   formatPocketBaseError,
   safePbGetFullList,
   isValidPocketBaseId,
@@ -129,6 +130,40 @@ function parseMetaObj(raw: any): Record<string, any> {
   return typeof raw === 'object' ? { ...raw } : {};
 }
 
+const OPB_VALID_STATUSES = [
+  'Active',
+  'Processing',
+  'Completed',
+  'Pending Valuation',
+  'On Hold',
+  'Under Preparation',
+  'Sent for Registration',
+  'Registered',
+  'Pending Release',
+  'Discharged',
+];
+
+export function normalizeOpbStatus(rawStatus?: any, hasReturnDate = false): string {
+  const raw = String(rawStatus ?? '').trim();
+  if (!raw) return hasReturnDate ? 'Completed' : 'Active';
+  const exact = OPB_VALID_STATUSES.find((s) => s.toLowerCase() === raw.toLowerCase());
+  if (exact) return exact;
+  const firstSegment = raw.split(/[\/|,;]+/)[0].trim().toLowerCase();
+  const segMatch = OPB_VALID_STATUSES.find((s) => s.toLowerCase() === firstSegment);
+  if (segMatch) return segMatch;
+  const lower = raw.toLowerCase();
+  if (lower.includes('discharg')) return 'Discharged';
+  if (lower.includes('complet') || lower.includes('return')) return 'Completed';
+  if (lower.includes('sent')) return 'Sent for Registration';
+  if (lower.includes('regist')) return 'Registered';
+  if (lower.includes('release')) return 'Pending Release';
+  if (lower.includes('valuat')) return 'Pending Valuation';
+  if (lower.includes('hold')) return 'On Hold';
+  if (lower.includes('prepar')) return 'Under Preparation';
+  if (lower.includes('process')) return 'Processing';
+  return hasReturnDate ? 'Completed' : 'Active';
+}
+
 export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
   const meta = parseMetaObj(raw?.metadata);
   const bsd = parseMetaObj(raw?.bank_specific_data || meta.bank_specific_data);
@@ -148,7 +183,7 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
     branch_name: String(raw?.branch_name || meta.branch_name || '').trim(),
     record_year: yearVal,
     month_sheet: String(raw?.month_sheet || meta.month_sheet || '').trim(),
-    status: String(raw?.status || meta.status || '').trim(),
+    status: normalizeOpbStatus(raw?.status || meta.status, Boolean(raw?.date_of_return || meta.date_of_return)),
     metadata: meta,
     bank_specific_data: Object.keys(bsd).length > 0 ? bsd : undefined,
     created_at: created,
@@ -196,16 +231,6 @@ async function safeOpbPbMutation(
   payload: Record<string, any>,
   recordId?: string
 ): Promise<{ data: any | null; error: { message: string; missingCollection?: boolean } | null }> {
-  if (missingOpbCollections.has(OPB_MORTGAGES_COLLECTION)) {
-    return {
-      data: null,
-      error: {
-        message: 'Collection opb_mortgages is not yet configured in the central database.',
-        missingCollection: true,
-      },
-    };
-  }
-
   const attemptBody: Record<string, any> = { ...payload };
   let lastErr: any = null;
 
@@ -215,6 +240,8 @@ async function safeOpbPbMutation(
         operation === 'update' && recordId
           ? await pb.collection(OPB_MORTGAGES_COLLECTION).update(recordId, attemptBody, { requestKey: null })
           : await pb.collection(OPB_MORTGAGES_COLLECTION).create(attemptBody, { requestKey: null });
+      missingOpbCollections.delete(OPB_MORTGAGES_COLLECTION);
+      clearCollectionMissing(OPB_MORTGAGES_COLLECTION);
       return { data: saved, error: null };
     } catch (err: any) {
       lastErr = err;
@@ -223,7 +250,8 @@ async function safeOpbPbMutation(
         return {
           data: null,
           error: {
-            message: 'Collection opb_mortgages is not yet configured in the central database.',
+            message:
+              'Collection opb_mortgages has not been created in the central database yet. Records were saved to the firm register; create the opb_mortgages collection to enable cross-computer sync.',
             missingCollection: true,
           },
         };
@@ -281,7 +309,11 @@ export const OpbMortgageService = {
           byId.set(norm.id, prev ? normalizeOpbRecord({ ...prev, ...norm }) : norm);
         };
 
-        // 1. Read directly from independent PocketBase `opb_mortgages` collection
+        // 1. Read directly from independent `opb_mortgages` collection
+        if (options?.forceRefresh) {
+          missingOpbCollections.delete(OPB_MORTGAGES_COLLECTION);
+          clearCollectionMissing(OPB_MORTGAGES_COLLECTION);
+        }
         if (!missingOpbCollections.has(OPB_MORTGAGES_COLLECTION)) {
           try {
             const pbRes = await safePbGetFullList<any>(OPB_MORTGAGES_COLLECTION, {
@@ -292,6 +324,7 @@ export const OpbMortgageService = {
             if (pbRes.missingCollection) {
               missingOpbCollections.add(OPB_MORTGAGES_COLLECTION);
             } else if (Array.isArray(pbRes.data)) {
+              missingOpbCollections.delete(OPB_MORTGAGES_COLLECTION);
               pbRes.data.forEach(mergeItem);
             }
           } catch {
@@ -693,6 +726,7 @@ export const OpbMortgageService = {
         client_bank_name: OPB_BANK_NAME,
         branch_id: String(raw.branch_id || userBranchMeta.id).trim(),
         branch_name: String(raw.branch_name || raw.firm_branch_station || userBranchMeta.name).trim(),
+        status: normalizeOpbStatus(raw.status, Boolean(raw.date_of_return)),
         record_year: Number(raw.record_year) || new Date().getFullYear(),
       };
       const pbRes = await safeOpbPbMutation('create', buildOpbPbPayload(prepared));
@@ -768,16 +802,17 @@ export const OpbMortgageService = {
       // ignore offline server notice
     }
 
-    const totalSaved = Math.max(directSavedCount, serverSavedCount);
+    const totalCloudSaved = Math.max(directSavedCount, serverSavedCount);
+    const totalEffectiveSaved = totalCloudSaved > 0 ? totalCloudSaved : serverOk ? persistedRecords.length : 0;
     const failedRows = serverOk ? serverErrors : directFailed;
-    const fullySaved = totalSaved >= records.length && failedRows.length === 0;
+    const fullySaved = totalCloudSaved >= records.length && failedRows.length === 0;
 
     if (persistedRecords.length > 0) {
       upsertLocalOpbBatch(persistedRecords);
     }
     invalidateOpbMortgageCache();
 
-    if (totalSaved === 0) {
+    if (totalEffectiveSaved === 0) {
       const msg = firstError || 'Failed to save Opportunity Bank records to opb_mortgages.';
       return {
         success: false,
@@ -794,10 +829,10 @@ export const OpbMortgageService = {
 
     return {
       success: true,
-      count: totalSaved,
+      count: totalEffectiveSaved,
       totalAttempted: records.length,
       cloudSaved: fullySaved,
-      cloudSavedCount: totalSaved,
+      cloudSavedCount: totalCloudSaved,
       failedCount: failedRows.length,
       failedRows,
       cloudError: fullySaved ? undefined : firstError,

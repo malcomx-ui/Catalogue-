@@ -113,6 +113,8 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
+  const excelFileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedRecordForEdit, setSelectedRecordForEdit] = useState<any | null>(null);
   const [selectedRecordForView, setSelectedRecordForView] = useState<any | null>(null);
   const { userPermissions, selectedBranchFilter, branches } = useApp();
@@ -884,14 +886,30 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
           </button>
 
           {canImportMortgages && (
-            <button
-              type="button"
-              onClick={() => setIsImportModalOpen(true)}
-              className="px-3.5 py-2 bg-[#188918] hover:bg-[#147214] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Import Excel</span>
-            </button>
+            <>
+              <input
+                ref={excelFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={(e) => {
+                  const picked = e.target.files?.[0] || null;
+                  e.target.value = '';
+                  if (picked) {
+                    setSelectedImportFile(picked);
+                    setIsImportModalOpen(true);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => excelFileInputRef.current?.click()}
+                className="px-3.5 py-2 bg-[#188918] hover:bg-[#147214] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Import Excel</span>
+              </button>
+            </>
           )}
 
           <button
@@ -1163,8 +1181,8 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                     {canImportMortgages && (
                       <button
                         type="button"
-                        onClick={() => setIsImportModalOpen(true)}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
+                        onClick={() => excelFileInputRef.current?.click()}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <FileSpreadsheet className="w-3.5 h-3.5" />
                         <span>Import Excel</span>
@@ -1211,8 +1229,8 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
               {canImportMortgages && (
                 <button
                   type="button"
-                  onClick={() => setIsImportModalOpen(true)}
-                  className="px-4 py-2 bg-[#188918] hover:bg-[#147214] text-white rounded-md text-xs font-semibold inline-flex items-center gap-1.5"
+                  onClick={() => excelFileInputRef.current?.click()}
+                  className="px-4 py-2 bg-[#188918] hover:bg-[#147214] text-white rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   <span>Import Excel</span>
@@ -2105,9 +2123,13 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
             defaultBank={bankName}
             defaultMonth={filters.month || MONTHS[new Date().getMonth()]}
             defaultYear={new Date().getFullYear()}
+            initialFile={selectedImportFile}
             currentUser={effectiveUser}
             userPermissions={userPermissions}
-            onClose={() => setIsImportModalOpen(false)}
+            onClose={() => {
+              setIsImportModalOpen(false);
+              setSelectedImportFile(null);
+            }}
             onSuccess={(meta) => {
               if (meta && meta.cloudSaved === false && meta.cloudError) {
                 setCloudRlsNotice(meta.cloudError);

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   FileSpreadsheet,
   Upload,
@@ -18,13 +18,22 @@ import {
   normalizeMortgageStatus,
 } from '../../services/mortgageService';
 import {
+  validateFtbRequiredFields,
+  normalizeFtbStatus,
+} from '../../services/ftbMortgageService';
+import { normalizeOpbStatus } from '../../services/opbMortgageService';
+import {
   getEffectiveUser,
   isUserAdmin,
   isStrictSuperAdmin,
   canUserImportMortgages,
   resolveBranchMeta,
 } from '../../lib/supabase';
-import { isSuperAdminOnlyBank } from './banks/bankConfigs';
+import {
+  isSuperAdminOnlyBank,
+  isFinanceTrustBank,
+  isOpportunityBank,
+} from './banks/bankConfigs';
 
 const DEFAULT_FIRM_BRANCHES = [
   { id: 'kla-hq', name: 'Kampala Central (Head Office)' },
@@ -40,6 +49,7 @@ export interface ImportMortgagesModalProps {
   defaultBank?: string;
   defaultMonth?: string;
   defaultYear?: number;
+  initialFile?: File | null;
   currentUser?: any;
   userPermissions?: any;
   onClose: () => void;
@@ -56,6 +66,7 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
   defaultBank = 'Centenary Bank',
   defaultMonth,
   defaultYear,
+  initialFile = null,
   currentUser,
   userPermissions,
   onClose,
@@ -151,12 +162,56 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
     isGlobalAdmin,
   ]);
 
+  const isFtbBank = isFinanceTrustBank(selectedBank);
+  const isOpbBank = isOpportunityBank(selectedBank);
+
   const { validRecords, invalidRecords } = useMemo(() => {
     const valid: any[] = [];
     const invalid: Array<{ record: any; rowNum: number; missing: string[] }> = [];
     parsedRecords.forEach((rec, idx) => {
-      const check = validateMortgageRequiredFields(rec);
       const rowNum = Number(rec?._sourceRowNumber || idx + 1);
+      if (isFtbBank) {
+        const ftbRow = {
+          ...rec,
+          prn: String(rec.prn ?? rec.PRN ?? rec.mortgage_no ?? rec.rim_no ?? '').trim(),
+          borrower_name: String(rec.borrower_name ?? rec.client_name ?? '').trim(),
+          date_of_instruction: rec.date_of_instruction || rec.date_of_receipt || '',
+          status: normalizeFtbStatus(rec.status, Boolean(rec.date_of_return)),
+        };
+        const check = validateFtbRequiredFields(ftbRow);
+        if (check.errors.length > 0) {
+          const missing: string[] = [];
+          if (check.fieldErrors.borrower_name) missing.push('Borrower Name');
+          if (check.fieldErrors.prn) missing.push('PRN');
+          invalid.push({ record: ftbRow, rowNum, missing });
+        } else {
+          valid.push(ftbRow);
+        }
+        return;
+      }
+
+      if (isOpbBank) {
+        const borrower = String(rec.borrower_name ?? rec.client_name ?? '').trim();
+        const opbRow = {
+          ...rec,
+          borrower_name: borrower,
+          client_name: borrower,
+          status: normalizeOpbStatus(rec.status, Boolean(rec.date_of_return)),
+        };
+        const hasAnyData = Boolean(
+          borrower ||
+            String(rec.mortgage_no || rec.prn || rec.property_description || '').trim() ||
+            Number(rec.loan_amount || 0) > 0
+        );
+        if (!hasAnyData) {
+          invalid.push({ record: opbRow, rowNum, missing: ['Borrower Name'] });
+        } else {
+          valid.push(opbRow);
+        }
+        return;
+      }
+
+      const check = validateMortgageRequiredFields(rec);
       if (check.errors.length > 0) {
         const missing: string[] = [];
         if (check.fieldErrors.borrower_name) missing.push('Borrower Name');
@@ -167,7 +222,7 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
       }
     });
     return { validRecords: valid, invalidRecords: invalid };
-  }, [parsedRecords]);
+  }, [parsedRecords, isFtbBank, isOpbBank]);
 
   const previewRows = useMemo(() => {
     // Surface incomplete rows first so users immediately see highlighted validation issues
@@ -185,7 +240,7 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
     return [...invalidPreview, ...validPreview];
   }, [validRecords, invalidRecords]);
 
-  const handleFileLoad = async (file: File) => {
+  const handleFileLoad = useCallback(async (file: File) => {
     setErrorMsg(null);
     setSuccessMsg(null);
     setProgressMsg(null);
@@ -216,7 +271,13 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
       setSheetNames([]);
       setErrorMsg(err?.message || 'Could not read Excel file. Please ensure it is a valid .xlsx, .xls, or .csv workbook.');
     }
-  };
+  }, [selectedMonth]);
+
+  useEffect(() => {
+    if (initialFile) {
+      handleFileLoad(initialFile);
+    }
+  }, [initialFile, handleFileLoad]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -256,8 +317,13 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
     }
 
     if (validRecords.length === 0) {
+      const requiredLabel = isFtbBank
+        ? 'Borrower Name or PRN'
+        : isOpbBank
+        ? 'Borrower Name or row details'
+        : 'Borrower Name or Mortgage / RIM No.';
       setErrorMsg(
-        `Cannot import: all ${invalidRecords.length} detected row(s) are missing a required Borrower Name or Mortgage / RIM No. Please update the highlighted columns in your file and re-upload.`
+        `Cannot import: all ${invalidRecords.length} detected row(s) are missing a required ${requiredLabel}. Please update the highlighted columns in your file and re-upload.`
       );
       return;
     }
@@ -501,8 +567,12 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
               <span className="font-semibold text-slate-800 dark:text-slate-100 text-sm">
                 {fileName ? fileName : 'Click to browse or drag & drop Excel file'}
               </span>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                Supports tracker sheets with Name, Branch, RIM NO., Description, Loan Amount, Disbursements, Legal Fees, VAT &amp; Grand Total
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 text-center">
+                {isFtbBank
+                  ? 'Supports Finance Trust sheets with PRN, Date of Instruction, Borrower Name, Branch, Property Description, Loan Amount, Disbursements, Legal Fees, VAT & Grand Total'
+                  : isOpbBank
+                  ? 'Supports Opportunity Bank (.xlsx, .xls, .csv) spreadsheets imported directly into the independent opb_mortgages register'
+                  : 'Supports tracker sheets with Name, Branch, RIM NO., Description, Loan Amount, Disbursements, Legal Fees, VAT & Grand Total'}
               </span>
               <input
                 type="file"
@@ -555,7 +625,13 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
                   <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
                     <div className="font-semibold">
-                      {invalidRecords.length} row(s) are missing required Borrower Name or Mortgage / RIM No.
+                      {invalidRecords.length} row(s) are missing required{' '}
+                      {isFtbBank
+                        ? 'Borrower Name or PRN'
+                        : isOpbBank
+                        ? 'row data'
+                        : 'Borrower Name or Mortgage / RIM No.'}
+                      .
                     </div>
                     <div className="text-[11px] opacity-90">
                       Incomplete rows (e.g. Row{' '}
@@ -575,8 +651,13 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
                     <thead className="bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-slate-800">
                       <tr className="divide-x divide-slate-200/60 dark:divide-slate-800 whitespace-nowrap">
                         <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Row</th>
+                        <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">
+                          {isFtbBank ? 'Date of Instruction' : 'Date of Receipt'}
+                        </th>
                         <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Client / Borrower Name *</th>
-                        <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Mortgage / RIM No. *</th>
+                        <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">
+                          {isFtbBank ? 'PRN *' : isOpbBank ? 'Reference / File No.' : 'Mortgage / RIM No. *'}
+                        </th>
                         <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Status</th>
                         <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Bank Branch Station</th>
                         <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Firm Office (MK)</th>
@@ -592,8 +673,19 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
                       {previewRows.map(({ rec, rowNum, missing }, i) => {
                         const isInvalidRow = missing.length > 0;
-                        const missingName = !String(rec.borrower_name || rec.client_name || '').trim();
-                        const missingRef = !String(rec.mortgage_no || rec.rim_no || '').trim();
+                        const missingName = !isOpbBank && !String(rec.borrower_name || rec.client_name || '').trim();
+                        const refValue = isFtbBank
+                          ? String(rec.prn || rec.mortgage_no || rec.rim_no || '').trim()
+                          : String(rec.mortgage_no || rec.rim_no || rec.prn || '').trim();
+                        const missingRef = !isOpbBank && !refValue;
+                        const displayDate = isFtbBank
+                          ? rec.date_of_instruction || rec.date_of_receipt || '-'
+                          : rec.date_of_receipt || rec.date_of_instruction || '-';
+                        const displayStatus = isFtbBank
+                          ? normalizeFtbStatus(rec.status, Boolean(rec.date_of_return))
+                          : isOpbBank
+                          ? normalizeOpbStatus(rec.status, Boolean(rec.date_of_return))
+                          : normalizeMortgageStatus(rec.status, Boolean(rec.date_of_return));
                         return (
                           <tr
                             key={`${rowNum}-${i}`}
@@ -604,6 +696,9 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
                             }`}
                           >
                             <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500 whitespace-nowrap">{rowNum}</td>
+                            <td className="py-2.5 px-3.5 font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              {displayDate ? String(displayDate).slice(0, 10) : '-'}
+                            </td>
                             <td
                               className={`py-2.5 px-3.5 font-semibold whitespace-nowrap ${
                                 missingName
@@ -611,7 +706,7 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
                                   : 'text-slate-900 dark:text-slate-100'
                               }`}
                             >
-                              {missingName ? 'Missing Borrower Name' : rec.borrower_name || rec.client_name}
+                              {missingName ? 'Missing Borrower Name' : rec.borrower_name || rec.client_name || '-'}
                             </td>
                             <td
                               className={`py-2.5 px-3.5 font-mono tabular-nums whitespace-nowrap ${
@@ -620,10 +715,14 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
                                   : ''
                               }`}
                             >
-                              {missingRef ? 'Missing Mortgage / RIM No.' : rec.mortgage_no || rec.rim_no}
+                              {missingRef
+                                ? isFtbBank
+                                  ? 'Missing PRN'
+                                  : 'Missing Mortgage / RIM No.'
+                                : refValue || '-'}
                             </td>
                             <td className="py-2.5 px-3.5 whitespace-nowrap font-medium text-slate-700 dark:text-slate-200">
-                              {normalizeMortgageStatus(rec.status, Boolean(rec.date_of_return))}
+                              {displayStatus}
                             </td>
                             <td className="py-2.5 px-3.5 whitespace-nowrap">{rec.bank_branch_station || rec.branch || '-'}</td>
                             <td className="py-2.5 px-3.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">{rec.firm_branch_station || firmBranchStation}</td>

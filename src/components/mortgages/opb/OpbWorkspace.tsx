@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   FileSpreadsheet,
   AlertTriangle,
@@ -60,6 +60,8 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [editingRecord, setEditingRecord] = useState<OpbMortgageRecord | null>(null);
   const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
+  const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
+  const excelFileInputRef = useRef<HTMLInputElement | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const loadOpbRecords = useCallback(
@@ -184,14 +186,30 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
           )}
 
           {canImportMortgages && (
-            <button
-              type="button"
-              onClick={() => setIsImportOpen(true)}
-              className="px-3.5 py-2 bg-[#188918] hover:bg-[#147214] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Import Excel</span>
-            </button>
+            <>
+              <input
+                ref={excelFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={(e) => {
+                  const picked = e.target.files?.[0] || null;
+                  e.target.value = '';
+                  if (picked) {
+                    setSelectedImportFile(picked);
+                    setIsImportOpen(true);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => excelFileInputRef.current?.click()}
+                className="px-3.5 py-2 bg-[#188918] hover:bg-[#147214] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Import Excel</span>
+              </button>
+            </>
           )}
 
           <button
@@ -368,9 +386,13 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
           defaultBank={OPB_BANK_NAME}
           defaultMonth={MONTHS[new Date().getMonth()]}
           defaultYear={new Date().getFullYear()}
+          initialFile={selectedImportFile}
           currentUser={effectiveUser}
           userPermissions={userPermissions}
-          onClose={() => setIsImportOpen(false)}
+          onClose={() => {
+            setIsImportOpen(false);
+            setSelectedImportFile(null);
+          }}
           onSuccess={(meta) => {
             if (meta && meta.cloudSaved === false && meta.cloudError) {
               setSyncNotice(meta.cloudError);

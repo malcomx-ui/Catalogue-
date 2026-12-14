@@ -4407,6 +4407,18 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
   const borrowerName = String(
     raw?.borrower_name ?? meta.borrower_name ?? raw?.client_name ?? meta.client_name ?? ''
   ).trim();
+  const dateOfInstruction = String(
+    raw?.date_of_instruction ??
+      raw?.date_of_instructions ??
+      raw?.instruction_date ??
+      meta.date_of_instruction ??
+      raw?.date_of_receipt ??
+      meta.date_of_receipt ??
+      ''
+  ).trim();
+  const dateOfReceipt = String(
+    raw?.date_of_receipt ?? meta.date_of_receipt ?? dateOfInstruction
+  ).trim();
 
   return {
     ...meta,
@@ -4416,7 +4428,8 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     client_bank_name: FTB_CANONICAL_BANK,
     record_year: yearVal,
     month_sheet: String(raw?.month_sheet ?? meta.month_sheet ?? '').trim(),
-    date_of_receipt: String(raw?.date_of_receipt ?? meta.date_of_receipt ?? '').trim(),
+    date_of_instruction: dateOfInstruction,
+    date_of_receipt: dateOfReceipt,
     bank_branch_station: String(raw?.bank_branch_station ?? meta.bank_branch_station ?? '').trim(),
     firm_branch_station: firmBranch,
     branch_id: String(raw?.branch_id ?? meta.branch_id ?? '').trim(),
@@ -4457,7 +4470,8 @@ function buildServerFtbPbPayload(record: Record<string, any>): Record<string, an
     bank_name: FTB_CANONICAL_BANK,
     record_year: norm.record_year,
     month_sheet: norm.month_sheet,
-    date_of_receipt: norm.date_of_receipt,
+    date_of_instruction: norm.date_of_instruction || norm.date_of_receipt || '',
+    date_of_receipt: norm.date_of_receipt || norm.date_of_instruction || '',
     bank_branch_station: norm.bank_branch_station,
     firm_branch_station: norm.firm_branch_station,
     branch_id: norm.branch_id,
@@ -4952,6 +4966,10 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
         continue;
       }
 
+      const resolvedDateInstruction = String(
+        r.date_of_instruction ?? r.date_of_instructions ?? r.instruction_date ?? r.date_of_receipt ?? ''
+      ).trim();
+
       let rec = normalizeServerFtbRecord({
         ...r,
         id: r.id || `ftb-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
@@ -4959,6 +4977,8 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
         client_bank_name: FTB_CANONICAL_BANK,
         prn: resolvedPrn,
         borrower_name: resolvedBorrower,
+        date_of_instruction: resolvedDateInstruction,
+        date_of_receipt: String(r.date_of_receipt ?? resolvedDateInstruction).trim(),
         branch_id: branchMeta.id,
         branch_name: resolvedBranchName,
         firm_branch_station: String(r.firm_branch_station || resolvedBranchName).trim(),
@@ -5073,7 +5093,7 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     branch_name: String(raw?.branch_name || meta.branch_name || '').trim(),
     record_year: yearVal,
     month_sheet: String(raw?.month_sheet || meta.month_sheet || '').trim(),
-    status: String(raw?.status || meta.status || '').trim(),
+    status: normalizeServerFtbStatus(raw?.status || meta.status, Boolean(raw?.date_of_return || meta.date_of_return)),
     metadata: meta,
     ...(Object.keys(bsd).length > 0 ? { bank_specific_data: bsd } : {}),
     created_at: created,
@@ -5546,6 +5566,7 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
         client_bank_name: OPB_CANONICAL_BANK,
         branch_id: branchMeta.id,
         branch_name: String(r.branch_name || r.firm_branch_station || branchMeta.name).trim(),
+        status: normalizeServerFtbStatus(r.status, Boolean(r.date_of_return)),
         record_year: Number(r.record_year) || new Date().getFullYear(),
         created_at: r.created_at || now,
         updated_at: now,

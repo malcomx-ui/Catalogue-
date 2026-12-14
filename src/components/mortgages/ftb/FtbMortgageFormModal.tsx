@@ -157,10 +157,10 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
     normalizeMonthValue(initialRecord?.month_sheet, defaultMonth)
   );
 
-  // Section 1: Basic File Particulars & Receipt (PRN replaces Mortgage / RIM NO.)
+  // Section 1: Basic File Particulars & Instruction (PRN replaces Mortgage / RIM NO.)
   const [dateOfReceipt, setDateOfReceipt] = useState<string>(() =>
-    initialRecord?.date_of_receipt
-      ? String(initialRecord.date_of_receipt).slice(0, 10)
+    initialRecord?.date_of_instruction || initialRecord?.date_of_receipt
+      ? String(initialRecord?.date_of_instruction || initialRecord?.date_of_receipt).slice(0, 10)
       : new Date().toISOString().slice(0, 10)
   );
   const [bankBranchStation, setBankBranchStation] = useState<string>(() =>
@@ -320,6 +320,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
       bank_name: FTB_BANK_NAME,
       record_year: recordYear ? parseInt(String(recordYear), 10) : new Date().getFullYear(),
       month_sheet: monthSheet || MONTHS[new Date().getMonth()],
+      date_of_instruction: dateOfReceipt || new Date().toISOString().slice(0, 10),
       date_of_receipt: dateOfReceipt || new Date().toISOString().slice(0, 10),
       bank_branch_station: bankBranchStation.trim(),
       firm_branch_station: effectiveFirmBranchName,
@@ -526,14 +527,14 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
-                {/* 1. date_of_receipt */}
+                {/* 1. date_of_instruction / date_of_receipt */}
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Date of Receipt <span className="text-rose-500">*</span>
+                    Date of Instruction <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="date"
-                    name="date_of_receipt"
+                    name="date_of_instruction"
                     required
                     value={dateOfReceipt}
                     onChange={(e) => setDateOfReceipt(e.target.value)}

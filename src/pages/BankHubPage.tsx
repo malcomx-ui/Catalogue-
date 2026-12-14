@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { FileSpreadsheet, AlertTriangle, X, Plus } from 'lucide-react';
 import { MortgageService, BankSummary, DEFAULT_BANKS, MONTHS } from '../services/mortgageService';
 import { ImportMortgagesModal } from '../components/ImportMortgagesModal';
@@ -30,6 +30,8 @@ export const BankHubPage: React.FC<{
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<string>(() => MONTHS[new Date().getMonth()]);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
+  const excelFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [cloudRlsNotice, setCloudRlsNotice] = useState<string | null>(null);
 
@@ -105,14 +107,30 @@ export const BankHubPage: React.FC<{
           </button>
 
           {canBulkImportMortgages && (
-            <button
-              type="button"
-              onClick={() => setIsImportModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#188918] hover:bg-[#126B12] text-white rounded-md text-xs font-semibold transition cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Import Excel</span>
-            </button>
+            <>
+              <input
+                ref={excelFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={(e) => {
+                  const picked = e.target.files?.[0] || null;
+                  e.target.value = '';
+                  if (picked) {
+                    setSelectedImportFile(picked);
+                    setIsImportModalOpen(true);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => excelFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#188918] hover:bg-[#126B12] text-white rounded-md text-xs font-semibold transition cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Import Excel</span>
+              </button>
+            </>
           )}
 
           <div className="flex items-center space-x-2 bg-white dark:bg-[#1D232A] p-1.5 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742]">
@@ -249,9 +267,13 @@ export const BankHubPage: React.FC<{
           defaultBank="Centenary Bank"
           defaultMonth={selectedMonth}
           defaultYear={selectedYear}
+          initialFile={selectedImportFile}
           currentUser={currentUser}
           userPermissions={userPermissions}
-          onClose={() => setIsImportModalOpen(false)}
+          onClose={() => {
+            setIsImportModalOpen(false);
+            setSelectedImportFile(null);
+          }}
           onSuccess={(meta) => {
             if (meta && meta.cloudSaved === false && meta.cloudError) {
               setCloudRlsNotice(meta.cloudError);
