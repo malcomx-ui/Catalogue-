@@ -4327,14 +4327,84 @@ function parseServerFtbMeta(raw: any): Record<string, any> {
   return typeof raw === 'object' ? { ...raw } : {};
 }
 
+const FTB_VALID_STATUSES = [
+  'Active',
+  'Processing',
+  'Completed',
+  'Pending Valuation',
+  'On Hold',
+  'Under Preparation',
+  'Sent for Registration',
+  'Registered',
+  'Pending Release',
+  'Discharged',
+];
+const FTB_VALID_STATUS_SET = new Set(FTB_VALID_STATUSES);
+const FTB_CORE_REQUIRED_FIELDS = new Set(['prn', 'borrower_name', 'branch_id', 'status']);
+
+function toServerFtbNum(val: any): number {
+  if (val === null || val === undefined || val === '') return 0;
+  const n = typeof val === 'number' ? val : parseFloat(String(val).replace(/,/g, '').trim());
+  return Number.isFinite(n) ? n : 0;
+}
+
+function normalizeServerFtbStatus(rawStatus?: any, hasReturnDate = false): string {
+  const raw = String(rawStatus ?? '').trim();
+  if (!raw) return hasReturnDate ? 'Completed' : 'Active';
+  if (FTB_VALID_STATUS_SET.has(raw)) return raw;
+  const firstSegment = raw.split(/[\/|,;]+/)[0].trim().toLowerCase();
+  const matched = FTB_VALID_STATUSES.find((s) => s.toLowerCase() === firstSegment);
+  if (matched) return matched;
+  const lower = raw.toLowerCase();
+  if (lower.includes('discharg')) return 'Discharged';
+  if (lower.includes('complet') || lower.includes('return')) return 'Completed';
+  if (lower.includes('sent')) return 'Sent for Registration';
+  if (lower.includes('regist')) return 'Registered';
+  if (lower.includes('release')) return 'Pending Release';
+  if (lower.includes('valuat')) return 'Pending Valuation';
+  if (lower.includes('hold')) return 'On Hold';
+  if (lower.includes('prepar')) return 'Under Preparation';
+  if (lower.includes('process')) return 'Processing';
+  return hasReturnDate ? 'Completed' : 'Active';
+}
+
 function normalizeServerFtbRecord(raw: any): Record<string, any> {
   const meta = parseServerFtbMeta(raw?.metadata);
-  const bsd = parseServerFtbMeta(raw?.bank_specific_data || meta.bank_specific_data);
   const created = raw?.created_at || raw?.created || new Date().toISOString();
   const updated = raw?.updated_at || raw?.updated || created;
   const yearVal =
-    Number(raw?.record_year || meta.record_year) ||
+    Number(raw?.record_year ?? meta.record_year) ||
     (created ? new Date(created).getFullYear() : new Date().getFullYear());
+
+  const dateOfReturn = String(raw?.date_of_return ?? meta.date_of_return ?? '').trim();
+  const stampDuty = toServerFtbNum(raw?.stamp_duty ?? meta.stamp_duty);
+  const extraCopies = toServerFtbNum(raw?.extra_copies ?? meta.extra_copies);
+  const registrationFee = toServerFtbNum(raw?.registration_fee ?? meta.registration_fee);
+  const otherFees = toServerFtbNum(raw?.other_fees ?? meta.other_fees);
+  const bankCharges = toServerFtbNum(raw?.bank_charges ?? meta.bank_charges);
+  const transport = toServerFtbNum(raw?.transport ?? meta.transport);
+  const computedDisb = stampDuty + extraCopies + registrationFee + otherFees + bankCharges + transport;
+  const totalDisbursements =
+    raw?.total_disbursements !== undefined || meta.total_disbursements !== undefined
+      ? toServerFtbNum(raw?.total_disbursements ?? meta.total_disbursements)
+      : computedDisb;
+  const legalFees = toServerFtbNum(raw?.legal_fees ?? meta.legal_fees);
+  const vat18 =
+    raw?.vat_18 !== undefined || meta.vat_18 !== undefined
+      ? toServerFtbNum(raw?.vat_18 ?? meta.vat_18)
+      : Math.round(legalFees * 0.18);
+  const grandTotal =
+    raw?.grand_total !== undefined || meta.grand_total !== undefined
+      ? toServerFtbNum(raw?.grand_total ?? meta.grand_total)
+      : totalDisbursements + legalFees + vat18;
+
+  const firmBranch = String(
+    raw?.firm_branch_station ?? meta.firm_branch_station ?? raw?.branch_name ?? meta.branch_name ?? ''
+  ).trim();
+  const prn = String(raw?.prn ?? meta.prn ?? '').trim();
+  const borrowerName = String(
+    raw?.borrower_name ?? meta.borrower_name ?? raw?.client_name ?? meta.client_name ?? ''
+  ).trim();
 
   return {
     ...meta,
@@ -4342,50 +4412,83 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     id: String(raw?.id || ''),
     bank_name: FTB_CANONICAL_BANK,
     client_bank_name: FTB_CANONICAL_BANK,
-    branch_id: String(raw?.branch_id || meta.branch_id || '').trim(),
-    branch_name: String(raw?.branch_name || meta.branch_name || '').trim(),
     record_year: yearVal,
-    month_sheet: String(raw?.month_sheet || meta.month_sheet || '').trim(),
-    status: String(raw?.status || meta.status || '').trim(),
+    month_sheet: String(raw?.month_sheet ?? meta.month_sheet ?? '').trim(),
+    date_of_receipt: String(raw?.date_of_receipt ?? meta.date_of_receipt ?? '').trim(),
+    bank_branch_station: String(raw?.bank_branch_station ?? meta.bank_branch_station ?? '').trim(),
+    firm_branch_station: firmBranch,
+    branch_id: String(raw?.branch_id ?? meta.branch_id ?? '').trim(),
+    branch_name: String(raw?.branch_name ?? meta.branch_name ?? firmBranch).trim(),
+    prn,
+    borrower_name: borrowerName,
+    property_description: String(
+      raw?.property_description ?? meta.property_description ?? ''
+    ).trim(),
+    loan_amount: toServerFtbNum(raw?.loan_amount ?? meta.loan_amount),
+    status: normalizeServerFtbStatus(raw?.status ?? meta.status, Boolean(dateOfReturn)),
+    stamp_duty: stampDuty,
+    extra_copies: extraCopies,
+    registration_fee: registrationFee,
+    other_fees: otherFees,
+    bank_charges: bankCharges,
+    transport,
+    total_disbursements: totalDisbursements,
+    legal_fees: legalFees,
+    vat_18: vat18,
+    grand_total: grandTotal,
+    date_of_payment: String(raw?.date_of_payment ?? meta.date_of_payment ?? '').trim(),
+    date_of_return: dateOfReturn,
+    comments: String(raw?.comments ?? meta.comments ?? '').trim(),
+    department: String(raw?.department ?? meta.department ?? 'Banking & Securities').trim(),
+    assigned_lawyer_name: String(raw?.assigned_lawyer_name ?? meta.assigned_lawyer_name ?? '').trim(),
+    assigned_lawyer_id: String(raw?.assigned_lawyer_id ?? meta.assigned_lawyer_id ?? '').trim(),
     metadata: meta,
-    ...(Object.keys(bsd).length > 0 ? { bank_specific_data: bsd } : {}),
     created_at: created,
     updated_at: updated,
   };
 }
 
 function buildServerFtbPbPayload(record: Record<string, any>): Record<string, any> {
-  const {
-    id: _id,
-    collectionId: _cid,
-    collectionName: _cname,
-    created: _created,
-    updated: _updated,
-    expand: _expand,
-    _clientCloudSaved,
-    _rowIndex,
-    _hasUuid,
-    ...rest
-  } = record || {};
-
-  const existingMeta = parseServerFtbMeta(rest.metadata);
-  const bsd = parseServerFtbMeta(rest.bank_specific_data);
-  const mergedMeta: Record<string, any> = {
-    ...existingMeta,
+  const norm = normalizeServerFtbRecord(record);
+  const existingMeta = parseServerFtbMeta(record?.metadata);
+  const structuredFields = {
     bank_name: FTB_CANONICAL_BANK,
-    client_bank_name: FTB_CANONICAL_BANK,
-    ...(rest.branch_id ? { branch_id: rest.branch_id } : {}),
-    ...(rest.branch_name ? { branch_name: rest.branch_name } : {}),
-    ...(rest.record_year ? { record_year: Number(rest.record_year) } : {}),
-    ...(rest.month_sheet ? { month_sheet: rest.month_sheet } : {}),
-    ...(Object.keys(bsd).length > 0 ? { bank_specific_data: bsd } : {}),
+    record_year: norm.record_year,
+    month_sheet: norm.month_sheet,
+    date_of_receipt: norm.date_of_receipt,
+    bank_branch_station: norm.bank_branch_station,
+    firm_branch_station: norm.firm_branch_station,
+    branch_id: norm.branch_id,
+    branch_name: norm.branch_name,
+    prn: norm.prn,
+    borrower_name: norm.borrower_name,
+    property_description: norm.property_description,
+    loan_amount: norm.loan_amount,
+    status: norm.status,
+    stamp_duty: norm.stamp_duty,
+    extra_copies: norm.extra_copies,
+    registration_fee: norm.registration_fee,
+    other_fees: norm.other_fees,
+    bank_charges: norm.bank_charges,
+    transport: norm.transport,
+    total_disbursements: norm.total_disbursements,
+    legal_fees: norm.legal_fees,
+    vat_18: norm.vat_18,
+    grand_total: norm.grand_total,
+    date_of_payment: norm.date_of_payment,
+    date_of_return: norm.date_of_return,
+    comments: norm.comments,
+    department: norm.department || 'Banking & Securities',
+    assigned_lawyer_name: norm.assigned_lawyer_name || '',
+    assigned_lawyer_id: norm.assigned_lawyer_id || '',
   };
 
   return {
-    ...rest,
-    bank_name: FTB_CANONICAL_BANK,
-    client_bank_name: FTB_CANONICAL_BANK,
-    metadata: mergedMeta,
+    ...structuredFields,
+    metadata: {
+      ...existingMeta,
+      ...structuredFields,
+    },
   };
 }
 
@@ -4404,8 +4507,12 @@ async function pbWriteFtbWithFieldPruning(
       if (res.ok) return res;
       const fieldErrors = res.data?.data;
       if (res.status === 400 && fieldErrors && typeof fieldErrors === 'object') {
+        const badKeys = Object.keys(fieldErrors);
+        if (badKeys.some((k) => FTB_CORE_REQUIRED_FIELDS.has(k))) {
+          break;
+        }
         let pruned = false;
-        for (const k of Object.keys(fieldErrors)) {
+        for (const k of badKeys) {
           if (k in attemptBody) {
             delete attemptBody[k];
             pruned = true;
@@ -4547,10 +4654,18 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
       client_bank_name: FTB_CANONICAL_BANK,
       branch_id: targetBranch.id,
       branch_name: incomingBranchName || targetBranch.name,
+      firm_branch_station: incomingBranchName || targetBranch.name,
       record_year: Number(payload.record_year) || new Date().getFullYear(),
       created_at: payload.created_at || now,
       updated_at: now,
     });
+
+    if (!record.borrower_name || !record.prn) {
+      const missing: string[] = [];
+      if (!record.borrower_name) missing.push('Client / Borrower Name is required.');
+      if (!record.prn) missing.push('PRN is required.');
+      return res.status(400).json({ success: false, error: missing.join(' ') });
+    }
 
     let cloudSaved = alreadySavedToPb;
     let cloudError: string | undefined;
@@ -4648,6 +4763,12 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
       client_bank_name: FTB_CANONICAL_BANK,
       updated_at: new Date().toISOString(),
     });
+    if (!updatedMerged.borrower_name || !updatedMerged.prn) {
+      const missing: string[] = [];
+      if (!updatedMerged.borrower_name) missing.push('Client / Borrower Name is required.');
+      if (!updatedMerged.prn) missing.push('PRN is required.');
+      return res.status(400).json({ success: false, error: missing.join(' ') });
+    }
     currentList[index] = updatedMerged;
 
     let cloudSaved = alreadySavedToPb;
@@ -4813,14 +4934,33 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
         r.branch_id || r.branchId || actor.branchId,
         r.branch_name || r.branchName || r.firm_branch_station || actor.branchName
       );
+      const resolvedPrn = String(r.prn ?? r.PRN ?? r.mortgage_no ?? r.rim_no ?? '').trim();
+      const resolvedBorrower = String(r.borrower_name ?? r.client_name ?? '').trim();
+      const resolvedBranchName = String(r.branch_name || r.firm_branch_station || branchMeta.name).trim();
+
+      if (!resolvedBorrower || !resolvedPrn) {
+        pbFailedCount += 1;
+        pbErrors.push({
+          rowIndex,
+          clientName: resolvedBorrower || `Row ${rowIndex}`,
+          error: !resolvedBorrower
+            ? 'Borrower Name is required.'
+            : 'PRN is required for Finance Trust Bank mortgages.',
+        });
+        continue;
+      }
 
       let rec = normalizeServerFtbRecord({
         ...r,
         id: r.id || `ftb-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
         bank_name: FTB_CANONICAL_BANK,
         client_bank_name: FTB_CANONICAL_BANK,
+        prn: resolvedPrn,
+        borrower_name: resolvedBorrower,
         branch_id: branchMeta.id,
-        branch_name: String(r.branch_name || r.firm_branch_station || branchMeta.name).trim(),
+        branch_name: resolvedBranchName,
+        firm_branch_station: String(r.firm_branch_station || resolvedBranchName).trim(),
+        status: normalizeServerFtbStatus(r.status, Boolean(r.date_of_return)),
         record_year: Number(r.record_year) || new Date().getFullYear(),
         created_at: r.created_at || now,
         updated_at: now,
@@ -4843,7 +4983,7 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
           pbFailedCount += 1;
           pbErrors.push({
             rowIndex,
-            clientName: String(r.client_name || r.borrower_name || `Row ${rowIndex}`),
+            clientName: resolvedBorrower || `Row ${rowIndex}`,
             error: formatServerPbError(pbRes, 'Failed to write Finance Trust record to ftb_mortgages.'),
           });
         }

@@ -7,6 +7,7 @@ import {
   Trash2,
   Loader2,
   Database,
+  Search,
 } from 'lucide-react';
 import {
   FtbMortgageService,
@@ -14,7 +15,7 @@ import {
   FTB_BANK_NAME,
   FTB_MORTGAGES_COLLECTION,
 } from '../../../services/ftbMortgageService';
-import { MONTHS } from '../../../services/mortgageService';
+import { MONTHS } from '../banks/bankConfigs';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -24,9 +25,8 @@ import {
 import { canViewTotalPortfolioValue } from '../../../utils/permissions';
 import { useApp } from '../../../context/AppContext';
 import { showCleanMessage } from '../../../utils/notification';
-import { BlankBankMortgageForm } from '../banks/BlankBankMortgageForm';
+import { FtbMortgageFormModal } from './FtbMortgageFormModal';
 import { ImportMortgagesModal } from '../ImportMortgagesModal';
-import { hasBankFormFields } from '../banks/bankFormSchemas';
 
 export interface FtbWorkspaceProps {
   currentUser?: any;
@@ -34,6 +34,12 @@ export interface FtbWorkspaceProps {
   externalAction?: 'workspace' | 'add' | 'import';
   externalActionNonce?: number;
 }
+
+const formatUgx = (val?: number | null): string => {
+  const n = Number(val || 0);
+  if (!Number.isFinite(n) || n === 0) return '-';
+  return `UGX ${n.toLocaleString()}`;
+};
 
 export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   currentUser,
@@ -46,7 +52,6 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const isGlobalAdmin = isUserAdmin(effectiveUser);
   const canImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
   const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
-  const hasConfiguredFields = hasBankFormFields(FTB_BANK_NAME);
 
   const activeBranchId = userPermissions?.canViewAllBranches
     ? selectedBranchFilter || 'all'
@@ -56,6 +61,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
 
   const [records, setRecords] = useState<FtbMortgageRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [editingRecord, setEditingRecord] = useState<FtbMortgageRecord | null>(null);
@@ -106,6 +112,21 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       setIsImportOpen(false);
     }
   }, [externalAction, externalActionNonce, canImportMortgages]);
+
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return records;
+    return records.filter((rec) => {
+      return (
+        String(rec.prn || '').toLowerCase().includes(q) ||
+        String(rec.borrower_name || '').toLowerCase().includes(q) ||
+        String(rec.bank_branch_station || '').toLowerCase().includes(q) ||
+        String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(q) ||
+        String(rec.property_description || '').toLowerCase().includes(q) ||
+        String(rec.status || '').toLowerCase().includes(q)
+      );
+    });
+  }, [records, searchQuery]);
 
   const totalPortfolioValue = useMemo(
     () =>
@@ -227,27 +248,51 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Independent Blank FTB Structure / Existing Records Container */}
+      {/* Search Bar */}
+      {records.length > 0 && (
+        <div className="bg-white dark:bg-[#1D232A] p-3.5 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] flex items-center gap-2.5">
+          <Search className="w-4 h-4 text-slate-400 shrink-0" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search Finance Trust register by PRN, Borrower Name, Bank Branch, Property, or Status..."
+            className="w-full bg-transparent text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-slate-400 focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1"
+              aria-label="Clear search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Independent FTB Register Table */}
       <div className="bg-white dark:bg-[#1D232A] rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] overflow-hidden w-full min-w-0">
         {loading ? (
           <div className="py-16 flex flex-col items-center justify-center text-slate-500 dark:text-slate-400 gap-2 text-xs">
             <Loader2 className="w-5 h-5 animate-spin text-[#0070F2]" />
             <span>Loading Finance Trust Bank register...</span>
           </div>
-        ) : records.length === 0 ? (
+        ) : filteredRecords.length === 0 ? (
           <div className="py-16 px-6 text-center space-y-2.5">
             <div className="w-11 h-11 mx-auto rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
               <Database className="w-5 h-5" />
             </div>
             <h2 className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-              {hasConfiguredFields
+              {records.length === 0
                 ? 'No Finance Trust Bank Records Yet'
-                : 'Finance Trust Bank Structure Ready'}
+                : 'No Matching Finance Trust Records'}
             </h2>
             <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] max-w-lg mx-auto leading-relaxed">
-              {hasConfiguredFields
-                ? 'Add a Finance Trust Bank mortgage record or import an Excel sheet to populate this register.'
-                : `Finance Trust Bank now runs independently on its own dedicated collection (${FTB_MORTGAGES_COLLECTION}) with a blank structure ready for FTB-specific fields and columns.`}
+              {records.length === 0
+                ? `Click "+ Add Mortgage File" to create a Finance Trust Bank record in the dedicated ${FTB_MORTGAGES_COLLECTION} register.`
+                : 'Try adjusting your search query to locate the Finance Trust record by PRN or borrower name.'}
             </p>
           </div>
         ) : (
@@ -255,30 +300,53 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             <table className="w-full text-left text-xs border-collapse">
               <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#8A9DB2] uppercase tracking-wider text-[11px]">
                 <tr>
-                  <th className="py-3 px-4 font-semibold">Record ID</th>
-                  <th className="py-3 px-4 font-semibold">Branch</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Date of Receipt</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">PRN</th>
+                  <th className="py-3 px-4 font-semibold">Borrower Name</th>
+                  <th className="py-3 px-4 font-semibold">Bank Branch</th>
+                  <th className="py-3 px-4 font-semibold">MK Firm Branch</th>
+                  <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">Loan Amount</th>
                   <th className="py-3 px-4 font-semibold">Period</th>
                   <th className="py-3 px-4 font-semibold">Status</th>
                   <th className="py-3 px-4 font-semibold text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EBEEF2] dark:divide-[#2E3742]">
-                {records.map((rec) => (
+                {filteredRecords.map((rec) => (
                   <tr
                     key={rec.id}
                     className="hover:bg-[#F5F6F7]/70 dark:hover:bg-[#24394E]/25 transition-colors"
                   >
-                    <td className="py-3 px-4 font-mono tabular-nums text-[#1D2D3E] dark:text-[#EAECEE]">
-                      {rec.id}
+                    <td className="py-3 px-4 font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap">
+                      {rec.date_of_receipt ? String(rec.date_of_receipt).slice(0, 10) : '-'}
+                    </td>
+                    <td className="py-3 px-4 font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] whitespace-nowrap">
+                      {rec.prn || '-'}
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
+                        {rec.borrower_name || '-'}
+                      </div>
+                      {rec.property_description && (
+                        <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] truncate max-w-xs">
+                          {rec.property_description}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-[#1D2D3E] dark:text-[#EAECEE]">
-                      {rec.branch_name || '-'}
+                      {rec.bank_branch_station || '-'}
                     </td>
-                    <td className="py-3 px-4 font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2]">
+                    <td className="py-3 px-4 text-[#556B82] dark:text-[#8A9DB2]">
+                      {rec.firm_branch_station || rec.branch_name || '-'}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
+                      {formatUgx(rec.loan_amount)}
+                    </td>
+                    <td className="py-3 px-4 font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap">
                       {[rec.month_sheet, rec.record_year].filter(Boolean).join(' ') || '-'}
                     </td>
-                    <td className="py-3 px-4 text-[#1D2D3E] dark:text-[#EAECEE]">
-                      {rec.status || '-'}
+                    <td className="py-3 px-4 text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
+                      {rec.status || 'Active'}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
@@ -309,11 +377,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         )}
       </div>
 
-      {/* Add FTB Mortgage Modal (Blank Form Structure) */}
+      {/* Independent FTB Create Modal */}
       {isAddOpen && (
-        <BlankBankMortgageForm
+        <FtbMortgageFormModal
           key="ftb-add"
-          bankName={FTB_BANK_NAME}
           defaultMonth={MONTHS[new Date().getMonth()]}
           currentUser={currentUser}
           onClose={() => setIsAddOpen(false)}
@@ -334,11 +401,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         />
       )}
 
-      {/* Edit FTB Mortgage Modal (Blank Form Structure) */}
+      {/* Independent FTB Edit Modal */}
       {editingRecord && (
-        <BlankBankMortgageForm
+        <FtbMortgageFormModal
           key={`ftb-edit-${editingRecord.id}`}
-          bankName={FTB_BANK_NAME}
           initialRecord={editingRecord}
           currentUser={currentUser}
           onClose={() => setEditingRecord(null)}

@@ -24,8 +24,10 @@ import {
 import {
   isSuperAdminOnlyBank,
   isCentenaryBank,
+  isFinanceTrustBank,
 } from './banks/bankConfigs';
 import { BlankBankMortgageForm } from './banks/BlankBankMortgageForm';
+import { FtbMortgageFormModal } from './ftb/FtbMortgageFormModal';
 
 export interface AddMortgageModalProps {
   bankName?: string;
@@ -345,6 +347,21 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
       setLoading(false);
     }
   };
+
+  // Route Finance Trust Bank to its independent FTB mortgage form (`ftb_mortgages`, with PRN)
+  if (isFinanceTrustBank(effectiveSelectedBank)) {
+    return (
+      <FtbMortgageFormModal
+        key="ftb-add-modal"
+        allowBankSelection={allowBankSelection}
+        onBankChange={setSelectedBank}
+        defaultMonth={defaultMonth}
+        currentUser={currentUser}
+        onClose={onClose}
+        onSuccess={onSuccess}
+      />
+    );
+  }
 
   // Preserve Centenary Bank's existing 19-column mortgage form; every other bank uses a blank form structure
   if (!isCentenaryBank(effectiveSelectedBank)) {

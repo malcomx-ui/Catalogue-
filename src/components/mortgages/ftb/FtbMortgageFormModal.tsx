@@ -1,0 +1,1032 @@
+import React, { useState, useMemo } from 'react';
+import {
+  FtbMortgageService,
+  FtbMortgageRecord,
+  FTB_BANK_NAME,
+  FTB_STATUS_OPTIONS,
+  normalizeFtbStatus,
+} from '../../../services/ftbMortgageService';
+import {
+  getEffectiveUser,
+  isUserAdmin,
+  isStrictSuperAdmin,
+  canUserModifyMortgage,
+  resolveBranchMeta,
+} from '../../../lib/supabase';
+import { showCleanMessage } from '../../../utils/notification';
+import {
+  MONTHS,
+  DEFAULT_FIRM_BRANCHES,
+  isSuperAdminOnlyBank,
+} from '../banks/bankConfigs';
+import {
+  Building2,
+  X,
+  AlertCircle,
+  CheckCircle2,
+  Calendar,
+  Calculator,
+  FileText,
+  Receipt,
+  Loader2,
+} from 'lucide-react';
+
+const AVAILABLE_LENDING_BANKS = [
+  'Centenary Bank',
+  'Finance Trust',
+  'Rushere SACCO',
+  'Opportunity Bank',
+  'I&M Bank',
+  'Bank of Baroda',
+  'KCB',
+];
+
+export interface FtbMortgageFormModalProps {
+  initialRecord?: FtbMortgageRecord | any;
+  allowBankSelection?: boolean;
+  onBankChange?: (bankName: string) => void;
+  defaultMonth?: string;
+  currentUser?: any;
+  onClose: () => void;
+  onSuccess: (
+    savedRecord?: FtbMortgageRecord,
+    meta?: { cloudSaved?: boolean; cloudError?: string }
+  ) => void;
+}
+
+const cleanFloat = (val: string | number | undefined | null): number => {
+  if (val === null || val === undefined || val === '') return 0.0;
+  if (typeof val === 'number') return Number.isNaN(val) ? 0.0 : val;
+  const cleaned = String(val).replace(/,/g, '').trim();
+  const parsed = parseFloat(cleaned);
+  return Number.isNaN(parsed) ? 0.0 : parsed;
+};
+
+const toNumericInputString = (val: any): string => {
+  if (val === null || val === undefined || val === '') return '';
+  const num = Number(val);
+  return Number.isFinite(num) && num !== 0 ? String(num) : '';
+};
+
+const normalizeMonthValue = (raw?: string, fallback?: string): string => {
+  const candidate = raw || fallback || '';
+  if (candidate) {
+    const clean = String(candidate).trim().toLowerCase();
+    const matched = MONTHS.find(
+      (m) => m.toLowerCase() === clean || m.toLowerCase().startsWith(clean.slice(0, 3))
+    );
+    if (matched) return matched;
+  }
+  return MONTHS[new Date().getMonth()];
+};
+
+export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
+  initialRecord,
+  allowBankSelection = false,
+  onBankChange,
+  defaultMonth,
+  currentUser,
+  onClose,
+  onSuccess,
+}) => {
+  const isEditMode = Boolean(initialRecord?.id);
+  const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
+  const isStrictSuper = isStrictSuperAdmin(effectiveUser);
+  const isGlobalAdmin = isUserAdmin(effectiveUser);
+
+  const visibleBanks = useMemo(
+    () => AVAILABLE_LENDING_BANKS.filter((b) => isStrictSuper || !isSuperAdminOnlyBank(b)),
+    [isStrictSuper]
+  );
+
+  const assignedBranchMeta = useMemo(
+    () =>
+      resolveBranchMeta(
+        effectiveUser?.branchId || currentUser?.branchId,
+        effectiveUser?.branchName || currentUser?.branchName
+      ),
+    [
+      effectiveUser?.branchId,
+      effectiveUser?.branchName,
+      currentUser?.branchId,
+      currentUser?.branchName,
+    ]
+  );
+  const assignedBranchLabel =
+    effectiveUser?.branchName || currentUser?.branchName || assignedBranchMeta.name;
+
+  const canModifyRecord = useMemo(
+    () => (isEditMode ? canUserModifyMortgage(effectiveUser, initialRecord) : true),
+    [isEditMode, effectiveUser, initialRecord]
+  );
+
+  const initialFirmBranch = useMemo(() => {
+    if (isEditMode) {
+      const rawName =
+        initialRecord?.firm_branch_station ||
+        initialRecord?.branch_name ||
+        initialRecord?.branchName ||
+        '';
+      const rawId = initialRecord?.branch_id || initialRecord?.branchId || '';
+      if (rawName) return String(rawName).trim();
+      if (rawId) return resolveBranchMeta(String(rawId), '').name;
+    }
+    return assignedBranchLabel;
+  }, [isEditMode, initialRecord, assignedBranchLabel]);
+
+  const firmBranchOptions = useMemo(() => {
+    const map = new Map<string, { id: string; name: string }>();
+    DEFAULT_FIRM_BRANCHES.forEach((b) => map.set(b.name.toLowerCase(), b));
+    [assignedBranchLabel, initialFirmBranch].forEach((label) => {
+      const clean = String(label || '').trim();
+      if (clean && !map.has(clean.toLowerCase())) {
+        map.set(clean.toLowerCase(), {
+          id: resolveBranchMeta(undefined, clean).id,
+          name: clean,
+        });
+      }
+    });
+    return Array.from(map.values());
+  }, [assignedBranchLabel, initialFirmBranch]);
+
+  // Reporting Period
+  const [recordYear, setRecordYear] = useState<number>(() =>
+    initialRecord?.record_year ? Number(initialRecord.record_year) : new Date().getFullYear()
+  );
+  const [monthSheet, setMonthSheet] = useState<string>(() =>
+    normalizeMonthValue(initialRecord?.month_sheet, defaultMonth)
+  );
+
+  // Section 1: Basic File Particulars & Receipt (PRN replaces Mortgage / RIM NO.)
+  const [dateOfReceipt, setDateOfReceipt] = useState<string>(() =>
+    initialRecord?.date_of_receipt
+      ? String(initialRecord.date_of_receipt).slice(0, 10)
+      : new Date().toISOString().slice(0, 10)
+  );
+  const [bankBranchStation, setBankBranchStation] = useState<string>(() =>
+    String(initialRecord?.bank_branch_station ?? '').trim()
+  );
+  const [firmBranchStation, setFirmBranchStation] = useState<string>(() => initialFirmBranch);
+  const [prn, setPrn] = useState<string>(() => String(initialRecord?.prn ?? '').trim());
+  const [borrowerName, setBorrowerName] = useState<string>(() =>
+    String(initialRecord?.borrower_name ?? initialRecord?.client_name ?? '').trim()
+  );
+  const [propertyDescription, setPropertyDescription] = useState<string>(() =>
+    String(initialRecord?.property_description ?? '').trim()
+  );
+  const [loanAmount, setLoanAmount] = useState<string>(() =>
+    toNumericInputString(initialRecord?.loan_amount)
+  );
+  const [status, setStatus] = useState<string>(() =>
+    normalizeFtbStatus(initialRecord?.status || 'Active', Boolean(initialRecord?.date_of_return))
+  );
+
+  // Section 2: Statutory Fees & Registry Disbursements
+  const [stampDuty, setStampDuty] = useState<string>(() =>
+    toNumericInputString(initialRecord?.stamp_duty)
+  );
+  const [extraCopies, setExtraCopies] = useState<string>(() =>
+    toNumericInputString(initialRecord?.extra_copies)
+  );
+  const [registrationFee, setRegistrationFee] = useState<string>(() =>
+    toNumericInputString(initialRecord?.registration_fee)
+  );
+  const [otherFees, setOtherFees] = useState<string>(() =>
+    toNumericInputString(initialRecord?.other_fees)
+  );
+  const [bankCharges, setBankCharges] = useState<string>(() =>
+    toNumericInputString(initialRecord?.bank_charges)
+  );
+  const [transport, setTransport] = useState<string>(() =>
+    toNumericInputString(initialRecord?.transport)
+  );
+  const [manualDisbursements, setManualDisbursements] = useState<string>(() =>
+    toNumericInputString(initialRecord?.total_disbursements)
+  );
+  const [autoCalcDisbursements, setAutoCalcDisbursements] = useState<boolean>(true);
+
+  // Section 3: Legal Fees, VAT 18% & Grand Total
+  const [legalFees, setLegalFees] = useState<string>(() =>
+    toNumericInputString(initialRecord?.legal_fees)
+  );
+  const [manualVat, setManualVat] = useState<string>(() =>
+    toNumericInputString(initialRecord?.vat_18)
+  );
+  const [autoCalcVat, setAutoCalcVat] = useState<boolean>(true);
+  const [manualGrandTotal, setManualGrandTotal] = useState<string>(() =>
+    toNumericInputString(initialRecord?.grand_total)
+  );
+  const [autoCalcGrandTotal, setAutoCalcGrandTotal] = useState<boolean>(true);
+
+  // Section 4: Settlement Dates & Comments
+  const [dateOfPayment, setDateOfPayment] = useState<string>(() =>
+    initialRecord?.date_of_payment ? String(initialRecord.date_of_payment).slice(0, 10) : ''
+  );
+  const [dateOfReturn, setDateOfReturn] = useState<string>(() =>
+    initialRecord?.date_of_return ? String(initialRecord.date_of_return).slice(0, 10) : ''
+  );
+  const [comments, setComments] = useState<string>(() =>
+    String(initialRecord?.comments ?? '').trim()
+  );
+
+  // UI feedback state
+  const [loading, setLoading] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ borrower_name?: string; prn?: string }>({});
+
+  const calculatedDisbursements = useMemo(() => {
+    return (
+      cleanFloat(stampDuty) +
+      cleanFloat(extraCopies) +
+      cleanFloat(registrationFee) +
+      cleanFloat(otherFees) +
+      cleanFloat(bankCharges) +
+      cleanFloat(transport)
+    );
+  }, [stampDuty, extraCopies, registrationFee, otherFees, bankCharges, transport]);
+
+  const effectiveTotalDisbursements = autoCalcDisbursements
+    ? calculatedDisbursements
+    : cleanFloat(manualDisbursements);
+
+  const calculatedVat = useMemo(() => {
+    return Math.round(cleanFloat(legalFees) * 0.18);
+  }, [legalFees]);
+
+  const effectiveVat = autoCalcVat ? calculatedVat : cleanFloat(manualVat);
+
+  const calculatedGrandTotal = useMemo(() => {
+    return effectiveTotalDisbursements + cleanFloat(legalFees) + effectiveVat;
+  }, [effectiveTotalDisbursements, legalFees, effectiveVat]);
+
+  const effectiveGrandTotal = autoCalcGrandTotal
+    ? calculatedGrandTotal
+    : cleanFloat(manualGrandTotal);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    if (isEditMode && !canModifyRecord) {
+      const msg = `View-Only Access: You can only edit Finance Trust records belonging to your assigned branch (${assignedBranchLabel}).`;
+      setErrorMessage(msg);
+      showCleanMessage(msg, 'warning');
+      return;
+    }
+
+    const trimmedBorrower = borrowerName.trim();
+    const trimmedPrn = prn.trim();
+    const nextFieldErrors: { borrower_name?: string; prn?: string } = {};
+    if (!trimmedBorrower) {
+      nextFieldErrors.borrower_name = 'Client / Borrower Name is required.';
+    }
+    if (!trimmedPrn) {
+      nextFieldErrors.prn = 'PRN is required.';
+    }
+    setFieldErrors(nextFieldErrors);
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setErrorMessage(Object.values(nextFieldErrors).join(' '));
+      return;
+    }
+
+    const effectiveFirmBranchName = isGlobalAdmin
+      ? firmBranchStation.trim() || assignedBranchLabel
+      : assignedBranchLabel;
+    const effectiveFirmMeta = resolveBranchMeta(
+      !isGlobalAdmin ? assignedBranchMeta.id : undefined,
+      effectiveFirmBranchName
+    );
+
+    if (
+      !isGlobalAdmin &&
+      !canUserModifyMortgage(effectiveUser, {
+        branch_id: effectiveFirmMeta.id,
+        firm_branch_station: effectiveFirmBranchName,
+        branch_name: effectiveFirmBranchName,
+      })
+    ) {
+      const msg = `Permission Denied: You can only ${isEditMode ? 'edit' : 'add'} Finance Trust records for your assigned MK firm branch (${assignedBranchLabel}).`;
+      setErrorMessage(msg);
+      showCleanMessage(msg, 'warning');
+      return;
+    }
+
+    setLoading(true);
+
+    const normalizedStatus = normalizeFtbStatus(status, Boolean(dateOfReturn));
+    const payload: Record<string, any> = {
+      bank_name: FTB_BANK_NAME,
+      record_year: recordYear ? parseInt(String(recordYear), 10) : new Date().getFullYear(),
+      month_sheet: monthSheet || MONTHS[new Date().getMonth()],
+      date_of_receipt: dateOfReceipt || new Date().toISOString().slice(0, 10),
+      bank_branch_station: bankBranchStation.trim(),
+      firm_branch_station: effectiveFirmBranchName,
+      branch_id: effectiveFirmMeta.id,
+      branch_name: effectiveFirmBranchName,
+      prn: trimmedPrn,
+      borrower_name: trimmedBorrower,
+      property_description: propertyDescription.trim(),
+      loan_amount: cleanFloat(loanAmount),
+      status: normalizedStatus,
+      stamp_duty: cleanFloat(stampDuty),
+      extra_copies: cleanFloat(extraCopies),
+      registration_fee: cleanFloat(registrationFee),
+      other_fees: cleanFloat(otherFees),
+      bank_charges: cleanFloat(bankCharges),
+      transport: cleanFloat(transport),
+      total_disbursements: effectiveTotalDisbursements,
+      legal_fees: cleanFloat(legalFees),
+      vat_18: effectiveVat,
+      grand_total: effectiveGrandTotal,
+      date_of_payment: dateOfPayment || '',
+      date_of_return: dateOfReturn || '',
+      comments: comments.trim(),
+      department: initialRecord?.department || 'Banking & Securities',
+      assigned_lawyer_name:
+        initialRecord?.assigned_lawyer_name || currentUser?.name || effectiveUser?.name || '',
+      assigned_lawyer_id:
+        initialRecord?.assigned_lawyer_id ||
+        (currentUser?.id && !String(currentUser.id).startsWith('user-') ? currentUser.id : ''),
+    };
+
+    try {
+      const res = isEditMode
+        ? await FtbMortgageService.updateFtbMortgage(
+            initialRecord.id,
+            payload,
+            effectiveUser,
+            initialRecord
+          )
+        : await FtbMortgageService.insertFtbMortgage(payload, effectiveUser);
+
+      if (!res.success) {
+        setErrorMessage(res.error || 'Failed to save Finance Trust mortgage record.');
+        return;
+      }
+
+      if (res.cloudSaved) {
+        setSuccessMessage(
+          isEditMode
+            ? 'Finance Trust record updated and synced to central database.'
+            : 'Finance Trust record saved and synced to central database.'
+        );
+        onSuccess(res.data || ({ ...payload, id: initialRecord?.id || '' } as FtbMortgageRecord), {
+          cloudSaved: true,
+        });
+        setTimeout(() => {
+          onClose();
+        }, 400);
+      } else {
+        setErrorMessage(
+          res.cloudError
+            ? `Saved to server register, but central database sync failed: ${res.cloudError}`
+            : 'Saved to server register, but central database sync could not be confirmed.'
+        );
+        onSuccess(res.data || ({ ...payload, id: initialRecord?.id || '' } as FtbMortgageRecord), {
+          cloudSaved: false,
+          cloudError: res.cloudError,
+        });
+      }
+    } catch (err: any) {
+      console.error('[FtbMortgageFormModal] Save error:', err);
+      setErrorMessage(err?.message || 'Failed to save Finance Trust mortgage record.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        {/* Modal Header */}
+        <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 px-6 py-4 text-white flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-600/30 border border-blue-400/40 flex items-center justify-center text-blue-300">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/20 text-blue-300 border border-blue-400/30">
+                  Finance Trust Bank (FTB)
+                </span>
+                <span className="text-[11px] text-slate-300">
+                  {isEditMode ? `PRN: ${prn || 'N/A'}` : 'Independent FTB Tracker Register'}
+                </span>
+              </div>
+              <h2 className="text-base font-bold text-white tracking-wide mt-0.5">
+                {isEditMode
+                  ? 'Edit Finance Trust Mortgage Record'
+                  : 'New Finance Trust Mortgage Registration'}
+              </h2>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-white/10 transition"
+            aria-label="Close"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Feedback Alerts */}
+        {isEditMode && !canModifyRecord && (
+          <div className="mx-6 mt-4 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-300 font-medium">
+            {`View-Only Mode: This Finance Trust record belongs to ${firmBranchStation}. Your account can only edit files assigned to your MK branch (${assignedBranchLabel}).`}
+          </div>
+        )}
+        {errorMessage && (
+          <div className="mx-6 mt-4 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 flex items-center gap-2.5 text-xs text-rose-800 dark:text-rose-300">
+            <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+        {successMessage && (
+          <div className="mx-6 mt-4 p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>{successMessage}</span>
+          </div>
+        )}
+
+        {/* Form Content */}
+        <form onSubmit={handleSubmit} className="p-6 space-y-5 overflow-y-auto flex-1 text-xs">
+          <fieldset disabled={isEditMode && !canModifyRecord} className="space-y-5">
+            {/* Reporting Period: Lending Partner (when selectable), Record Year & Month Sheet */}
+            <div
+              className={`grid grid-cols-1 ${
+                allowBankSelection && onBankChange && !isEditMode ? 'md:grid-cols-3' : 'md:grid-cols-2'
+              } gap-4 bg-blue-50/60 dark:bg-blue-950/30 p-5 rounded-2xl border border-blue-100 dark:border-blue-900/60`}
+            >
+              {allowBankSelection && onBankChange && !isEditMode && (
+                <div>
+                  <label className="block font-bold text-blue-900 dark:text-blue-200 mb-1">
+                    Lending Bank / SACCO <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    name="bank_name"
+                    required
+                    value={FTB_BANK_NAME}
+                    onChange={(e) => onBankChange(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  >
+                    {visibleBanks.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="block font-bold text-blue-900 dark:text-blue-200 mb-1">
+                  Record Year <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="number"
+                  name="record_year"
+                  required
+                  value={recordYear}
+                  onChange={(e) =>
+                    setRecordYear(parseInt(e.target.value, 10) || new Date().getFullYear())
+                  }
+                  className="w-full bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-semibold tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-blue-900 dark:text-blue-200 mb-1">
+                  Month Sheet <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  name="month_sheet"
+                  required
+                  value={monthSheet}
+                  onChange={(e) => setMonthSheet(e.target.value)}
+                  className="w-full bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                >
+                  {MONTHS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Section 1: Basic File Particulars & Receipt */}
+            <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
+              <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
+                <FileText className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>1. Basic File Particulars &amp; Receipt</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
+                {/* 1. date_of_receipt */}
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Date of Receipt <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    name="date_of_receipt"
+                    required
+                    value={dateOfReceipt}
+                    onChange={(e) => setDateOfReceipt(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 font-medium tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                {/* 2a. bank_branch_station */}
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Bank Branch Station
+                  </label>
+                  <input
+                    type="text"
+                    name="bank_branch_station"
+                    placeholder="e.g. Finance Trust Bank Ntinda Branch"
+                    value={bankBranchStation}
+                    onChange={(e) => setBankBranchStation(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                    Bank handling branch (editable)
+                  </p>
+                </div>
+
+                {/* 2b. firm_branch_station */}
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    MK Firm Branch (MK Office)
+                  </label>
+                  {isGlobalAdmin ? (
+                    <select
+                      name="firm_branch_station"
+                      value={firmBranchStation}
+                      onChange={(e) => setFirmBranchStation(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    >
+                      {firmBranchOptions.map((b) => (
+                        <option key={b.id} value={b.name}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      name="firm_branch_station"
+                      value={assignedBranchLabel}
+                      disabled
+                      readOnly
+                      className="w-full border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 font-medium cursor-not-allowed"
+                    />
+                  )}
+                  <p
+                    className={`text-[10px] mt-1 ${
+                      !isGlobalAdmin
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {!isGlobalAdmin
+                      ? `Locked to your MK office: ${assignedBranchLabel}`
+                      : 'MK Advocates office processing instructions'}
+                  </p>
+                </div>
+
+                {/* 4. prn (replaces Mortgage / RIM NO. *) */}
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    PRN <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    name="prn"
+                    required
+                    placeholder="e.g. 2260019482710"
+                    value={prn}
+                    onChange={(e) => {
+                      setPrn(e.target.value);
+                      if (fieldErrors.prn) {
+                        setFieldErrors((prev) => ({ ...prev, prn: undefined }));
+                      }
+                    }}
+                    aria-invalid={Boolean(fieldErrors.prn)}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:outline-none ${
+                      fieldErrors.prn
+                        ? 'border-rose-500 ring-1 ring-rose-400 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
+                    }`}
+                  />
+                  {fieldErrors.prn && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                      {fieldErrors.prn}
+                    </p>
+                  )}
+                </div>
+
+                {/* 3. borrower_name */}
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Client / Borrower Name <span className="text-rose-500">* (Required)</span>
+                  </label>
+                  <input
+                    type="text"
+                    name="borrower_name"
+                    required
+                    placeholder="Borrower / Mortgagor full legal name"
+                    value={borrowerName}
+                    onChange={(e) => {
+                      setBorrowerName(e.target.value);
+                      if (fieldErrors.borrower_name) {
+                        setFieldErrors((prev) => ({ ...prev, borrower_name: undefined }));
+                      }
+                    }}
+                    aria-invalid={Boolean(fieldErrors.borrower_name)}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:outline-none ${
+                      fieldErrors.borrower_name
+                        ? 'border-rose-500 ring-1 ring-rose-400 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
+                    }`}
+                  />
+                  {fieldErrors.borrower_name && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                      {fieldErrors.borrower_name}
+                    </p>
+                  )}
+                </div>
+
+                {/* 6. loan_amount */}
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Loan Amount (UGX)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-2.5 top-2 text-slate-400 font-mono text-[10px]">
+                      UGX
+                    </span>
+                    <input
+                      type="number"
+                      name="loan_amount"
+                      min="0"
+                      step="any"
+                      placeholder="0"
+                      value={loanAmount}
+                      onChange={(e) => setLoanAmount(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg pl-10 pr-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* status */}
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    File Status
+                  </label>
+                  <select
+                    name="status"
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  >
+                    {FTB_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* 5. property_description */}
+                <div className="sm:col-span-4">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Property Description / Description
+                  </label>
+                  <input
+                    type="text"
+                    name="property_description"
+                    placeholder="e.g. Kyadondo Block 214 Plot 892 situated at Kyanja..."
+                    value={propertyDescription}
+                    onChange={(e) => setPropertyDescription(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Section 2: Statutory Fees & Registry Disbursements */}
+            <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
+                  <Receipt className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>2. Statutory Fees &amp; Registry Disbursements</span>
+                </div>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-600 dark:text-slate-300 select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoCalcDisbursements}
+                    onChange={(e) => setAutoCalcDisbursements(e.target.checked)}
+                    className="rounded text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>Auto-Sum Disbursements</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Stamp Duty
+                  </label>
+                  <input
+                    type="number"
+                    name="stamp_duty"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={stampDuty}
+                    onChange={(e) => setStampDuty(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Extra Copies
+                  </label>
+                  <input
+                    type="number"
+                    name="extra_copies"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={extraCopies}
+                    onChange={(e) => setExtraCopies(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Registration
+                  </label>
+                  <input
+                    type="number"
+                    name="registration_fee"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={registrationFee}
+                    onChange={(e) => setRegistrationFee(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Other
+                  </label>
+                  <input
+                    type="number"
+                    name="other_fees"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={otherFees}
+                    onChange={(e) => setOtherFees(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Bank Charges
+                  </label>
+                  <input
+                    type="number"
+                    name="bank_charges"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={bankCharges}
+                    onChange={(e) => setBankCharges(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Transport
+                  </label>
+                  <input
+                    type="number"
+                    name="transport"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={transport}
+                    onChange={(e) => setTransport(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  13. Total Disbursements:
+                </span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    name="total_disbursements"
+                    min="0"
+                    step="any"
+                    disabled={autoCalcDisbursements}
+                    value={autoCalcDisbursements ? calculatedDisbursements : manualDisbursements}
+                    onChange={(e) => setManualDisbursements(e.target.value)}
+                    className={`w-36 text-right border rounded-lg px-3 py-1 font-mono tabular-nums font-bold ${
+                      autoCalcDisbursements
+                        ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-300'
+                        : 'bg-white dark:bg-slate-900 border-blue-400 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500'
+                    }`}
+                  />
+                  <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">
+                    UGX
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 3: Legal Fees, VAT 18% & Grand Total */}
+            <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
+                  <Calculator className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>3. Legal Fees, VAT 18% &amp; Grand Total</span>
+                </div>
+                <div className="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300 select-none">
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoCalcVat}
+                      onChange={(e) => setAutoCalcVat(e.target.checked)}
+                      className="rounded text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>Auto 18% VAT</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoCalcGrandTotal}
+                      onChange={(e) => setAutoCalcGrandTotal(e.target.checked)}
+                      className="rounded text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>Auto Grand Total</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    14. Legal Fees (UGX)
+                  </label>
+                  <input
+                    type="number"
+                    name="legal_fees"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={legalFees}
+                    onChange={(e) => setLegalFees(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    15. VAT 18% (UGX)
+                  </label>
+                  <input
+                    type="number"
+                    name="vat_18"
+                    min="0"
+                    step="any"
+                    disabled={autoCalcVat}
+                    value={autoCalcVat ? calculatedVat : manualVat}
+                    onChange={(e) => setManualVat(e.target.value)}
+                    className={`w-full border rounded-lg px-3 py-2 font-mono tabular-nums font-medium focus:outline-none ${
+                      autoCalcVat
+                        ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                        : 'bg-white dark:bg-slate-900 border-blue-400 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500'
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    16. Grand Total (UGX)
+                  </label>
+                  <input
+                    type="number"
+                    name="grand_total"
+                    min="0"
+                    step="any"
+                    disabled={autoCalcGrandTotal}
+                    value={autoCalcGrandTotal ? calculatedGrandTotal : manualGrandTotal}
+                    onChange={(e) => setManualGrandTotal(e.target.value)}
+                    className={`w-full border rounded-lg px-3 py-2 font-mono tabular-nums font-bold text-base focus:outline-none ${
+                      autoCalcGrandTotal
+                        ? 'bg-gradient-to-r from-blue-900 to-indigo-900 text-white border-blue-700'
+                        : 'bg-white dark:bg-slate-900 border-blue-400 text-blue-900 dark:text-blue-300 focus:ring-2 focus:ring-blue-500'
+                    }`}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Section 4: Settlement Dates & Comments */}
+            <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
+              <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
+                <Calendar className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>4. Payment, Return Dates &amp; Comments</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    17. Date of Payment
+                  </label>
+                  <input
+                    type="date"
+                    name="date_of_payment"
+                    value={dateOfPayment}
+                    onChange={(e) => setDateOfPayment(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    18. Date of Return
+                  </label>
+                  <input
+                    type="date"
+                    name="date_of_return"
+                    value={dateOfReturn}
+                    onChange={(e) => setDateOfReturn(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    19. Comments
+                  </label>
+                  <input
+                    type="text"
+                    name="comments"
+                    placeholder="e.g. Cleared and returned to bank registry"
+                    value={comments}
+                    onChange={(e) => setComments(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          </fieldset>
+
+          {/* Actions */}
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200/80 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={loading}
+              className="px-4 py-2 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-medium transition"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={loading || (isEditMode && !canModifyRecord)}
+              className="px-6 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md font-semibold disabled:opacity-50 transition flex items-center gap-1.5"
+            >
+              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>
+                {loading
+                  ? 'Saving Record...'
+                  : isEditMode
+                    ? 'Save Changes'
+                    : 'Save Finance Trust Record'}
+              </span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+export default FtbMortgageFormModal;

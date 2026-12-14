@@ -13,8 +13,10 @@ import { X, FileText, ArrowRightLeft, Calculator, Loader2, Lock } from 'lucide-r
 import {
   isSuperAdminOnlyBank,
   isCentenaryBank,
+  isFinanceTrustBank,
 } from './banks/bankConfigs';
 import { BlankBankMortgageForm } from './banks/BlankBankMortgageForm';
+import { FtbMortgageFormModal } from './ftb/FtbMortgageFormModal';
 
 export interface EditMortgageModalProps {
   record: any;
@@ -432,6 +434,19 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
           </button>
         </div>
       </div>
+    );
+  }
+
+  // Route Finance Trust Bank edits to its independent FTB mortgage form (`ftb_mortgages`, with PRN)
+  if (isFinanceTrustBank(bankNameField)) {
+    return (
+      <FtbMortgageFormModal
+        key={`ftb-edit-${record?.id || 'record'}`}
+        initialRecord={record}
+        currentUser={currentUser}
+        onClose={onClose}
+        onSuccess={onSuccess}
+      />
     );
   }
 
