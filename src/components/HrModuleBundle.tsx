@@ -159,7 +159,6 @@ import {
   Edit3,
   Trash2,
   X,
-  RefreshCw,
   Loader2,
   ShieldAlert,
   Building2,
@@ -5028,15 +5027,6 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => void loadHrData({ forceRefresh: true })}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#24394E] hover:bg-[#2E4863] border border-[#2B3E50] text-xs font-medium text-white transition cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#4DB1FF] ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
           {!isFinanceAssistant && (
             <button
               type="button"
