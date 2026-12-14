@@ -345,7 +345,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
           {savedSuccess && !saveWarning && (
             <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
               <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>Staff account details saved and synchronized to PocketBase and central database.</span>
+              <span>Staff account details saved and synchronized to the central database.</span>
             </div>
           )}
 
@@ -422,7 +422,7 @@ export const EditStaffModal: React.FC<EditStaffModalProps> = ({
             {isSelfTarget && password.trim() !== '' && (
               <div className="pt-1">
                 <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Current Password (required by PocketBase to update your own password)
+                  Current Password (required to update your own password)
                 </label>
                 <input
                   type={showPassword ? 'text' : 'password'}

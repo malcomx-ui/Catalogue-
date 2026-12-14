@@ -1390,7 +1390,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
     const pbRes = await createRequisitionInPocketBase(input, requisitions);
     if (!pbRes.ok || !pbRes.requisition) {
       showCleanMessage(
-        pbRes.error || 'Failed to submit requisition to PocketBase.',
+        pbRes.error || 'Failed to submit requisition.',
         'warning'
       );
       return false;
@@ -1765,7 +1765,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 type="button"
                 onClick={() => void handleManualRequisitionsRefresh()}
                 disabled={refreshingReqs}
-                title="Sync pending approvals from PocketBase"
+                title="Sync pending approvals"
                 className="inline-flex items-center gap-1 h-7 px-2.5 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[11px] font-semibold text-[#556B82] dark:text-[#A9B7C6] cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3 h-3 ${refreshingReqs ? 'animate-spin' : ''}`} />
@@ -1942,7 +1942,7 @@ export const StaffMemberWorkspace: React.FC<StaffMemberWorkspaceProps> = ({
                 type="button"
                 onClick={() => void handleManualRequisitionsRefresh()}
                 disabled={refreshingReqs}
-                title="Sync requisitions from PocketBase"
+                title="Sync requisitions"
                 className="inline-flex items-center gap-1 h-7 px-2.5 py-0.5 rounded-[4px] border border-[#D9DFE6] dark:border-[#374350] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#556B82] dark:text-[#A9B7C6] cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3 h-3 ${refreshingReqs ? 'animate-spin' : ''}`} />

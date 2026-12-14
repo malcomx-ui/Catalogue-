@@ -2057,7 +2057,7 @@ export const SystemSettingsManager: React.FC = () => {
                   Enforced Form &amp; Approval Rules
                 </h5>
                 <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
-                  Applied consistently on PocketBase (<code className="font-mono">requisitions</code>), desktop, and mobile.
+                  Applied consistently across the central database, desktop, and mobile.
                 </p>
               </div>
 

@@ -124,7 +124,7 @@ export async function handleSecureInsert(newCaseData: any, userProfile?: any): P
     });
 
     if (!saved) {
-      showCleanMessage('Failed to save case record to PocketBase.', 'error');
+      showCleanMessage('Failed to save case record.', 'error');
       return false;
     }
 

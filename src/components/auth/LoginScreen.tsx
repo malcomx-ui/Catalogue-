@@ -114,7 +114,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     if (submittingRef.current) return;
     setErrorMessage(null);
 
-    const cleanEmail = email.trim();
+    const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !password) {
       setErrorMessage('Please enter both your professional email address and password.');
       return;
@@ -128,7 +128,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
       if (!result.success) {
         setErrorMessage(
           result.error ||
-            'Authentication failed. Please verify your credentials or contact the Firm Administrator.'
+            'Invalid email or password.'
         );
       } else {
         try {

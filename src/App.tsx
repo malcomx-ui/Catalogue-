@@ -324,11 +324,14 @@ const MainLayout: React.FC = () => {
       const search = window.location.search || '';
       return (
         hash.includes('type=recovery') ||
+        hash.includes('confirm-password-reset') ||
+        hash.includes('reset-password') ||
+        hash.includes('update-password') ||
         path.includes('update-password') ||
         path.includes('reset-password') ||
         path.includes('confirm-password-reset') ||
         search.includes('type=recovery') ||
-        (search.includes('token=') && path.includes('reset'))
+        (search.includes('token=') && (path.includes('reset') || path.includes('password')))
       );
     }
     return false;
@@ -342,10 +345,14 @@ const MainLayout: React.FC = () => {
       const search = window.location.search || '';
       if (
         hash.includes('type=recovery') ||
+        hash.includes('confirm-password-reset') ||
+        hash.includes('reset-password') ||
+        hash.includes('update-password') ||
         path.includes('update-password') ||
         path.includes('reset-password') ||
         path.includes('confirm-password-reset') ||
-        search.includes('type=recovery')
+        search.includes('type=recovery') ||
+        (search.includes('token=') && (path.includes('reset') || path.includes('password')))
       ) {
         setIsPasswordRecovery(true);
       }
@@ -662,7 +669,7 @@ const MainLayout: React.FC = () => {
       const pbRes = await createRequisitionInPocketBase(enrichedInput, cashRequisitions);
       if (!pbRes.ok || !pbRes.requisition) {
         showCleanMessage(
-          pbRes.error || 'Failed to submit requisition to PocketBase.',
+          pbRes.error || 'Failed to submit requisition.',
           'warning'
         );
         return null;
@@ -727,7 +734,7 @@ const MainLayout: React.FC = () => {
 
       if (!pbRes.ok || !pbRes.requisition) {
         showCleanMessage(
-          pbRes.error || `Failed to update ${req.referenceCode} in PocketBase.`,
+          pbRes.error || `Failed to update ${req.referenceCode}.`,
           'warning'
         );
         return null;

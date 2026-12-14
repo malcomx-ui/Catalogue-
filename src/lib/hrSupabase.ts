@@ -2511,7 +2511,7 @@ export async function submitLeaveRequest(
         success: false,
         data: null,
         persistedInSupabase: false,
-        error: 'HR leave_requests collection is not yet created in PocketBase.',
+        error: 'HR leave requests store is currently unavailable.',
         attachmentStoredInPocketBase: false,
         attachmentMeta: primaryMeta,
         attachmentsMeta,

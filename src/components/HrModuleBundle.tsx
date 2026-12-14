@@ -633,13 +633,10 @@ function formatDirectPbEmployeeError(err: any, targetId?: string | null, fallbac
   message: string;
 } {
   const status = Number(err?.status ?? err?.response?.code ?? err?.data?.code ?? 0);
-  const pbUrl = targetId
-    ? `${pocketbaseUrl}/api/collections/employees/records/${encodeURIComponent(targetId)}`
-    : `${pocketbaseUrl}/api/collections/employees/records`;
-  const detail = formatPocketBaseError(err, fallback || 'PocketBase rejected employee record save.');
+  const detail = formatPocketBaseError(err, fallback || 'Employee record save was rejected.');
   return {
     status,
-    message: `${detail} (${pbUrl} — HTTP ${status || 'ERR'})`,
+    message: `${detail} (HTTP ${status || 'ERR'})`,
   };
 }
 
@@ -706,7 +703,7 @@ async function upsertCanonicalPocketBaseEmployee(input: {
       const formatted = formatDirectPbEmployeeError(
         initialLiveLookup.error,
         explicitEmpId || null,
-        'Could not verify existing PocketBase employee record before saving.'
+        'Could not verify existing employee record before saving.'
       );
       return {
         ok: false,
@@ -731,7 +728,7 @@ async function upsertCanonicalPocketBaseEmployee(input: {
           const formatted = formatDirectPbEmployeeError(
             upd.error,
             targetId,
-            'PocketBase rejected employee record update.'
+            'Employee record update was rejected.'
           );
           return {
             ok: false,
@@ -743,14 +740,12 @@ async function upsertCanonicalPocketBaseEmployee(input: {
           };
         }
         if (resolvedId && resolvedId === targetId) {
-          // Record still exists in PocketBase: HTTP 404 on PATCH means PocketBase `employees` updateRule denied this role
-          const pbUrl = `${pocketbaseUrl}/api/collections/employees/records/${encodeURIComponent(targetId)}`;
           return {
             ok: false,
             employee: null,
             employeeId: targetId,
             status: 404,
-            error: `PocketBase rejected employee record update: permission denied by employees Update Rule (${pbUrl} — HTTP 404).`,
+            error: 'Employee record update was rejected: permission denied by directory access rules (HTTP 404).',
             rawError: upd.error,
           };
         }
@@ -774,7 +769,7 @@ async function upsertCanonicalPocketBaseEmployee(input: {
         const formatted = formatDirectPbEmployeeError(
           upd.error,
           targetId,
-          'PocketBase rejected employee record update.'
+          'Employee record update was rejected.'
         );
         return {
           ok: false,
@@ -808,7 +803,7 @@ async function upsertCanonicalPocketBaseEmployee(input: {
         const formatted = formatDirectPbEmployeeError(
           upd.error,
           matchedId,
-          'PocketBase rejected employee record update.'
+          'Employee record update was rejected.'
         );
         return {
           ok: false,
@@ -857,7 +852,7 @@ async function upsertCanonicalPocketBaseEmployee(input: {
     const formatted = formatDirectPbEmployeeError(
       ins.error,
       targetId,
-      'PocketBase rejected employee record creation.'
+      'Employee record creation was rejected.'
     );
     return {
       ok: false,
@@ -933,7 +928,7 @@ async function saveEmployeeViaServerApi(input: {
       ok: false,
       employee: null,
       linkedUserId: null,
-      error: `${directRes.error || 'PocketBase rejected employee record save.'} [API fallback from ${apiFallbackLabel}]`,
+      error: `${directRes.error || 'Employee record save was rejected.'} [API fallback from ${apiFallbackLabel}]`,
       status: directRes.status,
       routeUnavailable: true,
     };
@@ -3710,7 +3705,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
           targetEmployeeId = String(dobDirectRes.employee.id);
           returnedDob = normalizedDob ? (extractDobFromRecord(dobDirectRes.employee) ?? normalizedDob) : null;
         } else {
-          directPbError = dobDirectRes.rawError || new Error(dobDirectRes.error || 'Failed to update birthday in PocketBase.');
+          directPbError = dobDirectRes.rawError || new Error(dobDirectRes.error || 'Failed to update birthday.');
         }
 
         if (directPbError) {
@@ -3730,7 +3725,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                 formatDirectPbEmployeeError(
                   directPbError,
                   liveEmpId || targetEmployeeId,
-                  'Failed to save birthday to PocketBase.'
+                  'Failed to save birthday.'
                 ).message
             );
           }
@@ -3876,7 +3871,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
               formatDirectPbEmployeeError(
                 pbWriteError,
                 resolvedTargetEmpId,
-                'Failed to save employee record to PocketBase.'
+                'Failed to save employee record.'
               ).message
           );
         }
@@ -3912,7 +3907,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
             roleTitle: effectiveRoleTitleForSave,
             branchId: selectedBranchObj?.id || empForm.user_branch_id,
             branchName: selectedBranchObj?.name || canonicalBranchName || undefined,
-            password: empForm.user_password,
+            password: existingEmployeeHasSystemAccount ? undefined : empForm.user_password,
             isEmployee: empForm.is_employee,
           }
         );
@@ -5774,7 +5769,7 @@ export const HrModuleEntry: React.FC<HrModuleEntryProps> = ({
                             Turn into System User / Link Account (<code className="font-mono text-[10px]">has_user_account</code> / <code className="font-mono text-[10px]">is_system_user</code>)
                           </span>
                           <span className="text-slate-500 dark:text-slate-400 break-words">
-                            Super Admin only: check to turn this employee into a system user with portal login in PocketBase <code className="font-mono text-[10px]">users</code>.
+                            Super Admin only: check to turn this employee into a system user with portal login access.
                           </span>
                         </div>
                       </label>

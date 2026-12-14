@@ -66,25 +66,25 @@ export async function secureUpdateStaff(
 
     return serviceRes.success
       ? { success: true, data: serviceRes.data }
-      : { success: false, error: serviceRes.error || 'Failed to persist staff changes to PocketBase.' };
+      : { success: false, error: serviceRes.error || 'Failed to save staff changes.' };
   } catch (err: any) {
     console.error('[secureUpdateStaff] Error during staff update:', err);
-    return { success: false, error: formatPocketBaseError(err, 'Failed to update staff in PocketBase') };
+    return { success: false, error: formatPocketBaseError(err, 'Failed to update staff record') };
   }
 }
 
 /**
- * Utility to manually trigger session token refresh from PocketBase
+ * Utility to manually trigger session token refresh
  */
 export async function refreshUserSession(): Promise<{ success: boolean; role?: string; error?: string }> {
   try {
     if (!pb.authStore.isValid) {
-      return { success: false, error: 'No active PocketBase session found.' };
+      return { success: false, error: 'No active session found.' };
     }
     const authData = await pb.collection('users').authRefresh();
     const currentRole = String(authData?.record?.role || 'Unknown');
     return { success: true, role: currentRole };
   } catch (err: any) {
-    return { success: false, error: formatPocketBaseError(err, 'Failed to refresh PocketBase session') };
+    return { success: false, error: formatPocketBaseError(err, 'Failed to refresh session') };
   }
 }

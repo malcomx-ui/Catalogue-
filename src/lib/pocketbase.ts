@@ -136,33 +136,48 @@ export function formatPocketBaseError(err: any, fallback = 'Request failed'): st
   if (!err) return fallback;
   const status = Number(err?.status ?? err?.response?.code ?? 0);
   const rawMsg = String(err?.response?.message || err?.message || '').trim();
+  const rawLower = rawMsg.toLowerCase();
   const dataErrors = err?.response?.data;
 
-  if (status === 0 && (err?.isAbort || !rawMsg || rawMsg === 'ClientResponseError' || rawMsg.toLowerCase().includes('something went wrong'))) {
-    return 'Unable to reach the PocketBase server right now. Please check your network connection and try again.';
+  if (status === 0 && (err?.isAbort || !rawMsg || rawMsg === 'ClientResponseError' || rawLower.includes('something went wrong'))) {
+    return 'Unable to reach the server right now. Please check your network connection and try again.';
   }
 
-  if (status === 400 && rawMsg.toLowerCase().includes('failed to authenticate')) {
-    return 'Invalid email or password. Please verify your credentials (and confirm the account is verified in PocketBase) and try again.';
+  if (
+    rawLower.includes('not verified') ||
+    rawLower.includes('unverified') ||
+    rawLower.includes('verify your email') ||
+    rawLower.includes('email verification')
+  ) {
+    return 'Account is not verified. Please contact your administrator.';
+  }
+
+  if (status === 400 && rawLower.includes('failed to authenticate')) {
+    return 'Invalid email or password.';
   }
 
   if (dataErrors && typeof dataErrors === 'object') {
     if (dataErrors.oldPassword) {
-      const detailMsg = dataErrors.oldPassword?.message || 'Missing or incorrect current password.';
-      return `Current password required by PocketBase (oldPassword: ${detailMsg}). To reset another user's password directly as Super Admin, configure POCKETBASE_ADMIN_EMAIL and POCKETBASE_ADMIN_PASSWORD on the server.`;
+      const detailMsg = String(dataErrors.oldPassword?.message || '').trim();
+      const detailLower = detailMsg.toLowerCase();
+      if (detailLower.includes('invalid') || detailLower.includes('incorrect') || detailLower.includes('wrong')) {
+        return 'Current password is incorrect. Please check your current password and try again.';
+      }
+      return 'Current password is required to update this password. Enter the current password or contact a Super Administrator.';
     }
     const fieldMessages = Object.entries(dataErrors)
       .map(([field, detail]: [string, any]) => {
-        const msg = detail?.message || String(detail || '');
+        const msg = String(detail?.message || detail || '').trim();
         return msg ? `${field}: ${msg}` : '';
       })
       .filter(Boolean);
     if (fieldMessages.length > 0) {
-      return fieldMessages.join(' | ');
+      return fieldMessages.join(' | ').replace(/\bPocketBase\b/gi, 'server');
     }
   }
 
-  return rawMsg || fallback;
+  const sanitizedMsg = rawMsg.replace(/\bPocketBase\b/gi, 'server').trim();
+  return sanitizedMsg || fallback.replace(/\bPocketBase\b/gi, 'server');
 }
 
 export function escapePbFilterValue(val: string): string {

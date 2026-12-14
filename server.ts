@@ -66,7 +66,7 @@ async function pbRequest<T = any>(
         ok: false,
         status: res.status,
         data: json,
-        error: json?.message || `PocketBase HTTP ${res.status}`,
+        error: json?.message || `Server request failed (HTTP ${res.status})`,
       };
     }
     return { ok: true, status: res.status, data: json };
@@ -75,7 +75,7 @@ async function pbRequest<T = any>(
       ok: false,
       status: 0,
       data: null,
-      error: err?.message || 'PocketBase request error',
+      error: err?.message || 'Unable to reach the authentication server.',
     };
   }
 }
@@ -142,20 +142,37 @@ async function getPbSuperuserToken(): Promise<string | null> {
 }
 
 function formatServerPbError(res: { status: number; data: any; error?: string }, fallback: string): string {
+  const rawMsg = String(res?.data?.message || res?.error || '').trim();
+  const rawLower = rawMsg.toLowerCase();
+  if (
+    rawLower.includes('not verified') ||
+    rawLower.includes('unverified') ||
+    rawLower.includes('verify your email') ||
+    rawLower.includes('email verification')
+  ) {
+    return 'Account is not verified. Please contact your administrator.';
+  }
+  if (res?.status === 400 && rawLower.includes('failed to authenticate')) {
+    return 'Invalid email or password.';
+  }
   const dataErrors = res?.data?.data;
   if (dataErrors && typeof dataErrors === 'object') {
     if (dataErrors.oldPassword) {
-      return `PocketBase requires current password (oldPassword) for regular user tokens. Configure POCKETBASE_ADMIN_EMAIL and POCKETBASE_ADMIN_PASSWORD on the server to let Super Admin reset any user's password directly.`;
+      const detailMsg = String(dataErrors.oldPassword?.message || '').trim().toLowerCase();
+      if (detailMsg.includes('invalid') || detailMsg.includes('incorrect') || detailMsg.includes('wrong')) {
+        return 'Current password is incorrect. Please check your current password and try again.';
+      }
+      return 'Current password is required to update this password. Enter the current password or contact a Super Administrator.';
     }
     const msgs = Object.entries(dataErrors)
       .map(([field, detail]: [string, any]) => {
-        const msg = detail?.message || String(detail || '');
+        const msg = String(detail?.message || detail || '').trim();
         return msg ? `${field}: ${msg}` : '';
       })
       .filter(Boolean);
-    if (msgs.length > 0) return msgs.join(' | ');
+    if (msgs.length > 0) return msgs.join(' | ').replace(/\bPocketBase\b/gi, 'server');
   }
-  return res?.data?.message || res?.error || fallback;
+  return (rawMsg || fallback).replace(/\bPocketBase\b/gi, 'server');
 }
 
 const SERVER_OPTIONAL_USER_FIELDS = [
@@ -3895,10 +3912,10 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         profileUpdated = true;
         completeProfile = pbRes.data;
       } else {
-        profileError = formatServerPbError(pbRes, 'PocketBase user update failed.');
+        profileError = formatServerPbError(pbRes, 'User account update failed.');
       }
     } else if (trimmedPassword) {
-      profileError = 'Could not locate target PocketBase user record or valid authentication token.';
+      profileError = 'Could not locate target user account or valid authentication session.';
     }
 
     if (trimmedPassword && !profileUpdated) {
@@ -3907,7 +3924,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
         profileUpdated: false,
         error:
           profileError ||
-          'PocketBase rejected the password change. Configure POCKETBASE_ADMIN_EMAIL and POCKETBASE_ADMIN_PASSWORD on the server for Super Admin password resets.',
+          'Unable to update password. Please verify the current password or contact a Super Administrator.',
       });
     }
 
@@ -4046,7 +4063,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
             pbEmpPatchData = empPatchRes.data;
             resolvedSyncedEmployeeId = String(empPatchRes.data.id);
           } else {
-            employeeError = formatServerPbError(empPatchRes, 'PocketBase employees update failed.');
+            employeeError = formatServerPbError(empPatchRes, 'Employee directory update failed.');
           }
         } else if (verifiedEmployeesListOk && finalEmail) {
           const empCreateBody: Record<string, any> = {
@@ -4075,11 +4092,11 @@ const handleUserUpdate = async (req: Request, res: Response) => {
             pbEmpPatchData = empCreateRes.data;
             resolvedSyncedEmployeeId = String(empCreateRes.data.id);
           } else {
-            employeeError = formatServerPbError(empCreateRes, 'PocketBase employees create failed.');
+            employeeError = formatServerPbError(empCreateRes, 'Employee directory create failed.');
           }
         }
       } catch (empErr: any) {
-        employeeError = empErr?.message || 'PocketBase employees sync failed.';
+        employeeError = empErr?.message || 'Employee directory sync failed.';
       }
     }
 
@@ -4400,7 +4417,7 @@ const handleUserUpdate = async (req: Request, res: Response) => {
     return res.json({
       success: true,
       message: profileUpdated
-        ? 'Staff updated successfully across PocketBase and central database'
+        ? 'Staff updated successfully across central database'
         : 'Staff updated in central database',
       authUpdated: profileUpdated,
       authError: profileError,
@@ -4520,6 +4537,7 @@ const handleUserCreate = async (req: Request, res: Response) => {
     const pbCreatePayload: Record<string, any> = {
       email: resolvedEmail,
       emailVisibility: true,
+      ...(suToken ? { verified: true } : {}),
       password: rawPassword,
       passwordConfirm: rawPassword,
       name: resolvedName,
@@ -4541,49 +4559,68 @@ const handleUserCreate = async (req: Request, res: Response) => {
 
     let pbCreatedRecord: any = null;
     let pbError: string | null = null;
-    let pbRes = await pbRequest<any>('/api/collections/users/records', {
-      method: 'POST',
-      token: effectiveCreateToken,
-      body: pbCreatePayload,
-    });
-    if (!pbRes.ok && pbRes.status === 400) {
-      const dataErrors = pbRes.data?.data || {};
-      const hasPasswordOrEmailErr = Boolean(
-        dataErrors?.password || dataErrors?.passwordConfirm || dataErrors?.email
+    // Check if an auth user record with this email already exists (e.g., pre-verified user)
+    let existingPbUserByEmail: any = null;
+    if (effectiveCreateToken && resolvedEmail) {
+      const existingUsers = await pbListCollection<any>('users', effectiveCreateToken);
+      existingPbUserByEmail =
+        existingUsers.find((u: any) => String(u?.email || '').trim().toLowerCase() === resolvedEmail) || null;
+    }
+
+    let pbRes: { ok: boolean; status: number; data: any | null; error?: string };
+    if (existingPbUserByEmail?.id) {
+      const updateExistingPayload: Record<string, any> = { ...pbCreatePayload };
+      delete updateExistingPayload.email;
+      pbRes = await pbPatchUserWithFallback(
+        String(existingPbUserByEmail.id),
+        effectiveCreateToken,
+        updateExistingPayload
       );
-      if (!hasPasswordOrEmailErr) {
-        const fallbackRoles = getServerSchemaFallbackRoles(
-          String(pbCreatePayload.role || '').toLowerCase(),
-          String(pbCreatePayload.role_title || '').toLowerCase()
+    } else {
+      pbRes = await pbRequest<any>('/api/collections/users/records', {
+        method: 'POST',
+        token: effectiveCreateToken,
+        body: pbCreatePayload,
+      });
+      if (!pbRes.ok && pbRes.status === 400) {
+        const dataErrors = pbRes.data?.data || {};
+        const hasPasswordOrEmailErr = Boolean(
+          dataErrors?.password || dataErrors?.passwordConfirm || dataErrors?.email
         );
-        const retryBase: Record<string, any> = { ...pbCreatePayload };
-        for (const field of SERVER_OPTIONAL_USER_FIELDS) {
-          if (dataErrors?.[field]) {
-            delete retryBase[field];
+        if (!hasPasswordOrEmailErr) {
+          const fallbackRoles = getServerSchemaFallbackRoles(
+            String(pbCreatePayload.role || '').toLowerCase(),
+            String(pbCreatePayload.role_title || '').toLowerCase()
+          );
+          const retryBase: Record<string, any> = { ...pbCreatePayload };
+          for (const field of SERVER_OPTIONAL_USER_FIELDS) {
+            if (dataErrors?.[field]) {
+              delete retryBase[field];
+            }
           }
-        }
-        if (dataErrors?.role_title && fallbackRoles.includes('finance_admin')) {
-          retryBase.role_title = 'finance_administration';
-        }
-        const rolesToTry = fallbackRoles.length > 0 ? fallbackRoles : [pbCreatePayload.role];
-        for (const fbRole of rolesToTry) {
-          const attemptBody: Record<string, any> = { ...retryBase, role: fbRole };
-          if (fbRole === 'finance_admin' && dataErrors?.role_title) {
-            attemptBody.role_title = 'finance_administration';
+          if (dataErrors?.role_title && fallbackRoles.includes('finance_admin')) {
+            retryBase.role_title = 'finance_administration';
           }
-          pbRes = await pbRequest<any>('/api/collections/users/records', {
-            method: 'POST',
-            token: effectiveCreateToken,
-            body: attemptBody,
-          });
-          if (pbRes.ok && pbRes.data?.id) break;
+          const rolesToTry = fallbackRoles.length > 0 ? fallbackRoles : [pbCreatePayload.role];
+          for (const fbRole of rolesToTry) {
+            const attemptBody: Record<string, any> = { ...retryBase, role: fbRole };
+            if (fbRole === 'finance_admin' && dataErrors?.role_title) {
+              attemptBody.role_title = 'finance_administration';
+            }
+            pbRes = await pbRequest<any>('/api/collections/users/records', {
+              method: 'POST',
+              token: effectiveCreateToken,
+              body: attemptBody,
+            });
+            if (pbRes.ok && pbRes.data?.id) break;
+          }
         }
       }
     }
     if (pbRes.ok && pbRes.data?.id) {
       pbCreatedRecord = pbRes.data;
     } else {
-      pbError = pbRes.error || 'PocketBase create error';
+      pbError = formatServerPbError(pbRes, 'Failed to create user account.');
     }
 
     const finalRecordId = String(pbCreatedRecord?.id || randomUUID());
@@ -4683,7 +4720,7 @@ const handleUserCreate = async (req: Request, res: Response) => {
     return res.json({
       success: true,
       message: profileSynced
-        ? 'Staff account provisioned successfully in PocketBase and firm directory.'
+        ? 'Staff account provisioned successfully in firm directory.'
         : 'Staff account provisioned in central firm database.',
       user: {
         ...newUserRecord,
@@ -4800,8 +4837,12 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
         isBranchAdmin: roleMeta.isBranchAdmin,
         can_import_mortgages: canImportMortgagesFlag,
         canImportMortgages: canImportMortgagesFlag,
-        must_change_password: Boolean(rec.must_change_password ?? dbUser?.mustChangePassword ?? false),
-        mustChangePassword: Boolean(rec.must_change_password ?? dbUser?.mustChangePassword ?? false),
+        must_change_password: Boolean(
+          rec.must_change_password !== undefined ? rec.must_change_password : dbUser?.mustChangePassword ?? false
+        ),
+        mustChangePassword: Boolean(
+          rec.must_change_password !== undefined ? rec.must_change_password : dbUser?.mustChangePassword ?? false
+        ),
       };
       await recordLoginSessionEvent(req, {
         userId: userPayload.id,
@@ -4820,11 +4861,23 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       });
     }
 
+    const pbAuthErrLower = String(pbAuth.data?.message || pbAuth.error || '').toLowerCase();
+    if (
+      pbAuthErrLower.includes('not verified') ||
+      pbAuthErrLower.includes('unverified') ||
+      pbAuthErrLower.includes('verify your email')
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: 'Account is not verified. Please contact your administrator.',
+      });
+    }
+
     if (!dbUser) {
       return res.status(401).json({
         success: false,
         accountNotFound: true,
-        error: pbAuth.error || 'Invalid email or password.',
+        error: formatServerPbError(pbAuth, 'Invalid email or password.'),
       });
     }
 
@@ -4894,26 +4947,54 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
   }
 });
 
-// Password update endpoint synchronizing local central DB + PocketBase user record
+// Password update endpoint synchronizing local central DB + auth user record
 app.post('/api/auth/update-password', async (req: Request, res: Response) => {
   try {
-    const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+    const rawEmailInput = String(req.body?.email || '').trim();
+    const cleanEmail = rawEmailInput.toLowerCase();
     const userId = String(req.body?.userId || '').trim();
     const newPassword = String(req.body?.password || req.body?.newPassword || '').trim();
     const oldPassword = String(req.body?.oldPassword || '').trim();
+    const syncMirrorOnly = Boolean(req.body?.syncMirrorOnly);
 
     if (!cleanEmail && !userId) {
       return res.status(400).json({ success: false, error: 'User identifier is required.' });
     }
-    if (newPassword.length < 8) {
+    if (!syncMirrorOnly && newPassword.length < 8) {
       return res.status(400).json({ success: false, error: 'Password must be at least 8 characters.' });
     }
 
     const bearerToken = extractBearerToken(req);
-    const verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
-    const verifiedPbActor = verifiedSession?.record || null;
+    let verifiedSession = bearerToken ? await pbVerifyUserSession(bearerToken) : null;
+    let verifiedPbActor = verifiedSession?.record || null;
+
+    // If caller has no active bearer token (e.g. session expired or fallback login) but provided email + oldPassword,
+    // verify identity directly against the auth server before allowing a self-password change.
+    if (!verifiedPbActor && cleanEmail && oldPassword) {
+      const emailCandidates = Array.from(new Set([cleanEmail, rawEmailInput].filter(Boolean)));
+      for (const em of emailCandidates) {
+        const authAttempt = await pbRequest<any>('/api/collections/users/auth-with-password', {
+          method: 'POST',
+          body: { identity: em, password: oldPassword },
+        });
+        if (authAttempt.ok && authAttempt.data?.token && authAttempt.data?.record) {
+          verifiedSession = {
+            token: String(authAttempt.data.token).replace(/^Bearer\s+/i, '').trim(),
+            record: authAttempt.data.record,
+          };
+          verifiedPbActor = authAttempt.data.record;
+          break;
+        }
+      }
+    }
+
     if (!verifiedPbActor) {
-      return res.status(401).json({ success: false, error: 'Valid authentication token required to update password.' });
+      return res.status(401).json({
+        success: false,
+        error: oldPassword
+          ? 'Current password is incorrect or your session has expired. Please try again.'
+          : 'Your session has expired. Please sign in again to update your password.',
+      });
     }
 
     const actorRole = resolveCanonicalRole(
@@ -4925,7 +5006,7 @@ app.post('/api/auth/update-password', async (req: Request, res: Response) => {
     const actorEmail = String(verifiedPbActor.email || '').trim().toLowerCase();
     const actorId = String(verifiedPbActor.id || '').trim();
     const isSelf = Boolean(
-      (userId && actorId === userId) || (cleanEmail && actorEmail === cleanEmail)
+      (userId && actorId === userId) || (cleanEmail && actorEmail === cleanEmail) || (!userId && !cleanEmail)
     );
     if (!isSelf && !actorRole.isSuperAdmin) {
       return res.status(403).json({
@@ -4937,58 +5018,97 @@ app.post('/api/auth/update-password', async (req: Request, res: Response) => {
     const superuserToken = actorRole.isSuperAdmin ? await getPbSuperuserToken() : null;
     const effectiveToken = superuserToken || verifiedSession!.token;
 
-    let resolvedTargetId = userId || (isSelf ? actorId : '');
-    if (!resolvedTargetId && cleanEmail) {
+    let resolvedTargetId = isSelf ? actorId : userId;
+    let resolvedTargetEmail = cleanEmail || (isSelf ? actorEmail : '');
+    if (!resolvedTargetId && resolvedTargetEmail) {
       const usersList = await pbListCollection<any>('users', effectiveToken);
-      const found = usersList.find((u: any) => String(u.email || '').trim().toLowerCase() === cleanEmail);
-      if (found?.id) resolvedTargetId = String(found.id);
+      const found = usersList.find((u: any) => String(u.email || '').trim().toLowerCase() === resolvedTargetEmail);
+      if (found?.id) {
+        resolvedTargetId = String(found.id);
+        resolvedTargetEmail = String(found.email || resolvedTargetEmail).trim().toLowerCase();
+      }
     }
 
     if (!resolvedTargetId) {
-      return res.status(404).json({ success: false, error: 'Target PocketBase user account not found.' });
+      return res.status(404).json({ success: false, error: 'Target user account not found.' });
     }
 
-    const pbPayload: Record<string, any> = {
-      password: newPassword,
-      passwordConfirm: newPassword,
-      must_change_password: false,
-    };
-    if (superuserToken) {
-      pbPayload.verified = true;
-    } else if (oldPassword) {
-      pbPayload.oldPassword = oldPassword;
-    }
+    let refreshedToken: string | undefined;
+    let refreshedRecord: any = null;
 
-    const pbRes = await pbRequest<any>(`/api/collections/users/records/${encodeURIComponent(resolvedTargetId)}`, {
-      method: 'PATCH',
-      token: effectiveToken,
-      body: pbPayload,
-    });
+    if (!syncMirrorOnly) {
+      const pbPayload: Record<string, any> = {
+        password: newPassword,
+        passwordConfirm: newPassword,
+        must_change_password: false,
+      };
+      if (superuserToken) {
+        pbPayload.verified = true;
+      } else if (oldPassword) {
+        pbPayload.oldPassword = oldPassword;
+      }
 
-    if (!pbRes.ok) {
-      return res.status(pbRes.status === 403 ? 403 : 400).json({
-        success: false,
-        error: formatServerPbError(pbRes, 'PocketBase rejected the password update.'),
-      });
+      const pbRes = await pbPatchUserWithFallback(resolvedTargetId, effectiveToken, pbPayload);
+
+      if (!pbRes.ok) {
+        return res.status(pbRes.status === 403 ? 403 : 400).json({
+          success: false,
+          error: formatServerPbError(pbRes, 'Unable to update password. Please verify your current password.'),
+        });
+      }
+
+      refreshedRecord = pbRes.data || null;
+      const loginEmailForReauth = String(
+        pbRes.data?.email || resolvedTargetEmail || actorEmail || ''
+      ).trim();
+
+      if (isSelf && loginEmailForReauth) {
+        const reauthCandidates = Array.from(
+          new Set([loginEmailForReauth.toLowerCase(), loginEmailForReauth].filter(Boolean))
+        );
+        for (const candidateEmail of reauthCandidates) {
+          const reauthRes = await pbRequest<any>('/api/collections/users/auth-with-password', {
+            method: 'POST',
+            body: { identity: candidateEmail, password: newPassword },
+          });
+          if (reauthRes.ok && reauthRes.data?.token && reauthRes.data?.record) {
+            refreshedToken = String(reauthRes.data.token).replace(/^Bearer\s+/i, '').trim();
+            refreshedRecord = reauthRes.data.record;
+            break;
+          }
+        }
+      }
     }
 
     const db = readDatabase();
     db.users = (db.users || []).map((u: any) => {
-      if ((resolvedTargetId && u.id === resolvedTargetId) || (cleanEmail && u.email?.toLowerCase() === cleanEmail)) {
+      if (
+        (resolvedTargetId && (u.id === resolvedTargetId || u.pbUserId === resolvedTargetId)) ||
+        (resolvedTargetEmail && String(u.email || '').trim().toLowerCase() === resolvedTargetEmail)
+      ) {
         return {
           ...u,
-          password: newPassword,
+          ...(newPassword.length >= 8 ? { password: newPassword } : {}),
           temporaryPassword: undefined,
           mustChangePassword: false,
+          updatedAt: new Date().toISOString(),
         };
       }
       return u;
     });
     writeDatabase(db);
 
-    return res.json({ success: true, message: 'Password updated successfully in PocketBase.' });
+    return res.json({
+      success: true,
+      message: 'Password updated successfully.',
+      ...(refreshedToken ? { token: refreshedToken } : {}),
+      ...(refreshedRecord ? { record: refreshedRecord } : {}),
+    });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || 'Password update failed.' });
+    return res.status(500).json({
+      success: false,
+      error: String(err?.message || 'Password update failed.').replace(/\bPocketBase\b/gi, 'server'),
+    });
   }
 });
 
@@ -5061,7 +5181,7 @@ async function ensureFinanceAdminUserProvisioned(options: {
       success: false,
       created: false,
       profileSynced: false,
-      error: 'A temporary password of at least 8 characters is required to provision the PocketBase account.',
+      error: 'A temporary password of at least 8 characters is required to provision this account.',
     };
   }
 
@@ -5101,7 +5221,7 @@ async function ensureFinanceAdminUserProvisioned(options: {
       if (patchRes.ok && patchRes.data) {
         pbRecord = patchRes.data;
       } else {
-        pbError = formatServerPbError(patchRes, 'Failed to update PocketBase user record.');
+        pbError = formatServerPbError(patchRes, 'Failed to update user account record.');
       }
     } else {
       let createRes = await pbRequest<any>('/api/collections/users/records', {
@@ -5171,7 +5291,7 @@ async function ensureFinanceAdminUserProvisioned(options: {
         };
         createdInPb = true;
       } else {
-        pbError = formatServerPbError(createRes, 'Failed to create PocketBase user record.');
+        pbError = formatServerPbError(createRes, 'Failed to create user account record.');
       }
     }
 
@@ -5342,7 +5462,7 @@ app.post('/api/users/provision-finance-admin', async (req: Request, res: Respons
       return res.status(400).json({
         success: false,
         profileSynced: false,
-        error: result.error || 'Failed to provision PocketBase user record.',
+        error: result.error || 'Failed to provision user account record.',
       });
     }
 
@@ -5352,7 +5472,7 @@ app.post('/api/users/provision-finance-admin', async (req: Request, res: Respons
       profileSynced: result.profileSynced,
       user: result.user,
       message: result.profileSynced
-        ? 'Finance & Administration user record provisioned in PocketBase.'
+        ? 'Finance & Administration user record provisioned successfully.'
         : 'Finance & Administration record saved in central directory.',
     });
   } catch (err: any) {
@@ -5586,7 +5706,7 @@ async function pbWriteBranchRecordServer(
           record: null,
           status: res.status,
           unauthorized: true,
-          error: formatServerPbError(res, 'PocketBase rejected branch write (collection rule).'),
+          error: formatServerPbError(res, 'Server rejected branch write (permission rule).'),
         };
       }
     }
@@ -5594,10 +5714,10 @@ async function pbWriteBranchRecordServer(
       ok: false,
       record: null,
       status: res.status,
-      error: formatServerPbError(res, 'PocketBase branch write failed.'),
+      error: formatServerPbError(res, 'Branch write failed.'),
     };
   }
-  return { ok: false, record: null, status: 400, error: 'PocketBase branch write failed after pruning rejected fields.' };
+  return { ok: false, record: null, status: 400, error: 'Branch write failed after pruning rejected fields.' };
 }
 
 let pbBranchSyncInFlight: Promise<{
@@ -5631,7 +5751,7 @@ async function syncFirmBranchesToPocketBase(options: {
           existingCount: 0,
           totalCount: 0,
           branches: [],
-          error: listRes.error || `PocketBase branches lookup failed (HTTP ${listRes.status})`,
+          error: listRes.error || `Branch directory lookup failed (HTTP ${listRes.status})`,
         };
       }
 
@@ -5805,7 +5925,7 @@ app.post('/api/branches/sync', async (req: Request, res: Response) => {
         existingCount: result.existingCount,
         totalCount: result.totalCount,
         branches: result.branches,
-        message: 'PocketBase branches collection requires superuser write privileges to create missing rows.',
+        message: 'Branch directory requires administrator privileges to create missing rows.',
       });
     }
 
@@ -5813,7 +5933,7 @@ app.post('/api/branches/sync', async (req: Request, res: Response) => {
   } catch (err: any) {
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to sync PocketBase branches.',
+      error: String(err?.message || 'Failed to sync firm branches.').replace(/\bPocketBase\b/gi, 'server'),
     });
   }
 });
@@ -6001,7 +6121,7 @@ const handleUserDelete = async (req: Request, res: Response) => {
           const failingUrl = `${POCKETBASE_URL}${pbUserDeletePath}`;
           return res.status(pbDel.status >= 400 ? pbDel.status : 400).json({
             success: false,
-            error: `${formatServerPbError(pbDel, 'PocketBase rejected user account deletion.')} (${failingUrl} — HTTP ${pbDel.status || 'ERR'})`,
+            error: `${formatServerPbError(pbDel, 'Unable to delete user account.')} (HTTP ${pbDel.status || 'ERR'})`,
             failingUrl,
             status: pbDel.status,
           });
@@ -6030,7 +6150,7 @@ const handleUserDelete = async (req: Request, res: Response) => {
           const failingUrl = `${POCKETBASE_URL}${pbEmpDeletePath}`;
           return res.status(empDel.status >= 400 ? empDel.status : 400).json({
             success: false,
-            error: `${formatServerPbError(empDel, 'PocketBase rejected employee record deletion.')} (${failingUrl} — HTTP ${empDel.status || 'ERR'})`,
+            error: `${formatServerPbError(empDel, 'Unable to delete employee record.')} (HTTP ${empDel.status || 'ERR'})`,
             failingUrl,
             status: empDel.status,
           });
@@ -6710,7 +6830,7 @@ app.post('/api/hr/sync-users', async (req: Request, res: Response) => {
             totalFetched: 0,
             upsertedCount: 0,
             employees: [],
-            error: `Could not verify existing PocketBase employees before sync (HTTP ${pbEmployeesRes.status || 'ERR'}).`,
+            error: `Could not verify existing employees before sync (HTTP ${pbEmployeesRes.status || 'ERR'}).`,
           },
         };
       }
@@ -7040,7 +7160,7 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
         authMode,
         pbOk: false,
         pbStatus: pbEmployeesRes.status,
-        error: 'Unable to fetch Employee Directory records from PocketBase.',
+        error: 'Unable to fetch Employee Directory records from the server.',
       });
     }
 
@@ -7538,7 +7658,7 @@ app.get('/api/hr/leave-requests', async (req: Request, res: Response) => {
         authMode,
         pbOk: false,
         pbStatus: pbRes.status,
-        error: 'Unable to fetch leave requests from PocketBase.',
+        error: 'Unable to fetch leave requests from the server.',
       });
     }
 
@@ -8321,7 +8441,7 @@ const handleLeaveWorkflowAction = async (
           lastPbPatchError = null;
           break;
         }
-        lastPbPatchError = patchRes.error || `PocketBase HTTP ${patchRes.status}`;
+        lastPbPatchError = patchRes.error || `Server HTTP ${patchRes.status}`;
         if (patchRes.status !== 400) {
           break;
         }
@@ -8627,7 +8747,7 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
           if (!allEmpsRes.ok) {
             return {
               errorStatus: 502,
-              errorMessage: `Could not verify existing PocketBase employee record before saving (HTTP ${allEmpsRes.status || 'ERR'}).`,
+              errorMessage: `Could not verify existing employee record before saving (HTTP ${allEmpsRes.status || 'ERR'}).`,
             };
           }
           const allEmps = allEmpsRes.items;
@@ -8737,7 +8857,7 @@ app.post('/api/hr/employees/save', async (req: Request, res: Response) => {
             errorStatus: pbWriteRes.status >= 400 ? pbWriteRes.status : 502,
             errorMessage: formatServerPbError(
               pbWriteRes,
-              'Failed to save employee record to PocketBase.'
+              'Failed to save employee record.'
             ),
           };
         }
@@ -10943,7 +11063,7 @@ app.get('/api/requisitions/pb', async (req: Request, res: Response) => {
   } catch (err: any) {
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to relay PocketBase requisitions.',
+      error: String(err?.message || 'Failed to load requisitions.').replace(/\bPocketBase\b/gi, 'server'),
     });
   }
 });

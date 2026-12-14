@@ -759,7 +759,7 @@ export const HrLeaveManagementSection: React.FC<HrLeaveManagementSectionProps> =
       setLeaveSnapshots(refreshed.snapshots);
       showCleanMessage(
         res.persistedToPocketBase
-          ? `Saved ${res.savedCount} ${reportYear} leave balance snapshot row(s) to PocketBase (${res.status}).`
+          ? `Saved ${res.savedCount} ${reportYear} leave balance snapshot row(s) to the central database (${res.status}).`
           : `Saved ${res.savedCount} ${reportYear} leave balance snapshot row(s) locally for historical reference.`,
         'success'
       );

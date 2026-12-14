@@ -26,14 +26,14 @@ export async function testUnauthorizedInsert(): Promise<TestRlsResult> {
 
     return {
       blocked: false,
-      message: 'WARNING: The insert went through. Check your PocketBase Create Rule on the cases collection.',
+      message: 'WARNING: The insert went through. Check your access rules on the cases collection.',
       data: created,
     };
   } catch (err: any) {
     const msg = formatPocketBaseError(err, 'Unauthorized');
     return {
       blocked: true,
-      message: `SUCCESS! PocketBase Access Rules correctly blocked the unauthorized insert: ${msg}`,
+      message: `SUCCESS! Access rules correctly blocked the unauthorized insert: ${msg}`,
       error: err,
     };
   }

@@ -109,7 +109,7 @@ export const AccessRolesManager: React.FC = () => {
           sqlApplied: true,
           hasAuthSession: Boolean(pb.authStore.isValid && authUser?.id),
           authEmail: authUser?.email || undefined,
-          detail: health?.message ? `PocketBase (${pocketbaseUrl}): ${health.message}` : `Connected to ${pocketbaseUrl}`,
+          detail: health?.message ? `Database service: ${health.message}` : 'Connected to central database',
         });
       })
       .catch((err: any) => {
@@ -120,7 +120,7 @@ export const AccessRolesManager: React.FC = () => {
           sqlApplied: false,
           hasAuthSession: Boolean(pb.authStore.isValid && authUser?.id),
           authEmail: authUser?.email || undefined,
-          detail: err?.message || `Unable to reach PocketBase at ${pocketbaseUrl}`,
+          detail: err?.message || 'Unable to reach the central database service',
         });
       });
     return () => {
@@ -500,7 +500,7 @@ export const AccessRolesManager: React.FC = () => {
     if (isSubmittingUser) return;
     setUserError(null);
     if (!userPassword.trim() || userPassword.trim().length < 8) {
-      setUserError('Initial password must be at least 8 characters long for PocketBase login.');
+      setUserError('Initial password must be at least 8 characters long.');
       return;
     }
 
@@ -701,7 +701,7 @@ export const AccessRolesManager: React.FC = () => {
         setDeleteTargetUser(null);
         showToast('success', `${target.name} removed permanently.`);
       } else {
-        showToast('error', `Could not delete ${target.name}. Please check PocketBase permissions.`);
+        showToast('error', `Could not delete ${target.name}. Please check your account permissions.`);
       }
     } catch (err: any) {
       console.error('Delete user error:', err);
@@ -1582,7 +1582,7 @@ NOTIFY pgrst, 'reload schema';`;
               sqlApplied,
               hasAuthSession: Boolean(pb.authStore.isValid && authUser?.id),
               authEmail: authUser?.email || undefined,
-              detail: health?.message ? `PocketBase (${pocketbaseUrl}): ${health.message}` : 'Active',
+              detail: health?.message ? `Database service: ${health.message}` : 'Active',
             });
             if (autoSyncPending && sqlApplied && pendingLocalCount > 0) {
               setIsSyncingPending(true);
@@ -1592,13 +1592,13 @@ NOTIFY pgrst, 'reload schema';`;
                 type: syncRes.failed === 0 ? 'success' : 'warning',
                 message:
                   syncRes.failed === 0
-                    ? `PocketBase verified and ${syncRes.synced} pending local case(s) synced to cloud.`
+                    ? `Database connection verified and ${syncRes.synced} pending local case(s) synced to cloud.`
                     : `Synced ${syncRes.synced} case(s); ${syncRes.failed} failed${syncRes.error ? ` (${syncRes.error})` : ''}.`,
               });
             } else if (autoSyncPending) {
               setStatusBanner({
                 type: 'success',
-                message: `PocketBase connection active (${pocketbaseUrl}). Direct cloud sync is enabled.`,
+                message: 'Database connection active. Direct cloud sync is enabled.',
               });
             }
           } catch (err: any) {
@@ -1862,7 +1862,7 @@ NOTIFY pgrst, 'reload schema';`;
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-3 py-2">
                   <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                    Standard PocketBase user account with mandatory password change on first self-login.
+                    Standard user account with mandatory password change on first self-login.
                   </span>
                   <button
                     type="button"
@@ -2353,7 +2353,7 @@ NOTIFY pgrst, 'reload schema';`;
                 if (res.warning) {
                   showToast('warning', `${updates.name || editTargetUser.name} saved with notice: ${res.warning}`);
                 } else {
-                  showToast('success', `${updates.name || editTargetUser.name} updated and synced to PocketBase and central database.`);
+                  showToast('success', `${updates.name || editTargetUser.name} updated and synced to the central database.`);
                 }
               } else {
                 showToast('error', res.error || 'Could not save staff updates.');

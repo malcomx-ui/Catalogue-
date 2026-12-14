@@ -1314,10 +1314,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         requirePasswordChange: Boolean(loggedInUser.mustChangePassword),
       };
     } catch (err: any) {
-      console.warn('[PocketBase Auth Login Notice]:', err);
+      console.warn('[Auth Login Notice]:', err);
       return {
         success: false,
-        error: formatPocketBaseError(err, 'Invalid email or password. Please verify your credentials.'),
+        error: formatPocketBaseError(err, 'Invalid email or password.'),
       };
     }
   };
@@ -2685,7 +2685,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return {
         success: false,
         supabaseSynced: false,
-        error: insertRes.error || 'Failed to create staff user in PocketBase.',
+        error: insertRes.error || 'Failed to create staff user account.',
       };
     }
 
@@ -3228,9 +3228,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const target =
       availableUsers.find((u) => u.id === userId || u.userId === userId) ||
       (currentUser.id === userId || pb.authStore.record?.id === userId ? currentUser : undefined);
-    const targetEmail = String(target?.email || pb.authStore.record?.email || currentUser.email || '')
-      .trim()
-      .toLowerCase();
+    const rawTargetEmail = String(target?.email || pb.authStore.record?.email || currentUser.email || '').trim();
+    const targetEmail = rawTargetEmail.toLowerCase();
     const isSelf = Boolean(
       (pb.authStore.record?.id && pb.authStore.record.id === userId) ||
         (currentUser.id && currentUser.id === userId) ||
@@ -3244,14 +3243,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       mustChangePassword: false,
     });
 
-    if (!updateRes.success && pb.authStore.token) {
+    let serverReturnedToken = false;
+    if (!updateRes.success && (pb.authStore.token || (isSelf && targetEmail && cleanOldPass))) {
       try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (pb.authStore.token) {
+          headers.Authorization = `Bearer ${pb.authStore.token}`;
+        }
         const proxyRes = await fetch('/api/auth/update-password', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${pb.authStore.token}`,
-          },
+          headers,
           body: JSON.stringify({
             userId,
             email: targetEmail || undefined,
@@ -3262,6 +3263,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const proxyJson = await proxyRes.json().catch(() => null);
         if (proxyRes.ok && proxyJson?.success) {
           updateRes = { success: true };
+          if (isSelf && proxyJson.token && proxyJson.record) {
+            pb.authStore.save(String(proxyJson.token), proxyJson.record);
+            serverReturnedToken = true;
+          }
         } else if (proxyJson?.error) {
           updateRes = { success: false, error: String(proxyJson.error) };
         }
@@ -3273,34 +3278,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!updateRes.success) {
       return {
         success: false,
-        error: updateRes.error || 'Failed to update password in PocketBase.',
+        error: updateRes.error || 'Failed to update password.',
       };
     }
 
-    // Changing a PocketBase password rotates tokenKey and invalidates the old session token;
+    // Changing a password rotates the session token and invalidates the old token;
     // immediately re-authenticate self so subsequent requests and reloads stay authenticated.
     if (isSelf && targetEmail) {
-      let refreshedRecord: any = null;
-      try {
-        const reauth = await pb.collection('users').authWithPassword(targetEmail, cleanPass);
-        refreshedRecord = reauth?.record || pb.authStore.record;
-      } catch (reauthErr: any) {
-        const errStatus = Number(reauthErr?.status ?? reauthErr?.response?.code ?? 0);
-        if (errStatus === 0) {
+      let refreshedRecord: any = serverReturnedToken ? pb.authStore.record : null;
+      if (!refreshedRecord) {
+        const emailCandidates = Array.from(new Set([targetEmail, rawTargetEmail].filter(Boolean)));
+        for (const candidateEmail of emailCandidates) {
           try {
-            const loginRes = await fetch('/api/auth/login', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email: targetEmail, password: cleanPass }),
-            });
-            const loginJson = await loginRes.json().catch(() => null);
-            if (loginRes.ok && loginJson?.success && loginJson.token && (loginJson.record || loginJson.profile)) {
-              refreshedRecord = loginJson.record || loginJson.profile;
-              pb.authStore.save(String(loginJson.token), refreshedRecord);
+            const reauth = await pb.collection('users').authWithPassword(candidateEmail, cleanPass);
+            if (reauth?.record) {
+              refreshedRecord = reauth.record;
+              break;
             }
           } catch {
-            // ignore reauth proxy error
+            // try next candidate or server proxy fallback
           }
+        }
+      }
+      if (!refreshedRecord) {
+        try {
+          const loginRes = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: targetEmail, password: cleanPass }),
+          });
+          const loginJson = await loginRes.json().catch(() => null);
+          if (loginRes.ok && loginJson?.success && loginJson.token && (loginJson.record || loginJson.profile)) {
+            refreshedRecord = loginJson.record || loginJson.profile;
+            pb.authStore.save(String(loginJson.token), refreshedRecord);
+          }
+        } catch {
+          // ignore reauth proxy error
         }
       }
 
@@ -3529,12 +3542,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       if (!delRes.success) {
         restoreTargetUser();
-        throw new Error(delRes.error || 'PocketBase rejected user account deletion.');
+        throw new Error(delRes.error || 'User account deletion was rejected.');
       }
       await refreshStaffFromSupabase(true);
       return true;
     } catch (err) {
-      console.error('PocketBase delete staff error:', err);
+      console.error('Delete staff error:', err);
       restoreTargetUser();
       await refreshStaffFromSupabase(true);
       throw err;
@@ -3576,7 +3589,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         recordsSynced: 1,
         status: 'SUCCESS',
         latencyMs: 18,
-        details: `Added ${newBranch.name} (${newBranch.city}) to branch directory and synced with PocketBase.`,
+        details: `Added ${newBranch.name} (${newBranch.city}) to branch directory and synced with the central database.`,
       },
       ...prev.slice(0, 30),
     ]);
@@ -3779,11 +3792,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       timestamp: new Date().toISOString(),
       branchId: targetBranchId || 'all',
       branchName: branchName,
-      action: targetBranchId ? `Manual Branch Sync: ${branchName}` : 'Enterprise Multi-Branch PocketBase Sync',
+      action: targetBranchId ? `Manual Branch Sync: ${branchName}` : 'Enterprise Multi-Branch Sync',
       recordsSynced: cases.length + hearings.length + documents.length,
       status: 'SUCCESS',
       latencyMs: Math.floor(Math.random() * 20) + 12,
-      details: `Synchronized ${cases.length} case records and ${hearings.length} court cause items with PocketBase across Kampala HQ and regional branches.`,
+      details: `Synchronized ${cases.length} case records and ${hearings.length} court cause items across Kampala HQ and regional branches.`,
     };
 
     setSyncLogs((prev) => [newLog, ...prev.slice(0, 30)]);
@@ -4341,7 +4354,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const persisted = await SupabaseService.updateCase(caseId, dbPayload, baseCase);
       if (!persisted) {
-        throw new Error('Could not save case updates to PocketBase.');
+        throw new Error('Could not save case updates.');
       }
 
       const persistedAdvocates = extractCaseAdvocateNames(persisted);

@@ -3294,7 +3294,7 @@ export async function createRequisitionInPocketBase(
   if (!isPocketBaseConfigured || !pb.authStore.token) {
     return {
       ok: false,
-      error: 'Sign in with your PocketBase account to submit requisitions.',
+      error: 'Please sign in to submit requisitions.',
     };
   }
 
@@ -3361,7 +3361,7 @@ export async function createRequisitionInPocketBase(
     }
 
     if (!record) {
-      throw lastErr || new Error('Failed to save requisition in PocketBase.');
+      throw lastErr || new Error('Failed to save requisition.');
     }
 
     if (record?.status) {
@@ -3435,7 +3435,7 @@ export async function createRequisitionInPocketBase(
   } catch (err: any) {
     return {
       ok: false,
-      error: formatPocketBaseError(err, 'Failed to save requisition in PocketBase.'),
+      error: formatPocketBaseError(err, 'Failed to save requisition.'),
     };
   }
 }
@@ -3455,14 +3455,14 @@ export async function updateRequisitionStatusInPocketBase(
   if (!isPocketBaseConfigured || !pb.authStore.token) {
     return {
       ok: false,
-      error: 'Sign in with your PocketBase account to update requisition status.',
+      error: 'Please sign in to update requisition status.',
     };
   }
 
   if (!isValidPocketBaseId(req.id)) {
     return {
       ok: false,
-      error: 'This requisition is not synced to PocketBase yet.',
+      error: 'This requisition is not synced to the central database yet.',
     };
   }
 

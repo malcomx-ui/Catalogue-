@@ -38,7 +38,7 @@ export default function RefreshSessionButton({
       }
 
       if (!record) {
-        throw new Error('No active PocketBase session. Please sign in again.');
+        throw new Error('No active session found. Please sign in again.');
       }
 
       const mapped = mapRowToUser(record);
@@ -98,7 +98,7 @@ export default function RefreshSessionButton({
           onClick={handleRefresh}
           disabled={loading}
           className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800/60 transition-colors disabled:opacity-50"
-          title="Force re-validate token and pull latest PocketBase user metadata"
+          title="Re-validate session and pull latest user account details"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-indigo-600 dark:text-indigo-400' : 'text-indigo-500 dark:text-indigo-400'}`} />
           <span>{loading ? 'Refreshing...' : 'Refresh Session'}</span>

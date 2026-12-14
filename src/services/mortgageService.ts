@@ -823,7 +823,7 @@ async function safeMortgageTableMutation(
         missingPbMortgageCollections.add(table);
         return { data: null, error: err, strippedColumns: [] };
       }
-      lastError = { message: formatPocketBaseError(err, 'PocketBase mortgage write failed'), raw: err };
+      lastError = { message: formatPocketBaseError(err, 'Mortgage record write failed'), raw: err };
     }
   }
 

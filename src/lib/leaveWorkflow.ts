@@ -3161,7 +3161,7 @@ async function persistLeaveFieldsToPocketBase(
                 data: null,
                 error: {
                   status: 408,
-                  message: 'PocketBase leave workflow metadata sync timed out.',
+                  message: 'Leave workflow metadata sync timed out.',
                 },
               }),
             timeoutMs

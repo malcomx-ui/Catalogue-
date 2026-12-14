@@ -830,9 +830,9 @@ export async function saveLeaveTypePolicy(input: SaveLeaveTypeInput): Promise<{
   } catch (err: any) {
     if (isMissingCollectionErr(err)) {
       notice =
-        'Saved locally (create the PocketBase `leave_types` collection to sync across devices).';
+        'Saved locally (central leave policy storage is not yet available to sync across devices).';
     } else {
-      notice = `Saved locally (${formatPocketBaseError(err, 'PocketBase sync notice')}).`;
+      notice = `Saved locally (${formatPocketBaseError(err, 'Sync notice')}).`;
     }
   }
 

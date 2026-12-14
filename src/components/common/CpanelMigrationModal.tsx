@@ -63,8 +63,8 @@ export const CpanelMigrationModal: React.FC<CpanelMigrationModalProps> = ({
     tested: isPocketBaseConfigured,
     connected: isPocketBaseConfigured,
     message: isPocketBaseConfigured
-      ? 'PocketBase client is configured and active in environment.'
-      : 'VITE_POCKETBASE_URL not yet detected in environment.',
+      ? 'Central database client is configured and active.'
+      : 'Central database endpoint is not yet configured in environment.',
   });
   const [serverStatus, setServerStatus] = useState<{
     tested: boolean;
@@ -134,7 +134,7 @@ export const CpanelMigrationModal: React.FC<CpanelMigrationModalProps> = ({
         setSupabaseTestStatus({
           tested: true,
           connected: false,
-          message: 'VITE_POCKETBASE_URL not detected in current environment. Add it to Vercel Environment Variables when deploying.',
+          message: 'Central database endpoint is not configured in the current environment.',
         });
         return;
       }
@@ -142,13 +142,13 @@ export const CpanelMigrationModal: React.FC<CpanelMigrationModalProps> = ({
       setSupabaseTestStatus({
         tested: true,
         connected: true,
-        message: `Successfully connected to live PocketBase server at ${pocketbaseUrl}${health?.message ? ` (${health.message})` : ''}!`,
+        message: `Successfully connected to the central database service${health?.message ? ` (${health.message})` : ''}!`,
       });
     } catch (err: any) {
       setSupabaseTestStatus({
         tested: true,
         connected: false,
-        message: err?.message || `Unable to connect to PocketBase at ${pocketbaseUrl}.`,
+        message: err?.message || 'Unable to connect to the central database service.',
       });
     } finally {
       setTestingSupabase(false);

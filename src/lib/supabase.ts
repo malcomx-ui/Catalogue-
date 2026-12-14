@@ -220,7 +220,7 @@ async function writePocketBaseBranchRecord(
           record: null,
           status,
           unauthorized: true,
-          error: formatPocketBaseError(err, 'PocketBase rejected branch write (unauthorized).'),
+          error: formatPocketBaseError(err, 'Branch write rejected (unauthorized).'),
         };
       }
       if (status === 400 && err?.response?.data && typeof err.response.data === 'object') {
@@ -238,7 +238,7 @@ async function writePocketBaseBranchRecord(
             record: null,
             status,
             unauthorized: true,
-            error: formatPocketBaseError(err, 'PocketBase rejected branch write (collection rule).'),
+            error: formatPocketBaseError(err, 'Branch write rejected by access permissions.'),
           };
         }
       }
@@ -246,11 +246,11 @@ async function writePocketBaseBranchRecord(
         ok: false,
         record: null,
         status,
-        error: formatPocketBaseError(err, 'PocketBase branch write failed.'),
+        error: formatPocketBaseError(err, 'Branch write failed.'),
       };
     }
   }
-  return { ok: false, record: null, status: 400, error: 'PocketBase branch write failed after field pruning.' };
+  return { ok: false, record: null, status: 400, error: 'Branch write failed after field validation.' };
 }
 
 export function getEffectiveUser(user?: Partial<User> | null): Partial<User> {
@@ -2150,7 +2150,7 @@ export const PocketBaseService = {
           return mapRowToCase(apiRes.json.data);
         }
       }
-      throw new Error(formatPocketBaseError(pbErr, 'Failed to save case to PocketBase.'));
+      throw new Error(formatPocketBaseError(pbErr, 'Failed to save case record.'));
     }
   },
 
@@ -2209,7 +2209,7 @@ export const PocketBaseService = {
         if (apiRes?.ok && apiRes.json?.success && Array.isArray(apiRes.json.data)) {
           insertedRows.push(...apiRes.json.data);
         } else {
-          errors.push(new Error('PocketBase cases collection not found (404).'));
+          errors.push(new Error('Cases data collection is unavailable (404).'));
         }
       }
 
@@ -2377,7 +2377,7 @@ export const PocketBaseService = {
           return mapRowToCase(apiRes.json.data);
         }
       }
-      throw new Error(formatPocketBaseError(pbErr, 'Failed to update case in PocketBase.'));
+      throw new Error(formatPocketBaseError(pbErr, 'Failed to update case record.'));
     }
   },
 
@@ -2402,7 +2402,7 @@ export const PocketBaseService = {
           return true;
         }
       }
-      throw new Error(formatPocketBaseError(pbErr, 'Failed to delete case from PocketBase.'));
+      throw new Error(formatPocketBaseError(pbErr, 'Failed to delete case record.'));
     }
   },
 
@@ -2787,7 +2787,7 @@ export const PocketBaseService = {
             updatedCount: 0,
             existingCount: 0,
             totalCount: 0,
-            error: fetchErr ? formatPocketBaseError(fetchErr) : 'PocketBase branches collection unavailable.',
+            error: fetchErr ? formatPocketBaseError(fetchErr) : 'Branches directory is temporarily unavailable.',
           };
         }
 
@@ -4081,7 +4081,7 @@ export const PocketBaseService = {
       }
 
       if (!targetId && !(actorIsStrictSuperAdmin && !updates.skipApi && lookupEmail)) {
-        return { success: false, profileUpdated: false, error: 'Staff record ID not found in PocketBase.' };
+        return { success: false, profileUpdated: false, error: 'Staff account record could not be found.' };
       }
       if (!targetId) {
         targetId = staffId || lookupEmail || '';
@@ -4191,12 +4191,12 @@ export const PocketBaseService = {
                 pbUsersUpdated = true;
                 pbUsersError = null;
               } catch (emailRetryErr: any) {
-                pbUsersError = formatPocketBaseError(emailRetryErr, pbUsersError || 'PocketBase users update failed.');
+                pbUsersError = formatPocketBaseError(emailRetryErr, pbUsersError || 'User account update failed.');
               }
             }
           }
           if (!pbUsersUpdated) {
-            pbUsersError = formatPocketBaseError(primaryErr, pbUsersError || 'PocketBase users update failed.');
+            pbUsersError = formatPocketBaseError(primaryErr, pbUsersError || 'User account update failed.');
           }
           if (!pbUsersUpdated && serverRes?.ok && serverRes.record) {
             updated = serverRes.record;
@@ -4244,11 +4244,24 @@ export const PocketBaseService = {
         }
       }
 
+      // CRITICAL: If a password change was requested and the auth users record did NOT persist it,
+      // never allow employee-directory sync or fallback state to report success.
+      if (cleanNewPassword && !pbUsersUpdated) {
+        return {
+          success: false,
+          profileUpdated: false,
+          error:
+            pbUsersError ||
+            serverMirrorError ||
+            'Unable to update password. Please verify your current password or contact an administrator.',
+        };
+      }
+
       if (!updated && !pbUsersUpdated && !serverMirrorUpdated && !actorIsStrictSuperAdmin) {
         return {
           success: false,
           profileUpdated: false,
-          error: pbUsersError || serverMirrorError || 'Could not update staff record in PocketBase.',
+          error: pbUsersError || serverMirrorError || 'Could not update staff account record.',
         };
       }
 
@@ -4338,12 +4351,12 @@ export const PocketBaseService = {
         pbEmployeesError = empSync.error;
       }
 
-      // If NEITHER PocketBase users NOR PocketBase employees persisted the write, fail truthfully instead of silently appearing saved
+      // If NEITHER users NOR employees persisted the write, fail truthfully instead of silently appearing saved
       if (!pbUsersUpdated && !pbEmployeesUpdated) {
         const failureDetails = [
-          pbUsersError ? `PocketBase users: ${pbUsersError}` : null,
-          pbEmployeesError ? `PocketBase employees: ${pbEmployeesError}` : null,
-          serverMirrorError ? `Server mirror: ${serverMirrorError}` : null,
+          pbUsersError ? `User account: ${pbUsersError}` : null,
+          pbEmployeesError ? `Employee directory: ${pbEmployeesError}` : null,
+          serverMirrorError ? `Server sync: ${serverMirrorError}` : null,
         ]
           .filter(Boolean)
           .join(' | ');
@@ -4352,14 +4365,14 @@ export const PocketBaseService = {
           profileUpdated: false,
           error:
             failureDetails ||
-            'PocketBase rejected the update on both users and employees collections. Please check your session and PocketBase collection permissions.',
+            'Could not save changes to the user account or employee directory. Please check your session and permissions.',
         };
       }
 
       const warningParts: string[] = [];
       if (!pbUsersUpdated) {
         warningParts.push(
-          `Saved to HR employees & server database, but PocketBase users collection could not be updated (${
+          `Saved to HR employees & server database, but the user account record could not be updated (${
             pbUsersError || 'permission denied or record not found'
           }).`
         );
@@ -4546,10 +4559,48 @@ export const PocketBaseService = {
       }
       const resolvedUpdatedId = String(updated?.id || targetId || '');
       if (pb.authStore.record?.id && resolvedUpdatedId && pb.authStore.record.id === resolvedUpdatedId) {
-        const selfEmail = String(updated?.email || cleanEmail || prevEmail || pb.authStore.record?.email || '').trim().toLowerCase();
+        const rawSelfEmail = String(updated?.email || cleanEmail || prevEmail || pb.authStore.record?.email || '').trim();
+        const selfEmail = rawSelfEmail.toLowerCase();
         if (cleanNewPassword && selfEmail) {
-          // PocketBase invalidates the previous token when a user changes their own password; re-authenticate cleanly
-          await pb.collection('users').authWithPassword(selfEmail, cleanNewPassword).catch(() => {});
+          // Changing a password rotates the session token; re-authenticate cleanly with normalized or raw email
+          let reauthed = false;
+          for (const candidateEmail of Array.from(new Set([selfEmail, rawSelfEmail].filter(Boolean)))) {
+            try {
+              const authRes = await pb.collection('users').authWithPassword(candidateEmail, cleanNewPassword);
+              if (authRes?.record) {
+                reauthed = true;
+                break;
+              }
+            } catch {
+              // try next candidate
+            }
+          }
+          // Keep the central server database mirror aligned for self-service password updates
+          if (!serverMirrorUpdated && !updates.skipApi && typeof window !== 'undefined') {
+            try {
+              const freshToken = pb.authStore.token || '';
+              if (freshToken) {
+                await fetch('/api/auth/update-password', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${freshToken}`,
+                  },
+                  body: JSON.stringify({
+                    userId: resolvedUpdatedId,
+                    email: selfEmail,
+                    password: cleanNewPassword,
+                    syncMirrorOnly: true,
+                  }),
+                });
+              }
+            } catch {
+              // non-fatal mirror sync
+            }
+          }
+          if (!reauthed) {
+            await pb.collection('users').authRefresh().catch(() => {});
+          }
         } else {
           await pb.collection('users').authRefresh().catch(() => {});
         }
@@ -4585,7 +4636,7 @@ export const PocketBaseService = {
       return {
         success: false,
         profileUpdated: false,
-        error: formatPocketBaseError(err, 'Could not update staff record in PocketBase.'),
+        error: formatPocketBaseError(err, 'Could not update staff account record.'),
       };
     }
   },
@@ -4777,13 +4828,13 @@ export const PocketBaseService = {
             return {
               ok: false,
               deleted: false,
-              error: `PocketBase rejected user account deletion (${userRecordUrl} — HTTP 404: record still exists; check users DeleteRule permissions)${fallbackSuffix}.`,
+              error: `User account deletion was rejected (HTTP 404: record still exists; check account delete permissions)${fallbackSuffix}.`,
             };
           }
           return {
             ok: false,
             deleted: false,
-            error: `${formatPocketBaseError(pbErr, 'PocketBase rejected user account deletion.')} (${userRecordUrl} — HTTP ${status || 'ERR'})${fallbackSuffix}`,
+            error: `${formatPocketBaseError(pbErr, 'User account deletion was rejected.')} (HTTP ${status || 'ERR'})${fallbackSuffix}`,
           };
         }
       };
@@ -4799,12 +4850,12 @@ export const PocketBaseService = {
           directUserIds.add(String(existingRecord.id));
         }
 
-        // Also scan PocketBase `users` by normalized email / employee_id when falling back directly
+        // Also scan users by normalized email / employee_id when falling back directly
         if (resolvedEmail || resolvedEmployeeId || directUserIds.size === 0) {
           const usersListRes = await safePbGetFullList<any>('users', { pageSize: 200, skipCache: true });
           if (usersListRes.error && !usersListRes.missingCollection) {
             const listStatus = Number(usersListRes.error?.status ?? usersListRes.error?.response?.code ?? 0);
-            usersListError = `${formatPocketBaseError(usersListRes.error, 'Failed to query PocketBase users collection.')} (${pocketbaseUrl}/api/collections/users/records — HTTP ${listStatus || 'ERR'})`;
+            usersListError = `${formatPocketBaseError(usersListRes.error, 'Failed to query user accounts.')} (HTTP ${listStatus || 'ERR'})`;
           }
           if (Array.isArray(usersListRes.data)) {
             usersListRes.data.forEach((u: any) => {
@@ -4849,7 +4900,7 @@ export const PocketBaseService = {
           if (!delUserRes.ok) {
             return {
               success: false,
-              error: delUserRes.error || `PocketBase rejected user account deletion${fallbackSuffix}.`,
+              error: delUserRes.error || `User account deletion was rejected${fallbackSuffix}.`,
             };
           }
           if (delUserRes.deleted) {
@@ -4866,12 +4917,12 @@ export const PocketBaseService = {
           if (!empDelRes.success) {
             return {
               success: false,
-              error: `${empDelRes.error || 'PocketBase rejected employee record deletion.'}${fallbackSuffix}`,
+              error: `${empDelRes.error || 'Employee record deletion was rejected.'}${fallbackSuffix}`,
             };
           }
           empDelRes.deletedEmployeeIds.forEach((eid) => deletedEmployeeIds.add(eid));
 
-          // Delete any additional linked PocketBase `users` IDs discovered from `employees`
+          // Delete any additional linked `users` IDs discovered from `employees`
           for (const extraUid of empDelRes.linkedUserIds || []) {
             if (!directUserIds.has(extraUid)) {
               directUserIds.add(extraUid);
@@ -4879,7 +4930,7 @@ export const PocketBaseService = {
               if (!extraDelRes.ok) {
                 return {
                   success: false,
-                  error: extraDelRes.error || `PocketBase rejected linked user account deletion${fallbackSuffix}.`,
+                  error: extraDelRes.error || `Linked user account deletion was rejected${fallbackSuffix}.`,
                 };
               }
               if (extraDelRes.deleted) {
@@ -4898,7 +4949,7 @@ export const PocketBaseService = {
               success: false,
               error: usersListError
                 ? `${usersListError}${fallbackSuffix}`
-                : `User account record could not be located in PocketBase${fallbackSuffix}.`,
+                : `User account record could not be located${fallbackSuffix}.`,
             };
           }
         }
@@ -4911,7 +4962,7 @@ export const PocketBaseService = {
         if (!empDelRes.success) {
           return {
             success: false,
-            error: `${empDelRes.error || 'PocketBase rejected employee record deletion.'}${fallbackSuffix}`,
+            error: `${empDelRes.error || 'Employee record deletion was rejected.'}${fallbackSuffix}`,
           };
         }
         empDelRes.deletedEmployeeIds.forEach((eid) => deletedEmployeeIds.add(eid));
@@ -5005,7 +5056,7 @@ export const PocketBaseService = {
       return {
         authUserId: null,
         authCreated: false,
-        error: 'PocketBase requires a valid email and a password of at least 8 characters.',
+        error: 'A valid email address and a password of at least 8 characters are required.',
       };
     }
 
@@ -5083,7 +5134,7 @@ export const PocketBaseService = {
       return {
         authUserId: null,
         authCreated: false,
-        error: formatPocketBaseError(err, 'Failed to create PocketBase user account.'),
+        error: formatPocketBaseError(err, 'Failed to create user account.'),
       };
     }
   },
@@ -5169,31 +5220,60 @@ export const PocketBaseService = {
         ...(requestedEmployeeId ? { employee_id: requestedEmployeeId } : {}),
       };
 
-      let savedRecord: any;
-      if (existing?.id) {
-        if (cleanPass.length >= 8) {
+      let savedRecord: any = null;
+      const actorIsSuperAdmin = isStrictSuperAdmin(getEffectiveUser());
+
+      // Prefer authenticated server provisioning route for Super Admin so newly created accounts are
+      // marked verified and existing accounts can have their password updated cleanly with server privileges.
+      if (actorIsSuperAdmin && cleanPass.length >= 8 && typeof window !== 'undefined') {
+        try {
+          const token = pb.authStore.token || '';
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const serverCreateRes = await fetch('/api/users/create', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              ...userPayload,
+              password: cleanPass,
+              mustChangePassword: Boolean(u.mustChangePassword),
+            }),
+          });
+          const serverCreateJson = await serverCreateRes.json().catch(() => null);
+          if (serverCreateRes.ok && serverCreateJson?.success && serverCreateJson?.profileSynced && serverCreateJson?.profile?.id) {
+            savedRecord = serverCreateJson.profile;
+          }
+        } catch {
+          // fall back to direct client write below
+        }
+      }
+
+      if (!savedRecord) {
+        if (existing?.id) {
+          if (cleanPass.length >= 8) {
+            userPayload.password = cleanPass;
+            userPayload.passwordConfirm = cleanPass;
+          }
+          savedRecord = await writePocketBaseUserRecord(
+            (p) => pb.collection('users').update(existing.id, p),
+            userPayload
+          );
+        } else {
+          if (cleanPass.length < 8) {
+            return {
+              success: false,
+              profileSaved: false,
+              error: 'Password must be at least 8 characters to create a user account.',
+            };
+          }
+
           userPayload.password = cleanPass;
           userPayload.passwordConfirm = cleanPass;
+          savedRecord = await writePocketBaseUserRecord(
+            (p) => pb.collection('users').create(p),
+            userPayload
+          );
         }
-        savedRecord = await writePocketBaseUserRecord(
-          (p) => pb.collection('users').update(existing.id, p),
-          userPayload
-        );
-      } else {
-        if (cleanPass.length < 8) {
-          return {
-            success: false,
-            profileSaved: false,
-            error: 'Password must be at least 8 characters to create a PocketBase account.',
-          };
-        }
-
-        userPayload.password = cleanPass;
-        userPayload.passwordConfirm = cleanPass;
-        savedRecord = await writePocketBaseUserRecord(
-          (p) => pb.collection('users').create(p),
-          userPayload
-        );
       }
 
       let linkedEmployeeId: string | null = savedRecord?.employee_id || requestedEmployeeId || null;
@@ -5315,7 +5395,7 @@ export const PocketBaseService = {
         success: false,
         profileSaved: false,
         firmUsersSaved: false,
-        error: formatPocketBaseError(err, 'Failed to save staff record in PocketBase.'),
+        error: formatPocketBaseError(err, 'Failed to save staff account record.'),
       };
     }
   },
@@ -5430,7 +5510,7 @@ export async function provisionFinanceAdminAccount(options: {
   if (!insertResult.success) {
     return {
       success: false,
-      error: insertResult.error || 'Failed to provision PocketBase user record.',
+      error: insertResult.error || 'Failed to provision user account record.',
     };
   }
 

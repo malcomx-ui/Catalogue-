@@ -915,7 +915,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       const pbRes = await createRequisitionInPocketBase(enrichedInput, activeRequisitions);
       if (!pbRes.ok || !pbRes.requisition) {
         showCleanMessage(
-          pbRes.error || 'Failed to submit requisition to PocketBase.',
+          pbRes.error || 'Failed to submit requisition.',
           'warning'
         );
         return null;

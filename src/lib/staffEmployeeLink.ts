@@ -1311,12 +1311,11 @@ export async function deleteEmployeesForUser(criteria: {
         success: false,
         deletedEmployeeIds,
         linkedUserIds: Array.from(linkedUserIdSet),
-        error: `${formatPocketBaseError(empRes.error, 'Failed to query matching employee records in PocketBase.')} (${employeesListUrl} — HTTP ${listStatus || 'ERR'})`,
+        error: `${formatPocketBaseError(empRes.error, 'Failed to query matching employee records.')} (HTTP ${listStatus || 'ERR'})`,
       };
     }
 
     for (const empId of idsToDelete) {
-      const empRecordUrl = `${pocketbaseUrl}/api/collections/employees/records/${encodeURIComponent(empId)}`;
       try {
         await pb.collection('employees').delete(empId);
         deletedEmployeeIds.push(empId);
@@ -1336,14 +1335,14 @@ export async function deleteEmployeesForUser(criteria: {
             success: false,
             deletedEmployeeIds,
             linkedUserIds: Array.from(linkedUserIdSet),
-            error: `PocketBase rejected employee record deletion (${empRecordUrl} — HTTP 404: record still exists; check employees DeleteRule permissions).`,
+            error: 'Employee record deletion was rejected (HTTP 404: record still exists; check employee delete permissions).',
           };
         }
         return {
           success: false,
           deletedEmployeeIds,
           linkedUserIds: Array.from(linkedUserIdSet),
-          error: `${formatPocketBaseError(err, 'PocketBase rejected employee record deletion.')} (${empRecordUrl} — HTTP ${status || 'ERR'})`,
+          error: `${formatPocketBaseError(err, 'Employee record deletion was rejected.')} (HTTP ${status || 'ERR'})`,
         };
       }
     }
@@ -1366,7 +1365,7 @@ export async function deleteEmployeesForUser(criteria: {
       success: false,
       deletedEmployeeIds,
       linkedUserIds: Array.from(linkedUserIdSet),
-      error: `${formatPocketBaseError(err, 'Failed to delete matching employee record in PocketBase.')} (${employeesListUrl} — HTTP ${status || 'ERR'})`,
+      error: `${formatPocketBaseError(err, 'Failed to delete matching employee record.')} (HTTP ${status || 'ERR'})`,
     };
   }
 }
@@ -1547,6 +1546,70 @@ export async function ensureUserForEmployee(
       );
     }
 
+    const explicitPassword = String(options?.password || '').trim();
+    const hasExplicitPassword = explicitPassword.length >= 8;
+    if (hasExplicitPassword) {
+      updatePayload.password = explicitPassword;
+      updatePayload.passwordConfirm = explicitPassword;
+    }
+
+    // When setting/resetting a password on an existing user account, prefer the authenticated
+    // server route first because client-side auth updates require oldPassword.
+    if (hasExplicitPassword && typeof window !== 'undefined') {
+      try {
+        const token = pb.authStore.token || '';
+        const serverRes = await fetch(`/api/users/${encodeURIComponent(String(matchedUser.id))}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            ...updatePayload,
+            email: cleanEmail,
+          }),
+        });
+        const json = await serverRes.json().catch(() => null);
+        if (serverRes.ok && json?.success && json?.profileUpdated) {
+          const updatedViaServer = json.user || { ...matchedUser, ...updatePayload };
+          if (validEmployeeId) {
+            const finalRole = sanitizeRoleInputValue(updatedViaServer.role) || roleMeta.role;
+            const finalRoleId = sanitizeRoleInputValue(updatedViaServer.role_id) || roleMeta.roleId;
+            const syncedTitle = resolveRoleDisplayTitle(
+              finalRole,
+              sanitizeRoleInputValue(updatedViaServer.role_title) || resolvedRoleTitle,
+              finalRoleId,
+              roleMeta.roleTitle
+            );
+            await safePbUpdateWithFieldPruning(validEmployeeId, {
+              user_id: String(matchedUser.id),
+              is_employee: effectiveIsEmployee,
+              has_user_account: true,
+              is_system_user: true,
+              status: updatePayload.is_suspended ? 'Inactive' : 'Active',
+              is_active: !updatePayload.is_suspended,
+              role: finalRole,
+              role_id: finalRoleId,
+              role_title: syncedTitle,
+            });
+          }
+          invalidatePbCache('pb:list:users');
+          invalidatePbCache('pb:page:users');
+          invalidatePbCache('pb:list:employees');
+          invalidatePbCache('pb:page:employees');
+          return {
+            success: true,
+            user: updatedViaServer,
+            userId: String(matchedUser.id),
+            created: false,
+            linkedExisting: true,
+          };
+        }
+      } catch {
+        // fall through to direct write attempt
+      }
+    }
+
     try {
       const updatedUser = await writePocketBaseUserRecord(
         (p) => pb.collection('users').update(String(matchedUser.id), p),
@@ -1585,9 +1648,10 @@ export async function ensureUserForEmployee(
         linkedExisting: true,
       };
     } catch (err: any) {
-      // Fallback to authenticated server route (uses PocketBase superuser token when configured)
+      // Fallback to authenticated server route when no password was already attempted above
       let serverUpdatedUser: any = null;
-      if (typeof window !== 'undefined') {
+      let serverPasswordSynced = !hasExplicitPassword;
+      if (!hasExplicitPassword && typeof window !== 'undefined') {
         try {
           const token = pb.authStore.token || '';
           const serverRes = await fetch(`/api/users/${encodeURIComponent(String(matchedUser.id))}`, {
@@ -1605,6 +1669,7 @@ export async function ensureUserForEmployee(
             const json = await serverRes.json().catch(() => null);
             if (json?.success) {
               serverUpdatedUser = json.user || { ...matchedUser, ...updatePayload };
+              if (json?.profileUpdated) serverPasswordSynced = true;
             }
           }
         } catch {
@@ -1637,7 +1702,7 @@ export async function ensureUserForEmployee(
       invalidatePbCache('pb:page:users');
       invalidatePbCache('pb:list:employees');
       invalidatePbCache('pb:page:employees');
-      if (serverUpdatedUser) {
+      if (serverUpdatedUser && serverPasswordSynced) {
         return {
           success: true,
           user: serverUpdatedUser,
@@ -1652,7 +1717,7 @@ export async function ensureUserForEmployee(
         userId: String(matchedUser.id),
         created: false,
         linkedExisting: true,
-        error: formatPocketBaseError(err),
+        error: formatPocketBaseError(err, 'Failed to update linked user account.'),
       };
     }
   }
@@ -1665,7 +1730,7 @@ export async function ensureUserForEmployee(
       userId: null,
       created: false,
       linkedExisting: false,
-      error: 'Initial password must be at least 8 characters to create a PocketBase user account.',
+      error: 'Initial password must be at least 8 characters to create a user account.',
     };
   }
 
@@ -1765,7 +1830,7 @@ export async function ensureUserForEmployee(
         userId: null,
         created: false,
         linkedExisting: false,
-        error: 'PocketBase users collection was not found.',
+        error: 'User accounts service is temporarily unavailable.',
       };
     }
     return {
@@ -1774,7 +1839,7 @@ export async function ensureUserForEmployee(
       userId: null,
       created: false,
       linkedExisting: false,
-      error: formatPocketBaseError(err, 'Failed to create linked PocketBase user account.'),
+      error: formatPocketBaseError(err, 'Failed to create linked user account.'),
     };
   }
 }

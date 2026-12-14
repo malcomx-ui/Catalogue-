@@ -1568,7 +1568,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     const existing = loadLocalRequisitions();
     const pbRes = await createRequisitionInPocketBase(enrichedInput, existing);
     if (!pbRes.ok || !pbRes.requisition) {
-      showCleanMessage(pbRes.error || 'Failed to submit requisition to PocketBase.', 'warning');
+      showCleanMessage(pbRes.error || 'Failed to submit requisition.', 'warning');
       return false;
     }
 

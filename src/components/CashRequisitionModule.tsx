@@ -509,7 +509,7 @@ export default function CashRequisitionModule({
     if (!pbRes.ok || !pbRes.requisition) {
       setStatusBanner({
         type: 'error',
-        text: pbRes.error || 'Failed to submit requisition to PocketBase.',
+        text: pbRes.error || 'Failed to submit requisition.',
       });
       return false;
     }
