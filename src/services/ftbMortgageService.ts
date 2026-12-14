@@ -4,6 +4,8 @@ import {
   clearCollectionMissing,
   formatPocketBaseError,
   safePbGetFullList,
+  safePbGetPage,
+  escapePbFilterValue,
   isValidPocketBaseId,
   cachedPbRequest,
   invalidatePbCache,
@@ -582,6 +584,175 @@ export const FtbMortgageService = {
         return results;
       },
       15000,
+      options?.forceRefresh
+    );
+  },
+
+  async fetchFtbMortgagesPage(
+    userProfile?: any,
+    options?: {
+      page?: number;
+      pageSize?: number;
+      search?: string;
+      branchId?: string;
+      branchName?: string;
+      forceRefresh?: boolean;
+    }
+  ): Promise<{
+    data: FtbMortgageRecord[];
+    count: number;
+    page: number;
+    pageSize: number;
+    totalLoan: number;
+  }> {
+    const effectiveUser = getEffectiveUser(userProfile);
+    const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
+    const safePage = Math.max(1, Math.floor(Number(options?.page) || 1));
+    const safePageSize = Math.max(1, Math.min(100, Math.floor(Number(options?.pageSize) || 25)));
+    const searchQ = String(options?.search || '').trim();
+    const cacheKey = `ftb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}`;
+
+    return cachedPbRequest(
+      cacheKey,
+      async () => {
+        if (options?.forceRefresh) {
+          missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
+          clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
+        }
+
+        let apiOk = false;
+        let apiRows: FtbMortgageRecord[] = [];
+        let apiTotal = 0;
+        let apiTotalLoan = 0;
+
+        const apiPromise = (async () => {
+          try {
+            const authHeaders = await buildFtbAuthHeaders(effectiveUser);
+            const params = new URLSearchParams({
+              page: String(safePage),
+              limit: String(safePageSize),
+            });
+            if (options?.forceRefresh) params.set('sync', '1');
+            if (searchQ) params.set('search', searchQ);
+            const res = await fetch(`${FTB_MORTGAGES_API_BASE}?${params.toString()}`, {
+              headers: authHeaders,
+            });
+            const ct = res.headers.get('content-type') || '';
+            if (res.ok && ct.includes('application/json')) {
+              const json = await res.json();
+              if (json?.success && Array.isArray(json.data)) {
+                apiOk = true;
+                apiRows = json.data.map(normalizeFtbRecord);
+                apiTotal = Number(json.total ?? apiRows.length) || 0;
+                apiTotalLoan = Number(json.summary?.totalLoan ?? 0) || 0;
+              }
+            }
+          } catch {
+            // Optional local backend unavailable in static deployments
+          }
+        })();
+
+        let pbItems: FtbMortgageRecord[] = [];
+        let pbTotal = 0;
+        const safeSearch = searchQ ? escapePbFilterValue(searchQ) : '';
+        const pbFilter =
+          safeSearch && !apiOk
+            ? `(prn~"${safeSearch}" || borrower_name~"${safeSearch}" || bank_branch_station~"${safeSearch}" || status~"${safeSearch}")`
+            : undefined;
+
+        const pbPromise =
+          !searchQ && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)
+            ? safePbGetPage<any>(FTB_MORTGAGES_COLLECTION, safePage, safePageSize, {
+                sort: '-created',
+                ...(pbFilter ? { filter: pbFilter } : {}),
+                skipCache: options?.forceRefresh,
+              })
+                .then((res) => {
+                  if (res.missingCollection) {
+                    missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
+                  } else {
+                    missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
+                    pbItems = (res.items || []).map(normalizeFtbRecord);
+                    pbTotal = Number(res.totalItems || 0);
+                  }
+                })
+                .catch(() => undefined)
+            : Promise.resolve();
+
+        await Promise.all([apiPromise, pbPromise]);
+
+        if (searchQ && !apiOk) {
+          const allRecords = await this.fetchFtbMortgages(userProfile, options);
+          const qLower = searchQ.toLowerCase();
+          const filtered = allRecords.filter((rec) => {
+            const normalizedPrns = splitFtbPrns(rec.prn).join(' ').toLowerCase();
+            return (
+              String(rec.prn || '').toLowerCase().includes(qLower) ||
+              normalizedPrns.includes(qLower) ||
+              String(rec.borrower_name || '').toLowerCase().includes(qLower) ||
+              String(rec.bank_branch_station || '').toLowerCase().includes(qLower) ||
+              String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
+              String(rec.property_description || '').toLowerCase().includes(qLower) ||
+              String(rec.status || '').toLowerCase().includes(qLower)
+            );
+          });
+          const totalLoan = filtered.reduce(
+            (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
+            0
+          );
+          const from = (safePage - 1) * safePageSize;
+          return {
+            data: filtered.slice(from, from + safePageSize),
+            count: filtered.length,
+            page: safePage,
+            pageSize: safePageSize,
+            totalLoan,
+          };
+        }
+
+        const byId = new Map<string, FtbMortgageRecord>();
+        if (apiOk && apiRows.length > 0) {
+          apiRows.forEach((item) => {
+            if (item.id) byId.set(item.id, item);
+          });
+          if (!searchQ && safePage === 1) {
+            pbItems.forEach((item) => {
+              if (item.id && !byId.has(item.id)) byId.set(item.id, item);
+            });
+          }
+        } else {
+          pbItems.forEach((item) => {
+            if (item.id) byId.set(item.id, item);
+          });
+          if (!searchQ && safePage === 1) {
+            readLocalFtbMortgages().forEach((item) => {
+              const norm = normalizeFtbRecord(item);
+              if (norm.id && !byId.has(norm.id)) byId.set(norm.id, norm);
+            });
+          }
+        }
+
+        const pageRows = Array.from(byId.values()).slice(0, safePageSize);
+        const totalCount = apiOk
+          ? Math.max(apiTotal, pageRows.length)
+          : Math.max(pbTotal, pageRows.length);
+        const totalLoan =
+          apiOk && apiTotalLoan > 0
+            ? apiTotalLoan
+            : pageRows.reduce(
+                (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
+                0
+              );
+
+        return {
+          data: pageRows,
+          count: totalCount,
+          page: safePage,
+          pageSize: safePageSize,
+          totalLoan,
+        };
+      },
+      12000,
       options?.forceRefresh
     );
   },

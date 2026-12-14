@@ -139,7 +139,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   const isDedicatedBank = hasIndependentModule(bankName);
   const isRestrictedBankForUser = isSuperAdminOnlyBank(bankName) && !isStrictSuper;
 
-  // Server-side lightweight pagination state for Centenary Bank
+  // Server-side lightweight pagination state for active bank register
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(25);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -161,6 +161,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
     branches: [],
   });
   const [isHydratingRecord, setIsHydratingRecord] = useState<boolean>(false);
+  const useServerBankPagination = workspaceTab === 'register' && viewMode === 'table';
   const useServerCentenaryPagination = isCentenary && viewMode === 'table';
 
   const hydrateFullRecord = async (record: any): Promise<any> => {
@@ -219,7 +220,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
         setSelectedRecordForView((prev: any) => (prev?.id === record.id ? null : prev));
         setMortgages((prev) => prev.filter((item) => String(item.id) !== String(record.id)));
         setTotalCount((prev) => Math.max(0, prev - 1));
-        if (useServerCentenaryPagination) {
+        if (useServerBankPagination) {
           loadBankData(page, pageSize);
         }
       } else {
@@ -246,7 +247,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   // 2. Lawyers list for advocate filtering dropdown
   const [lawyersList, setLawyersList] = useState<any[]>([]);
 
-  // Debounced search query for server-side Centenary pagination
+  // Debounced search query for server-side pagination
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -255,10 +256,10 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
     return () => clearTimeout(timer);
   }, [filters.search]);
 
-  // Reset to page 1 when bank or server filters change
+  // Reset to page 1 when bank or filters change
   useEffect(() => {
     setPage(1);
-  }, [bankName, debouncedSearch, filters.month, filters.branch, filters.status, pageSize]);
+  }, [bankName, debouncedSearch, filters.month, filters.branch, filters.status, filters.department, filters.lawyerId, pageSize, viewMode]);
 
   useEffect(() => {
     console.log('[BankWorkspace] Mounted for bank:', bankName);
@@ -266,7 +267,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   }, [bankName]);
 
   useEffect(() => {
-    if (useServerCentenaryPagination) {
+    if (useServerBankPagination) {
       loadBankData(page, pageSize);
     } else {
       loadBankData();
@@ -277,13 +278,17 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
     effectiveUser?.roleId,
     activeBranchId,
     isRestrictedBankForUser,
-    useServerCentenaryPagination,
+    useServerBankPagination,
+    workspaceTab,
+    viewMode,
     page,
     pageSize,
     debouncedSearch,
     filters.month,
     filters.branch,
     filters.status,
+    filters.department,
+    filters.lawyerId,
   ]);
 
   useEffect(() => {
@@ -315,7 +320,10 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   useEffect(() => {
     async function loadLawyers() {
       try {
-        const { data } = await safePbGetFullList<any>('users', { pageSize: 150 });
+        const { data } = await safePbGetFullList<any>('users', {
+          pageSize: 150,
+          cacheTtlMs: 120000,
+        });
         if (Array.isArray(data) && data.length > 0) {
           setLawyersList(
             data
@@ -349,21 +357,30 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
     }
     setLoading(true);
     try {
-      if (isCentenary && viewMode === 'table') {
+      if (useServerBankPagination) {
         const activeFilters = {
           search: debouncedSearch,
           month: filters.month,
           branch: filters.branch,
           status: filters.status,
+          department: filters.department,
+          lawyerId: filters.lawyerId,
         };
-        const fetchOpts = { forceRefresh, userProfile: effectiveUser };
-        const [pageResult, summaryResult] = await Promise.all([
-          MortgageService.fetchCentenaryMortgagesPage(targetPage, targetPageSize, activeFilters, fetchOpts),
-          MortgageService.fetchCentenarySummary(activeFilters, fetchOpts),
-        ]);
+        const pageResult = await MortgageService.fetchBankMortgagesPage(
+          bankName,
+          targetPage,
+          targetPageSize,
+          activeFilters,
+          {
+            forceRefresh,
+            userProfile: effectiveUser,
+            branchId: activeBranchId,
+            branchName: activeBranchName,
+          }
+        );
         setMortgages(pageResult.data || []);
         setTotalCount(pageResult.count || 0);
-        setCentenarySummary(summaryResult);
+        setCentenarySummary(pageResult.summary);
       } else {
         const data = await MortgageService.fetchMortgages(bankName, effectiveUser, {
           branchId: activeBranchId,
@@ -529,14 +546,14 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   }, [mortgages, filters]);
 
   const totalValue = useMemo(() => {
-    if (useServerCentenaryPagination && centenarySummary.totalLoan > 0) {
+    if (useServerBankPagination && centenarySummary.totalLoan > 0) {
       return centenarySummary.totalLoan;
     }
     return mortgages.reduce((acc, curr) => acc + (Number(curr.loan_amount) || 0), 0);
-  }, [useServerCentenaryPagination, centenarySummary.totalLoan, mortgages]);
+  }, [useServerBankPagination, centenarySummary.totalLoan, mortgages]);
 
   const filteredTotals = useMemo(() => {
-    if (useServerCentenaryPagination) {
+    if (useServerBankPagination) {
       return {
         loan: centenarySummary.totalLoan,
         disbursements: centenarySummary.totalDisbursements,
@@ -556,7 +573,18 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
       },
       { loan: 0, disbursements: 0, legalFees: 0, vat: 0, grandTotal: 0 }
     );
-  }, [useServerCentenaryPagination, centenarySummary, filteredMortgages]);
+  }, [useServerBankPagination, centenarySummary, filteredMortgages]);
+
+  const displayedMortgages = useMemo(() => {
+    if (useServerBankPagination) return mortgages;
+    const from = (page - 1) * pageSize;
+    return filteredMortgages.slice(from, from + pageSize);
+  }, [useServerBankPagination, mortgages, filteredMortgages, page, pageSize]);
+
+  const activeTotalCount = useServerBankPagination ? totalCount : filteredMortgages.length;
+  const activeTotalPages = Math.max(1, Math.ceil(activeTotalCount / pageSize));
+  const activeStartIndex = activeTotalCount === 0 ? 0 : (page - 1) * pageSize + 1;
+  const activeEndIndex = Math.min(page * pageSize, activeTotalCount);
 
   const [printedTimestamp, setPrintedTimestamp] = useState<string>(() =>
     formatPrintTimestamp()
@@ -852,7 +880,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-lg sm:text-xl font-bold text-[#1D2D3E] dark:text-[#EAECEE] truncate">{bankName}</h1>
               <span className="text-xs text-[#0070F2] dark:text-[#4DB1FF] font-semibold whitespace-nowrap tabular-nums">
-                · {useServerCentenaryPagination
+                · {useServerBankPagination
                   ? `${totalCount.toLocaleString()} Total Records`
                   : `${mortgages.length.toLocaleString()} Files Loaded`}
               </span>
@@ -938,7 +966,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              Portfolio Register ({mortgages.length})
+              Portfolio Register ({useServerBankPagination ? totalCount.toLocaleString() : mortgages.length.toLocaleString()})
             </button>
             <button
               type="button"
@@ -1024,7 +1052,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
       </div>
 
       {/* Filtered Summary Strip (Screen only; hidden when printing) */}
-      {(!loading || useServerCentenaryPagination) && (useServerCentenaryPagination ? totalCount > 0 : mortgages.length > 0) && (
+      {(!loading || useServerBankPagination) && (useServerBankPagination ? totalCount > 0 : mortgages.length > 0) && (
         <div
           className={`no-print kpi-summary-cards grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 ${
             canViewPortfolioValue ? 'lg:grid-cols-5' : 'lg:grid-cols-3'
@@ -1032,10 +1060,10 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
         >
           <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0">
             <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">
-              {useServerCentenaryPagination ? 'Total Records' : 'Showing Files'}
+              {useServerBankPagination ? 'Total Records' : 'Showing Files'}
             </span>
             <span className="text-base font-bold text-[#1D2D3E] dark:text-[#EAECEE] font-mono tabular-nums truncate block mt-1">
-              {useServerCentenaryPagination ? (
+              {useServerBankPagination ? (
                 <>
                   {mortgages.length}{' '}
                   <span className="text-xs font-normal text-[#556B82] dark:text-[#8A9DB2]">/ {totalCount.toLocaleString()}</span>
@@ -1081,7 +1109,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
 
       {/* Full Register Container (Table + All-Fields Cards View) */}
       <div className="mortgage-print-table-wrap bg-white dark:bg-[#1D232A] print:bg-white rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] overflow-hidden w-full min-w-0">
-        {(useServerCentenaryPagination || (!loading && filteredMortgages.length > 0)) && (
+        {(useServerBankPagination || (!loading && filteredMortgages.length > 0)) && (
           <div className="no-print px-5 py-3 bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <div className="inline-flex rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-[#EBEEF2] dark:bg-[#171C22] p-0.5">
@@ -1113,7 +1141,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
               <span className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:inline">
                 {useServerCentenaryPagination
                   ? 'Paginated Lightweight Register · Click any row to load all 19 fields'
-                  : '8-Column Preview · Click any row to inspect or edit all 19 fields'}
+                  : 'Paginated Register · Click any row to inspect or edit all 19 fields'}
               </span>
             </div>
 
@@ -1216,7 +1244,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
           <div className="p-12 text-center text-[#556B82] dark:text-[#8A9DB2] text-sm">
             Loading {bankName} mortgage registers...
           </div>
-        ) : filteredMortgages.length === 0 ? (
+        ) : displayedMortgages.length === 0 ? (
           <div className="p-12 text-center space-y-3">
             <div className="w-12 h-12 mx-auto rounded-lg bg-[#EBF5FF] dark:bg-[#0070F2]/15 border border-[#B3D7FF] dark:border-[#0070F2]/30 flex items-center justify-center text-[#0070F2] dark:text-[#4DB1FF] font-bold text-lg">
               📄
@@ -1251,7 +1279,8 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
           <>
             {viewMode === 'cards' && (
               <div className="no-print p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 bg-slate-50/40 dark:bg-slate-950/40">
-            {filteredMortgages.map((m, idx) => {
+            {displayedMortgages.map((m, idx) => {
+              const rowNumber = (page - 1) * pageSize + idx + 1;
               const canModify = canUserModifyMortgage(effectiveUser, m);
               return (
               <div
@@ -1262,7 +1291,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className="font-mono tabular-nums text-slate-400">#{idx + 1}</span>
+                      <span className="font-mono tabular-nums text-slate-400">#{rowNumber}</span>
                       <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-medium border border-emerald-200/80 dark:border-emerald-800/80 tabular-nums">
                         {m.month_sheet || m.source_sheet || '-'}
                         {m.record_year ? ` ${m.record_year}` : ''}
@@ -1485,7 +1514,8 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 print:bg-white text-slate-800 dark:text-slate-200 print:text-slate-800">
-                {filteredMortgages.map((m, idx) => {
+                {displayedMortgages.map((m, idx) => {
+                  const rowNo = (page - 1) * pageSize + idx + 1;
                   const receiptText = formatDate(m.date_of_receipt);
                   const branchText =
                     m.bank_branch_station ||
@@ -1505,12 +1535,12 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
 
                   return (
                     <tr
-                      key={m.id || idx}
+                      key={m.id || rowNo}
                       onClick={() => setSelectedRecordForView(m)}
                       className="hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors cursor-pointer divide-x divide-slate-100/70 dark:divide-slate-800 print:divide-x-0"
                     >
                       <td className="w-12 py-3.5 px-3 text-center text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 print:text-slate-500 whitespace-nowrap">
-                        {idx + 1}
+                        {rowNo}
                       </td>
                       <td
                         className="print-col-text py-3.5 px-3.5 text-left text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 print:text-slate-600 truncate whitespace-nowrap"
@@ -1624,7 +1654,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                   style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
                 >
                   <td colSpan={6} className="print-col-text py-2.5 px-3.5 text-left text-xs uppercase tracking-wider">
-                    TOTAL RECORDS: {filteredMortgages.length} · TOTAL UGX
+                    TOTAL RECORDS: {activeTotalCount} · TOTAL UGX
                   </td>
                   <td className="print-col-num py-2.5 px-3.5 text-right text-xs font-mono tabular-nums">
                     {filteredTotals.loan.toLocaleString()}
@@ -1638,6 +1668,58 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                 </tr>
               </tbody>
             </table>
+          </div>
+          {/* Pagination Bar */}
+          <div className="no-print px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-400">
+              <span className="font-mono tabular-nums">
+                Showing <strong className="text-slate-900 dark:text-slate-100">{activeStartIndex}–{activeEndIndex}</strong> of{' '}
+                <strong className="text-slate-900 dark:text-slate-100">{activeTotalCount.toLocaleString()}</strong> records
+              </span>
+
+              <label className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                <span>Rows:</span>
+                <select
+                  aria-label="Rows per page"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1 || loading}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap shrink-0"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Previous</span>
+              </button>
+
+              <span className="px-2 text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                Page <strong>{page}</strong> of <strong>{activeTotalPages}</strong>
+              </span>
+
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.min(activeTotalPages, p + 1))}
+                disabled={page >= activeTotalPages || loading}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap shrink-0"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
           {/* Formal Print-Only Report Footer */}
           <div className="hidden print:block print-only mt-3 pt-2 border-t border-slate-300 text-[8.5pt] text-slate-600">

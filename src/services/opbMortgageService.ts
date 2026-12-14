@@ -4,6 +4,7 @@ import {
   clearCollectionMissing,
   formatPocketBaseError,
   safePbGetFullList,
+  safePbGetPage,
   isValidPocketBaseId,
   cachedPbRequest,
   invalidatePbCache,
@@ -364,6 +365,136 @@ export const OpbMortgageService = {
         return results;
       },
       15000,
+      options?.forceRefresh
+    );
+  },
+
+  async fetchOpbMortgagesPage(
+    userProfile?: any,
+    options?: {
+      page?: number;
+      pageSize?: number;
+      branchId?: string;
+      branchName?: string;
+      forceRefresh?: boolean;
+    }
+  ): Promise<{
+    data: OpbMortgageRecord[];
+    count: number;
+    page: number;
+    pageSize: number;
+    totalLoan: number;
+  }> {
+    const effectiveUser = getEffectiveUser(userProfile);
+    const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
+    const safePage = Math.max(1, Math.floor(Number(options?.page) || 1));
+    const safePageSize = Math.max(1, Math.min(100, Math.floor(Number(options?.pageSize) || 25)));
+    const cacheKey = `opb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}`;
+
+    return cachedPbRequest(
+      cacheKey,
+      async () => {
+        if (options?.forceRefresh) {
+          missingOpbCollections.delete(OPB_MORTGAGES_COLLECTION);
+          clearCollectionMissing(OPB_MORTGAGES_COLLECTION);
+        }
+
+        let apiOk = false;
+        let apiRows: OpbMortgageRecord[] = [];
+        let apiTotal = 0;
+        let apiTotalLoan = 0;
+
+        const apiPromise = (async () => {
+          try {
+            const authHeaders = await buildOpbAuthHeaders(effectiveUser);
+            const params = new URLSearchParams({
+              page: String(safePage),
+              limit: String(safePageSize),
+            });
+            if (options?.forceRefresh) params.set('sync', '1');
+            const res = await fetch(`${OPB_MORTGAGES_API_BASE}?${params.toString()}`, {
+              headers: authHeaders,
+            });
+            const ct = res.headers.get('content-type') || '';
+            if (res.ok && ct.includes('application/json')) {
+              const json = await res.json();
+              if (json?.success && Array.isArray(json.data)) {
+                apiOk = true;
+                apiRows = json.data.map(normalizeOpbRecord);
+                apiTotal = Number(json.total ?? apiRows.length) || 0;
+                apiTotalLoan = Number(json.summary?.totalLoan ?? 0) || 0;
+              }
+            }
+          } catch {
+            // Optional local backend unavailable in static deployments
+          }
+        })();
+
+        let pbItems: OpbMortgageRecord[] = [];
+        let pbTotal = 0;
+
+        const pbPromise = !missingOpbCollections.has(OPB_MORTGAGES_COLLECTION)
+          ? safePbGetPage<any>(OPB_MORTGAGES_COLLECTION, safePage, safePageSize, {
+              sort: '-created',
+              skipCache: options?.forceRefresh,
+            })
+              .then((res) => {
+                if (res.missingCollection) {
+                  missingOpbCollections.add(OPB_MORTGAGES_COLLECTION);
+                } else {
+                  missingOpbCollections.delete(OPB_MORTGAGES_COLLECTION);
+                  pbItems = (res.items || []).map(normalizeOpbRecord);
+                  pbTotal = Number(res.totalItems || 0);
+                }
+              })
+              .catch(() => undefined)
+          : Promise.resolve();
+
+        await Promise.all([apiPromise, pbPromise]);
+
+        const byId = new Map<string, OpbMortgageRecord>();
+        if (apiOk && apiRows.length > 0) {
+          apiRows.forEach((item) => {
+            if (item.id) byId.set(item.id, item);
+          });
+          if (safePage === 1) {
+            pbItems.forEach((item) => {
+              if (item.id && !byId.has(item.id)) byId.set(item.id, item);
+            });
+          }
+        } else {
+          pbItems.forEach((item) => {
+            if (item.id) byId.set(item.id, item);
+          });
+          if (safePage === 1) {
+            readLocalOpbMortgages().forEach((item) => {
+              const norm = normalizeOpbRecord(item);
+              if (norm.id && !byId.has(norm.id)) byId.set(norm.id, norm);
+            });
+          }
+        }
+
+        const pageRows = Array.from(byId.values()).slice(0, safePageSize);
+        const totalCount = apiOk
+          ? Math.max(apiTotal, pageRows.length)
+          : Math.max(pbTotal, pageRows.length);
+        const totalLoan =
+          apiOk && apiTotalLoan > 0
+            ? apiTotalLoan
+            : pageRows.reduce(
+                (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
+                0
+              );
+
+        return {
+          data: pageRows,
+          count: totalCount,
+          page: safePage,
+          pageSize: safePageSize,
+          totalLoan,
+        };
+      },
+      12000,
       options?.forceRefresh
     );
   },

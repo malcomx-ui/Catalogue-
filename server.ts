@@ -3498,6 +3498,67 @@ async function pbWriteMortgageWithFieldPruning(
   return await attemptWithToken('');
 }
 
+let isMortgagesBgSyncInFlight = false;
+
+async function syncServerMortgagesFromPb(options: {
+  bearerToken?: string;
+  targetBank?: string;
+}): Promise<any[] | null> {
+  const suToken = await getPbSuperuserToken();
+  const effectiveToken = suToken || options.bearerToken || undefined;
+  const bankLower = String(options.targetBank || '').trim().toLowerCase();
+  const isCentenaryTarget =
+    !bankLower || bankLower === 'centenary' || bankLower === 'centenary bank';
+  const mcFilter =
+    bankLower && !isCentenaryTarget
+      ? `(bank_name~"${bankLower.replace(/"/g, '\\"')}" || client_bank_name~"${bankLower.replace(/"/g, '\\"')}")`
+      : bankLower
+      ? '(bank_name~"Centenary" || client_bank_name~"Centenary")'
+      : undefined;
+
+  const [pbMortgages, pbCentenary] = await Promise.all([
+    pbListCollection<any>('mortgage_cases', effectiveToken, {
+      sort: '-created',
+      perPage: '150',
+      ...(mcFilter ? { filter: mcFilter } : {}),
+    }).catch(() => []),
+    isCentenaryTarget
+      ? pbListCollection<any>('centenary_mortgage_cases', effectiveToken, {
+          sort: '-created',
+          perPage: '150',
+        }).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  const allPb = [
+    ...pbMortgages.map((m: any) => normalizeServerPbMortgageRecord(m)),
+    ...pbCentenary.map((m: any) => normalizeServerPbMortgageRecord(m, 'Centenary Bank')),
+  ];
+  lastPbMortgagesSyncAt = Date.now();
+  if (allPb.length === 0) return null;
+
+  const latestDb = readDatabase();
+  const existingRecords: any[] = Array.isArray((latestDb as any).mortgages)
+    ? (latestDb as any).mortgages.map((m: any) => normalizeServerPbMortgageRecord(m))
+    : [];
+  const byId = new Map<string, any>();
+  existingRecords.forEach((m: any) => {
+    const mid = String(m?.id || '').trim();
+    if (mid) byId.set(mid, m);
+  });
+  allPb.forEach((m: any) => {
+    const mid = String(m?.id || '').trim();
+    if (mid) {
+      const existing = byId.get(mid) || {};
+      byId.set(mid, normalizeServerPbMortgageRecord({ ...existing, ...m }, m.bank_name));
+    }
+  });
+  const merged = Array.from(byId.values());
+  (latestDb as any).mortgages = merged;
+  writeDatabase(latestDb);
+  return merged;
+}
+
 app.get('/api/mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
@@ -3517,45 +3578,23 @@ app.get('/api/mortgages', async (req: Request, res: Response) => {
       ? (db as any).mortgages.map((m: any) => normalizeServerPbMortgageRecord(m))
       : [];
     const forcePbSync = String(req.query.sync || '') === '1';
-    const isSyncStale = Date.now() - lastPbMortgagesSyncAt > 15000;
+    const isSyncStale = Date.now() - lastPbMortgagesSyncAt > 60000;
+    const targetBankQuery = String(req.query.client_bank_name || '').trim();
 
-    if (records.length === 0 || forcePbSync || isSyncStale) {
-      const suToken = await getPbSuperuserToken();
-      const effectiveToken = suToken || bearerToken || undefined;
-      const [pbMortgages, pbCentenary] = await Promise.all([
-        pbListCollection<any>('mortgage_cases', effectiveToken, {
-          sort: '-created',
-          perPage: '150',
-        }).catch(() => []),
-        pbListCollection<any>('centenary_mortgage_cases', effectiveToken, {
-          sort: '-created',
-          perPage: '150',
-        }).catch(() => []),
-      ]);
-      const allPb = [
-        ...pbMortgages.map((m: any) => normalizeServerPbMortgageRecord(m)),
-        ...pbCentenary.map((m: any) => normalizeServerPbMortgageRecord(m, 'Centenary Bank')),
-      ];
-      if (allPb.length > 0) {
-        const byId = new Map<string, any>();
-        records.forEach((m: any) => {
-          const mid = String(m?.id || '').trim();
-          if (mid) byId.set(mid, m);
-        });
-        allPb.forEach((m: any) => {
-          const mid = String(m?.id || '').trim();
-          if (mid) {
-            const existing = byId.get(mid) || {};
-            byId.set(mid, normalizeServerPbMortgageRecord({ ...existing, ...m }, m.bank_name));
-          }
-        });
-        records = Array.from(byId.values());
-        (db as any).mortgages = records;
-        writeDatabase(db);
-        lastPbMortgagesSyncAt = Date.now();
-      } else {
-        lastPbMortgagesSyncAt = Date.now();
-      }
+    if (records.length === 0 || forcePbSync) {
+      const synced = await syncServerMortgagesFromPb({
+        bearerToken,
+        targetBank: targetBankQuery,
+      });
+      if (synced) records = synced;
+    } else if (isSyncStale && !isMortgagesBgSyncInFlight) {
+      isMortgagesBgSyncInFlight = true;
+      void syncServerMortgagesFromPb({
+        bearerToken,
+        targetBank: targetBankQuery,
+      }).finally(() => {
+        isMortgagesBgSyncInFlight = false;
+      });
     }
 
     if (!isVerifiedSuperAdmin) {
@@ -3564,7 +3603,7 @@ app.get('/api/mortgages', async (req: Request, res: Response) => {
       );
     }
 
-    const { record_year, client_bank_name } = req.query;
+    const { record_year, client_bank_name, search, month, branch, status, department, lawyerId, branch_id } = req.query;
     if (record_year) {
       records = records.filter((m) => !m.record_year || String(m.record_year) === String(record_year));
     }
@@ -3576,11 +3615,131 @@ app.get('/api/mortgages', async (req: Request, res: Response) => {
         return cb === targetBank || bn === targetBank || cb.includes(targetBank) || bn.includes(targetBank);
       });
     }
+    if (branch_id && String(branch_id).trim() && String(branch_id).trim().toLowerCase() !== 'all') {
+      const targetBranchId = String(branch_id).trim().toLowerCase();
+      records = records.filter((m) => {
+        const mbId = String(m.branch_id || '').trim().toLowerCase();
+        return !mbId || mbId === targetBranchId;
+      });
+    }
+    if (search && String(search).trim()) {
+      const q = String(search).trim().toLowerCase();
+      records = records.filter((m) =>
+        [
+          m.client_name,
+          m.mortgagor_name,
+          m.borrower_name,
+          m.rim_no,
+          m.file_number,
+          m.mortgage_no,
+          m.title_deed_no,
+          m.property_description,
+          m.bank_branch_station,
+          m.bank_branch,
+          m.client_branch_location,
+          m.branch,
+          m.firm_branch_station,
+          m.branch_name,
+          m.month_sheet,
+          m.source_sheet,
+          m.department,
+          m.assigned_lawyer_name,
+          m.comments,
+          m.customer_cif,
+          m.facility_reference,
+          m.baroda_account_no,
+          m.sanction_letter_ref,
+          m.ura_prn,
+          m.kcb_customer_id,
+          m.panel_instruction_no,
+          m.instrument_number,
+        ].some((v) => String(v || '').toLowerCase().includes(q))
+      );
+    }
+    if (month && String(month).trim()) {
+      const targetFull = String(month).trim().toLowerCase();
+      const targetShort = targetFull.slice(0, 3);
+      records = records.filter((m) => {
+        const ms = String(m.month_sheet || '').trim().toLowerCase();
+        const ss = String(m.source_sheet || '').trim().toLowerCase();
+        return ms === targetFull || ms === targetShort || ss === targetFull || ss === targetShort || ss.includes(targetFull);
+      });
+    }
+    if (branch && String(branch).trim() && String(branch).trim().toUpperCase() !== 'ALL') {
+      const targetBr = String(branch).trim().toLowerCase();
+      records = records.filter((m) => {
+        const brText = `${m.bank_branch_station || ''} ${m.bank_branch || ''} ${m.client_branch_location || ''} ${m.branch || ''} ${m.firm_branch_station || ''} ${m.branch_name || ''}`.toLowerCase();
+        return brText.includes(targetBr);
+      });
+    }
+    if (status && String(status).trim() && String(status).trim().toUpperCase() !== 'ALL') {
+      const targetSt = String(status).trim().toLowerCase();
+      records = records.filter((m) => String(m.status || '').toLowerCase() === targetSt || String(m.status || '').toLowerCase().includes(targetSt));
+    }
+    if (department && String(department).trim() && String(department).trim().toUpperCase() !== 'ALL') {
+      const targetDept = String(department).trim();
+      records = records.filter((m) => String(m.department || '') === targetDept);
+    }
+    if (lawyerId && String(lawyerId).trim() && String(lawyerId).trim().toUpperCase() !== 'ALL') {
+      const targetLawyer = String(lawyerId).trim();
+      records = records.filter((m) => String(m.assigned_lawyer_id || '') === targetLawyer);
+    }
+
+    records.sort((a: any, b: any) => {
+      const dateDiff = String(b.date_of_receipt || '').localeCompare(String(a.date_of_receipt || ''));
+      if (dateDiff !== 0) return dateDiff;
+      return String(b.created_at || b.created || '').localeCompare(String(a.created_at || a.created || ''));
+    });
+
+    const branchSet = new Set<string>();
+    const summary = records.reduce(
+      (acc, row: any) => {
+        acc.totalCount += 1;
+        acc.totalLoan += Number(row.loan_amount || 0);
+        acc.totalDisbursements += Number(row.total_disbursements || 0);
+        acc.totalLegalFees += Number(row.legal_fees || 0);
+        acc.totalVat += Number(row.vat_18 ?? row.vat ?? 0);
+        acc.totalGrandTotal += Number(row.grand_total || 0);
+        const bankBr = String(row.bank_branch_station || row.bank_branch || row.client_branch_location || row.branch || '').trim();
+        const firmBr = String(row.firm_branch_station || row.branch_name || '').trim();
+        if (bankBr && bankBr !== '-') branchSet.add(bankBr);
+        if (firmBr && firmBr !== '-') branchSet.add(firmBr);
+        return acc;
+      },
+      {
+        totalCount: 0,
+        totalLoan: 0,
+        totalDisbursements: 0,
+        totalLegalFees: 0,
+        totalVat: 0,
+        totalGrandTotal: 0,
+        branches: [] as string[],
+      }
+    );
+    summary.branches = Array.from(branchSet).sort((a, b) => a.localeCompare(b));
+
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    if (hasPagination) {
+      const safePage = Math.max(1, Math.floor(Number(req.query.page) || 1));
+      const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(req.query.limit) || 25)));
+      const from = (safePage - 1) * safeLimit;
+      const paged = records.slice(from, from + safeLimit);
+      return res.json({
+        success: true,
+        data: paged,
+        total: records.length,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.max(1, Math.ceil(records.length / safeLimit)),
+        summary,
+      });
+    }
 
     res.json({
       success: true,
       data: records,
       total: records.length,
+      summary,
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message, data: [] });
@@ -4863,6 +5022,49 @@ function formatServerFtbPbError(
   return formatServerPbError(res, fallback);
 }
 
+let isFtbBgSyncInFlight = false;
+
+async function syncServerFtbFromPb(bearerToken: string): Promise<any[] | null> {
+  const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+  const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+  const effectiveToken = bearerToken || suToken || '';
+  if (!effectiveToken) return null;
+
+  let pbItems = await pbListCollection<any>(FTB_PB_COLLECTION, effectiveToken, {
+    sort: '-created',
+    perPage: '150',
+  });
+  if (pbItems.length === 0 && suToken && effectiveToken !== suToken) {
+    pbItems = await pbListCollection<any>(FTB_PB_COLLECTION, suToken, {
+      sort: '-created',
+      perPage: '150',
+    });
+  }
+  lastPbFtbMortgagesSyncAt = Date.now();
+  if (pbItems.length === 0) return null;
+
+  const latestDb = readDatabase();
+  const existingList: any[] = Array.isArray((latestDb as any).ftb_mortgages)
+    ? (latestDb as any).ftb_mortgages
+    : [];
+  const byId = new Map<string, any>();
+  pbItems.forEach((row) => {
+    const norm = normalizeServerFtbRecord(row);
+    if (norm.id) byId.set(norm.id, norm);
+  });
+  existingList.forEach((localRow) => {
+    const norm = normalizeServerFtbRecord(localRow);
+    if (!norm.id) return;
+    if (!byId.has(norm.id) && !isValidPbRecordIdServer(norm.id)) {
+      byId.set(norm.id, norm);
+    }
+  });
+  const merged = Array.from(byId.values());
+  (latestDb as any).ftb_mortgages = merged;
+  writeDatabase(latestDb);
+  return merged;
+}
+
 app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
@@ -4871,49 +5073,26 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
     const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';
     let list: any[] = Array.isArray((db as any).ftb_mortgages) ? (db as any).ftb_mortgages : [];
 
-    // Sync from independent PocketBase `ftb_mortgages` collection so all workstations share fresh FTB data
+    // Sync from independent PocketBase `ftb_mortgages` collection (blocking only on initial empty read or explicit sync)
     const nowMs = Date.now();
-    if (forceSync || nowMs - lastPbFtbMortgagesSyncAt > 12000 || list.length === 0) {
+    const isStale = nowMs - lastPbFtbMortgagesSyncAt > 60000;
+    if (forceSync || list.length === 0) {
       try {
-        const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-        const suToken = verifiedActor ? await getPbSuperuserToken() : null;
-        const effectiveToken = bearerToken || suToken || '';
-        if (effectiveToken) {
-          let pbItems = await pbListCollection<any>(FTB_PB_COLLECTION, effectiveToken, {
-            sort: '-created',
-            perPage: '150',
-          });
-          if (pbItems.length === 0 && suToken && effectiveToken !== suToken) {
-            pbItems = await pbListCollection<any>(FTB_PB_COLLECTION, suToken, {
-              sort: '-created',
-              perPage: '150',
-            });
-          }
-          if (pbItems.length > 0) {
-            const byId = new Map<string, any>();
-            pbItems.forEach((row) => {
-              const norm = normalizeServerFtbRecord(row);
-              if (norm.id) byId.set(norm.id, norm);
-            });
-            list.forEach((localRow) => {
-              const norm = normalizeServerFtbRecord(localRow);
-              if (!norm.id) return;
-              if (!byId.has(norm.id) && !isValidPbRecordIdServer(norm.id)) {
-                byId.set(norm.id, norm);
-              }
-            });
-            list = Array.from(byId.values());
-            (db as any).ftb_mortgages = list;
-            writeDatabase(db);
-          }
-          lastPbFtbMortgagesSyncAt = nowMs;
-        }
+        const synced = await syncServerFtbFromPb(bearerToken);
+        if (synced) list = synced;
       } catch (syncErr) {
         console.warn('[GET /api/ftb-mortgages] Sync notice:', syncErr);
       }
+    } else if (isStale && !isFtbBgSyncInFlight) {
+      isFtbBgSyncInFlight = true;
+      void syncServerFtbFromPb(bearerToken)
+        .catch(() => null)
+        .finally(() => {
+          isFtbBgSyncInFlight = false;
+        });
     }
 
-    const { record_year } = req.query;
+    const { record_year, search } = req.query;
     let filtered = list.map((item) => normalizeServerFtbRecord(item));
 
     if (record_year && String(record_year).trim() !== '') {
@@ -4934,7 +5113,55 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
       );
     }
 
-    res.json({ success: true, data: filtered, collection: FTB_PB_COLLECTION });
+    if (search && String(search).trim()) {
+      const q = String(search).trim().toLowerCase();
+      filtered = filtered.filter((rec) =>
+        [
+          rec.prn,
+          rec.borrower_name,
+          rec.bank_branch_station,
+          rec.firm_branch_station,
+          rec.branch_name,
+          rec.property_description,
+          rec.status,
+        ].some((v) => String(v || '').toLowerCase().includes(q))
+      );
+    }
+
+    filtered.sort((a: any, b: any) =>
+      String(b.created_at || b.created || '').localeCompare(String(a.created_at || a.created || ''))
+    );
+
+    const totalLoan = filtered.reduce(
+      (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
+      0
+    );
+
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    if (hasPagination) {
+      const safePage = Math.max(1, Math.floor(Number(req.query.page) || 1));
+      const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(req.query.limit) || 25)));
+      const from = (safePage - 1) * safeLimit;
+      const paged = filtered.slice(from, from + safeLimit);
+      return res.json({
+        success: true,
+        data: paged,
+        total: filtered.length,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.max(1, Math.ceil(filtered.length / safeLimit)),
+        summary: { totalCount: filtered.length, totalLoan },
+        collection: FTB_PB_COLLECTION,
+      });
+    }
+
+    res.json({
+      success: true,
+      data: filtered,
+      total: filtered.length,
+      summary: { totalCount: filtered.length, totalLoan },
+      collection: FTB_PB_COLLECTION,
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -5585,6 +5812,49 @@ async function pbWriteOpbWithFieldPruning(
   return { ok: false, status: 401, data: { message: 'Missing authentication token for opb_mortgages.' } };
 }
 
+let isOpbBgSyncInFlight = false;
+
+async function syncServerOpbFromPb(bearerToken: string): Promise<any[] | null> {
+  const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
+  const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+  const effectiveToken = bearerToken || suToken || '';
+  if (!effectiveToken) return null;
+
+  let pbItems = await pbListCollection<any>(OPB_PB_COLLECTION, effectiveToken, {
+    sort: '-created',
+    perPage: '150',
+  });
+  if (pbItems.length === 0 && suToken && effectiveToken !== suToken) {
+    pbItems = await pbListCollection<any>(OPB_PB_COLLECTION, suToken, {
+      sort: '-created',
+      perPage: '150',
+    });
+  }
+  lastPbOpbMortgagesSyncAt = Date.now();
+  if (pbItems.length === 0) return null;
+
+  const latestDb = readDatabase();
+  const existingList: any[] = Array.isArray((latestDb as any).opb_mortgages)
+    ? (latestDb as any).opb_mortgages
+    : [];
+  const byId = new Map<string, any>();
+  pbItems.forEach((row) => {
+    const norm = normalizeServerOpbRecord(row);
+    if (norm.id) byId.set(norm.id, norm);
+  });
+  existingList.forEach((localRow) => {
+    const norm = normalizeServerOpbRecord(localRow);
+    if (!norm.id) return;
+    if (!byId.has(norm.id) && !isValidPbRecordIdServer(norm.id)) {
+      byId.set(norm.id, norm);
+    }
+  });
+  const merged = Array.from(byId.values());
+  (latestDb as any).opb_mortgages = merged;
+  writeDatabase(latestDb);
+  return merged;
+}
+
 app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
@@ -5593,46 +5863,23 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
     const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';
     let list: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
 
-    // Sync from independent PocketBase `opb_mortgages` collection so all workstations share fresh OPB data
+    // Sync from independent PocketBase `opb_mortgages` collection (blocking only on initial empty read or explicit sync)
     const nowMs = Date.now();
-    if (forceSync || nowMs - lastPbOpbMortgagesSyncAt > 12000 || list.length === 0) {
+    const isStale = nowMs - lastPbOpbMortgagesSyncAt > 60000;
+    if (forceSync || list.length === 0) {
       try {
-        const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-        const suToken = verifiedActor ? await getPbSuperuserToken() : null;
-        const effectiveToken = bearerToken || suToken || '';
-        if (effectiveToken) {
-          let pbItems = await pbListCollection<any>(OPB_PB_COLLECTION, effectiveToken, {
-            sort: '-created',
-            perPage: '150',
-          });
-          if (pbItems.length === 0 && suToken && effectiveToken !== suToken) {
-            pbItems = await pbListCollection<any>(OPB_PB_COLLECTION, suToken, {
-              sort: '-created',
-              perPage: '150',
-            });
-          }
-          if (pbItems.length > 0) {
-            const byId = new Map<string, any>();
-            pbItems.forEach((row) => {
-              const norm = normalizeServerOpbRecord(row);
-              if (norm.id) byId.set(norm.id, norm);
-            });
-            list.forEach((localRow) => {
-              const norm = normalizeServerOpbRecord(localRow);
-              if (!norm.id) return;
-              if (!byId.has(norm.id) && !isValidPbRecordIdServer(norm.id)) {
-                byId.set(norm.id, norm);
-              }
-            });
-            list = Array.from(byId.values());
-            (db as any).opb_mortgages = list;
-            writeDatabase(db);
-          }
-          lastPbOpbMortgagesSyncAt = nowMs;
-        }
+        const synced = await syncServerOpbFromPb(bearerToken);
+        if (synced) list = synced;
       } catch (syncErr) {
         console.warn('[GET /api/opb-mortgages] Sync notice:', syncErr);
       }
+    } else if (isStale && !isOpbBgSyncInFlight) {
+      isOpbBgSyncInFlight = true;
+      void syncServerOpbFromPb(bearerToken)
+        .catch(() => null)
+        .finally(() => {
+          isOpbBgSyncInFlight = false;
+        });
     }
 
     const { record_year } = req.query;
@@ -5656,7 +5903,40 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
       );
     }
 
-    res.json({ success: true, data: filtered, collection: OPB_PB_COLLECTION });
+    filtered.sort((a: any, b: any) =>
+      String(b.created_at || b.created || '').localeCompare(String(a.created_at || a.created || ''))
+    );
+
+    const totalLoan = filtered.reduce(
+      (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
+      0
+    );
+
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    if (hasPagination) {
+      const safePage = Math.max(1, Math.floor(Number(req.query.page) || 1));
+      const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(req.query.limit) || 25)));
+      const from = (safePage - 1) * safeLimit;
+      const paged = filtered.slice(from, from + safeLimit);
+      return res.json({
+        success: true,
+        data: paged,
+        total: filtered.length,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.max(1, Math.ceil(filtered.length / safeLimit)),
+        summary: { totalCount: filtered.length, totalLoan },
+        collection: OPB_PB_COLLECTION,
+      });
+    }
+
+    res.json({
+      success: true,
+      data: filtered,
+      total: filtered.length,
+      summary: { totalCount: filtered.length, totalLoan },
+      collection: OPB_PB_COLLECTION,
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

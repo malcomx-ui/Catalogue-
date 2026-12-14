@@ -8,6 +8,8 @@ import {
   Loader2,
   Database,
   Search,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   FtbMortgageService,
@@ -62,6 +64,11 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const [records, setRecords] = useState<FtbMortgageRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(25);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [totalPortfolioLoan, setTotalPortfolioLoan] = useState<number>(0);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [editingRecord, setEditingRecord] = useState<FtbMortgageRecord | null>(null);
@@ -70,23 +77,39 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const excelFileInputRef = useRef<HTMLInputElement | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, pageSize, activeBranchId]);
+
   const loadFtbRecords = useCallback(
     async (forceRefresh = false) => {
       setLoading(true);
       try {
-        const list = await FtbMortgageService.fetchFtbMortgages(effectiveUser, {
+        const res = await FtbMortgageService.fetchFtbMortgagesPage(effectiveUser, {
+          page,
+          pageSize,
+          search: debouncedSearch,
           branchId: activeBranchId,
           branchName: activeBranchName,
           forceRefresh,
         });
-        setRecords(list);
+        setRecords(res.data);
+        setTotalCount(res.count);
+        setTotalPortfolioLoan(res.totalLoan);
       } catch (err: any) {
         console.warn('[FtbWorkspace] Notice loading ftb_mortgages:', err?.message || err);
       } finally {
         setLoading(false);
       }
     },
-    [effectiveUser, activeBranchId, activeBranchName]
+    [effectiveUser, page, pageSize, debouncedSearch, activeBranchId, activeBranchName]
   );
 
   useEffect(() => {
@@ -115,31 +138,11 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     }
   }, [externalAction, externalActionNonce, canImportMortgages]);
 
-  const filteredRecords = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return records;
-    return records.filter((rec) => {
-      const normalizedPrns = splitFtbPrns(rec.prn).join(' ').toLowerCase();
-      return (
-        String(rec.prn || '').toLowerCase().includes(q) ||
-        normalizedPrns.includes(q) ||
-        String(rec.borrower_name || '').toLowerCase().includes(q) ||
-        String(rec.bank_branch_station || '').toLowerCase().includes(q) ||
-        String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(q) ||
-        String(rec.property_description || '').toLowerCase().includes(q) ||
-        String(rec.status || '').toLowerCase().includes(q)
-      );
-    });
-  }, [records, searchQuery]);
-
-  const totalPortfolioValue = useMemo(
-    () =>
-      records.reduce(
-        (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
-        0
-      ),
-    [records]
-  );
+  const filteredRecords = records;
+  const totalPortfolioValue = totalPortfolioLoan;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const startIndex = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
+  const endIndex = Math.min(page * pageSize, totalCount);
 
   const handleDelete = async (record: FtbMortgageRecord) => {
     if (!canUserModifyMortgage(effectiveUser, record)) {
@@ -156,7 +159,13 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       const ok = await FtbMortgageService.deleteFtbMortgage(record.id, effectiveUser, record);
       if (ok) {
         setRecords((prev) => prev.filter((item) => String(item.id) !== String(record.id)));
+        setTotalCount((prev) => Math.max(0, prev - 1));
         showCleanMessage('Finance Trust record removed.', 'success');
+        if (records.length <= 1 && page > 1) {
+          setPage((p) => Math.max(1, p - 1));
+        } else {
+          loadFtbRecords(true);
+        }
       }
     } finally {
       setDeletingId(null);
@@ -182,7 +191,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                 Finance Trust Bank (FTB)
               </h1>
               <span className="text-xs text-[#0070F2] dark:text-[#4DB1FF] font-semibold whitespace-nowrap tabular-nums">
-                · {records.length.toLocaleString()} {records.length === 1 ? 'Record' : 'Records'}
+                · {totalCount.toLocaleString()} {totalCount === 1 ? 'Record' : 'Records'}
               </span>
             </div>
             <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
@@ -270,7 +279,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       )}
 
       {/* Search Bar */}
-      {records.length > 0 && (
+      {(totalCount > 0 || records.length > 0 || searchQuery.trim().length > 0) && (
         <div className="bg-white dark:bg-[#1D232A] p-3.5 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] flex items-center gap-2.5">
           <Search className="w-4 h-4 text-slate-400 shrink-0" />
           <input
@@ -317,6 +326,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             </p>
           </div>
         ) : (
+          <>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse table-auto">
               <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#8A9DB2] uppercase tracking-wider text-[11px]">
@@ -439,6 +449,58 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
               </tbody>
             </table>
           </div>
+          <div className="px-4 sm:px-5 py-3 border-t border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/70 dark:bg-[#171C22] flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3 text-[#556B82] dark:text-[#8A9DB2]">
+              <span className="font-mono tabular-nums">
+                Showing <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{startIndex}–{endIndex}</strong> of{' '}
+                <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{totalCount.toLocaleString()}</strong> records
+              </span>
+
+              <label className="inline-flex items-center gap-1.5">
+                <span>Rows:</span>
+                <select
+                  aria-label="Rows per page"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2 py-1 text-xs font-mono tabular-nums text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1 || loading}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Previous</span>
+              </button>
+
+              <span className="px-2 text-xs font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap">
+                Page <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{page}</strong> of{' '}
+                <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{totalPages}</strong>
+              </span>
+
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={page >= totalPages || loading}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap cursor-pointer"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          </>
         )}
       </div>
 
@@ -461,7 +523,11 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             } else if (meta?.cloudSaved) {
               setSyncNotice(null);
             }
-            loadFtbRecords(true);
+            if (page !== 1) {
+              setPage(1);
+            } else {
+              loadFtbRecords(true);
+            }
           }}
         />
       )}
@@ -511,7 +577,11 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             } else if (meta?.cloudSaved) {
               setSyncNotice(null);
             }
-            loadFtbRecords(true);
+            if (page !== 1) {
+              setPage(1);
+            } else {
+              loadFtbRecords(true);
+            }
           }}
         />
       )}
