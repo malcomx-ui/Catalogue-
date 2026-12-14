@@ -359,7 +359,10 @@ async function safeFtbPbMutation(
   operation: 'create' | 'update',
   payload: Record<string, any>,
   recordId?: string
-): Promise<{ data: any | null; error: { message: string; missingCollection?: boolean } | null }> {
+): Promise<{
+  data: any | null;
+  error: { message: string; missingCollection?: boolean; superuserRestricted?: boolean } | null;
+}> {
   const attemptBody: Record<string, any> = { ...payload };
   let lastErr: any = null;
 
@@ -382,6 +385,17 @@ async function safeFtbPbMutation(
             message:
               'Collection ftb_mortgages has not been created in the central database yet. Your entry was saved to the firm register; create the ftb_mortgages collection in the central database to enable cross-computer sync.',
             missingCollection: true,
+          },
+        };
+      }
+      const rawErrLower = String(err?.response?.message || err?.message || '').toLowerCase();
+      if (Number(err?.status) === 403 && rawErrLower.includes('only superusers can perform this action')) {
+        return {
+          data: null,
+          error: {
+            message:
+              'Collection ftb_mortgages API rules are currently locked to Superusers only in the central database. Saved to the firm register; unlock the 5 ftb_mortgages API rules (@request.auth.id != "") in the central database to enable cross-computer sync.',
+            superuserRestricted: true,
           },
         };
       }
@@ -887,6 +901,8 @@ export const FtbMortgageService = {
     let firstError: string | undefined;
     const directFailed: Array<{ rowIndex: number; clientName: string; error: string }> = [];
 
+    let directCloudBlockedError: string | undefined;
+
     for (let i = 0; i < records.length; i += 1) {
       const raw = records[i] || {};
       const rowIndex = Number(raw._rowIndex || i + 1);
@@ -926,6 +942,19 @@ export const FtbMortgageService = {
         });
         continue;
       }
+      if (directCloudBlockedError) {
+        directFailed.push({
+          rowIndex,
+          clientName: resolvedBorrower || `Row ${rowIndex}`,
+          error: directCloudBlockedError,
+        });
+        batchPayloads.push({
+          ...prepared,
+          _clientCloudSaved: false,
+          _rowIndex: rowIndex,
+        });
+        continue;
+      }
       const pbRes = await safeFtbPbMutation('create', buildFtbPbPayload(prepared));
       if (pbRes.data?.id) {
         directSavedCount += 1;
@@ -937,6 +966,9 @@ export const FtbMortgageService = {
       } else {
         const errMsg = pbRes.error?.message || 'Failed to write row to ftb_mortgages.';
         if (!firstError) firstError = errMsg;
+        if (pbRes.error?.missingCollection || pbRes.error?.superuserRestricted) {
+          directCloudBlockedError = errMsg;
+        }
         directFailed.push({
           rowIndex,
           clientName: resolvedBorrower || `Row ${rowIndex}`,
