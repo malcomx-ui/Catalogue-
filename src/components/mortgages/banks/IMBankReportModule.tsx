@@ -12,6 +12,9 @@ import {
   exportRecordsToCsv,
 } from './bankReportUtils';
 import { StatusBadge } from '../../common/StatusBadge';
+import { useApp } from '../../../context/AppContext';
+import { getEffectiveUser } from '../../../lib/supabase';
+import { canViewTotalPortfolioValue } from '../../../utils/permissions';
 
 export interface BankReportModuleProps {
   records: any[];
@@ -22,6 +25,8 @@ export const IMBankReportModule: React.FC<BankReportModuleProps> = ({
   records,
   onInspectRecord,
 }) => {
+  const { currentUser } = useApp();
+  const canViewBillingSummary = canViewTotalPortfolioValue(getEffectiveUser(currentUser));
   const years = useMemo(() => extractYearsFromRecords(records), [records]);
   const [selectedYear, setSelectedYear] = useState<string>('ALL');
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
@@ -308,7 +313,11 @@ export const IMBankReportModule: React.FC<BankReportModuleProps> = ({
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="no-print grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+      <div
+        className={`no-print grid grid-cols-1 sm:grid-cols-2 ${
+          canViewBillingSummary ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+        } gap-3.5`}
+      >
         <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
           <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
             I&amp;M Facilities
@@ -348,17 +357,19 @@ export const IMBankReportModule: React.FC<BankReportModuleProps> = ({
           </span>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
-          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
-            Total Billed (incl. Disb.)
-          </span>
-          <span className="text-sm font-bold text-indigo-700 dark:text-indigo-400 font-mono tabular-nums mt-1 block truncate">
-            {formatUGX(metrics.totalBilled)}
-          </span>
-          <span className="text-[11px] text-amber-700 dark:text-amber-400 font-mono tabular-nums">
-            Disb: {formatUGX(metrics.totalDisb)}
-          </span>
-        </div>
+        {canViewBillingSummary && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+              Total Billed (incl. Disb.)
+            </span>
+            <span className="text-sm font-bold text-indigo-700 dark:text-indigo-400 font-mono tabular-nums mt-1 block truncate">
+              {formatUGX(metrics.totalBilled)}
+            </span>
+            <span className="text-[11px] text-amber-700 dark:text-amber-400 font-mono tabular-nums">
+              Disb: {formatUGX(metrics.totalDisb)}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Breakdown Grids */}

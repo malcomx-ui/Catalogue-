@@ -334,7 +334,7 @@ export const KCBReportModule: React.FC<BankReportModuleProps> = ({
       {/* KPI Strip */}
       <div
         className={`no-print grid grid-cols-1 sm:grid-cols-2 ${
-          canViewPortfolioValue ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+          canViewPortfolioValue ? 'lg:grid-cols-5' : 'lg:grid-cols-3'
         } gap-3.5`}
       >
         <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
@@ -381,17 +381,19 @@ export const KCBReportModule: React.FC<BankReportModuleProps> = ({
           </div>
         )}
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
-          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
-            Total Billed (KCB Panel)
-          </span>
-          <span className="text-sm font-bold text-indigo-700 dark:text-indigo-400 font-mono tabular-nums mt-1 block truncate">
-            {formatUGX(metrics.totalBilled)}
-          </span>
-          <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            Legal+VAT: {formatUGX(metrics.legalAndVat)}
-          </span>
-        </div>
+        {canViewPortfolioValue && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+              Total Billed (KCB Panel)
+            </span>
+            <span className="text-sm font-bold text-indigo-700 dark:text-indigo-400 font-mono tabular-nums mt-1 block truncate">
+              {formatUGX(metrics.totalBilled)}
+            </span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              Legal+VAT: {formatUGX(metrics.legalAndVat)}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Breakdowns */}

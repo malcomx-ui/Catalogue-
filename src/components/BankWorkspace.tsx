@@ -1007,7 +1007,11 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
 
       {/* Filtered Summary Strip (Screen only; hidden when printing) */}
       {(!loading || useServerCentenaryPagination) && (useServerCentenaryPagination ? totalCount > 0 : mortgages.length > 0) && (
-        <div className="no-print kpi-summary-cards grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5 w-full min-w-0">
+        <div
+          className={`no-print kpi-summary-cards grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 ${
+            canViewPortfolioValue ? 'lg:grid-cols-5' : 'lg:grid-cols-3'
+          } gap-3.5 w-full min-w-0`}
+        >
           <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0">
             <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">
               {useServerCentenaryPagination ? 'Total Records' : 'Showing Files'}
@@ -1038,18 +1042,22 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
               UGX {filteredTotals.disbursements.toLocaleString()}
             </span>
           </div>
-          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0">
-            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">Legal Fees + 18% VAT</span>
-            <span className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] font-mono tabular-nums truncate block mt-1">
-              UGX {(filteredTotals.legalFees + filteredTotals.vat).toLocaleString()}
-            </span>
-          </div>
-          <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0 sm:col-span-2 md:col-span-1">
-            <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">Grand Total Billed</span>
-            <span className="text-sm font-bold text-[#0070F2] dark:text-[#4DB1FF] font-mono tabular-nums truncate block mt-1">
-              UGX {filteredTotals.grandTotal.toLocaleString()}
-            </span>
-          </div>
+          {canViewPortfolioValue && (
+            <>
+              <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0">
+                <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">Legal Fees + 18% VAT</span>
+                <span className="text-sm font-bold text-[#1D2D3E] dark:text-[#EAECEE] font-mono tabular-nums truncate block mt-1">
+                  UGX {(filteredTotals.legalFees + filteredTotals.vat).toLocaleString()}
+                </span>
+              </div>
+              <div className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(29,45,62,0.04)] min-w-0 sm:col-span-2 md:col-span-1">
+                <span className="text-[11px] font-semibold text-[#556B82] dark:text-[#8A9DB2] block">Grand Total Billed</span>
+                <span className="text-sm font-bold text-[#0070F2] dark:text-[#4DB1FF] font-mono tabular-nums truncate block mt-1">
+                  UGX {filteredTotals.grandTotal.toLocaleString()}
+                </span>
+              </div>
+            </>
+          )}
         </div>
       )}
 
