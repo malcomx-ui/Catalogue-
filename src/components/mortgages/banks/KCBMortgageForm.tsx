@@ -12,7 +12,11 @@ import {
   Briefcase,
   Lock,
 } from 'lucide-react';
-import { MortgageService, DEFAULT_BANKS } from '../../../services/mortgageService';
+import {
+  MortgageService,
+  DEFAULT_BANKS,
+  normalizeMortgageStatus,
+} from '../../../services/mortgageService';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -123,7 +127,11 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
     (initialRecord?.sla_target_date || bsd.sla_target_date || '').slice(0, 10)
   );
   const [kcbCustomerId, setKcbCustomerId] = useState<string>(
-    initialRecord?.kcb_customer_id || bsd.kcb_customer_id || initialRecord?.rim_no || ''
+    initialRecord?.kcb_customer_id ||
+      bsd.kcb_customer_id ||
+      initialRecord?.mortgage_no ||
+      initialRecord?.rim_no ||
+      ''
   );
   const [panelInstructionNo, setPanelInstructionNo] = useState<string>(
     initialRecord?.panel_instruction_no ||
@@ -155,7 +163,9 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
     initialRecord?.property_description || initialRecord?.description || initialRecord?.title_deed_no || ''
   );
   const [loanAmount, setLoanAmount] = useState<string>(() => numVal(initialRecord?.loan_amount));
-  const [status, setStatus] = useState<string>(initialRecord?.status || 'Active / Processing');
+  const [status, setStatus] = useState<string>(() =>
+    normalizeMortgageStatus(initialRecord?.status, Boolean(initialRecord?.date_of_return))
+  );
 
   const [dateSentRegistration, setDateSentRegistration] = useState<string>(
     (initialRecord?.date_sent_registration || bsd.date_sent_registration || '').slice(0, 10)
@@ -198,6 +208,7 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ borrower_name?: string; mortgage_no?: string }>({});
 
   const calculatedDisb = useMemo(
     () =>
@@ -227,6 +238,7 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
+    setFieldErrors({});
 
     if (!isStrictSuper) {
       const msg = 'Restricted: KCB is currently limited to Super Admin access.';
@@ -242,8 +254,19 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
       return;
     }
 
-    if (!clientName.trim()) {
-      setErrorMessage('Borrower / Mortgagor Name is required.');
+    const trimmedBorrower = clientName.trim();
+    const mortgageNo = kcbCustomerId.trim() || panelInstructionNo.trim();
+    const nextFieldErrors: { borrower_name?: string; mortgage_no?: string } = {};
+    if (!trimmedBorrower) {
+      nextFieldErrors.borrower_name = 'Borrower / Mortgagor Name is required.';
+    }
+    if (!mortgageNo) {
+      nextFieldErrors.mortgage_no =
+        'KCB Customer ID or Panel Instruction Number (Mortgage No.) is required.';
+    }
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setErrorMessage(Object.values(nextFieldErrors).join(' '));
       return;
     }
 
@@ -283,6 +306,8 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
       date_registered: dateRegistered || null,
     };
 
+    const normalizedStatus = normalizeMortgageStatus(status, Boolean(dateOfReturn));
+
     const payload: Record<string, any> = {
       bank_name: 'KCB',
       client_bank_name: 'KCB',
@@ -302,11 +327,12 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
       firm_branch_station: effectiveFirmName,
       branch_name: effectiveFirmName,
       branch_id: effectiveFirmMeta.id,
-      client_name: clientName.trim(),
-      mortgagor_name: clientName.trim(),
-      borrower_name: clientName.trim(),
-      rim_no: kcbCustomerId.trim() || panelInstructionNo.trim(),
-      file_number: panelInstructionNo.trim() || kcbCustomerId.trim(),
+      client_name: trimmedBorrower,
+      mortgagor_name: trimmedBorrower,
+      borrower_name: trimmedBorrower,
+      mortgage_no: mortgageNo,
+      rim_no: mortgageNo,
+      file_number: panelInstructionNo.trim() || mortgageNo,
       kcb_customer_id: kcbCustomerId.trim(),
       panel_instruction_no: panelInstructionNo.trim(),
       facility_type: facilityType,
@@ -327,7 +353,7 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
       vat_18: effectiveVat,
       vat: effectiveVat,
       grand_total: effectiveGrand,
-      status: status,
+      status: normalizedStatus,
       comments: comments.trim(),
       notes: comments.trim(),
       source_sheet: isEdit ? initialRecord?.source_sheet || 'KCB Entry' : 'KCB Entry',
@@ -350,9 +376,22 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
         return;
       }
 
+      if (res.cloudSaved === false) {
+        const warningText =
+          res.cloudError ||
+          'Record saved to firm server, but central database sync failed. Please check the error details and retry.';
+        setErrorMessage(warningText);
+        showCleanMessage(warningText, 'warning');
+        onSuccess(res.data || payload, {
+          cloudSaved: false,
+          cloudError: res.cloudError,
+        });
+        return;
+      }
+
       const successText = isEdit
-        ? 'KCB mortgage record updated successfully.'
-        : 'KCB mortgage instruction registered successfully.';
+        ? 'KCB mortgage record updated and synced to the central database.'
+        : 'KCB mortgage instruction registered and synced to the central database.';
       setSuccessMessage(successText);
       showCleanMessage(successText, 'success');
       onSuccess(res.data || payload, {
@@ -528,15 +567,29 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    KCB Customer ID
+                    KCB Customer ID / Mortgage No. *
                   </label>
                   <input
                     type="text"
                     placeholder="e.g. KCB-CID-40912"
                     value={kcbCustomerId}
-                    onChange={(e) => setKcbCustomerId(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    onChange={(e) => {
+                      setKcbCustomerId(e.target.value);
+                      if (fieldErrors.mortgage_no) {
+                        setFieldErrors((prev) => ({ ...prev, mortgage_no: undefined }));
+                      }
+                    }}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:outline-none ${
+                      fieldErrors.mortgage_no
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-500'
+                    }`}
                   />
+                  {fieldErrors.mortgage_no && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                      {fieldErrors.mortgage_no}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -546,8 +599,17 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
                     type="text"
                     placeholder="e.g. KCB/UG/LEG/2026/088"
                     value={panelInstructionNo}
-                    onChange={(e) => setPanelInstructionNo(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    onChange={(e) => {
+                      setPanelInstructionNo(e.target.value);
+                      if (fieldErrors.mortgage_no) {
+                        setFieldErrors((prev) => ({ ...prev, mortgage_no: undefined }));
+                      }
+                    }}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:outline-none ${
+                      fieldErrors.mortgage_no
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-500'
+                    }`}
                   />
                 </div>
                 <div>
@@ -633,9 +695,23 @@ export const KCBMortgageForm: React.FC<DedicatedBankFormProps> = ({
                     required
                     placeholder="Borrower or corporate mortgagor legal name"
                     value={clientName}
-                    onChange={(e) => setClientName(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    onChange={(e) => {
+                      setClientName(e.target.value);
+                      if (fieldErrors.borrower_name) {
+                        setFieldErrors((prev) => ({ ...prev, borrower_name: undefined }));
+                      }
+                    }}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:outline-none ${
+                      fieldErrors.borrower_name
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-500'
+                    }`}
                   />
+                  {fieldErrors.borrower_name && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                      {fieldErrors.borrower_name}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">

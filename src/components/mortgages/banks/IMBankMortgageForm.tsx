@@ -12,7 +12,11 @@ import {
   ShieldCheck,
   Lock,
 } from 'lucide-react';
-import { MortgageService, DEFAULT_BANKS } from '../../../services/mortgageService';
+import {
+  MortgageService,
+  DEFAULT_BANKS,
+  normalizeMortgageStatus,
+} from '../../../services/mortgageService';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -114,7 +118,11 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
 
   // I&M Bank Specific Identification & Dates
   const [customerCif, setCustomerCif] = useState<string>(
-    initialRecord?.customer_cif || bsd.customer_cif || initialRecord?.rim_no || ''
+    initialRecord?.customer_cif ||
+      bsd.customer_cif ||
+      initialRecord?.mortgage_no ||
+      initialRecord?.rim_no ||
+      ''
   );
   const [facilityReference, setFacilityReference] = useState<string>(
     initialRecord?.facility_reference || bsd.facility_reference || initialRecord?.file_number || ''
@@ -156,7 +164,9 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
   );
 
   // Registration & Perfection Tracking
-  const [status, setStatus] = useState<string>(initialRecord?.status || 'Active / Processing');
+  const [status, setStatus] = useState<string>(() =>
+    normalizeMortgageStatus(initialRecord?.status, Boolean(initialRecord?.date_of_return))
+  );
   const [dateSentRegistration, setDateSentRegistration] = useState<string>(
     (initialRecord?.date_sent_registration || bsd.date_sent_registration || '').slice(0, 10)
   );
@@ -198,6 +208,7 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ borrower_name?: string; mortgage_no?: string }>({});
 
   const calculatedDisb = useMemo(
     () =>
@@ -232,6 +243,7 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
+    setFieldErrors({});
 
     if (!isStrictSuper) {
       const msg = 'Restricted: I&M Bank is currently limited to Super Admin access.';
@@ -247,8 +259,19 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
       return;
     }
 
-    if (!clientName.trim()) {
-      setErrorMessage('Borrower / Mortgagor Name is required.');
+    const trimmedBorrower = clientName.trim();
+    const mortgageNo = customerCif.trim() || facilityReference.trim();
+    const nextFieldErrors: { borrower_name?: string; mortgage_no?: string } = {};
+    if (!trimmedBorrower) {
+      nextFieldErrors.borrower_name = 'Borrower / Mortgagor Name is required.';
+    }
+    if (!mortgageNo) {
+      nextFieldErrors.mortgage_no =
+        'Customer CIF Number or Facility Reference (Mortgage No.) is required.';
+    }
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setErrorMessage(Object.values(nextFieldErrors).join(' '));
       return;
     }
 
@@ -288,6 +311,8 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
       date_registered: dateRegistered || null,
     };
 
+    const normalizedStatus = normalizeMortgageStatus(status, Boolean(dateOfReturn));
+
     const payload: Record<string, any> = {
       bank_name: 'I&M Bank',
       client_bank_name: 'I&M Bank',
@@ -306,11 +331,12 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
       firm_branch_station: effectiveFirmName,
       branch_name: effectiveFirmName,
       branch_id: effectiveFirmMeta.id,
-      client_name: clientName.trim(),
-      mortgagor_name: clientName.trim(),
-      borrower_name: clientName.trim(),
-      rim_no: customerCif.trim() || facilityReference.trim(),
-      file_number: facilityReference.trim() || customerCif.trim(),
+      client_name: trimmedBorrower,
+      mortgagor_name: trimmedBorrower,
+      borrower_name: trimmedBorrower,
+      mortgage_no: mortgageNo,
+      rim_no: mortgageNo,
+      file_number: facilityReference.trim() || mortgageNo,
       customer_cif: customerCif.trim(),
       facility_reference: facilityReference.trim(),
       relationship_manager: relationshipManager.trim(),
@@ -332,7 +358,7 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
       vat_18: effectiveVat,
       vat: effectiveVat,
       grand_total: effectiveGrand,
-      status: status,
+      status: normalizedStatus,
       comments: comments.trim(),
       notes: comments.trim(),
       source_sheet: isEdit ? initialRecord?.source_sheet || 'I&M Bank Entry' : 'I&M Bank Entry',
@@ -355,9 +381,22 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
         return;
       }
 
+      if (res.cloudSaved === false) {
+        const warningText =
+          res.cloudError ||
+          'Record saved to firm server, but central database sync failed. Please check the error details and retry.';
+        setErrorMessage(warningText);
+        showCleanMessage(warningText, 'warning');
+        onSuccess(res.data || payload, {
+          cloudSaved: false,
+          cloudError: res.cloudError,
+        });
+        return;
+      }
+
       const successText = isEdit
-        ? 'I&M Bank mortgage file updated successfully.'
-        : 'I&M Bank mortgage file registered successfully.';
+        ? 'I&M Bank mortgage file updated and synced to the central database.'
+        : 'I&M Bank mortgage file registered and synced to the central database.';
       setSuccessMessage(successText);
       showCleanMessage(successText, 'success');
       onSuccess(res.data || payload, {
@@ -525,15 +564,29 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Customer CIF Number
+                    Customer CIF / Mortgage No. *
                   </label>
                   <input
                     type="text"
                     placeholder="e.g. CIF-0084921"
                     value={customerCif}
-                    onChange={(e) => setCustomerCif(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    onChange={(e) => {
+                      setCustomerCif(e.target.value);
+                      if (fieldErrors.mortgage_no) {
+                        setFieldErrors((prev) => ({ ...prev, mortgage_no: undefined }));
+                      }
+                    }}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:outline-none ${
+                      fieldErrors.mortgage_no
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-sky-500'
+                    }`}
                   />
+                  {fieldErrors.mortgage_no && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                      {fieldErrors.mortgage_no}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -543,8 +596,17 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
                     type="text"
                     placeholder="e.g. IMB/CR/2026/0419"
                     value={facilityReference}
-                    onChange={(e) => setFacilityReference(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    onChange={(e) => {
+                      setFacilityReference(e.target.value);
+                      if (fieldErrors.mortgage_no) {
+                        setFieldErrors((prev) => ({ ...prev, mortgage_no: undefined }));
+                      }
+                    }}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:outline-none ${
+                      fieldErrors.mortgage_no
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-sky-500'
+                    }`}
                   />
                 </div>
                 <div>
@@ -637,9 +699,23 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
                     required
                     placeholder="Individual or corporate borrower name"
                     value={clientName}
-                    onChange={(e) => setClientName(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    onChange={(e) => {
+                      setClientName(e.target.value);
+                      if (fieldErrors.borrower_name) {
+                        setFieldErrors((prev) => ({ ...prev, borrower_name: undefined }));
+                      }
+                    }}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:outline-none ${
+                      fieldErrors.borrower_name
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-sky-500'
+                    }`}
                   />
+                  {fieldErrors.borrower_name && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                      {fieldErrors.borrower_name}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">

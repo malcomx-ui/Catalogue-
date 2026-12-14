@@ -3,8 +3,6 @@ import { flushSync } from 'react-dom';
 import {
   FileSpreadsheet,
   AlertTriangle,
-  Copy,
-  Check,
   X,
   Eye,
   Edit3,
@@ -17,7 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { safePbGetFullList } from '../lib/pocketbase';
-import { MortgageService, MONTHS, MORTGAGE_RLS_FIX_SQL } from '../services/mortgageService';
+import { MortgageService, MONTHS } from '../services/mortgageService';
 import { AddMortgageModal } from './AddMortgageModal';
 import { EditMortgageModal } from './EditMortgageModal';
 import { ImportMortgagesModal } from './ImportMortgagesModal';
@@ -130,7 +128,6 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [cloudRlsNotice, setCloudRlsNotice] = useState<string | null>(null);
-  const [copiedSql, setCopiedSql] = useState(false);
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [workspaceTab, setWorkspaceTab] = useState<'register' | 'report'>('register');
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1402,7 +1399,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                     <span>Payment: <strong className="font-mono tabular-nums text-slate-800 dark:text-slate-200">{formatDate(m.date_of_payment)}</strong></span>
                     <span>Return: <strong className="font-mono tabular-nums text-slate-800 dark:text-slate-200">{formatDate(m.date_of_return)}</strong></span>
                   </div>
-                  <StatusBadge size="xs" status={m.status || 'Active / Processing'} />
+                  <StatusBadge size="xs" status={m.status || 'Active'} />
                 </div>
                 {m.comments && (
                   <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-amber-50/50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-900/50 rounded-xl px-3 py-2">
@@ -1706,7 +1703,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                   <div>
                     <span className="text-slate-500 dark:text-slate-400 block">Status</span>
                     <div className="mt-1">
-                      <StatusBadge size="xs" status={selectedRecordForView.status || 'Active / Processing'} />
+                      <StatusBadge size="xs" status={selectedRecordForView.status || 'Active'} />
                     </div>
                   </div>
                   <div>

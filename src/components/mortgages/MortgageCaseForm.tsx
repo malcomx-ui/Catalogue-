@@ -1,6 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { supabase } from '../../services/supabaseClient';
-import { MortgageService, MORTGAGE_RLS_FIX_SQL } from '../../services/mortgageService';
+import { MortgageService, normalizeMortgageStatus } from '../../services/mortgageService';
 import { useApp } from '../../context/AppContext';
 import { getEffectiveUser, isUserAdmin, canUserModifyMortgage, resolveBranchMeta } from '../../lib/supabase';
 import { showCleanMessage } from '../../utils/notification';
@@ -27,15 +26,16 @@ const MONTHS = [
 ];
 
 const FILE_STATUS_OPTIONS = [
-  { value: 'Active / Processing', label: 'Active / Processing' },
-  { value: 'Completed / Cleared', label: 'Completed / Cleared' },
+  { value: 'Active', label: 'Active' },
+  { value: 'Processing', label: 'Processing' },
+  { value: 'Completed', label: 'Completed' },
   { value: 'Pending Valuation', label: 'Pending Valuation' },
   { value: 'On Hold', label: 'On Hold' },
   { value: 'Under Preparation', label: 'Under Preparation' },
   { value: 'Sent for Registration', label: 'Sent for Registration' },
   { value: 'Registered', label: 'Registered (Custody Safe)' },
   { value: 'Pending Release', label: 'Pending Release' },
-  { value: 'Released / Discharged', label: 'Released / Discharged' },
+  { value: 'Discharged', label: 'Discharged' },
 ];
 
 export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Centenary Bank' }: MortgageCaseFormProps) {
@@ -85,7 +85,7 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
     grand_total: '',
     date_of_payment: '',
     date_of_return: '',
-    status: 'Active / Processing',
+    status: 'Active',
     comments: ''
   });
 
@@ -95,16 +95,22 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
     text: string;
     cloudError?: string;
   } | null>(null);
-  const [copiedSql, setCopiedSql] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<{ borrower_name?: string; mortgage_no?: string }>({});
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    
+    if (name === 'name' && fieldErrors.borrower_name) {
+      setFieldErrors((prev) => ({ ...prev, borrower_name: undefined }));
+    }
+    if (name === 'rim_no' && fieldErrors.mortgage_no) {
+      setFieldErrors((prev) => ({ ...prev, mortgage_no: undefined }));
+    }
+
     // If legal_fees changes, automatically calculate VAT (18% of legal fees)
     if (name === 'legal_fees') {
       const legalVal = parseFloat(value) || 0;
       const calculatedVat = legalVal > 0 ? (legalVal * 0.18).toFixed(2) : '';
-      
+
       setFormData((prev) => ({
         ...prev,
         legal_fees: value,
@@ -118,6 +124,21 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+
+    const trimmedName = String(formData.name || '').trim();
+    const trimmedRim = String(formData.rim_no || '').trim();
+    const nextFieldErrors: { borrower_name?: string; mortgage_no?: string } = {};
+    if (!trimmedName) {
+      nextFieldErrors.borrower_name = 'Client / Borrower Name is required.';
+    }
+    if (!trimmedRim) {
+      nextFieldErrors.mortgage_no = 'Mortgage / RIM No. is required.';
+    }
+    setFieldErrors(nextFieldErrors);
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFeedback({ type: 'error', text: Object.values(nextFieldErrors).join(' ') });
+      return;
+    }
 
     const effectiveFirmName = isGlobalAdmin
       ? String(formData.firm_branch_station || '').trim() || assignedBranchLabel
@@ -143,6 +164,7 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
 
     setLoading(true);
     const trimmedBankBranch = String(formData.bank_branch_station || '').trim();
+    const normalizedStatus = normalizeMortgageStatus(formData.status, Boolean(formData.date_of_return));
 
     const payload = {
       record_year: formData.record_year ? parseInt(String(formData.record_year), 10) : new Date().getFullYear(),
@@ -157,9 +179,12 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
       firm_branch_station: effectiveFirmName,
       branch_name: effectiveFirmName,
       branch_id: effectiveFirmMeta.id,
-      client_name: formData.name,
-      mortgagor_name: formData.name,
-      rim_no: formData.rim_no || null,
+      client_name: trimmedName,
+      borrower_name: trimmedName,
+      mortgagor_name: trimmedName,
+      mortgage_no: trimmedRim,
+      rim_no: trimmedRim,
+      file_number: trimmedRim,
       property_description: formData.description || null,
       loan_amount: formData.loan_amount ? parseFloat(formData.loan_amount) : 0,
       stamp_duty: formData.stamp_duty ? parseFloat(formData.stamp_duty) : 0,
@@ -175,7 +200,7 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
       grand_total: formData.grand_total ? parseFloat(formData.grand_total) : 0,
       date_of_payment: formData.date_of_payment || null,
       date_of_return: formData.date_of_return || null,
-      status: formData.status || (formData.date_of_return ? 'Completed / Cleared' : 'Active / Processing'),
+      status: normalizedStatus,
       comments: formData.comments || '',
       source_sheet: 'Tracker Entry',
     };
@@ -187,10 +212,10 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
         setFeedback({ type: 'error', text: 'Error saving record: ' + (res.error || 'Unknown error') });
       } else {
         setFeedback({
-          type: 'success',
+          type: res.cloudSaved ? 'success' : 'error',
           text: res.cloudSaved
-            ? '✅ Mortgage case saved successfully!'
-            : '✅ Mortgage case saved to workstation register (Supabase cloud RLS policy needs update for cloud sync).',
+            ? 'Mortgage case saved and synced to the central database.'
+            : 'Mortgage case saved to server register, but central database sync returned an error.',
           cloudError: res.cloudError,
         });
 
@@ -215,11 +240,11 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
           grand_total: '',
           date_of_payment: '',
           date_of_return: '',
-          status: 'Active / Processing',
+          status: 'Active',
           comments: ''
         }));
 
-        if (onSuccess) {
+        if (onSuccess && res.cloudSaved) {
           setTimeout(onSuccess, 500);
         }
       }
@@ -258,25 +283,8 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
         >
           <div>{feedback.text}</div>
           {feedback.cloudError && (
-            <div className="pt-2 border-t border-emerald-200 dark:border-emerald-800/60 text-xs text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 p-3 rounded-lg border border-amber-200 dark:border-amber-800/60 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span>Supabase notice: {feedback.cloudError}</span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(MORTGAGE_RLS_FIX_SQL);
-                      setCopiedSql(true);
-                      setTimeout(() => setCopiedSql(false), 2500);
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-semibold shrink-0"
-                >
-                  {copiedSql ? 'Copied SQL!' : 'Copy RLS Fix SQL'}
-                </button>
-              </div>
+            <div className="pt-2 border-t border-rose-200 dark:border-rose-800/60 text-xs text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 p-3 rounded-lg border border-amber-200 dark:border-amber-800/60">
+              <span>Database sync details: {feedback.cloudError}</span>
             </div>
           )}
         </div>
@@ -353,12 +361,48 @@ export default function MortgageCaseForm({ onSuccess, onClose, defaultBank = 'Ce
             )}
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Client Name (Name)</label>
-            <input type="text" name="name" placeholder="Full legal name" value={formData.name} onChange={handleChange} className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 p-2 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none" required />
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Client / Borrower Name <span className="text-rose-500">*</span>
+            </label>
+            <input
+              type="text"
+              name="name"
+              placeholder="Full legal name"
+              value={formData.name}
+              onChange={handleChange}
+              aria-invalid={Boolean(fieldErrors.borrower_name)}
+              className={`w-full border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 p-2 rounded-lg text-sm focus:ring-2 focus:outline-none ${
+                fieldErrors.borrower_name
+                  ? 'border-rose-500 ring-1 ring-rose-400 focus:ring-rose-500'
+                  : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
+              }`}
+              required
+            />
+            {fieldErrors.borrower_name && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">{fieldErrors.borrower_name}</p>
+            )}
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">RIM NO.</label>
-            <input type="text" name="rim_no" placeholder="RIM Number" value={formData.rim_no} onChange={handleChange} className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 p-2 rounded-lg text-sm tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none" />
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Mortgage / RIM NO. <span className="text-rose-500">*</span>
+            </label>
+            <input
+              type="text"
+              name="rim_no"
+              placeholder="Mortgage / RIM Number"
+              value={formData.rim_no}
+              onChange={handleChange}
+              aria-invalid={Boolean(fieldErrors.mortgage_no)}
+              className={`w-full border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 p-2 rounded-lg text-sm tabular-nums focus:ring-2 focus:outline-none ${
+                fieldErrors.mortgage_no
+                  ? 'border-rose-500 ring-1 ring-rose-400 focus:ring-rose-500'
+                  : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
+              }`}
+              required
+            />
+            {fieldErrors.mortgage_no && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">{fieldErrors.mortgage_no}</p>
+            )}
           </div>
         </div>
 

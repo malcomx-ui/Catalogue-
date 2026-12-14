@@ -2582,6 +2582,106 @@ function parseServerMortgageMetadata(rawMeta: any): Record<string, any> {
   return {};
 }
 
+function normalizeServerMortgageStatus(rawStatus?: any, hasDateOfReturn?: boolean): string {
+  const trimmed = String(rawStatus ?? '').trim();
+  if (!trimmed) return hasDateOfReturn ? 'Completed' : 'Active';
+  const lower = trimmed.toLowerCase();
+  if (lower === 'active / processing' || lower === 'active/processing' || lower === 'active') return 'Active';
+  if (lower === 'processing' || lower === 'in progress' || lower === 'in_progress') return 'Processing';
+  if (lower === 'completed / cleared' || lower === 'completed/cleared' || lower === 'completed' || lower === 'cleared') return 'Completed';
+  if (lower === 'released / discharged' || lower === 'released/discharged' || lower === 'discharged' || lower === 'released') return 'Discharged';
+  if (lower === 'pending') return 'Pending';
+  if (lower === 'pending valuation' || lower === 'pending_valuation') return 'Pending Valuation';
+  if (lower === 'under preparation' || lower === 'under_preparation') return 'Under Preparation';
+  if (lower === 'sent for registration' || lower === 'sent_for_registration') return 'Sent for Registration';
+  if (lower === 'registered' || lower === 'registered (custody safe)') return 'Registered';
+  if (lower === 'pending release' || lower === 'pending_release') return 'Pending Release';
+  if (lower === 'on hold' || lower === 'on_hold') return 'On Hold';
+  if (lower === 'closed') return 'Completed';
+  if (trimmed.includes('/')) {
+    const firstPart = trimmed
+      .split('/')
+      .map((part) => part.trim())
+      .find(Boolean);
+    if (firstPart) return normalizeServerMortgageStatus(firstPart, hasDateOfReturn);
+  }
+  return trimmed;
+}
+
+function resolveServerMortgageNo(r: any): string {
+  return String(
+    r?.mortgage_no ??
+      r?.mortgageNo ??
+      r?.rim_no ??
+      r?.rimNo ??
+      r?.file_number ??
+      r?.fileNumber ??
+      r?.facility_reference ??
+      r?.customer_cif ??
+      r?.baroda_account_no ??
+      r?.sanction_letter_ref ??
+      r?.panel_instruction_no ??
+      r?.kcb_customer_id ??
+      r?.instrument_number ??
+      r?.title_no ??
+      ''
+  ).trim();
+}
+
+function buildServerStatusFallbackQueue(requestedStatus?: string): string[] {
+  const normalized = normalizeServerMortgageStatus(requestedStatus);
+  const lower = normalized.toLowerCase();
+  let preferred: string[];
+  if (lower === 'completed' || lower === 'cleared' || lower === 'closed') {
+    preferred = ['Completed', 'completed', 'Cleared', 'cleared', 'Closed', 'closed', 'Registered', 'registered', 'Active', 'active'];
+  } else if (lower === 'discharged' || lower === 'released') {
+    preferred = ['Discharged', 'discharged', 'Released', 'released', 'Completed', 'completed', 'Closed', 'closed', 'Active', 'active'];
+  } else if (lower.includes('pending')) {
+    preferred = ['Pending', 'pending', 'Processing', 'processing', 'In Progress', 'in_progress', 'Active', 'active'];
+  } else if (lower === 'on hold') {
+    preferred = ['On Hold', 'on_hold', 'Pending', 'pending', 'Active', 'active'];
+  } else if (lower === 'registered') {
+    preferred = ['Registered', 'registered', 'Completed', 'completed', 'Active', 'active'];
+  } else if (lower === 'processing' || lower === 'under preparation' || lower === 'sent for registration') {
+    preferred = ['Processing', 'processing', 'In Progress', 'in_progress', 'Active', 'active', 'Pending', 'pending'];
+  } else {
+    preferred = ['Active', 'active', 'Processing', 'processing', 'In Progress', 'in_progress', 'Pending', 'pending'];
+  }
+
+  const allDefaults = [
+    'Active',
+    'active',
+    'Processing',
+    'processing',
+    'Pending',
+    'pending',
+    'In Progress',
+    'in_progress',
+    'Registered',
+    'registered',
+    'Completed',
+    'completed',
+    'Discharged',
+    'discharged',
+    'On Hold',
+    'on_hold',
+    'Closed',
+    'closed',
+  ];
+
+  const seen = new Set<string>();
+  const initialVal = String(requestedStatus || '').trim();
+  const queue: string[] = [];
+  for (const candidate of [...preferred, ...allDefaults]) {
+    if (candidate === initialVal) continue;
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      queue.push(candidate);
+    }
+  }
+  return queue;
+}
+
 function normalizeServerPbMortgageRecord(rawRow: any, fallbackBankName = 'Centenary Bank'): Record<string, any> {
   const meta = parseServerMortgageMetadata(rawRow?.metadata);
   const bankSpecific = {
@@ -2593,7 +2693,12 @@ function normalizeServerPbMortgageRecord(rawRow: any, fallbackBankName = 'Centen
     ...meta,
     ...rawRow,
   };
-  if (meta.status && ['active', 'pending', 'in_progress', 'completed', 'Active'].includes(String(rawRow?.status || ''))) {
+  if (
+    meta.status &&
+    ['active', 'pending', 'in_progress', 'completed', 'processing', 'registered', 'discharged', 'on_hold', 'closed', 'Active'].includes(
+      String(rawRow?.status || '')
+    )
+  ) {
     merged.status = meta.status;
   }
   const targetBank = merged.client_bank_name || merged.bank_name || fallbackBankName;
@@ -2623,6 +2728,9 @@ function normalizeServerPbMortgageRecord(rawRow: any, fallbackBankName = 'Centen
     (merged.created ? new Date(merged.created).getFullYear() : 0) ||
     new Date().getFullYear();
 
+  const resolvedMortgageNo = resolveServerMortgageNo(merged);
+  const resolvedStatus = normalizeServerMortgageStatus(merged.status, Boolean(merged.date_of_return));
+
   return {
     ...merged,
     client_bank_name: targetBank,
@@ -2638,8 +2746,9 @@ function normalizeServerPbMortgageRecord(rawRow: any, fallbackBankName = 'Centen
     firm_branch_station: firmBranch,
     branch_name: firmBranch,
     branch_id: String(merged.branch_id || merged.branchId || '').trim(),
-    rim_no: String(merged.rim_no || merged.file_number || merged.title_no || '').trim(),
-    file_number: String(merged.file_number || merged.rim_no || merged.title_no || '').trim(),
+    mortgage_no: resolvedMortgageNo,
+    rim_no: String(merged.rim_no || resolvedMortgageNo || merged.file_number || merged.title_no || '').trim(),
+    file_number: String(merged.file_number || resolvedMortgageNo || merged.rim_no || merged.title_no || '').trim(),
     property_description: String(merged.property_description || merged.description || merged.title_no || '').trim(),
     description: String(merged.description || merged.property_description || merged.title_no || '').trim(),
     loan_amount: loanAmount,
@@ -2648,7 +2757,7 @@ function normalizeServerPbMortgageRecord(rawRow: any, fallbackBankName = 'Centen
     record_year: recordYear,
     month_sheet: String(merged.month_sheet || '').trim(),
     comments: String(merged.comments || merged.notes || '').trim(),
-    status: String(merged.status || (merged.date_of_return ? 'Completed / Cleared' : 'Active / Processing')).trim(),
+    status: resolvedStatus,
     created_at: merged.created_at || merged.created,
     updated_at: merged.updated_at || merged.updated,
   };
@@ -2660,13 +2769,20 @@ function buildServerPbMortgagePayload(r: any): Record<string, any> {
   const dateOfReceipt =
     normalizeServerDateValue(normalized.date_of_receipt || normalized.instruction_date) ||
     new Date().toISOString().slice(0, 10);
-  const statusVal = String(
-    normalized.status || (normalized.date_of_return ? 'Completed / Cleared' : 'Active / Processing')
-  ).trim();
+  const statusVal = normalizeServerMortgageStatus(normalized.status, Boolean(normalized.date_of_return));
   const stageVal = String(normalized.stage || normalized.perfection_stage || statusVal).trim();
+  const mortgageNo = resolveServerMortgageNo(normalized);
+  const borrowerName = String(normalized.borrower_name || normalized.client_name || normalized.mortgagor_name || '').trim();
 
   const metadata: Record<string, any> = {
     ...normalized,
+    borrower_name: borrowerName,
+    client_name: borrowerName,
+    mortgagor_name: borrowerName,
+    mortgage_no: mortgageNo,
+    rim_no: String(normalized.rim_no || mortgageNo).trim(),
+    file_number: String(normalized.file_number || mortgageNo).trim(),
+    status: statusVal,
   };
   delete metadata.id;
   delete metadata.collectionId;
@@ -2679,7 +2795,8 @@ function buildServerPbMortgagePayload(r: any): Record<string, any> {
   return {
     bank_name: normalized.bank_name,
     client_bank_name: normalized.client_bank_name,
-    borrower_name: normalized.client_name || normalized.borrower_name || '',
+    borrower_name: borrowerName,
+    mortgage_no: mortgageNo,
     bank_branch: normalized.bank_branch_station || '',
     branch: normalized.bank_branch_station || '',
     branch_name: isCentenary ? '' : normalized.firm_branch_station || '',
@@ -2687,7 +2804,7 @@ function buildServerPbMortgagePayload(r: any): Record<string, any> {
     facility_amount: Number(normalized.loan_amount || 0),
     currency: String(normalized.currency || 'UGX').trim() || 'UGX',
     instruction_date: dateOfReceipt ? `${dateOfReceipt} 00:00:00.000Z` : '',
-    title_no: String(normalized.title_no || normalized.rim_no || normalized.file_number || '').trim(),
+    title_no: String(normalized.title_no || normalized.title_deed_no || mortgageNo || '').trim(),
     stage: stageVal,
     status: statusVal,
     notes: String(normalized.comments || normalized.notes || '').trim(),
@@ -2704,11 +2821,11 @@ async function pbWriteMortgageWithFieldPruning(
 ): Promise<{ ok: boolean; status: number; data: any | null; error?: string }> {
   const attemptWithToken = async (token: string) => {
     let attemptBody: Record<string, any> = { ...body };
-    const statusFallbackQueue = ['active', 'pending', 'in_progress', 'completed', 'Active'];
+    const statusFallbackQueue = buildServerStatusFallbackQueue(attemptBody.status);
     let statusFallbackIdx = 0;
 
     let res = await pbRequest<any>(endpoint, { method, token, body: attemptBody });
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
       if (res.ok || res.status !== 400 || !res.data?.data || typeof res.data.data !== 'object') {
         break;
       }
@@ -2717,9 +2834,14 @@ async function pbWriteMortgageWithFieldPruning(
       let changed = false;
       const pruned = { ...attemptBody };
       for (const field of rejectedFields) {
-        if (field === 'status' && statusFallbackIdx < statusFallbackQueue.length) {
-          pruned.status = statusFallbackQueue[statusFallbackIdx++];
-          changed = true;
+        if (field === 'status') {
+          if (statusFallbackIdx < statusFallbackQueue.length) {
+            pruned.status = statusFallbackQueue[statusFallbackIdx++];
+            changed = true;
+          } else if ('status' in pruned) {
+            delete pruned.status;
+            changed = true;
+          }
         } else if (
           field === 'instruction_date' &&
           typeof pruned.instruction_date === 'string' &&
@@ -2727,7 +2849,12 @@ async function pbWriteMortgageWithFieldPruning(
         ) {
           pruned.instruction_date = pruned.instruction_date.replace('T', ' ');
           changed = true;
-        } else if (field !== 'borrower_name' && field !== 'metadata' && field in pruned) {
+        } else if (
+          field !== 'borrower_name' &&
+          field !== 'mortgage_no' &&
+          field !== 'metadata' &&
+          field in pruned
+        ) {
           delete pruned[field];
           changed = true;
         }
@@ -3010,8 +3137,22 @@ app.post('/api/mortgages', async (req: Request, res: Response) => {
     ).trim();
 
     let id = payload.id || `mort-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const clientName = payload.client_name || payload.mortgagor_name || payload.borrower_name || payload.name || '';
+    const clientName = String(
+      payload.borrower_name || payload.client_name || payload.mortgagor_name || payload.name || ''
+    ).trim();
+    const mortgageNo = resolveServerMortgageNo(payload);
+    const missingFields: string[] = [];
+    if (!clientName) missingFields.push('borrower_name: Cannot be blank.');
+    if (!mortgageNo) missingFields.push('mortgage_no: Cannot be blank.');
+    if (missingFields.length > 0) {
+      return res.status(400).json({
+        success: false,
+        error: missingFields.join(' '),
+      });
+    }
+
     const firmBranchLabel = isCentenary ? '' : rawFirmBranchName || resolvedFirmBranch.name;
+    const normalizedStatus = normalizeServerMortgageStatus(payload.status, Boolean(payload.date_of_return));
 
     let newRecord: Record<string, any> = {
       ...payload,
@@ -3021,6 +3162,10 @@ app.post('/api/mortgages', async (req: Request, res: Response) => {
       client_name: clientName,
       mortgagor_name: clientName,
       borrower_name: clientName,
+      mortgage_no: mortgageNo,
+      rim_no: String(payload.rim_no || mortgageNo).trim(),
+      file_number: String(payload.file_number || mortgageNo).trim(),
+      status: normalizedStatus,
       bank_branch_station: rawBankBranch,
       bank_branch: rawBankBranch,
       client_branch_location: rawBankBranch,
@@ -3034,6 +3179,7 @@ app.post('/api/mortgages', async (req: Request, res: Response) => {
 
     // Mirror to PocketBase `mortgage_cases` if not already saved directly by client
     let cloudSaved = clientCloudSaved && isValidPbRecordIdServer(id);
+    let cloudError: string | undefined;
     if (!cloudSaved) {
       const verifiedSessionActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
       const suToken = verifiedSessionActor ? await getPbSuperuserToken() : null;
@@ -3067,6 +3213,8 @@ app.post('/api/mortgages', async (req: Request, res: Response) => {
         id = String(pbRes.data.id);
         newRecord = normalizeServerPbMortgageRecord({ ...newRecord, ...pbRes.data, id }, targetBank);
         cloudSaved = true;
+      } else if (!pbRes.ok) {
+        cloudError = formatServerPbError(pbRes, 'Central database write failed.');
       }
     }
 
@@ -3092,7 +3240,10 @@ app.post('/api/mortgages', async (req: Request, res: Response) => {
       success: true,
       data: newRecord,
       cloudSaved,
-      message: 'Mortgage record saved successfully.',
+      cloudError,
+      message: cloudSaved
+        ? 'Mortgage record saved and synced to central database.'
+        : 'Mortgage record saved to server register.',
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -3358,7 +3509,7 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
       const alreadySavedToPb = Boolean(r._clientCloudSaved) && isValidPbRecordIdServer(r.id);
 
       let id = r.id || `mort-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
-      const clientName = String(r.client_name || r.mortgagor_name || r.borrower_name || r.name || 'Unknown Client').trim();
+      const clientName = String(r.borrower_name || r.client_name || r.mortgagor_name || r.name || '').trim();
       const targetBank = r.bank_name || r.client_bank_name || bank_name || 'Centenary Bank';
       const isCentenary = String(targetBank).trim().toLowerCase() === 'centenary bank';
       const bankBranchName = String(
@@ -3374,7 +3525,7 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
         : resolveCanonicalBranch(r.branch_id || r.branchId, rawFirmBranchName);
       const loanAmount = Number(r.loan_amount ?? r.facility_amount ?? 0) || 0;
       const grandTotal = Number(r.grand_total) || 0;
-      const rimNo = String(r.rim_no || r.file_number || '').trim();
+      const mortgageNo = resolveServerMortgageNo(r);
       const propDesc = String(r.property_description || r.description || r.property || '').trim();
       const comments = String(r.comments || r.notes || '').trim();
       const sourceSheet = String(r.source_sheet || 'Bulk Import').trim();
@@ -3382,6 +3533,20 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
       const recordYear = Number(r.record_year) || new Date().getFullYear();
       const regVal = Number(r.registration_fee ?? r.registration ?? 0);
       const otherVal = Number(r.other_fees ?? r.other_disbursements ?? r.other ?? 0);
+      const normalizedStatus = normalizeServerMortgageStatus(r.status, Boolean(r.date_of_return));
+
+      const rowMissing: string[] = [];
+      if (!clientName) rowMissing.push('borrower_name: Cannot be blank.');
+      if (!mortgageNo) rowMissing.push('mortgage_no: Cannot be blank.');
+      if (rowMissing.length > 0) {
+        pbFailedCount += 1;
+        pbErrors.push({
+          rowIndex,
+          clientName: clientName || `Row ${rowIndex}`,
+          error: rowMissing.join(' | '),
+        });
+        continue;
+      }
 
       const { _clientCloudSaved, _rowIndex, _hasUuid, ...cleanIncoming } = r;
 
@@ -3401,8 +3566,9 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
         firm_branch_station: isCentenary ? '' : rawFirmBranchName || resolvedFirmBranch.name,
         branch_id: isCentenary ? '' : resolvedFirmBranch.id,
         branch_name: isCentenary ? '' : rawFirmBranchName || resolvedFirmBranch.name,
-        file_number: rimNo || `MORT-${Date.now().toString().slice(-5)}`,
-        rim_no: rimNo,
+        mortgage_no: mortgageNo,
+        file_number: String(r.file_number || mortgageNo).trim(),
+        rim_no: String(r.rim_no || mortgageNo).trim(),
         borrower_name: clientName,
         mortgagor_name: clientName,
         client_name: clientName,
@@ -3428,7 +3594,7 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
         property_description: propDesc,
         description: propDesc,
         department: r.department || 'Banking & Securities',
-        status: r.status || (r.date_of_return ? 'Completed / Cleared' : 'Active / Processing'),
+        status: normalizedStatus,
         comments,
         created_at: r.created_at || now,
         updated_at: now,

@@ -12,7 +12,11 @@ import {
   Landmark,
   Lock,
 } from 'lucide-react';
-import { MortgageService, DEFAULT_BANKS } from '../../../services/mortgageService';
+import {
+  MortgageService,
+  DEFAULT_BANKS,
+  normalizeMortgageStatus,
+} from '../../../services/mortgageService';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -114,7 +118,11 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
 
   // Bank of Baroda Specific Fields
   const [barodaAccountNo, setBarodaAccountNo] = useState<string>(
-    initialRecord?.baroda_account_no || bsd.baroda_account_no || initialRecord?.rim_no || ''
+    initialRecord?.baroda_account_no ||
+      bsd.baroda_account_no ||
+      initialRecord?.mortgage_no ||
+      initialRecord?.rim_no ||
+      ''
   );
   const [schemeCode, setSchemeCode] = useState<string>(
     initialRecord?.scheme_code || bsd.scheme_code || ''
@@ -157,7 +165,9 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
   const [loanAmount, setLoanAmount] = useState<string>(() => numVal(initialRecord?.loan_amount));
 
   // Status & Dates
-  const [status, setStatus] = useState<string>(initialRecord?.status || 'Active / Processing');
+  const [status, setStatus] = useState<string>(() =>
+    normalizeMortgageStatus(initialRecord?.status, Boolean(initialRecord?.date_of_return))
+  );
   const [dateOfPayment, setDateOfPayment] = useState<string>(
     (initialRecord?.date_of_payment || '').slice(0, 10)
   );
@@ -193,6 +203,7 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ borrower_name?: string; mortgage_no?: string }>({});
 
   const calculatedDisb = useMemo(
     () =>
@@ -217,6 +228,7 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
+    setFieldErrors({});
 
     if (!isStrictSuper) {
       const msg = 'Restricted: Bank of Baroda is currently limited to Super Admin access.';
@@ -232,8 +244,19 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
       return;
     }
 
-    if (!clientName.trim()) {
-      setErrorMessage('Mortgagor / Account Holder Name is required.');
+    const trimmedBorrower = clientName.trim();
+    const mortgageNo = barodaAccountNo.trim() || sanctionLetterRef.trim();
+    const nextFieldErrors: { borrower_name?: string; mortgage_no?: string } = {};
+    if (!trimmedBorrower) {
+      nextFieldErrors.borrower_name = 'Mortgagor / Account Holder Name is required.';
+    }
+    if (!mortgageNo) {
+      nextFieldErrors.mortgage_no =
+        'Baroda Account No. or Sanction Letter Ref (Mortgage No.) is required.';
+    }
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setErrorMessage(Object.values(nextFieldErrors).join(' '));
       return;
     }
 
@@ -272,6 +295,8 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
       ura_prn: uraPrn.trim(),
     };
 
+    const normalizedStatus = normalizeMortgageStatus(status, Boolean(dateOfReturn));
+
     const payload: Record<string, any> = {
       bank_name: 'Bank of Baroda',
       client_bank_name: 'Bank of Baroda',
@@ -288,11 +313,12 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
       firm_branch_station: effectiveFirmName,
       branch_name: effectiveFirmName,
       branch_id: effectiveFirmMeta.id,
-      client_name: clientName.trim(),
-      mortgagor_name: clientName.trim(),
-      borrower_name: clientName.trim(),
-      rim_no: barodaAccountNo.trim() || sanctionLetterRef.trim(),
-      file_number: sanctionLetterRef.trim() || barodaAccountNo.trim(),
+      client_name: trimmedBorrower,
+      mortgagor_name: trimmedBorrower,
+      borrower_name: trimmedBorrower,
+      mortgage_no: mortgageNo,
+      rim_no: mortgageNo,
+      file_number: sanctionLetterRef.trim() || mortgageNo,
       baroda_account_no: barodaAccountNo.trim(),
       scheme_code: schemeCode.trim(),
       sanction_letter_ref: sanctionLetterRef.trim(),
@@ -315,7 +341,7 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
       vat_18: effectiveVat,
       vat: effectiveVat,
       grand_total: effectiveGrand,
-      status: status,
+      status: normalizedStatus,
       comments: comments.trim(),
       notes: comments.trim(),
       source_sheet: isEdit ? initialRecord?.source_sheet || 'Baroda Entry' : 'Baroda Entry',
@@ -338,9 +364,22 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
         return;
       }
 
+      if (res.cloudSaved === false) {
+        const warningText =
+          res.cloudError ||
+          'Record saved to firm server, but central database sync failed. Please check the error details and retry.';
+        setErrorMessage(warningText);
+        showCleanMessage(warningText, 'warning');
+        onSuccess(res.data || payload, {
+          cloudSaved: false,
+          cloudError: res.cloudError,
+        });
+        return;
+      }
+
       const successText = isEdit
-        ? 'Bank of Baroda mortgage record updated successfully.'
-        : 'Bank of Baroda mortgage record saved successfully.';
+        ? 'Bank of Baroda mortgage record updated and synced to the central database.'
+        : 'Bank of Baroda mortgage record saved and synced to the central database.';
       setSuccessMessage(successText);
       showCleanMessage(successText, 'success');
       onSuccess(res.data || payload, {
@@ -509,15 +548,29 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Baroda Account No.
+                    Baroda Account / Mortgage No. *
                   </label>
                   <input
                     type="text"
                     placeholder="e.g. 95010400001829"
                     value={barodaAccountNo}
-                    onChange={(e) => setBarodaAccountNo(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-orange-500 focus:outline-none"
+                    onChange={(e) => {
+                      setBarodaAccountNo(e.target.value);
+                      if (fieldErrors.mortgage_no) {
+                        setFieldErrors((prev) => ({ ...prev, mortgage_no: undefined }));
+                      }
+                    }}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:outline-none ${
+                      fieldErrors.mortgage_no
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-orange-500'
+                    }`}
                   />
+                  {fieldErrors.mortgage_no && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                      {fieldErrors.mortgage_no}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -539,8 +592,17 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
                     type="text"
                     placeholder="e.g. BOB/KLA/ADV/2026/118"
                     value={sanctionLetterRef}
-                    onChange={(e) => setSanctionLetterRef(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-orange-500 focus:outline-none"
+                    onChange={(e) => {
+                      setSanctionLetterRef(e.target.value);
+                      if (fieldErrors.mortgage_no) {
+                        setFieldErrors((prev) => ({ ...prev, mortgage_no: undefined }));
+                      }
+                    }}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:outline-none ${
+                      fieldErrors.mortgage_no
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-orange-500'
+                    }`}
                   />
                 </div>
 
@@ -622,9 +684,23 @@ export const BarodaMortgageForm: React.FC<DedicatedBankFormProps> = ({
                     required
                     placeholder="Full legal name of borrower / corporate entity"
                     value={clientName}
-                    onChange={(e) => setClientName(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none"
+                    onChange={(e) => {
+                      setClientName(e.target.value);
+                      if (fieldErrors.borrower_name) {
+                        setFieldErrors((prev) => ({ ...prev, borrower_name: undefined }));
+                      }
+                    }}
+                    className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:outline-none ${
+                      fieldErrors.borrower_name
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-orange-500'
+                    }`}
                   />
+                  {fieldErrors.borrower_name && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                      {fieldErrors.borrower_name}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">

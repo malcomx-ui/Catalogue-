@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { FileSpreadsheet, AlertTriangle, Copy, Check, X, Plus } from 'lucide-react';
-import { MortgageService, BankSummary, DEFAULT_BANKS, MONTHS, MORTGAGE_RLS_FIX_SQL } from '../services/mortgageService';
+import { FileSpreadsheet, AlertTriangle, X, Plus } from 'lucide-react';
+import { MortgageService, BankSummary, DEFAULT_BANKS, MONTHS } from '../services/mortgageService';
 import { ImportMortgagesModal } from '../components/ImportMortgagesModal';
 import { AddMortgageModal } from '../components/AddMortgageModal';
 import { hasIndependentModule, isSuperAdminOnlyBank } from '../components/mortgages/banks/bankConfigs';
@@ -30,7 +30,6 @@ export const BankHubPage: React.FC<{
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [cloudRlsNotice, setCloudRlsNotice] = useState<string | null>(null);
-  const [copiedSql, setCopiedSql] = useState(false);
 
   const activeBranchId = userPermissions?.canViewAllBranches
     ? selectedBranchFilter

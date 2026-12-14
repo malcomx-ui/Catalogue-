@@ -194,7 +194,7 @@ export const IMBankReportModule: React.FC<BankReportModuleProps> = ({
         Number(r.legal_fees || 0),
         Number(r.vat_18 ?? r.vat ?? 0),
         Number(r.grand_total || 0),
-        r.status || 'Active / Processing',
+        r.status || 'Active',
       ];
     });
     const suffix = `${selectedMonth}_${selectedYear}`.toLowerCase();
@@ -502,7 +502,7 @@ export const IMBankReportModule: React.FC<BankReportModuleProps> = ({
                         {formatUGX(r.grand_total, true)}
                       </td>
                       <td className="py-3 px-3">
-                        <StatusBadge size="xs" status={r.status || 'Active / Processing'} />
+                        <StatusBadge size="xs" status={r.status || 'Active'} />
                       </td>
                     </tr>
                   );

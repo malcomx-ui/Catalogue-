@@ -39,15 +39,16 @@ const DEPARTMENTS = [
 ];
 
 const STATUSES = [
-  'Active / Processing',
-  'Completed / Cleared',
+  'Active',
+  'Processing',
+  'Completed',
   'Pending Valuation',
   'On Hold',
   'Under Preparation',
   'Sent for Registration',
   'Registered',
   'Pending Release',
-  'Released / Discharged',
+  'Discharged',
 ];
 
 export const MortgageFilterBar: React.FC<MortgageFilterBarProps> = ({

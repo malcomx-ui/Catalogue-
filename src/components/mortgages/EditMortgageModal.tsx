@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { safePbGetFullList } from '../../lib/pocketbase';
-import { MortgageService, DEFAULT_BANKS } from '../../services/mortgageService';
+import { MortgageService, DEFAULT_BANKS, normalizeMortgageStatus } from '../../services/mortgageService';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -96,7 +96,7 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
   const [mortgagorName, setMortgagorName] = useState(
     record?.client_name || record?.mortgagor_name || record?.borrower_name || ''
   );
-  const [rimNo, setRimNo] = useState(record?.rim_no || record?.file_number || '');
+  const [rimNo, setRimNo] = useState(record?.mortgage_no || record?.rim_no || record?.file_number || '');
   // 1) Bank Branch Station (Lending Bank Handling Branch - e.g. Centenary Bank Kamwenge Branch)
   const [bankBranchStation, setBankBranchStation] = useState(
     record?.bank_branch_station ??
@@ -110,7 +110,10 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
     record?.property_description || record?.description || record?.title_deed_no || ''
   );
   const [loanAmount, setLoanAmount] = useState<number | ''>(record?.loan_amount ?? '');
-  const [status, setStatus] = useState<string>(record?.status || 'Active / Processing');
+  const [status, setStatus] = useState<string>(() =>
+    normalizeMortgageStatus(record?.status, Boolean(record?.date_of_return))
+  );
+  const [fieldErrors, setFieldErrors] = useState<{ borrower_name?: string; mortgage_no?: string }>({});
 
   // Dates
   const [dateOfReceipt, setDateOfReceipt] = useState<string>(
@@ -296,21 +299,39 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
       return;
     }
 
+    const trimmedBorrower = mortgagorName.trim();
+    const trimmedRim = rimNo.trim();
+    const nextFieldErrors: { borrower_name?: string; mortgage_no?: string } = {};
+    if (!trimmedBorrower) {
+      nextFieldErrors.borrower_name = 'Mortgagor / Borrower Name is required.';
+    }
+    if (!trimmedRim) {
+      nextFieldErrors.mortgage_no = 'Mortgage / RIM No. is required.';
+    }
+    setFieldErrors(nextFieldErrors);
+    if (Object.keys(nextFieldErrors).length > 0) {
+      const msg = Object.values(nextFieldErrors).join(' ');
+      setError(msg);
+      return;
+    }
+
     setLoading(true);
 
     const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(assignedLawyerId);
     const trimmedBankBranch = bankBranchStation.trim();
+    const normalizedStatus = normalizeMortgageStatus(status, Boolean(dateOfReturn));
 
     const updatePayload: Record<string, any> = {
       bank_name: bankNameField,
       client_bank_name: bankNameField,
       record_year: recordYear ? parseInt(String(recordYear), 10) : new Date().getFullYear(),
       month_sheet: monthSheet || MONTHS[new Date().getMonth()],
-      client_name: mortgagorName.trim(),
-      borrower_name: mortgagorName.trim(),
-      mortgagor_name: mortgagorName.trim(),
-      rim_no: rimNo.trim(),
-      file_number: rimNo.trim() || record.file_number,
+      client_name: trimmedBorrower,
+      borrower_name: trimmedBorrower,
+      mortgagor_name: trimmedBorrower,
+      mortgage_no: trimmedRim,
+      rim_no: trimmedRim,
+      file_number: trimmedRim || record.file_number,
       bank_branch_station: trimmedBankBranch,
       bank_branch: trimmedBankBranch,
       client_branch_location: trimmedBankBranch,
@@ -321,7 +342,7 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
       property_description: propertyDescription.trim(),
       title_deed_no: propertyDescription.trim(),
       loan_amount: Number(loanAmount) || 0,
-      status: status,
+      status: normalizedStatus,
       department: department,
       assigned_lawyer_id: isUUID ? assignedLawyerId : null,
       assigned_lawyer_name: assignedLawyerName.trim(),
@@ -364,9 +385,11 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
       const savedRecord = res.data || { ...record, ...updatePayload, id: record.id };
       showCleanMessage(
         res.cloudSaved
-          ? 'Mortgage record updated and synced to Supabase.'
+          ? 'Mortgage record updated and synced to the central database.'
+          : res.cloudError
+          ? `Mortgage updated locally, but central sync failed: ${res.cloudError}`
           : 'Mortgage record updated in workstation register.',
-        'success'
+        res.cloudSaved ? 'success' : 'warning'
       );
       onSuccess(savedRecord, {
         cloudSaved: res.cloudSaved,
@@ -575,19 +598,50 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
                     type="text"
                     required
                     value={mortgagorName}
-                    onChange={(e) => setMortgagorName(e.target.value)}
-                    className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-lg p-2 focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                    onChange={(e) => {
+                      setMortgagorName(e.target.value);
+                      if (fieldErrors.borrower_name) {
+                        setFieldErrors((prev) => ({ ...prev, borrower_name: undefined }));
+                      }
+                    }}
+                    aria-invalid={Boolean(fieldErrors.borrower_name)}
+                    className={`w-full border bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-lg p-2 focus:ring-1 focus:outline-none ${
+                      fieldErrors.borrower_name
+                        ? 'border-rose-500 ring-1 ring-rose-400 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
+                    }`}
                   />
+                  {fieldErrors.borrower_name && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                      {fieldErrors.borrower_name}
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">RIM No. / Customer ID</label>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Mortgage / RIM No. *</label>
                   <input
                     type="text"
+                    required
                     value={rimNo}
-                    onChange={(e) => setRimNo(e.target.value)}
-                    className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-lg p-2 focus:ring-1 focus:ring-blue-500 focus:outline-none font-mono tabular-nums"
+                    onChange={(e) => {
+                      setRimNo(e.target.value);
+                      if (fieldErrors.mortgage_no) {
+                        setFieldErrors((prev) => ({ ...prev, mortgage_no: undefined }));
+                      }
+                    }}
+                    aria-invalid={Boolean(fieldErrors.mortgage_no)}
+                    className={`w-full border bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-lg p-2 focus:ring-1 focus:outline-none font-mono tabular-nums ${
+                      fieldErrors.mortgage_no
+                        ? 'border-rose-500 ring-1 ring-rose-400 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
+                    }`}
                   />
+                  {fieldErrors.mortgage_no && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                      {fieldErrors.mortgage_no}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -660,15 +714,16 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
                     onChange={(e) => setStatus(e.target.value)}
                     className="w-full border border-slate-300 dark:border-slate-700 rounded-lg p-2 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500 font-medium"
                   >
-                    <option value="Active / Processing">Active / Processing</option>
-                    <option value="Completed / Cleared">Completed / Cleared</option>
+                    <option value="Active">Active</option>
+                    <option value="Processing">Processing</option>
+                    <option value="Completed">Completed</option>
                     <option value="Pending Valuation">Pending Valuation</option>
                     <option value="On Hold">On Hold</option>
                     <option value="Under Preparation">Under Preparation</option>
                     <option value="Sent for Registration">Sent for Registration</option>
                     <option value="Registered">Registered (Custody Safe)</option>
                     <option value="Pending Release">Pending Release</option>
-                    <option value="Released / Discharged">Released / Discharged</option>
+                    <option value="Discharged">Discharged</option>
                   </select>
                 </div>
 

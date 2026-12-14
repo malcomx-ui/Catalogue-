@@ -10,7 +10,13 @@ import {
   Loader2,
   Lock,
 } from 'lucide-react';
-import { MortgageService, DEFAULT_BANKS, MONTHS } from '../../services/mortgageService';
+import {
+  MortgageService,
+  DEFAULT_BANKS,
+  MONTHS,
+  validateMortgageRequiredFields,
+  normalizeMortgageStatus,
+} from '../../services/mortgageService';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -145,6 +151,40 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
     isGlobalAdmin,
   ]);
 
+  const { validRecords, invalidRecords } = useMemo(() => {
+    const valid: any[] = [];
+    const invalid: Array<{ record: any; rowNum: number; missing: string[] }> = [];
+    parsedRecords.forEach((rec, idx) => {
+      const check = validateMortgageRequiredFields(rec);
+      const rowNum = Number(rec?._sourceRowNumber || idx + 1);
+      if (check.errors.length > 0) {
+        const missing: string[] = [];
+        if (check.fieldErrors.borrower_name) missing.push('Borrower Name');
+        if (check.fieldErrors.mortgage_no) missing.push('Mortgage / RIM No.');
+        invalid.push({ record: rec, rowNum, missing });
+      } else {
+        valid.push(rec);
+      }
+    });
+    return { validRecords: valid, invalidRecords: invalid };
+  }, [parsedRecords]);
+
+  const previewRows = useMemo(() => {
+    // Surface incomplete rows first so users immediately see highlighted validation issues
+    const invalidPreview = invalidRecords.slice(0, 4).map((item) => ({
+      rec: item.record,
+      rowNum: item.rowNum,
+      missing: item.missing,
+    }));
+    const remainingSlots = Math.max(0, 6 - invalidPreview.length);
+    const validPreview = validRecords.slice(0, remainingSlots).map((rec, idx) => ({
+      rec,
+      rowNum: Number(rec?._sourceRowNumber || idx + 1),
+      missing: [] as string[],
+    }));
+    return [...invalidPreview, ...validPreview];
+  }, [validRecords, invalidRecords]);
+
   const handleFileLoad = async (file: File) => {
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -211,16 +251,23 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
     }
 
     if (parsedRecords.length === 0) {
-      setErrorMsg('No valid mortgage rows with a Client Name were detected in the selected sheet.');
+      setErrorMsg('No mortgage rows were detected in the selected sheet.');
+      return;
+    }
+
+    if (validRecords.length === 0) {
+      setErrorMsg(
+        `Cannot import: all ${invalidRecords.length} detected row(s) are missing a required Borrower Name or Mortgage / RIM No. Please update the highlighted columns in your file and re-upload.`
+      );
       return;
     }
 
     setImporting(true);
-    setProgressMsg(`Importing ${parsedRecords.length} records into ${selectedBank} (${selectedMonth} ${recordYear})...`);
+    setProgressMsg(`Importing ${validRecords.length} valid records into ${selectedBank} (${selectedMonth} ${recordYear})...`);
 
     try {
       const result = await MortgageService.importExcelMortgages(
-        parsedRecords,
+        validRecords,
         selectedBank,
         (msg) => setProgressMsg(msg),
         currentUser,
@@ -473,7 +520,7 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <span className="font-bold text-slate-800 dark:text-slate-100 block tabular-nums">
-                    Workbook Preview ({parsedRecords.length} valid records)
+                    Workbook Preview ({validRecords.length} valid{invalidRecords.length > 0 ? `, ${invalidRecords.length} incomplete` : ''} of {parsedRecords.length} rows)
                   </span>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
                     Destination: <strong className="text-emerald-700 dark:text-emerald-400">{selectedBank}</strong> ·{' '}
@@ -503,15 +550,36 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
                 )}
               </div>
 
+              {invalidRecords.length > 0 && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold">
+                      {invalidRecords.length} row(s) are missing required Borrower Name or Mortgage / RIM No.
+                    </div>
+                    <div className="text-[11px] opacity-90">
+                      Incomplete rows (e.g. Row{' '}
+                      {invalidRecords
+                        .slice(0, 4)
+                        .map((item) => `${item.rowNum} [${item.missing.join(', ')}]`)
+                        .join('; ')}
+                      {invalidRecords.length > 4 ? ` + ${invalidRecords.length - 4} more` : ''}) are highlighted below and will be blocked from saving.
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {parsedRecords.length > 0 ? (
                 <div className="w-full max-w-full overflow-x-auto overscroll-x-contain border border-slate-200/80 dark:border-slate-800 rounded-2xl">
                   <table className="w-full min-w-max text-left text-[11px] border-collapse">
                     <thead className="bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-slate-800">
                       <tr className="divide-x divide-slate-200/60 dark:divide-slate-800 whitespace-nowrap">
-                        <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Client Name</th>
+                        <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Row</th>
+                        <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Client / Borrower Name *</th>
+                        <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Mortgage / RIM No. *</th>
+                        <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Status</th>
                         <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Bank Branch Station</th>
                         <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Firm Office (MK)</th>
-                        <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">RIM No.</th>
                         <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Property Description</th>
                         <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap text-right">Loan Amount</th>
                         <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap text-right">Disbursements</th>
@@ -522,44 +590,76 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
-                      {parsedRecords.slice(0, 5).map((rec, i) => (
-                        <tr key={i} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 divide-x divide-slate-100/70 dark:divide-slate-800/70 whitespace-nowrap">
-                          <td className="py-2.5 px-3.5 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">{rec.client_name}</td>
-                          <td className="py-2.5 px-3.5 whitespace-nowrap">{rec.bank_branch_station || rec.branch || '-'}</td>
-                          <td className="py-2.5 px-3.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">{rec.firm_branch_station || firmBranchStation}</td>
-                          <td className="py-2.5 px-3.5 font-mono tabular-nums whitespace-nowrap">{rec.rim_no || '-'}</td>
-                          <td className="py-2.5 px-3.5 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                            {rec.property_description || '-'}
-                          </td>
-                          <td className="py-2.5 px-3.5 font-mono tabular-nums text-right whitespace-nowrap">
-                            UGX {Number(rec.loan_amount || 0).toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3.5 font-mono tabular-nums text-right whitespace-nowrap">
-                            UGX {Number(rec.total_disbursements || 0).toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3.5 font-mono tabular-nums text-right whitespace-nowrap">
-                            UGX {Number(rec.legal_fees || 0).toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3.5 font-mono tabular-nums text-right whitespace-nowrap">
-                            UGX {Number(rec.vat_18 || 0).toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3.5 font-mono tabular-nums text-right font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
-                            UGX {Number(rec.grand_total || 0).toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3.5 text-slate-600 dark:text-slate-400 whitespace-nowrap">{rec.comments || '-'}</td>
-                        </tr>
-                      ))}
+                      {previewRows.map(({ rec, rowNum, missing }, i) => {
+                        const isInvalidRow = missing.length > 0;
+                        const missingName = !String(rec.borrower_name || rec.client_name || '').trim();
+                        const missingRef = !String(rec.mortgage_no || rec.rim_no || '').trim();
+                        return (
+                          <tr
+                            key={`${rowNum}-${i}`}
+                            className={`divide-x divide-slate-100/70 dark:divide-slate-800/70 whitespace-nowrap ${
+                              isInvalidRow
+                                ? 'bg-rose-50/70 dark:bg-rose-950/30'
+                                : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
+                            }`}
+                          >
+                            <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500 whitespace-nowrap">{rowNum}</td>
+                            <td
+                              className={`py-2.5 px-3.5 font-semibold whitespace-nowrap ${
+                                missingName
+                                  ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {missingName ? 'Missing Borrower Name' : rec.borrower_name || rec.client_name}
+                            </td>
+                            <td
+                              className={`py-2.5 px-3.5 font-mono tabular-nums whitespace-nowrap ${
+                                missingRef
+                                  ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40 font-semibold'
+                                  : ''
+                              }`}
+                            >
+                              {missingRef ? 'Missing Mortgage / RIM No.' : rec.mortgage_no || rec.rim_no}
+                            </td>
+                            <td className="py-2.5 px-3.5 whitespace-nowrap font-medium text-slate-700 dark:text-slate-200">
+                              {normalizeMortgageStatus(rec.status, Boolean(rec.date_of_return))}
+                            </td>
+                            <td className="py-2.5 px-3.5 whitespace-nowrap">{rec.bank_branch_station || rec.branch || '-'}</td>
+                            <td className="py-2.5 px-3.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">{rec.firm_branch_station || firmBranchStation}</td>
+                            <td className="py-2.5 px-3.5 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                              {rec.property_description || '-'}
+                            </td>
+                            <td className="py-2.5 px-3.5 font-mono tabular-nums text-right whitespace-nowrap">
+                              UGX {Number(rec.loan_amount || 0).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3.5 font-mono tabular-nums text-right whitespace-nowrap">
+                              UGX {Number(rec.total_disbursements || 0).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3.5 font-mono tabular-nums text-right whitespace-nowrap">
+                              UGX {Number(rec.legal_fees || 0).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3.5 font-mono tabular-nums text-right whitespace-nowrap">
+                              UGX {Number(rec.vat_18 || 0).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3.5 font-mono tabular-nums text-right font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                              UGX {Number(rec.grand_total || 0).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3.5 text-slate-600 dark:text-slate-400 whitespace-nowrap">{rec.comments || '-'}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
-                  {parsedRecords.length > 5 && (
+                  {parsedRecords.length > previewRows.length && (
                     <div className="bg-slate-50 dark:bg-slate-800/60 px-3 py-1.5 text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-200/80 dark:border-slate-800 tabular-nums">
-                      + {parsedRecords.length - 5} more rows ready to import
+                      + {parsedRecords.length - previewRows.length} more rows detected ({validRecords.length} valid ready to import)
                     </div>
                   )}
                 </div>
               ) : (
                 <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl text-amber-800 dark:text-amber-300 text-xs">
-                  No rows with a valid Client Name column were found in this sheet selection.
+                  No mortgage rows were found in this sheet selection.
                 </div>
               )}
             </div>
@@ -577,15 +677,17 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={importing || parsedRecords.length === 0}
+              disabled={importing || validRecords.length === 0}
               className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold shadow-xs disabled:opacity-50 transition flex items-center gap-1.5"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>
                 {importing
                   ? 'Importing Records...'
-                  : parsedRecords.length > 0
-                  ? `Import ${parsedRecords.length} Records to ${selectedMonth}`
+                  : validRecords.length > 0
+                  ? invalidRecords.length > 0
+                    ? `Import ${validRecords.length} Valid Records (${invalidRecords.length} Skipped)`
+                    : `Import ${validRecords.length} Records to ${selectedMonth}`
                   : 'Import Excel Data'}
               </span>
             </button>

@@ -1,6 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { supabase } from '../../services/supabaseClient';
-import { MortgageService, DEFAULT_BANKS } from '../../services/mortgageService';
+import { MortgageService, DEFAULT_BANKS, normalizeMortgageStatus } from '../../services/mortgageService';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -60,15 +59,16 @@ const DEFAULT_FIRM_BRANCHES = [
 ];
 
 const FILE_STATUS_OPTIONS = [
-  { value: 'Active / Processing', label: 'Active / Processing' },
-  { value: 'Completed / Cleared', label: 'Completed / Cleared' },
+  { value: 'Active', label: 'Active' },
+  { value: 'Processing', label: 'Processing' },
+  { value: 'Completed', label: 'Completed' },
   { value: 'Pending Valuation', label: 'Pending Valuation' },
   { value: 'On Hold', label: 'On Hold' },
   { value: 'Under Preparation', label: 'Under Preparation' },
   { value: 'Sent for Registration', label: 'Sent for Registration' },
   { value: 'Registered', label: 'Registered (Custody Safe)' },
   { value: 'Pending Release', label: 'Pending Release' },
-  { value: 'Released / Discharged', label: 'Released / Discharged' },
+  { value: 'Discharged', label: 'Discharged' },
 ];
 
 export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
@@ -171,12 +171,13 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
   // 19) comments (Text)
   const [comments, setComments] = useState<string>('');
   // 20) status (File Status dropdown)
-  const [status, setStatus] = useState<string>('Active / Processing');
+  const [status, setStatus] = useState<string>('Active');
 
   // UI state
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ borrower_name?: string; mortgage_no?: string }>({});
 
   // Safe numeric parsing helper
   const cleanFloat = (val: string | number | undefined | null): number => {
@@ -227,9 +228,19 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
     setErrorMessage(null);
     setSuccessMessage(null);
 
-    // Form Validation: client_name is Required
-    if (!clientName.trim()) {
-      setErrorMessage('Client Name / Name is required.');
+    // Form Validation: borrower_name and mortgage_no are Required
+    const trimmedName = clientName.trim();
+    const trimmedRim = rimNo.trim();
+    const nextFieldErrors: { borrower_name?: string; mortgage_no?: string } = {};
+    if (!trimmedName) {
+      nextFieldErrors.borrower_name = 'Client / Borrower Name is required.';
+    }
+    if (!trimmedRim) {
+      nextFieldErrors.mortgage_no = 'Mortgage / RIM No. is required.';
+    }
+    setFieldErrors(nextFieldErrors);
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setErrorMessage(Object.values(nextFieldErrors).join(' '));
       return;
     }
 
@@ -258,6 +269,7 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
     setLoading(true);
 
     const trimmedBankBranch = bankBranchStation.trim();
+    const normalizedStatus = normalizeMortgageStatus(status, Boolean(dateOfReturn));
 
     // Exact live database column mapping with strict separation of bank_branch_station and firm_branch_station:
     const payload = {
@@ -271,9 +283,12 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
       firm_branch_station: effectiveFirmBranchName,
       branch_name: effectiveFirmBranchName,
       branch_id: effectiveFirmMeta.id,
-      client_name: clientName.trim(),
-      mortgagor_name: clientName.trim(),
-      rim_no: rimNo.trim(),
+      client_name: trimmedName,
+      borrower_name: trimmedName,
+      mortgagor_name: trimmedName,
+      mortgage_no: trimmedRim,
+      rim_no: trimmedRim,
+      file_number: trimmedRim,
       property_description: propertyDescription.trim(),
       loan_amount: cleanFloat(loanAmount),
       stamp_duty: cleanFloat(stampDuty),
@@ -290,7 +305,7 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
       date_of_payment: dateOfPayment || null,
       date_of_return: dateOfReturn || null,
       comments: comments.trim(),
-      status: status || (dateOfReturn ? 'Completed / Cleared' : 'Active / Processing'),
+      status: normalizedStatus,
       source_sheet: 'Tracker Entry',
       record_year: recordYear ? parseInt(String(recordYear), 10) : new Date().getFullYear(),
       month_sheet: monthSheet || MONTHS[new Date().getMonth()],
@@ -308,18 +323,25 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
         return;
       }
 
-      setSuccessMessage(
-        res.cloudSaved
-          ? 'Mortgage tracker record saved to Supabase & workstation register!'
-          : 'Mortgage record saved to workstation register (Supabase cloud RLS notice shown).'
-      );
-      onSuccess(res.data || payload, {
-        cloudSaved: res.cloudSaved,
-        cloudError: res.cloudError,
-      });
-      setTimeout(() => {
-        onClose();
-      }, 450);
+      if (res.cloudSaved) {
+        setSuccessMessage('Mortgage tracker record saved and synced to the central database.');
+        onSuccess(res.data || payload, {
+          cloudSaved: true,
+        });
+        setTimeout(() => {
+          onClose();
+        }, 450);
+      } else {
+        setErrorMessage(
+          res.cloudError
+            ? `Saved to server register, but central database sync failed: ${res.cloudError}`
+            : 'Saved to server register, but central database sync could not be confirmed.'
+        );
+        onSuccess(res.data || payload, {
+          cloudSaved: false,
+          cloudError: res.cloudError,
+        });
+      }
     } catch (err: any) {
       console.error('Submit error:', err);
       setErrorMessage(err?.message || 'Failed to save mortgage record to database.');
@@ -543,33 +565,64 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
                 </p>
               </div>
 
-              {/* 4. rim_no */}
+              {/* 4. mortgage_no / rim_no (Required) */}
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  RIM NO.
+                  Mortgage / RIM NO. <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
+                  required
                   placeholder="e.g. 1029482"
                   value={rimNo}
-                  onChange={(e) => setRimNo(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  onChange={(e) => {
+                    setRimNo(e.target.value);
+                    if (fieldErrors.mortgage_no) {
+                      setFieldErrors((prev) => ({ ...prev, mortgage_no: undefined }));
+                    }
+                  }}
+                  aria-invalid={Boolean(fieldErrors.mortgage_no)}
+                  className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 font-mono tabular-nums text-slate-800 dark:text-slate-100 focus:ring-2 focus:outline-none ${
+                    fieldErrors.mortgage_no
+                      ? 'border-rose-500 ring-1 ring-rose-400 focus:ring-rose-500'
+                      : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
+                  }`}
                 />
+                {fieldErrors.mortgage_no && (
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                    {fieldErrors.mortgage_no}
+                  </p>
+                )}
               </div>
 
-              {/* 3. client_name / name (Required) */}
+              {/* 3. client_name / borrower_name (Required) */}
               <div className="sm:col-span-2">
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Client Name / Name <span className="text-rose-500">* (Required)</span>
+                  Client / Borrower Name <span className="text-rose-500">* (Required)</span>
                 </label>
                 <input
                   type="text"
                   required
                   placeholder="Borrower / Mortgagor full legal name"
                   value={clientName}
-                  onChange={(e) => setClientName(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  onChange={(e) => {
+                    setClientName(e.target.value);
+                    if (fieldErrors.borrower_name) {
+                      setFieldErrors((prev) => ({ ...prev, borrower_name: undefined }));
+                    }
+                  }}
+                  aria-invalid={Boolean(fieldErrors.borrower_name)}
+                  className={`w-full bg-white dark:bg-slate-900 border rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:outline-none ${
+                    fieldErrors.borrower_name
+                      ? 'border-rose-500 ring-1 ring-rose-400 focus:ring-rose-500'
+                      : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
+                  }`}
                 />
+                {fieldErrors.borrower_name && (
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                    {fieldErrors.borrower_name}
+                  </p>
+                )}
               </div>
 
               {/* 6. loan_amount */}

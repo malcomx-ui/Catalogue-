@@ -70,14 +70,15 @@ export const IM_SECURITY_TYPES = [
 export const IM_TITLE_TYPES = ['Mailo', 'Freehold', 'Leasehold', 'Condominium'];
 
 export const IM_STATUSES = [
-  'Active / Processing',
+  'Active',
+  'Processing',
   'Instruction Received',
   'Under Preparation',
   'Sent for Registration',
   'Registered',
-  'Completed / Cleared',
+  'Completed',
   'On Hold',
-  'Released / Discharged',
+  'Discharged',
 ];
 
 export const BARODA_SECURITY_NATURES = [
@@ -96,13 +97,14 @@ export const BARODA_CUSTODY_STATUSES = [
 ];
 
 export const BARODA_STATUSES = [
-  'Active / Processing',
+  'Active',
+  'Processing',
   'Pending Stamp Duty Assessment',
   'Sent for Registration',
   'Registered',
-  'Completed / Cleared',
+  'Completed',
   'On Hold',
-  'Released / Discharged',
+  'Discharged',
 ];
 
 export const KCB_FACILITY_TYPES = [
@@ -122,14 +124,15 @@ export const KCB_PERFECTION_STAGES = [
 ];
 
 export const KCB_STATUSES = [
-  'Active / Processing',
+  'Active',
+  'Processing',
   'Instruction Received',
   'Registry Search & Assessment',
   'Sent for Registration',
   'Registered',
-  'Completed / Cleared',
+  'Completed',
   'On Hold',
-  'Released / Discharged',
+  'Discharged',
 ];
 
 export interface DedicatedBankFormProps {
