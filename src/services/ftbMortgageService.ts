@@ -1,6 +1,7 @@
 import {
   pb,
   isMissingCollectionError,
+  clearCollectionMissing,
   formatPocketBaseError,
   safePbGetFullList,
   isValidPocketBaseId,
@@ -343,16 +344,6 @@ async function safeFtbPbMutation(
   payload: Record<string, any>,
   recordId?: string
 ): Promise<{ data: any | null; error: { message: string; missingCollection?: boolean } | null }> {
-  if (missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
-    return {
-      data: null,
-      error: {
-        message: 'Collection ftb_mortgages is not yet configured in the central database.',
-        missingCollection: true,
-      },
-    };
-  }
-
   const attemptBody: Record<string, any> = { ...payload };
   let lastErr: any = null;
 
@@ -362,6 +353,8 @@ async function safeFtbPbMutation(
         operation === 'update' && recordId
           ? await pb.collection(FTB_MORTGAGES_COLLECTION).update(recordId, attemptBody, { requestKey: null })
           : await pb.collection(FTB_MORTGAGES_COLLECTION).create(attemptBody, { requestKey: null });
+      missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
+      clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
       return { data: saved, error: null };
     } catch (err: any) {
       lastErr = err;
@@ -370,7 +363,8 @@ async function safeFtbPbMutation(
         return {
           data: null,
           error: {
-            message: 'Collection ftb_mortgages is not yet configured in the central database.',
+            message:
+              'Collection ftb_mortgages has not been created in the central database yet. Your entry was saved to the firm register; create the ftb_mortgages collection in the central database to enable cross-computer sync.',
             missingCollection: true,
           },
         };
@@ -432,7 +426,11 @@ export const FtbMortgageService = {
           byId.set(norm.id, prev ? normalizeFtbRecord({ ...prev, ...norm }) : norm);
         };
 
-        // 1. Read directly from independent PocketBase `ftb_mortgages` collection
+        // 1. Read directly from independent `ftb_mortgages` collection
+        if (options?.forceRefresh) {
+          missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
+          clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
+        }
         if (!missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
           try {
             const pbRes = await safePbGetFullList<any>(FTB_MORTGAGES_COLLECTION, {
@@ -443,6 +441,7 @@ export const FtbMortgageService = {
             if (pbRes.missingCollection) {
               missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
             } else if (Array.isArray(pbRes.data)) {
+              missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
               pbRes.data.forEach(mergeItem);
             }
           } catch {
@@ -706,6 +705,14 @@ export const FtbMortgageService = {
 
     if (isValidPbId(id)) {
       const pbRes = await safeFtbPbMutation('update', buildFtbPbPayload(merged), id);
+      if (pbRes.data?.id) {
+        updatedRecord = normalizeFtbRecord({ ...merged, ...pbRes.data });
+        cloudSaved = true;
+      } else if (pbRes.error) {
+        cloudError = pbRes.error.message;
+      }
+    } else {
+      const pbRes = await safeFtbPbMutation('create', buildFtbPbPayload(merged));
       if (pbRes.data?.id) {
         updatedRecord = normalizeFtbRecord({ ...merged, ...pbRes.data });
         cloudSaved = true;

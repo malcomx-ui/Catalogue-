@@ -379,15 +379,18 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
           onClose();
         }, 400);
       } else {
-        setErrorMessage(
-          res.cloudError
-            ? `Saved to server register, but central database sync failed: ${res.cloudError}`
-            : 'Saved to server register, but central database sync could not be confirmed.'
+        setSuccessMessage(
+          isEditMode
+            ? 'Finance Trust record updated in the firm register (central database sync pending collection setup).'
+            : 'Finance Trust record saved to the firm register (central database sync pending collection setup).'
         );
         onSuccess(res.data || ({ ...payload, id: initialRecord?.id || '' } as FtbMortgageRecord), {
           cloudSaved: false,
           cloudError: res.cloudError,
         });
+        setTimeout(() => {
+          onClose();
+        }, 600);
       }
     } catch (err: any) {
       console.error('[FtbMortgageFormModal] Save error:', err);

@@ -107,6 +107,8 @@ const SYNTHETIC_ID_PREFIXES = [
   'policy-',
   'default-',
   'ln-',
+  'ftb-',
+  'opb-',
 ];
 
 export function isValidPocketBaseId(val?: string | null): boolean {
@@ -210,6 +212,10 @@ function sanitizePbQueryOptions<T extends { sort?: string; filter?: string; fiel
 
 export function markCollectionMissing(collection: string): void {
   if (collection) knownMissingCollections.add(collection);
+}
+
+export function clearCollectionMissing(collection: string): void {
+  if (collection) knownMissingCollections.delete(collection);
 }
 
 export function isCollectionKnownMissing(collection: string): boolean {

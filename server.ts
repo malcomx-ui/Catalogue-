@@ -3157,6 +3157,8 @@ function isValidPbRecordIdServer(id?: any): boolean {
   if (
     lower.startsWith('mort-') ||
     lower.startsWith('mc-') ||
+    lower.startsWith('ftb-') ||
+    lower.startsWith('opb-') ||
     lower.startsWith('local-') ||
     lower.startsWith('temp-')
   ) {
