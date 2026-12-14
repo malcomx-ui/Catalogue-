@@ -126,7 +126,12 @@ export function isMissingCollectionError(err: any): boolean {
   if (!err) return false;
   const status = Number(err?.status ?? err?.response?.code ?? 0);
   const msg = String(err?.response?.message || err?.message || '').toLowerCase();
-  if (msg.includes('missing collection context')) return true;
+  if (
+    msg.includes('missing collection context') ||
+    msg.includes('missing or invalid collection context')
+  ) {
+    return true;
+  }
   if (msg.includes("the requested resource wasn't found")) return false;
   return status === 404 && !msg;
 }

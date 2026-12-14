@@ -521,10 +521,14 @@ export const FtbMortgageService = {
 
   async fetchFtbMortgageById(id: string): Promise<FtbMortgageRecord | null> {
     if (!id) return null;
-    if (isValidPbId(id) && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
+    if (isValidPbId(id)) {
       try {
         const rec = await pb.collection(FTB_MORTGAGES_COLLECTION).getOne(id);
-        if (rec) return normalizeFtbRecord(rec);
+        if (rec) {
+          missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
+          clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
+          return normalizeFtbRecord(rec);
+        }
       } catch (err: any) {
         if (isMissingCollectionError(err)) {
           missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
@@ -740,30 +744,37 @@ export const FtbMortgageService = {
     let localServerSaved = false;
     try {
       const authHeaders = await buildFtbAuthHeaders(effectiveUser);
+      const serverSyncPayload = updatedRecord || merged;
       const res = await fetch(`${FTB_MORTGAGES_API_BASE}/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: authHeaders,
-        body: JSON.stringify({ ...merged, _clientCloudSaved: cloudSaved }),
+        body: JSON.stringify({ ...serverSyncPayload, _clientCloudSaved: cloudSaved }),
       });
       const ct = res.headers.get('content-type') || '';
       const json = ct.includes('application/json') ? await res.json().catch(() => null) : null;
       if (res.ok && json?.data) {
-        updatedRecord = updatedRecord || normalizeFtbRecord(json.data);
+        updatedRecord = json.cloudSaved || !updatedRecord ? normalizeFtbRecord(json.data) : updatedRecord;
         localServerSaved = true;
         if (json.cloudSaved) {
           cloudSaved = true;
           cloudError = undefined;
+        } else if (json.cloudError && !cloudError) {
+          cloudError = json.cloudError;
         }
       } else if (res.status === 404) {
         const postRes = await fetch(FTB_MORTGAGES_API_BASE, {
           method: 'POST',
           headers: authHeaders,
-          body: JSON.stringify({ ...merged, _clientCloudSaved: cloudSaved }),
+          body: JSON.stringify({ ...serverSyncPayload, _clientCloudSaved: cloudSaved }),
         });
         if (postRes.ok) {
           const postJson = await postRes.json().catch(() => null);
           updatedRecord = updatedRecord || (postJson?.data ? normalizeFtbRecord(postJson.data) : merged);
           localServerSaved = true;
+          if (postJson?.cloudSaved) {
+            cloudSaved = true;
+            cloudError = undefined;
+          }
         }
       } else if (json?.error && !cloudSaved) {
         return { success: false, error: json.error };
@@ -780,6 +791,9 @@ export const FtbMortgageService = {
       };
     }
 
+    if (finalRec.id && String(finalRec.id) !== String(id)) {
+      deleteLocalFtbMortgage(id);
+    }
     upsertLocalFtbMortgage(finalRec);
     invalidateFtbMortgageCache();
     return {
@@ -813,9 +827,11 @@ export const FtbMortgageService = {
       }
     }
 
-    if (isValidPbId(id) && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
+    if (isValidPbId(id)) {
       try {
         await pb.collection(FTB_MORTGAGES_COLLECTION).delete(id);
+        missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
+        clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
       } catch (err: any) {
         if (isMissingCollectionError(err)) {
           missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);

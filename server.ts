@@ -4555,6 +4555,20 @@ async function pbWriteFtbWithFieldPruning(
   return { ok: false, status: 401, data: { message: 'Missing authentication token for ftb_mortgages.' } };
 }
 
+function formatServerFtbPbError(
+  res: { status: number; data: any; error?: string },
+  fallback: string
+): string {
+  const rawLower = String(res?.data?.message || res?.error || '').trim().toLowerCase();
+  if (
+    rawLower.includes('missing collection context') ||
+    rawLower.includes('missing or invalid collection context')
+  ) {
+    return 'Collection ftb_mortgages has not been created in the central database yet. Saved to the firm register; create the ftb_mortgages collection to enable cross-computer sync.';
+  }
+  return formatServerPbError(res, fallback);
+}
+
 app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
@@ -4700,7 +4714,7 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
         record = normalizeServerFtbRecord({ ...record, ...pbRes.data, id: String(pbRes.data.id) });
         cloudSaved = true;
       } else {
-        cloudError = formatServerPbError(pbRes, 'Failed to write Finance Trust record to ftb_mortgages.');
+        cloudError = formatServerFtbPbError(pbRes, 'Failed to write Finance Trust record to ftb_mortgages.');
       }
     }
 
@@ -4732,7 +4746,8 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const updates = { ...(req.body || {}) };
-    const alreadySavedToPb = Boolean(updates._clientCloudSaved) && isValidPbRecordIdServer(id);
+    const promotedClientId = isValidPbRecordIdServer(updates.id) ? String(updates.id) : id;
+    const alreadySavedToPb = Boolean(updates._clientCloudSaved) && isValidPbRecordIdServer(promotedClientId);
     delete updates._clientCloudSaved;
 
     const db = readDatabase();
@@ -4742,7 +4757,9 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
     const currentList: any[] = Array.isArray((db as any).ftb_mortgages) ? (db as any).ftb_mortgages : [];
-    const index = currentList.findIndex((m) => String(m.id) === String(id));
+    const index = currentList.findIndex(
+      (m) => String(m.id) === String(id) || String(m.id) === String(promotedClientId)
+    );
     if (index === -1) {
       return res.status(404).json({ success: false, error: 'Finance Trust record not found.' });
     }
@@ -4771,10 +4788,10 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
       updates.branch_name = incomingBranchName || targetBranch.name;
     }
 
-    const updatedMerged = normalizeServerFtbRecord({
+    let updatedMerged = normalizeServerFtbRecord({
       ...existing,
       ...updates,
-      id,
+      id: promotedClientId,
       bank_name: FTB_CANONICAL_BANK,
       client_bank_name: FTB_CANONICAL_BANK,
       updated_at: new Date().toISOString(),
@@ -4785,22 +4802,37 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
       if (!updatedMerged.prn) missing.push('PRN is required.');
       return res.status(400).json({ success: false, error: missing.join(' ') });
     }
-    currentList[index] = updatedMerged;
 
     let cloudSaved = alreadySavedToPb;
-    if (!alreadySavedToPb && isValidPbRecordIdServer(id)) {
+    let cloudError: string | undefined;
+    if (!alreadySavedToPb) {
       const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
       const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      const isExistingPbRecord = isValidPbRecordIdServer(promotedClientId);
       const pbRes = await pbWriteFtbWithFieldPruning(
-        'PATCH',
-        `/api/collections/${FTB_PB_COLLECTION}/records/${encodeURIComponent(id)}`,
+        isExistingPbRecord ? 'PATCH' : 'POST',
+        isExistingPbRecord
+          ? `/api/collections/${FTB_PB_COLLECTION}/records/${encodeURIComponent(promotedClientId)}`
+          : `/api/collections/${FTB_PB_COLLECTION}/records`,
         bearerToken,
         suToken,
         buildServerFtbPbPayload(updatedMerged)
       );
-      if (pbRes.ok) cloudSaved = true;
+      if (pbRes.ok) {
+        cloudSaved = true;
+        if (pbRes.data?.id) {
+          updatedMerged = normalizeServerFtbRecord({
+            ...updatedMerged,
+            ...pbRes.data,
+            id: String(pbRes.data.id),
+          });
+        }
+      } else {
+        cloudError = formatServerFtbPbError(pbRes, 'Failed to update Finance Trust record in ftb_mortgages.');
+      }
     }
 
+    currentList[index] = updatedMerged;
     (db as any).ftb_mortgages = currentList;
     writeDatabase(db);
     lastPbFtbMortgagesSyncAt = Date.now();
@@ -4809,6 +4841,7 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
       success: true,
       data: currentList[index],
       cloudSaved,
+      cloudError,
       collection: FTB_PB_COLLECTION,
       message: 'Finance Trust Bank record updated successfully.',
     });
@@ -5006,7 +5039,7 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
           pbErrors.push({
             rowIndex,
             clientName: resolvedBorrower || `Row ${rowIndex}`,
-            error: formatServerPbError(pbRes, 'Failed to write Finance Trust record to ftb_mortgages.'),
+            error: formatServerFtbPbError(pbRes, 'Failed to write Finance Trust record to ftb_mortgages.'),
           });
         }
       }
