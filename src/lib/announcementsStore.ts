@@ -204,59 +204,92 @@ function mapPocketBaseRow(row: Record<string, any>): FirmAnnouncement {
   };
 }
 
-export async function fetchAnnouncementsFromSupabase(): Promise<FirmAnnouncement[]> {
-  const local = loadLocalAnnouncements();
-  const byId = new Map<string, FirmAnnouncement>();
+const ANNOUNCEMENTS_CACHE_TTL_MS = 15000;
+let activeAnnouncementsFetchPromise: Promise<FirmAnnouncement[]> | null = null;
+let lastAnnouncementsCache: FirmAnnouncement[] | null = null;
+let lastAnnouncementsFetchAt = 0;
 
-  local.forEach((item) => {
-    if (!item.isSeed) byId.set(item.id, item);
-  });
+function invalidateAnnouncementsCache(): void {
+  lastAnnouncementsCache = null;
+  lastAnnouncementsFetchAt = 0;
+}
 
-  if (typeof window !== 'undefined') {
-    try {
-      const res = await fetch('/api/announcements', {
-        headers: buildAnnouncementAuthHeaders(),
-      });
-      const ct = String(res.headers.get('content-type') || '').toLowerCase();
-      if (res.ok && ct.includes('application/json')) {
-        const json = await res.json().catch(() => null);
-        if (Array.isArray(json?.data)) {
-          json.data.map(mapPocketBaseRow).forEach((item: FirmAnnouncement) => {
+export async function fetchAnnouncementsFromSupabase(
+  forceRefresh: boolean = false
+): Promise<FirmAnnouncement[]> {
+  if (
+    !forceRefresh &&
+    lastAnnouncementsCache &&
+    Date.now() - lastAnnouncementsFetchAt < ANNOUNCEMENTS_CACHE_TTL_MS
+  ) {
+    return lastAnnouncementsCache;
+  }
+
+  if (!forceRefresh && activeAnnouncementsFetchPromise) {
+    return activeAnnouncementsFetchPromise;
+  }
+
+  const runFetch = async (): Promise<FirmAnnouncement[]> => {
+    const local = loadLocalAnnouncements();
+    const byId = new Map<string, FirmAnnouncement>();
+
+    local.forEach((item) => {
+      if (!item.isSeed) byId.set(item.id, item);
+    });
+
+    if (typeof window !== 'undefined') {
+      try {
+        const res = await fetch('/api/announcements', {
+          headers: buildAnnouncementAuthHeaders(),
+        });
+        const ct = String(res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && ct.includes('application/json')) {
+          const json = await res.json().catch(() => null);
+          if (Array.isArray(json?.data)) {
+            json.data.map(mapPocketBaseRow).forEach((item: FirmAnnouncement) => {
+              byId.set(item.id, item);
+            });
+          }
+        }
+      } catch {
+        // Optional backend unavailable in static deployments
+      }
+    }
+
+    if (!isCollectionKnownMissing('firm_announcements')) {
+      try {
+        const { items, error, missingCollection } = await safePbGetPage<any>('firm_announcements', 1, 100, {
+          sort: '-created',
+          skipCache: forceRefresh,
+        });
+        if (!missingCollection && !error && Array.isArray(items) && items.length > 0) {
+          items.map(mapPocketBaseRow).forEach((item) => {
             byId.set(item.id, item);
           });
         }
+      } catch {
+        // Optional collection unavailable
       }
-    } catch {
-      // Optional backend unavailable in static deployments
     }
-  }
 
-  if (!isCollectionKnownMissing('firm_announcements')) {
-    try {
-      const { items, error, missingCollection } = await safePbGetPage<any>('firm_announcements', 1, 100, {
-        sort: '-created',
-      });
-      if (!missingCollection && !error && Array.isArray(items) && items.length > 0) {
-        items.map(mapPocketBaseRow).forEach((item) => {
-          byId.set(item.id, item);
-        });
-      }
-    } catch {
-      // Optional collection unavailable
-    }
-  }
+    const merged = Array.from(byId.values());
+    const result = merged.length === 0 ? local : saveLocalAnnouncements(merged);
+    lastAnnouncementsCache = result;
+    lastAnnouncementsFetchAt = Date.now();
+    return result;
+  };
 
-  const merged = Array.from(byId.values());
-  if (merged.length === 0) {
-    return local;
-  }
+  activeAnnouncementsFetchPromise = runFetch().finally(() => {
+    activeAnnouncementsFetchPromise = null;
+  });
 
-  return saveLocalAnnouncements(merged);
+  return activeAnnouncementsFetchPromise;
 }
 
 export async function publishAnnouncement(
   input: CreateAnnouncementInput
 ): Promise<FirmAnnouncement> {
+  invalidateAnnouncementsCache();
   const nowIso = new Date().toISOString();
   const id = `ann_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -322,6 +355,7 @@ export async function publishAnnouncement(
 }
 
 export async function togglePinAnnouncement(id: string): Promise<FirmAnnouncement[]> {
+  invalidateAnnouncementsCache();
   const current = loadLocalAnnouncements();
   let nextPinned = false;
   const updated = current.map((item) => {
@@ -354,6 +388,7 @@ export async function togglePinAnnouncement(id: string): Promise<FirmAnnouncemen
 }
 
 export async function deleteAnnouncement(id: string): Promise<FirmAnnouncement[]> {
+  invalidateAnnouncementsCache();
   const current = loadLocalAnnouncements();
   const updated = current.filter((item) => item.id !== id);
   const saved = saveLocalAnnouncements(updated);

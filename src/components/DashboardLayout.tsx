@@ -147,6 +147,60 @@ function getUserInitials(name?: string | null): string {
   return (parts[0] || 'MK').slice(0, 2).toUpperCase();
 }
 
+const HeaderLiveClock: React.FC = React.memo(() => {
+  const [currentDateTime, setCurrentDateTime] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setCurrentDateTime(new Date());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const formattedDate = useMemo(
+    () =>
+      currentDateTime.toLocaleDateString('en-GB', {
+        weekday: 'short',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      }),
+    [currentDateTime]
+  );
+
+  const formattedTime24 = useMemo(
+    () =>
+      currentDateTime.toLocaleTimeString('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }),
+    [currentDateTime]
+  );
+
+  return (
+    <div
+      className="hidden md:flex items-center gap-2.5 h-9 px-3 rounded-lg bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] shrink-0 tabular-nums"
+      aria-label={`Current date and time: ${formattedDate}, ${formattedTime24}`}
+    >
+      <div className="flex items-center gap-1.5">
+        <Calendar className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
+        <span className="text-xs font-medium text-[#1D2D3E] dark:text-slate-200 whitespace-nowrap tabular-nums">
+          {formattedDate}
+        </span>
+      </div>
+      <span aria-hidden="true" className="h-3.5 w-px bg-[#D9DFE6] dark:bg-slate-700 shrink-0" />
+      <div className="flex items-center gap-1.5">
+        <Clock className="w-3.5 h-3.5 text-[#556B82] dark:text-[#4DB1FF] shrink-0" />
+        <span className="font-mono text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF] tracking-tight whitespace-nowrap tabular-nums">
+          {formattedTime24}
+        </span>
+      </div>
+    </div>
+  );
+});
+
 export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   currentUser: propUser,
   searchQuery = '',
@@ -357,37 +411,6 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   useEffect(() => {
     setReadAlertIds(loadReadAlertIds(alertReadStorageKey));
   }, [alertReadStorageKey]);
-
-  const [currentDateTime, setCurrentDateTime] = useState<Date>(() => new Date());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setCurrentDateTime(new Date());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const formattedDate = useMemo(
-    () =>
-      currentDateTime.toLocaleDateString('en-GB', {
-        weekday: 'short',
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-      }),
-    [currentDateTime]
-  );
-
-  const formattedTime24 = useMemo(
-    () =>
-      currentDateTime.toLocaleTimeString('en-GB', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false,
-      }),
-    [currentDateTime]
-  );
 
   const [firmAnnouncements, setFirmAnnouncements] = useState<FirmAnnouncement[]>(() =>
     loadLocalAnnouncements()
@@ -1156,24 +1179,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           </div>
 
           {/* Center: Live System Date (Day, Month, Year) & 24-Hour Clock */}
-          <div
-            className="hidden md:flex items-center gap-2.5 h-9 px-3 rounded-lg bg-[#F5F6F7] dark:bg-[#242C35] border border-[#D9DFE6] dark:border-[#2E3742] shrink-0 tabular-nums"
-            aria-label={`Current date and time: ${formattedDate}, ${formattedTime24}`}
-          >
-            <div className="flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5 text-[#0070F2] dark:text-[#4DB1FF] shrink-0" />
-              <span className="text-xs font-medium text-[#1D2D3E] dark:text-slate-200 whitespace-nowrap tabular-nums">
-                {formattedDate}
-              </span>
-            </div>
-            <span aria-hidden="true" className="h-3.5 w-px bg-[#D9DFE6] dark:bg-slate-700 shrink-0" />
-            <div className="flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-[#556B82] dark:text-[#4DB1FF] shrink-0" />
-              <span className="font-mono text-xs font-semibold text-[#0057D2] dark:text-[#4DB1FF] tracking-tight whitespace-nowrap tabular-nums">
-                {formattedTime24}
-              </span>
-            </div>
-          </div>
+          <HeaderLiveClock />
 
           {/* Right: Global Enterprise Search, Notification Bell, and Logged-In User Display */}
           <div className="flex items-center gap-2.5 shrink-0">

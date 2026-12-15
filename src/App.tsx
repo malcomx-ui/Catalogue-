@@ -3,25 +3,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import React, { Suspense, lazy, useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { DashboardLayout } from './components/DashboardLayout';
 import { StaffDashboard } from './components/StaffDashboard';
-import { MyWorkspaceView } from './components/legal-team/MyWorkspaceView';
+import type { ApprovalWorkflowItem } from './components/ErpWorkspaceViews';
+import type {
+  ApprovalActionType,
+  CashRequisitionItem,
+  CreateCashRequisitionInput,
+  RequisitionNotification,
+} from './lib/cashRequisitionStore';
 import {
-  ApprovalsQueueView,
-  TeamMessengerView,
-  AuditTrailSecurityView,
-  INITIAL_APPROVAL_ITEMS,
-  ApprovalWorkflowItem,
-} from './components/ErpWorkspaceViews';
-import { AnnouncementsHub } from './components/AnnouncementsHub';
-import CashRequisitionModule from './components/CashRequisitionModule';
-import {
-  type ApprovalActionType,
-  type CashRequisitionItem,
-  type CreateCashRequisitionInput,
-  type RequisitionNotification,
   loadLocalRequisitions,
   saveLocalRequisitions,
   loadLocalNotifications,
@@ -38,27 +31,9 @@ import {
   isUserInRequisitionApprovalProcess,
   hasRequisitionSuperAdminParityAccess,
 } from './lib/cashRequisitionStore';
-import { CaseList } from './components/catalogue/CaseList';
-import { CaseDetailModal } from './components/catalogue/CaseDetailModal';
-import { NewCaseModal } from './components/catalogue/NewCaseModal';
-import { CauseListDiary } from './components/causelist/CauseListDiary';
-import { BranchSyncHub } from './components/synchub/BranchSyncHub';
-import { ConflictChecker } from './components/conflicts/ConflictChecker';
-import { DocumentRepository } from './components/documents/DocumentRepository';
-import { LitigationAnalytics } from './components/analytics/LitigationAnalytics';
-import { AccessRolesManager } from './components/admin/AccessRolesManager';
-import { SystemSettingsManager } from './components/admin/SystemSettingsManager';
 import { LoginScreen } from './components/auth/LoginScreen';
 import UpdatePasswordPage from './components/auth/UpdatePasswordPage';
-import { PrintableCauseSheet } from './components/reports/PrintableCauseSheet';
-import { ImportExcelModal } from './components/catalogue/ImportExcelModal';
 import { MobileBottomNav } from './components/common/MobileBottomNav';
-import { CpanelMigrationModal } from './components/common/CpanelMigrationModal';
-import { DebtRecoveryPlaceholder } from './components/modules/DebtRecoveryPlaceholder';
-import { MortgagesModule } from './components/modules/MortgagesModule';
-import { ClientsDirectory } from './components/litigation/ClientsDirectory';
-import { BranchesDirectory } from './components/branches/BranchesDirectory';
-import { LegalTeamDashboard } from './components/legal-team/LegalTeamDashboard';
 import { FirstLoginPasswordModal } from './components/auth/FirstLoginPasswordModal';
 import { NotificationToast } from './components/common/NotificationToast';
 import { BirthdayCelebrantPopup } from './components/common/BirthdayCelebrantPopup';
@@ -86,7 +61,6 @@ import {
   LEAVE_WORKFLOW_UPDATED_EVENT,
 } from './lib/leaveWorkflow';
 import { STAFF_EMPLOYEES_UPDATED_EVENT } from './lib/staffEmployeeLink';
-import { LockedHrModule } from './components/LockedHrComponents';
 import { showCleanMessage } from './utils/notification';
 import {
   checkAndTriggerUpcomingBirthdayToasts,
@@ -98,6 +72,158 @@ import './services/caseService';
 import './services/reportService';
 import { recordCurrentUserSession } from './services/sessionService';
 
+const INITIAL_APPROVAL_ITEMS: ApprovalWorkflowItem[] = [];
+
+const MyWorkspaceView = lazy(() =>
+  import('./components/legal-team/MyWorkspaceView').then((m) => ({ default: m.MyWorkspaceView }))
+);
+const ApprovalsQueueView = lazy(() =>
+  import('./components/ErpWorkspaceViews').then((m) => ({ default: m.ApprovalsQueueView }))
+);
+const TeamMessengerView = lazy(() =>
+  import('./components/ErpWorkspaceViews').then((m) => ({ default: m.TeamMessengerView }))
+);
+const AuditTrailSecurityView = lazy(() =>
+  import('./components/ErpWorkspaceViews').then((m) => ({ default: m.AuditTrailSecurityView }))
+);
+const AnnouncementsHub = lazy(() => import('./components/AnnouncementsHub'));
+const CashRequisitionModule = lazy(() => import('./components/CashRequisitionModule'));
+const CaseList = lazy(() =>
+  import('./components/catalogue/CaseList').then((m) => ({ default: m.CaseList }))
+);
+const CaseDetailModal = lazy(() =>
+  import('./components/catalogue/CaseDetailModal').then((m) => ({ default: m.CaseDetailModal }))
+);
+const NewCaseModal = lazy(() =>
+  import('./components/catalogue/NewCaseModal').then((m) => ({ default: m.NewCaseModal }))
+);
+const ImportExcelModal = lazy(() => import('./components/catalogue/ImportExcelModal'));
+const PrintableCauseSheet = lazy(() =>
+  import('./components/reports/PrintableCauseSheet').then((m) => ({ default: m.PrintableCauseSheet }))
+);
+const CpanelMigrationModal = lazy(() =>
+  import('./components/common/CpanelMigrationModal').then((m) => ({
+    default: m.CpanelMigrationModal,
+  }))
+);
+const CauseListDiary = lazy(() =>
+  import('./components/causelist/CauseListDiary').then((m) => ({ default: m.CauseListDiary }))
+);
+const BranchSyncHub = lazy(() =>
+  import('./components/synchub/BranchSyncHub').then((m) => ({ default: m.BranchSyncHub }))
+);
+const ConflictChecker = lazy(() =>
+  import('./components/conflicts/ConflictChecker').then((m) => ({ default: m.ConflictChecker }))
+);
+const DocumentRepository = lazy(() =>
+  import('./components/documents/DocumentRepository').then((m) => ({
+    default: m.DocumentRepository,
+  }))
+);
+const LitigationAnalytics = lazy(() => import('./components/analytics/LitigationAnalytics'));
+const AccessRolesManager = lazy(() =>
+  import('./components/admin/AccessRolesManager').then((m) => ({ default: m.AccessRolesManager }))
+);
+const SystemSettingsManager = lazy(() =>
+  import('./components/admin/SystemSettingsManager').then((m) => ({
+    default: m.SystemSettingsManager,
+  }))
+);
+const DebtRecoveryPlaceholder = lazy(() =>
+  import('./components/modules/DebtRecoveryPlaceholder').then((m) => ({
+    default: m.DebtRecoveryPlaceholder,
+  }))
+);
+const MortgagesModule = lazy(() => import('./components/modules/MortgagesModule'));
+const ClientsDirectory = lazy(() => import('./components/litigation/ClientsDirectory'));
+const BranchesDirectory = lazy(() => import('./components/branches/BranchesDirectory'));
+const LegalTeamDashboard = lazy(() => import('./components/legal-team/LegalTeamDashboard'));
+const LockedHrModule = lazy(() =>
+  import('./components/LockedHrComponents').then((m) => ({ default: m.LockedHrModule }))
+);
+
+interface ModuleErrorBoundaryProps {
+  resetKey: string;
+  onReturnDashboard: () => void;
+  children: React.ReactNode;
+}
+
+interface ModuleErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class ModuleErrorBoundary extends React.Component<
+  ModuleErrorBoundaryProps,
+  ModuleErrorBoundaryState
+> {
+  constructor(props: ModuleErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown): ModuleErrorBoundaryState {
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof error === 'string'
+        ? error
+        : 'Unexpected module error.';
+    return { hasError: true, errorMessage: message };
+  }
+
+  componentDidUpdate(prevProps: ModuleErrorBoundaryProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, errorMessage: '' });
+    }
+  }
+
+  componentDidCatch(error: unknown, errorInfo: React.ErrorInfo) {
+    console.error('Module render error captured by ModuleErrorBoundary:', error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="max-w-lg mx-auto my-12 p-6 bg-white dark:bg-slate-900 border border-[#D9DFE6] dark:border-slate-800 rounded-2xl shadow-xs text-center space-y-3">
+          <h2 className="text-base font-bold text-[#1D2D3E] dark:text-slate-100">
+            Unable to display this module
+          </h2>
+          <p className="text-xs text-[#556B82] dark:text-slate-400 leading-relaxed">
+            {this.state.errorMessage || 'A runtime error occurred while rendering this view.'}
+          </p>
+          <div className="flex items-center justify-center gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              className="px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Retry Module
+            </button>
+            <button
+              type="button"
+              onClick={this.props.onReturnDashboard}
+              className="px-4 py-2 rounded-lg border border-[#D9DFE6] dark:border-slate-700 text-[#1D2D3E] dark:text-slate-200 hover:bg-[#F5F6F7] dark:hover:bg-slate-800 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Return to Dashboard
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const ModuleLoadingFallback: React.FC = () => (
+  <div className="flex items-center justify-center min-h-[240px] py-12 text-xs text-[#556B82] dark:text-slate-400">
+    <div className="flex items-center gap-2.5">
+      <span className="w-4 h-4 rounded-full border-2 border-[#0070F2]/30 border-t-[#0070F2] animate-spin" />
+      <span>Loading module...</span>
+    </div>
+  </div>
+);
+
 const MainLayout: React.FC = () => {
   const {
     activeTab,
@@ -106,7 +232,11 @@ const MainLayout: React.FC = () => {
     isAuthenticated,
     isCpanelMigrationModalOpen,
     setIsCpanelMigrationModalOpen,
+    isNewCaseModalOpen,
     setIsNewCaseModalOpen,
+    isImportModalOpen,
+    printableCauseDate,
+    selectedCase,
     currentUser,
     availableUsers,
     systemSettings,
@@ -363,7 +493,7 @@ const MainLayout: React.FC = () => {
     };
   }, []);
 
-  const effectiveUser = getEffectiveUser(currentUser);
+  const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isAdmin = isUserAdmin(effectiveUser);
   const isPartnerOrSuperadmin = Boolean(
     isAdmin ||
@@ -515,6 +645,31 @@ const MainLayout: React.FC = () => {
   const pendingApprovalsCount =
     generalPendingApprovalsCount + pendingCashRequisitionsCount + pendingLeaveApprovalsCount;
 
+  const leaveActorRef = useRef<any>(null);
+  leaveActorRef.current = {
+    id: effectiveUser?.id,
+    userId: effectiveUser?.id,
+    employeeId: (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id,
+    email: effectiveUser?.email,
+    name: effectiveUser?.name,
+    branchId: effectiveUser?.branchId,
+    branchName: effectiveUser?.branchName,
+    isSuperAdmin,
+    isAdminFinanceAssistant: isAdminFinanceAssistantUser(effectiveUser),
+    isLevel1Approver: Boolean(
+      (effectiveUser as any)?.isLevel1Approver || (effectiveUser as any)?.is_level1_approver
+    ),
+    isLevel2Approver: Boolean(
+      (effectiveUser as any)?.isLevel2Approver || (effectiveUser as any)?.is_level2_approver
+    ),
+    isFinalApprover: Boolean(
+      (effectiveUser as any)?.isFinalApprover || (effectiveUser as any)?.is_final_approver
+    ),
+    isBranchAdmin: Boolean(
+      (effectiveUser as any)?.isBranchAdmin || (effectiveUser as any)?.is_branch_admin
+    ),
+  };
+
   useEffect(() => {
     if (!isAuthenticated || !hasNativeApprovalsAccess) {
       setPendingLeaveApprovalsCount(0);
@@ -525,31 +680,12 @@ const MainLayout: React.FC = () => {
       try {
         const leaves = await loadAllLeaveRequestsMerged(force);
         if (!active) return;
-        const actor = {
-          id: effectiveUser?.id,
-          userId: effectiveUser?.id,
-          employeeId: (effectiveUser as any)?.employeeId || (effectiveUser as any)?.employee_id,
-          email: effectiveUser?.email,
-          name: effectiveUser?.name,
-          branchId: effectiveUser?.branchId,
-          branchName: effectiveUser?.branchName,
-          isSuperAdmin,
-          isAdminFinanceAssistant: isAdminFinanceAssistantUser(effectiveUser),
-          isLevel1Approver: Boolean(
-            (effectiveUser as any)?.isLevel1Approver || (effectiveUser as any)?.is_level1_approver
-          ),
-          isLevel2Approver: Boolean(
-            (effectiveUser as any)?.isLevel2Approver || (effectiveUser as any)?.is_level2_approver
-          ),
-          isFinalApprover: Boolean(
-            (effectiveUser as any)?.isFinalApprover || (effectiveUser as any)?.is_final_approver
-          ),
-          isBranchAdmin: Boolean(
-            (effectiveUser as any)?.isBranchAdmin || (effectiveUser as any)?.is_branch_admin
-          ),
-        };
         setPendingLeaveApprovalsCount(
-          countPendingLeaveApprovalsForActor(leaves, actor, hasNativeApprovalsAccess)
+          countPendingLeaveApprovalsForActor(
+            leaves,
+            leaveActorRef.current || {},
+            hasNativeApprovalsAccess
+          )
         );
       } catch {
         // ignore temporary leave count fetch issues
@@ -569,7 +705,14 @@ const MainLayout: React.FC = () => {
       window.removeEventListener('focus', onFocus);
       window.clearInterval(interval);
     };
-  }, [isAuthenticated, hasNativeApprovalsAccess, activeTab, effectiveUser, isSuperAdmin]);
+  }, [
+    isAuthenticated,
+    hasNativeApprovalsAccess,
+    effectiveUser?.id,
+    effectiveUser?.email,
+    effectiveUser?.branchId,
+    isSuperAdmin,
+  ]);
 
   // Record active authenticated session metadata (deduplicated per browser session)
   useEffect(() => {
@@ -886,147 +1029,154 @@ const MainLayout: React.FC = () => {
         onMarkAllDecisionNotificationsRead={handleMarkAllCashNotificationsRead}
         onMarkDecisionNotificationRead={handleMarkCashNotificationRead}
       >
-        {activeTab === 'dashboard' && renderStaffDashboard()}
-        {activeTab === 'my_workspace' && (
-          <MyWorkspaceView
-            approvals={unifiedApprovalsForStaff}
-            requisitions={cashRequisitions}
-            onRefreshRequisitions={refreshCashRequisitions}
-            onCreateRequisition={handleCreateCashRequisition}
-            onDecideRequisition={handleDecideCashRequisition}
-            onWithdrawRequisition={(req, reason) =>
-              handleDecideCashRequisition(req, 'Canceled', reason || 'Withdrawn by requester.')
-            }
-          />
-        )}
-        {activeTab === 'catalogue' &&
-          (isOnlyFinanceAssistant ? renderStaffDashboard() : <CaseList />)}
-        {activeTab === 'clients' &&
-          (isOnlyFinanceAssistant ? renderStaffDashboard() : <ClientsDirectory />)}
-        {activeTab === 'causelist' &&
-          (isOnlyFinanceAssistant ? renderStaffDashboard() : <CauseListDiary />)}
-        {activeTab === 'debt_recovery' && <DebtRecoveryPlaceholder />}
-        {activeTab === 'mortgages' && (
-          <div className="w-full min-w-0 h-full min-h-[500px]">
-            <MortgagesModule />
-          </div>
-        )}
-        {activeTab === 'branches' && <BranchesDirectory />}
-        {activeTab === 'legal_team' &&
-          (canAccessRestrictedWorkflow ? (
-            <LegalTeamDashboard
-              searchQuery={globalSearchQuery}
-              approvals={unifiedApprovalsForStaff}
-              requisitions={cashRequisitions}
-              onDecideApproval={handleApprovalDecision}
-            />
-          ) : (
-            renderStaffDashboard()
-          ))}
-        {activeTab === 'approvals' &&
-          (canAccessApprovals ? (
-            <ApprovalsQueueView
-              approvals={approvals}
-              onDecide={handleApprovalDecision}
-              cashRequisitions={cashRequisitions}
-              cashNotifications={cashNotifications}
-              onRefreshRequisitions={refreshCashRequisitions}
-              onCreateCashRequisition={handleCreateCashRequisition}
-              onDecideCashRequisition={handleDecideCashRequisition}
-              onMarkAllCashNotificationsRead={handleMarkAllCashNotificationsRead}
-              onMarkCashNotificationRead={handleMarkCashNotificationRead}
-              currentUserName={effectiveUserName}
-              currentUserRole={effectiveUserRole}
-              currentUserId={
-                effectiveUser?.id || pbAuthRecord?.id || effectiveUser?.employeeId || undefined
-              }
-              currentUserEmployeeId={
-                (effectiveUser as any)?.employeeId ||
-                (effectiveUser as any)?.employee_id ||
-                pbAuthRecord?.employee_id ||
-                undefined
-              }
-              currentUserEmail={effectiveUser?.email || pbAuthRecord?.email}
-              activeBranchId={effectiveUser?.branchId || undefined}
-              activeBranch={effectiveBranchName}
-              directoryUsers={availableUsers}
-              isApprover={isCashApprover || hasNativeApprovalsAccess}
-              currentUser={effectiveUser}
-              searchQuery={globalSearchQuery}
-            />
-          ) : (
-            renderStaffDashboard()
-          ))}
-        {activeTab === 'cash_requisitions' &&
-          (canAccessCashRequisitions ? (
-            <CashRequisitionModule
-              currentUserName={effectiveUserName}
-              currentUserRole={effectiveUserRole}
-              currentUserRawRole={effectiveUser?.role || pbAuthRecord?.role || undefined}
-              currentUserRoleId={
-                (effectiveUser as any)?.roleId ||
-                (effectiveUser as any)?.role_id ||
-                pbAuthRecord?.role_id ||
-                undefined
-              }
-              currentUserId={
-                effectiveUser?.id || pbAuthRecord?.id || effectiveUser?.employeeId || undefined
-              }
-              currentUserEmployeeId={
-                (effectiveUser as any)?.employeeId ||
-                (effectiveUser as any)?.employee_id ||
-                pbAuthRecord?.employee_id ||
-                undefined
-              }
-              currentUserEmail={effectiveUser?.email || pbAuthRecord?.email}
-              activeBranchId={effectiveUser?.branchId || undefined}
-              activeBranch={effectiveBranchName}
-              directoryUsers={availableUsers}
-              standardItems={systemSettings?.requisitionSettings?.standardItems}
-              isApprover={isCashApprover}
-              searchQuery={globalSearchQuery}
-              requisitions={cashRequisitions}
-              notifications={cashNotifications}
-              onRefreshRequisitions={refreshCashRequisitions}
-              onCreateRequisition={handleCreateCashRequisition}
-              onApplyDecision={handleDecideCashRequisition}
-              onMarkAllNotificationsRead={handleMarkAllCashNotificationsRead}
-              onMarkNotificationRead={handleMarkCashNotificationRead}
-            />
-          ) : (
-            renderStaffDashboard()
-          ))}
-        {activeTab === 'messenger' && (
-          <TeamMessengerView
-            unreadCount={unreadMessagesCount}
-            onMarkAllRead={() => setUnreadMessagesCount(0)}
-          />
-        )}
-        {activeTab === 'announcements' && <AnnouncementsHub searchQuery={globalSearchQuery} />}
-        {activeTab === 'audit_trail' &&
-          (canAccessRestrictedWorkflow ? <AuditTrailSecurityView /> : renderStaffDashboard())}
-        {activeTab === 'synchub' && (isAdmin ? <BranchSyncHub /> : renderStaffDashboard())}
-        {activeTab === 'conflicts' && (isPartnerOrSuperadmin ? <ConflictChecker /> : renderStaffDashboard())}
-        {activeTab === 'documents' &&
-          (isSuperAdmin || isManagingPartner ? <DocumentRepository /> : renderStaffDashboard())}
-        {activeTab === 'analytics' && (isPartnerOrSuperadmin ? <LitigationAnalytics /> : renderStaffDashboard())}
-        {activeTab === 'hr' &&
-          (canOpenHr ? (
-            <LockedHrModule
-              currentUser={effectiveUser}
-              requisitions={cashRequisitions}
-              requisitionNotifications={cashNotifications}
-              onRefreshRequisitions={refreshCashRequisitions}
-              onCreateRequisition={handleCreateCashRequisition}
-              onDecideRequisition={handleDecideCashRequisition}
-              onMarkAllRequisitionNotificationsRead={handleMarkAllCashNotificationsRead}
-              onMarkRequisitionNotificationRead={handleMarkCashNotificationRead}
-            />
-          ) : (
-            renderStaffDashboard()
-          ))}
-        {activeTab === 'roles' && (isStrictSuper ? <AccessRolesManager /> : renderStaffDashboard())}
-        {activeTab === 'settings' && (isStrictSuper ? <SystemSettingsManager /> : renderStaffDashboard())}
+        <ModuleErrorBoundary
+          resetKey={activeTab}
+          onReturnDashboard={() => setActiveTab('dashboard')}
+        >
+          <Suspense fallback={<ModuleLoadingFallback />}>
+            {activeTab === 'dashboard' && renderStaffDashboard()}
+            {activeTab === 'my_workspace' && (
+              <MyWorkspaceView
+                approvals={unifiedApprovalsForStaff}
+                requisitions={cashRequisitions}
+                onRefreshRequisitions={refreshCashRequisitions}
+                onCreateRequisition={handleCreateCashRequisition}
+                onDecideRequisition={handleDecideCashRequisition}
+                onWithdrawRequisition={(req, reason) =>
+                  handleDecideCashRequisition(req, 'Canceled', reason || 'Withdrawn by requester.')
+                }
+              />
+            )}
+            {activeTab === 'catalogue' &&
+              (isOnlyFinanceAssistant ? renderStaffDashboard() : <CaseList />)}
+            {activeTab === 'clients' &&
+              (isOnlyFinanceAssistant ? renderStaffDashboard() : <ClientsDirectory />)}
+            {activeTab === 'causelist' &&
+              (isOnlyFinanceAssistant ? renderStaffDashboard() : <CauseListDiary />)}
+            {activeTab === 'debt_recovery' && <DebtRecoveryPlaceholder />}
+            {activeTab === 'mortgages' && (
+              <div className="w-full min-w-0 h-full min-h-[500px]">
+                <MortgagesModule />
+              </div>
+            )}
+            {activeTab === 'branches' && <BranchesDirectory />}
+            {activeTab === 'legal_team' &&
+              (canAccessRestrictedWorkflow ? (
+                <LegalTeamDashboard
+                  searchQuery={globalSearchQuery}
+                  approvals={unifiedApprovalsForStaff}
+                  requisitions={cashRequisitions}
+                  onDecideApproval={handleApprovalDecision}
+                />
+              ) : (
+                renderStaffDashboard()
+              ))}
+            {activeTab === 'approvals' &&
+              (canAccessApprovals ? (
+                <ApprovalsQueueView
+                  approvals={approvals}
+                  onDecide={handleApprovalDecision}
+                  cashRequisitions={cashRequisitions}
+                  cashNotifications={cashNotifications}
+                  onRefreshRequisitions={refreshCashRequisitions}
+                  onCreateCashRequisition={handleCreateCashRequisition}
+                  onDecideCashRequisition={handleDecideCashRequisition}
+                  onMarkAllCashNotificationsRead={handleMarkAllCashNotificationsRead}
+                  onMarkCashNotificationRead={handleMarkCashNotificationRead}
+                  currentUserName={effectiveUserName}
+                  currentUserRole={effectiveUserRole}
+                  currentUserId={
+                    effectiveUser?.id || pbAuthRecord?.id || effectiveUser?.employeeId || undefined
+                  }
+                  currentUserEmployeeId={
+                    (effectiveUser as any)?.employeeId ||
+                    (effectiveUser as any)?.employee_id ||
+                    pbAuthRecord?.employee_id ||
+                    undefined
+                  }
+                  currentUserEmail={effectiveUser?.email || pbAuthRecord?.email}
+                  activeBranchId={effectiveUser?.branchId || undefined}
+                  activeBranch={effectiveBranchName}
+                  directoryUsers={availableUsers}
+                  isApprover={isCashApprover || hasNativeApprovalsAccess}
+                  currentUser={effectiveUser}
+                  searchQuery={globalSearchQuery}
+                />
+              ) : (
+                renderStaffDashboard()
+              ))}
+            {activeTab === 'cash_requisitions' &&
+              (canAccessCashRequisitions ? (
+                <CashRequisitionModule
+                  currentUserName={effectiveUserName}
+                  currentUserRole={effectiveUserRole}
+                  currentUserRawRole={effectiveUser?.role || pbAuthRecord?.role || undefined}
+                  currentUserRoleId={
+                    (effectiveUser as any)?.roleId ||
+                    (effectiveUser as any)?.role_id ||
+                    pbAuthRecord?.role_id ||
+                    undefined
+                  }
+                  currentUserId={
+                    effectiveUser?.id || pbAuthRecord?.id || effectiveUser?.employeeId || undefined
+                  }
+                  currentUserEmployeeId={
+                    (effectiveUser as any)?.employeeId ||
+                    (effectiveUser as any)?.employee_id ||
+                    pbAuthRecord?.employee_id ||
+                    undefined
+                  }
+                  currentUserEmail={effectiveUser?.email || pbAuthRecord?.email}
+                  activeBranchId={effectiveUser?.branchId || undefined}
+                  activeBranch={effectiveBranchName}
+                  directoryUsers={availableUsers}
+                  standardItems={systemSettings?.requisitionSettings?.standardItems}
+                  isApprover={isCashApprover}
+                  searchQuery={globalSearchQuery}
+                  requisitions={cashRequisitions}
+                  notifications={cashNotifications}
+                  onRefreshRequisitions={refreshCashRequisitions}
+                  onCreateRequisition={handleCreateCashRequisition}
+                  onApplyDecision={handleDecideCashRequisition}
+                  onMarkAllNotificationsRead={handleMarkAllCashNotificationsRead}
+                  onMarkNotificationRead={handleMarkCashNotificationRead}
+                />
+              ) : (
+                renderStaffDashboard()
+              ))}
+            {activeTab === 'messenger' && (
+              <TeamMessengerView
+                unreadCount={unreadMessagesCount}
+                onMarkAllRead={() => setUnreadMessagesCount(0)}
+              />
+            )}
+            {activeTab === 'announcements' && <AnnouncementsHub searchQuery={globalSearchQuery} />}
+            {activeTab === 'audit_trail' &&
+              (canAccessRestrictedWorkflow ? <AuditTrailSecurityView /> : renderStaffDashboard())}
+            {activeTab === 'synchub' && (isAdmin ? <BranchSyncHub /> : renderStaffDashboard())}
+            {activeTab === 'conflicts' && (isPartnerOrSuperadmin ? <ConflictChecker /> : renderStaffDashboard())}
+            {activeTab === 'documents' &&
+              (isSuperAdmin || isManagingPartner ? <DocumentRepository /> : renderStaffDashboard())}
+            {activeTab === 'analytics' && (isPartnerOrSuperadmin ? <LitigationAnalytics /> : renderStaffDashboard())}
+            {activeTab === 'hr' &&
+              (canOpenHr ? (
+                <LockedHrModule
+                  currentUser={effectiveUser}
+                  requisitions={cashRequisitions}
+                  requisitionNotifications={cashNotifications}
+                  onRefreshRequisitions={refreshCashRequisitions}
+                  onCreateRequisition={handleCreateCashRequisition}
+                  onDecideRequisition={handleDecideCashRequisition}
+                  onMarkAllRequisitionNotificationsRead={handleMarkAllCashNotificationsRead}
+                  onMarkRequisitionNotificationRead={handleMarkCashNotificationRead}
+                />
+              ) : (
+                renderStaffDashboard()
+              ))}
+            {activeTab === 'roles' && (isStrictSuper ? <AccessRolesManager /> : renderStaffDashboard())}
+            {activeTab === 'settings' && (isStrictSuper ? <SystemSettingsManager /> : renderStaffDashboard())}
+          </Suspense>
+        </ModuleErrorBoundary>
       </DashboardLayout>
 
       {/* Mobile Bottom Navigation Bar */}
@@ -1035,15 +1185,33 @@ const MainLayout: React.FC = () => {
       {/* Interactive Global Modals & Notifications */}
       <NotificationToast />
       <BirthdayCelebrantPopup />
-      <CaseDetailModal />
-      <NewCaseModal />
-      <ImportExcelModal />
-      <PrintableCauseSheet />
-      {isAdmin && (
-        <CpanelMigrationModal
-          isOpen={isCpanelMigrationModalOpen}
-          onClose={() => setIsCpanelMigrationModalOpen(false)}
-        />
+      {selectedCase && (
+        <Suspense fallback={null}>
+          <CaseDetailModal />
+        </Suspense>
+      )}
+      {isNewCaseModalOpen && (
+        <Suspense fallback={null}>
+          <NewCaseModal />
+        </Suspense>
+      )}
+      {isImportModalOpen && (
+        <Suspense fallback={null}>
+          <ImportExcelModal />
+        </Suspense>
+      )}
+      {printableCauseDate && (
+        <Suspense fallback={null}>
+          <PrintableCauseSheet />
+        </Suspense>
+      )}
+      {isAdmin && isCpanelMigrationModalOpen && (
+        <Suspense fallback={null}>
+          <CpanelMigrationModal
+            isOpen={isCpanelMigrationModalOpen}
+            onClose={() => setIsCpanelMigrationModalOpen(false)}
+          />
+        </Suspense>
       )}
       <FirstLoginPasswordModal
         isOpen={isFirstLoginModalOpen}

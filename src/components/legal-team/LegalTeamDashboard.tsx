@@ -484,13 +484,13 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   }, [refreshLeaveBalances]);
 
   // Fetch live PocketBase users, employee DOBs, leave_requests, and leave balances on mount
-  const loadLiveStaffMetadata = useCallback(async () => {
+  const loadLiveStaffMetadata = useCallback(async (forceRefresh: boolean = false) => {
     try {
       const [profilesRes, employeesRes, mergedLeaves, unifiedRes] = await Promise.all([
-        safePbGetFullList<any>('users', { pageSize: 150, skipCache: true }),
-        safePbGetFullList<any>('employees', { pageSize: 150, skipCache: true }),
-        loadAllLeaveRequestsMerged(true).catch(() => []),
-        loadUnifiedDirectory({ forceRefresh: true, fallbackUsers: availableUsers }),
+        safePbGetFullList<any>('users', { pageSize: 150, skipCache: forceRefresh }),
+        safePbGetFullList<any>('employees', { pageSize: 150, skipCache: forceRefresh }),
+        loadAllLeaveRequestsMerged(forceRefresh).catch(() => []),
+        loadUnifiedDirectory({ forceRefresh, fallbackUsers: availableUsers }),
         refreshLeaveBalances(),
       ]);
       if (Array.isArray(unifiedRes) && unifiedRes.length > 0) {
@@ -718,14 +718,14 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
   }, [refreshLeaveBalances, configuredHolidays, availableUsers]);
 
   useEffect(() => {
-    void loadLiveStaffMetadata();
+    void loadLiveStaffMetadata(false);
     if (typeof window === 'undefined') return;
     const handleStaffChange = () => {
-      void loadLiveStaffMetadata();
+      void loadLiveStaffMetadata(true);
     };
     const handleWorkflowChanged = () => {
       setWorkflowTick((v) => v + 1);
-      void loadLiveStaffMetadata();
+      void loadLiveStaffMetadata(true);
     };
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -736,7 +736,7 @@ export const LegalTeamDashboard: React.FC<LegalTeamDashboardProps> = ({
     const unsubAuth = pb.authStore.onChange((token) => {
       if (token && token !== lastAuthToken) {
         lastAuthToken = token;
-        void loadLiveStaffMetadata();
+        void loadLiveStaffMetadata(true);
       }
     });
     window.addEventListener(STAFF_EMPLOYEES_UPDATED_EVENT, handleStaffChange);
