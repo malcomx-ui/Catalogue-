@@ -1424,28 +1424,21 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                         {formatUgx(viewRec.vat_18)}
                       </span>
                     </div>
-                    <div className="col-span-2 sm:col-span-3 bg-blue-900 text-white p-2.5 rounded-lg flex items-center justify-between">
-                      <span className="font-semibold text-blue-200">Grand Total</span>
-                      <span className="font-mono tabular-nums font-bold text-sm">
-                        {formatUgx(viewRec.grand_total)}
-                      </span>
+                    <div className="col-span-2 sm:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="bg-blue-900 text-white px-3 py-2 rounded-lg flex items-center justify-between">
+                        <span className="font-semibold text-blue-200">Grand Total</span>
+                        <span className="font-mono tabular-nums font-bold text-sm">
+                          {formatUgx(viewRec.grand_total)}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-3 py-2 rounded-lg flex items-center justify-between">
+                        <span className="font-bold text-slate-900 dark:text-white">Amount Paid</span>
+                        <span className="font-mono tabular-nums font-bold text-sm text-slate-900 dark:text-white">
+                          {formatUgx(viewRec.amount_paid)}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-
-                {/* Standalone Amount Paid Card (After Grand Total) */}
-                <div className="bg-emerald-50/80 dark:bg-emerald-950/30 border-2 border-emerald-200 dark:border-emerald-800/70 p-4 rounded-xl flex items-center justify-between gap-4">
-                  <div>
-                    <span className="text-sm font-bold text-slate-900 dark:text-white block">
-                      Amount Paid
-                    </span>
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                      Standalone payment entry (independent of fee &amp; Grand Total calculations)
-                    </span>
-                  </div>
-                  <span className="font-mono tabular-nums font-bold text-base text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                    {formatUgx(viewRec.amount_paid)}
-                  </span>
                 </div>
 
                 {/* Section 3: Dates, Assignment & Comments */}

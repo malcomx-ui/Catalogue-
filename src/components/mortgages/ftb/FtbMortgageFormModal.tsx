@@ -1014,12 +1014,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
               </div>
             </div>
 
-            {/* Section 3: Legal Fees, VAT 18% & Grand Total */}
+            {/* Section 3: Legal Fees, VAT 18%, Grand Total & Amount Paid */}
             <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
                   <Calculator className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>3. Legal Fees, VAT 18% &amp; Grand Total</span>
+                  <span>3. Legal Fees, VAT 18%, Grand Total &amp; Amount Paid</span>
                 </div>
                 <div className="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300 select-none">
                   <label className="inline-flex items-center gap-1 cursor-pointer">
@@ -1043,7 +1043,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-start">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 items-start">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     14. Legal Fees (UGX)
@@ -1092,34 +1092,21 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     disabled={autoCalcGrandTotal}
                     value={autoCalcGrandTotal ? calculatedGrandTotal : manualGrandTotal}
                     onChange={(e) => setManualGrandTotal(e.target.value)}
-                    className={`w-full text-right border rounded-lg px-3 py-2 font-mono tabular-nums font-bold text-base focus:outline-none ${
+                    className={`w-full text-right border rounded-lg px-3 py-2 font-mono tabular-nums font-bold focus:outline-none ${
                       autoCalcGrandTotal
-                        ? 'bg-gradient-to-r from-blue-900 to-indigo-900 text-white border-blue-700'
+                        ? 'bg-blue-900 text-white border-blue-800'
                         : 'bg-white dark:bg-slate-900 border-blue-400 text-blue-900 dark:text-blue-300 focus:ring-2 focus:ring-blue-500'
                     }`}
                   />
                 </div>
-              </div>
-            </div>
 
-            {/* Standalone Amount Paid Card (Independent of Fee / Grand Total Formulas) */}
-            <div className="bg-emerald-50/70 dark:bg-emerald-950/25 p-5 rounded-2xl border-2 border-emerald-200 dark:border-emerald-800/70 shadow-2xs">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
                 <div>
                   <label
                     htmlFor="ftb-amount-paid"
-                    className="block text-sm font-bold text-slate-900 dark:text-white tracking-wide"
+                    className="block font-bold text-slate-900 dark:text-white mb-1 leading-snug"
                   >
                     Amount Paid (UGX)
                   </label>
-                  <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400 mt-0.5">
-                    Standalone payment figure — independent of Disbursements, Legal Fees, VAT 18%, and Grand Total.
-                  </p>
-                </div>
-                <div className="relative w-full sm:w-72 shrink-0">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-emerald-700 dark:text-emerald-400 font-mono text-xs font-bold">
-                    UGX
-                  </span>
                   <input
                     id="ftb-amount-paid"
                     type="number"
@@ -1129,7 +1116,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     placeholder="0"
                     value={amountPaid}
                     onChange={(e) => setAmountPaid(e.target.value)}
-                    className="w-full text-right bg-white dark:bg-slate-900 border-2 border-emerald-300 dark:border-emerald-700 rounded-xl pl-12 pr-3.5 py-2.5 font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 focus:outline-none"
+                    className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
               </div>
