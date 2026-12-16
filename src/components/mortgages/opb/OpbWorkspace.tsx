@@ -983,6 +983,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
               <table className="w-full text-left text-xs border-collapse table-auto">
                 <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#8A9DB2] uppercase tracking-wider text-[11px]">
                   <tr>
+                    <th className="py-3 px-3 font-semibold text-center align-top whitespace-nowrap tabular-nums w-12">
+                      No.
+                    </th>
                     <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
                       Date of Instruction
                     </th>
@@ -1018,7 +1021,8 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EBEEF2] dark:divide-[#2E3742]">
-                  {filteredRecords.map((rec) => {
+                  {filteredRecords.map((rec, idx) => {
+                    const rowNumber = (page - 1) * pageSize + idx + 1;
                     const formattedInstructionDate = formatDateShort(
                       rec.date_of_instruction || rec.date_of_receipt
                     );
@@ -1050,6 +1054,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                         title="Click to view mortgage file details"
                         className="hover:bg-[#F5F6F7]/80 dark:hover:bg-[#24394E]/30 transition-colors cursor-pointer focus:outline-none focus:bg-[#EBF5FF]/60 dark:focus:bg-[#24394E]/40"
                       >
+                        <td className="py-3 px-3 text-center align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap w-12">
+                          {rowNumber}
+                        </td>
                         <td className="py-3 px-4 text-left align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[108px] max-w-[140px]">
                           {formattedInstructionDate}
                         </td>
