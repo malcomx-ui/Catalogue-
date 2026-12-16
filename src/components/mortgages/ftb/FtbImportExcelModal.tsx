@@ -674,7 +674,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
 
     if (!canImportMortgages) {
       setErrorMsg(
-        'Access Denied: Only Esther Jean is authorized to import Finance Trust Bank records.'
+        'Access Denied: Only Super Admin or Esther Jean is authorized to import Finance Trust Bank records.'
       );
       return;
     }

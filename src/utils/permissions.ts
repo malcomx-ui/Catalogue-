@@ -300,22 +300,23 @@ export function isEstherJeanUser(user: UserProfile | Record<string, any> | null 
 }
 
 /**
- * Only Esther Jean can create, edit/update, import, or delete records in
- * Finance Trust Bank (ftb_mortgages) and Opportunity Bank (opb_mortgages).
+ * Super Admin and Esther Jean are permitted to create, edit/update, import,
+ * or delete records in Finance Trust Bank (ftb_mortgages) and Opportunity Bank (opb_mortgages).
  */
 export function canModifyFtbOrOpbMortgages(
   user: UserProfile | Record<string, any> | null | undefined
 ): boolean {
-  return isEstherJeanUser(user);
+  if (!user) return false;
+  return Boolean(isStrictSuperAdmin(user as UserProfile) || isEstherJeanUser(user));
 }
 
 /**
- * Built-in view access to MortgagesModule (without requiring a Super Admin grant):
+ * Built-in access to MortgagesModule (without requiring a Super Admin grant):
+ * - Super Admin (full unrestricted view, create, edit/update, import, export, delete, & approval management)
  * - Esther Jean (full read + write on FTB & OPB)
  * - Barbara Nyangoma (view-only on FTB & OPB)
  * - Janet Kemigisa (view-only on FTB & OPB)
  * - Managing Partner (view-only on FTB & OPB)
- * - Super Admin (view-only on FTB & OPB, plus approval management)
  */
 export function hasBuiltInMortgageViewAccess(
   user: UserProfile | Record<string, any> | null | undefined
@@ -460,14 +461,13 @@ export function isManagingPartner(user: UserProfile | null | undefined): boolean
  * Identifies the designated firm administrators (Janet Kemigisa, Barbara Nyangoma,
  * and the Managing Partner) who can view litigation cases across all branches
  * while editing/updating is restricted strictly to Kampala branch cases.
- * Excludes Super Admin (`infosightug@gmail.com`).
+ * Excludes Super Admin accounts.
  */
 export function isKampalaCaseEditAdminUser(
   user: UserProfile | Record<string, any> | null | undefined
 ): boolean {
   if (!user) return false;
-  const rawEmail = String((user as any).email || '').trim().toLowerCase();
-  if (rawEmail === 'infosightug@gmail.com') return false;
+  if (isStrictSuperAdmin(user as UserProfile)) return false;
   return Boolean(
     isJanetKemigisaUser(user) ||
       isBarbaraNyangomaUser(user) ||
@@ -715,6 +715,7 @@ export function isAnyFinanceAssistant(user: UserProfile | null | undefined): boo
  */
 export function canViewIndividualCaseDetails(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
+  if (isStrictSuperAdmin(user)) return true;
   if (isKampalaCaseEditAdminUser(user)) return true;
   if (isFinanceAssistant(user)) return false;
   return true;
@@ -742,6 +743,7 @@ export function isBranchAdmin(user: UserProfile | null | undefined): boolean {
  */
 export function canViewAllBranches(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
+  if (isStrictSuperAdmin(user)) return true;
   if (isKampalaCaseEditAdminUser(user)) return true;
   if (isSystemAdmin(user) || isAnyFinanceAssistant(user)) return true;
   const role = String(user.role || '').toLowerCase().trim();
@@ -767,6 +769,7 @@ export function canModifyRecordInBranch(
   recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string; assigned_branch?: string } | string | null
 ): boolean {
   if (!user) return false;
+  if (isStrictSuperAdmin(user)) return true;
   if (isKampalaCaseEditAdminUser(user)) return isKampalaBranch(recordBranch);
   if (isFinanceAssistant(user)) return false;
   if (isSystemAdmin(user)) return true;
@@ -813,6 +816,7 @@ export function canModifyCaseRecord(
   recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string; assigned_branch?: string } | string | null
 ): boolean {
   if (!user) return false;
+  if (isStrictSuperAdmin(user)) return true;
   if (isKampalaCaseEditAdminUser(user)) return isKampalaBranch(recordBranch);
   if (isFinanceAssistant(user) || isManagingPartner(user)) return false;
   return canModifyRecordInBranch(user, recordBranch);
@@ -829,6 +833,7 @@ export function canAddCaseNote(
   recordBranch?: { branchId?: string; branch_id?: string; branchName?: string; branch_name?: string; branch?: string } | string | null
 ): boolean {
   if (!user) return false;
+  if (isStrictSuperAdmin(user)) return true;
   if (isFinanceAssistant(user)) return false;
   if (isManagingPartner(user)) return true;
   return canModifyRecordInBranch(user, recordBranch);
@@ -876,8 +881,12 @@ export function hasAssignedApproverFlags(user: UserProfile | null | undefined): 
  * Super Admin and Managing Partner executive access intact.
  */
 export function canAccessApprovalsModule(user: UserProfile | null | undefined): boolean {
+  if (!user) return false;
+  if (isStrictSuperAdmin(user) && !(user.isSuspended === true || user.is_suspended === true)) {
+    return true;
+  }
   if (!isSystemUserAccount(user)) return false;
-  return isStrictSuperAdmin(user) || isManagingPartner(user) || hasAssignedApproverFlags(user);
+  return isManagingPartner(user) || hasAssignedApproverFlags(user);
 }
 
 /**

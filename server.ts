@@ -2461,6 +2461,7 @@ function resolveServerCaseActorFlags(verified: any) {
 
   const isJanet =
     !isOwnerEmail &&
+    !roleMeta.isSuperAdmin &&
     email !== 'charlesmuhumuza@mkadvocates.ug' &&
     Boolean(
       email === 'janetkemigisa@mkadvocates.ug' ||
@@ -2476,6 +2477,7 @@ function resolveServerCaseActorFlags(verified: any) {
 
   const isBarbara =
     !isOwnerEmail &&
+    !roleMeta.isSuperAdmin &&
     email !== 'charlesmuhumuza@mkadvocates.ug' &&
     Boolean(
       String(verified?.id || '').trim().toLowerCase() === 'user-finance-admin-barbara' ||
@@ -2492,6 +2494,7 @@ function resolveServerCaseActorFlags(verified: any) {
 
   const isMp =
     !isOwnerEmail &&
+    !roleMeta.isSuperAdmin &&
     Boolean(
       roleNorm === 'managing_partner' ||
         roleMeta.roleId === 'role_managing_partner' ||
@@ -2499,9 +2502,10 @@ function resolveServerCaseActorFlags(verified: any) {
         roleTitleLower === 'managing partner'
     );
 
-  const isKampalaOnlyAdmin = !isOwnerEmail && (isJanet || isBarbara || isMp);
+  const isKampalaOnlyAdmin = !isOwnerEmail && !roleMeta.isSuperAdmin && (isJanet || isBarbara || isMp);
   const isFinanceAssistant =
     !isOwnerEmail &&
+    !roleMeta.isSuperAdmin &&
     !isKampalaOnlyAdmin &&
     Boolean(
       roleNorm === 'finance_assistant' ||
@@ -2510,7 +2514,7 @@ function resolveServerCaseActorFlags(verified: any) {
     );
 
   const isPbRuleSuperAdmin = Boolean(
-    verified?.is_super_admin === true || rawRoleNorm === 'super_admin'
+    roleMeta.isSuperAdmin || verified?.is_super_admin === true || rawRoleNorm === 'super_admin'
   );
   const isGlobalCaseAdmin = Boolean(
     roleMeta.isSuperAdmin ||
@@ -3354,7 +3358,7 @@ async function resolveVerifiedServerActor(
     isBarbara,
     isJanet,
     hasBuiltInViewAccess,
-    canMutateFtbOrOpb: isEstherJean,
+    canMutateFtbOrOpb: Boolean(isSuperAdmin || isEstherJean),
   };
 }
 
@@ -4716,11 +4720,11 @@ function getRecordBranchId(record: any): string | null {
 }
 
 function canActorModifyMortgage(actor: ReturnType<typeof resolveRequestActor>, record: any): boolean {
+  if (!actor.hasActor || actor.isSuperAdmin) return true;
   const bankRaw = record?.bank_name || record?.client_bank_name;
   if (isServerFtbOrOpbBank(bankRaw)) {
-    return actor.hasActor && isServerEstherJeanUser(actor);
+    return isServerEstherJeanUser(actor);
   }
-  if (!actor.hasActor || actor.isSuperAdmin) return true;
   const bankLower = String(bankRaw || '').trim().toLowerCase();
   const hasFirmBranch = Boolean(
     String(record?.branch_id || record?.branchId || record?.firm_branch_station || record?.firmBranchStation || record?.branch_name || record?.branchName || '').trim()
@@ -4753,7 +4757,7 @@ app.post('/api/mortgages', async (req: Request, res: Response) => {
         return res.status(403).json({
           success: false,
           error:
-            'Permission Denied: Only Esther Jean is permitted to create, edit, or delete Finance Trust Bank or Opportunity Bank mortgage records.',
+            'Permission Denied: Only Super Admin or Esther Jean is permitted to create, edit, or delete Finance Trust Bank or Opportunity Bank mortgage records.',
         });
       }
     }
@@ -4944,7 +4948,7 @@ app.put('/api/mortgages/:id', async (req: Request, res: Response) => {
         return res.status(403).json({
           success: false,
           error:
-            'Permission Denied: Only Esther Jean is permitted to edit Finance Trust Bank or Opportunity Bank mortgage records.',
+            'Permission Denied: Only Super Admin or Esther Jean is permitted to edit Finance Trust Bank or Opportunity Bank mortgage records.',
         });
       }
     }
@@ -5062,7 +5066,7 @@ app.delete('/api/mortgages/:id', async (req: Request, res: Response) => {
         return res.status(403).json({
           success: false,
           error:
-            'Permission Denied: Only Esther Jean is permitted to delete Finance Trust Bank or Opportunity Bank mortgage records.',
+            'Permission Denied: Only Super Admin or Esther Jean is permitted to delete Finance Trust Bank or Opportunity Bank mortgage records.',
         });
       }
     }
@@ -5184,7 +5188,7 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
         return res.status(403).json({
           success: false,
           error:
-            'Permission Denied: Only Esther Jean is permitted to import Finance Trust Bank or Opportunity Bank mortgage records.',
+            'Permission Denied: Only Super Admin or Esther Jean is permitted to import Finance Trust Bank or Opportunity Bank mortgage records.',
         });
       }
     }
@@ -5935,11 +5939,11 @@ const FTB_PB_DEFAULT_RULES = {
   viewRule:
     "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.role = 'managing_partner' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug' || @request.auth.id = '1pgfmt4bfq9qefx' || @request.auth.email = 'barbaranyangoma@mkadvocates.ug' || @request.auth.id = '9851n7czfczppe5' || @request.auth.email = 'janetkemigisa@mkadvocates.ug' || @request.auth.id = '8xmhff37w5xk0bl' || @request.auth.email = 'charlesmuhumuza@mkadvocates.ug')",
   createRule:
-    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
   updateRule:
-    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
   deleteRule:
-    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
 };
 
 const FTB_PB_DEFAULT_INDEXES = [
@@ -6289,7 +6293,7 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
       return res.status(403).json({
         success: false,
         error:
-          'Permission Denied: Only Esther Jean is permitted to create Finance Trust Bank mortgage records.',
+          'Permission Denied: Only Super Admin or Esther Jean is permitted to create Finance Trust Bank mortgage records.',
       });
     }
     const bearerToken = verified.bearerToken;
@@ -6395,7 +6399,7 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
       return res.status(403).json({
         success: false,
         error:
-          'View-only access: Only Esther Jean is permitted to edit Finance Trust Bank mortgage records.',
+          'View-only access: Only Super Admin or Esther Jean is permitted to edit Finance Trust Bank mortgage records.',
       });
     }
     const bearerToken = verified.bearerToken;
@@ -6491,7 +6495,7 @@ app.delete('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
       return res.status(403).json({
         success: false,
         error:
-          'View-only access: Only Esther Jean is permitted to delete Finance Trust Bank mortgage records.',
+          'View-only access: Only Super Admin or Esther Jean is permitted to delete Finance Trust Bank mortgage records.',
       });
     }
     const bearerToken = verified.bearerToken;
@@ -6544,7 +6548,7 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
       return res.status(403).json({
         success: false,
         error:
-          'Forbidden: Only Esther Jean is permitted to import Finance Trust Bank mortgage records.',
+          'Forbidden: Only Super Admin or Esther Jean is permitted to import Finance Trust Bank mortgage records.',
       });
     }
     const actor = verified;
@@ -7150,11 +7154,11 @@ const OPB_PB_DEFAULT_RULES = {
   viewRule:
     "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.role = 'managing_partner' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug' || @request.auth.id = '1pgfmt4bfq9qefx' || @request.auth.email = 'barbaranyangoma@mkadvocates.ug' || @request.auth.id = '9851n7czfczppe5' || @request.auth.email = 'janetkemigisa@mkadvocates.ug' || @request.auth.id = '8xmhff37w5xk0bl' || @request.auth.email = 'charlesmuhumuza@mkadvocates.ug')",
   createRule:
-    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
   updateRule:
-    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
   deleteRule:
-    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
 };
 
 const OPB_PB_DEFAULT_INDEXES = [
@@ -7504,7 +7508,7 @@ app.post('/api/opb-mortgages', async (req: Request, res: Response) => {
       return res.status(403).json({
         success: false,
         error:
-          'Permission Denied: Only Esther Jean is permitted to create Opportunity Bank mortgage records.',
+          'Permission Denied: Only Super Admin or Esther Jean is permitted to create Opportunity Bank mortgage records.',
       });
     }
     const bearerToken = verified.bearerToken;
@@ -7610,7 +7614,7 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
       return res.status(403).json({
         success: false,
         error:
-          'View-only access: Only Esther Jean is permitted to edit Opportunity Bank mortgage records.',
+          'View-only access: Only Super Admin or Esther Jean is permitted to edit Opportunity Bank mortgage records.',
       });
     }
     const bearerToken = verified.bearerToken;
@@ -7705,7 +7709,7 @@ app.delete('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
       return res.status(403).json({
         success: false,
         error:
-          'View-only access: Only Esther Jean is permitted to delete Opportunity Bank mortgage records.',
+          'View-only access: Only Super Admin or Esther Jean is permitted to delete Opportunity Bank mortgage records.',
       });
     }
     const bearerToken = verified.bearerToken;
@@ -7758,7 +7762,7 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
       return res.status(403).json({
         success: false,
         error:
-          'Forbidden: Only Esther Jean is permitted to import Opportunity Bank mortgage records.',
+          'Forbidden: Only Super Admin or Esther Jean is permitted to import Opportunity Bank mortgage records.',
       });
     }
     const actor = verified;
@@ -12777,7 +12781,7 @@ const handleLeaveWorkflowAction = async (
       [existingLeave.employee_email, existingLeave.requester_email, embedded.rem],
       [existingLeave.employee_name, existingLeave.requester_name, embedded.rn]
     );
-    if (isRequester) {
+    if (isRequester && !actorRole.isSuperAdmin) {
       return res.status(403).json({
         success: false,
         error: 'Self-approval is not permitted. You cannot approve, forward, or decline your own leave request.',
@@ -12861,7 +12865,7 @@ const handleLeaveWorkflowAction = async (
 
     if (currentStage === 'awaiting_final_approval' || currentStage === 'forwarded') {
       if (hasAssignedFinal) {
-        if (!matchesActorIdentity(assignedFinalIds, assignedFinalEmails, assignedFinalNames)) {
+        if (!actorRole.isSuperAdmin && !matchesActorIdentity(assignedFinalIds, assignedFinalEmails, assignedFinalNames)) {
           return res.status(403).json({
             success: false,
             error: `Only the assigned approver (${String(assignedFinalNames[0] || assignedFinalEmails[0] || 'assigned approver')}) can act on this leave request.`,
@@ -12874,7 +12878,7 @@ const handleLeaveWorkflowAction = async (
         });
       }
     } else if (hasAssignedL1) {
-      if (!matchesActorIdentity(assignedL1Ids, assignedL1Emails, assignedL1Names)) {
+      if (!actorRole.isSuperAdmin && !matchesActorIdentity(assignedL1Ids, assignedL1Emails, assignedL1Names)) {
         return res.status(403).json({
           success: false,
           error: `Only the assigned approver (${String(assignedL1Names[0] || assignedL1Emails[0] || 'assigned approver')}) can act on this leave request.`,
@@ -16183,15 +16187,23 @@ app.post('/api/requisitions/pb/:id/decision', async (req: Request, res: Response
     const isRequester =
       reqOwnerIds.some((id) => userIds.has(id)) || reqOwnerEmails.some((em) => userEmails.has(em));
 
+    const verifiedReqRole = resolveCanonicalRole(
+      verifiedUser?.role_id || verifiedUser?.role || matchedDbUser?.roleId || matchedDbUser?.role,
+      verifiedUser?.role_title || matchedDbUser?.roleTitle,
+      verifiedUser?.is_super_admin ?? matchedDbUser?.isSuperAdmin,
+      verifiedUser?.email
+    );
+    const isSuperAdminActor = Boolean(verifiedReqRole.isSuperAdmin);
+
     if (action === 'Canceled') {
-      if (!isRequester && !broadVisibility) {
+      if (!isSuperAdminActor && !isRequester && !broadVisibility) {
         return res.status(403).json({
           success: false,
           error: 'Only the requester or an authorized administrator can withdraw this requisition.',
         });
       }
     } else {
-      if (isRequester) {
+      if (isRequester && !isSuperAdminActor) {
         return res.status(403).json({
           success: false,
           error: 'Requesters cannot approve or decline their own requisition.',
@@ -16204,7 +16216,7 @@ app.post('/api/requisitions/pb/:id/decision', async (req: Request, res: Response
         userNames,
         userRoles
       );
-      if (!broadVisibility && !isParticipant) {
+      if (!isSuperAdminActor && !broadVisibility && !isParticipant) {
         return res.status(403).json({
           success: false,
           error: 'You are not assigned to approve this requisition.',

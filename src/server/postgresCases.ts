@@ -69,6 +69,7 @@ const SERVER_JANET_EMAILS = new Set([
 
 function isJanetKemigisaRequestActor(actor?: CaseRequestActor | null): boolean {
   if (!actor) return false;
+  if (actor.isSuperAdmin) return false;
   const email = String(actor.email || '').trim().toLowerCase();
   if (email === 'infosightug@gmail.com' || email === 'charlesmuhumuza@mkadvocates.ug') {
     return false;
@@ -114,6 +115,7 @@ const SERVER_BARBARA_EMAILS = new Set([
 
 function isBarbaraNyangomaRequestActor(actor?: CaseRequestActor | null): boolean {
   if (!actor) return false;
+  if (actor.isSuperAdmin) return false;
   const email = String(actor.email || '').trim().toLowerCase();
   if (email === 'infosightug@gmail.com' || email === 'charlesmuhumuza@mkadvocates.ug') {
     return false;
@@ -154,6 +156,7 @@ function isBarbaraNyangomaRequestActor(actor?: CaseRequestActor | null): boolean
 
 function isKampalaCaseEditAdminRequestActor(actor?: CaseRequestActor | null): boolean {
   if (!actor) return false;
+  if (actor.isSuperAdmin) return false;
   const email = String(actor.email || '').trim().toLowerCase();
   if (email === 'infosightug@gmail.com') return false;
   return Boolean(
@@ -165,6 +168,7 @@ function isKampalaCaseEditAdminRequestActor(actor?: CaseRequestActor | null): bo
 
 function isFinanceAssistantRequestActor(actor?: CaseRequestActor | null): boolean {
   if (!actor) return false;
+  if (actor.isSuperAdmin) return false;
   const email = String(actor.email || '').trim().toLowerCase();
   if (email === 'infosightug@gmail.com') return false;
   if (isKampalaCaseEditAdminRequestActor(actor)) return false;

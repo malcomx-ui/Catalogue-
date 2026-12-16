@@ -31,6 +31,7 @@ import {
 } from '../../../utils/mortgagePeriod';
 import {
   getEffectiveUser,
+  isStrictSuperAdmin,
   canModifyFtbOrOpbMortgages,
 } from '../../../lib/supabase';
 import { canViewTotalPortfolioValue } from '../../../utils/permissions';
@@ -74,6 +75,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
 }) => {
   const { userPermissions, selectedBranchFilter, branches } = useApp();
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
+  const isStrictSuper = isStrictSuperAdmin(effectiveUser);
   const canMutate = canModifyFtbOrOpbMortgages(effectiveUser);
   const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
 
@@ -190,7 +192,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       } else {
         setIsAddOpen(false);
         showCleanMessage(
-          'View-Only Access: Only Esther Jean is authorized to add or modify Finance Trust Bank records.',
+          'View-Only Access: Only Super Admin or Esther Jean is authorized to add or modify Finance Trust Bank records.',
           'warning'
         );
       }
@@ -201,7 +203,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       } else {
         setIsImportOpen(false);
         showCleanMessage(
-          'View-Only Access: Only Esther Jean is authorized to import Finance Trust Bank records.',
+          'View-Only Access: Only Super Admin or Esther Jean is authorized to import Finance Trust Bank records.',
           'warning'
         );
       }
@@ -220,7 +222,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const handleDelete = async (record: FtbMortgageRecord) => {
     if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
       showCleanMessage(
-        'View-Only Access: Only Esther Jean is authorized to delete Finance Trust Bank records.',
+        'View-Only Access: Only Super Admin or Esther Jean is authorized to delete Finance Trust Bank records.',
         'warning'
       );
       return;
@@ -530,8 +532,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
               Independent FTB Mortgage Module ·{' '}
               {canMutate
-                ? 'Full Edit & Custody Access (Esther Jean)'
-                : 'View-Only Mode (Creates, edits & deletes restricted to Esther Jean)'}
+                ? isStrictSuper
+                  ? 'Full Edit & Custody Access (Super Admin)'
+                  : 'Full Edit & Custody Access (Esther Jean)'
+                : 'View-Only Mode (Creates, edits & deletes restricted to Super Admin & Esther Jean)'}
             </p>
           </div>
         </div>

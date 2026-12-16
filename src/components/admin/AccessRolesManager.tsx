@@ -2029,7 +2029,8 @@ NOTIFY pgrst, 'reload schema';`;
                     Mortgages Module Access Control (OPB &amp; FTB)
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                    <span className="font-semibold text-slate-800 dark:text-slate-200">Esther Jean Nahereza</span> is the sole staff member authorized to create, edit, import, and delete records in Opportunity Bank (<code className="text-[11px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">opb_mortgages</code>) and Finance Trust Bank (<code className="text-[11px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">ftb_mortgages</code>).{' '}
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">Super Admin</span> holds unrestricted view, create, edit, import, delete, and approval access across Opportunity Bank (<code className="text-[11px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">opb_mortgages</code>), Finance Trust Bank (<code className="text-[11px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">ftb_mortgages</code>), and all modules.{' '}
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">Esther Jean Nahereza</span> is the authorized staff member for creating, editing, importing, and deleting OPB and FTB records.{' '}
                     <span className="font-semibold text-slate-800 dark:text-slate-200">Barbara Nyangoma</span>,{' '}
                     <span className="font-semibold text-slate-800 dark:text-slate-200">Janet Kemigisa</span>, and the{' '}
                     <span className="font-semibold text-slate-800 dark:text-slate-200">Managing Partner</span> have built-in view-only access. Approvals granted below allow{' '}

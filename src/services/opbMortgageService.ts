@@ -928,7 +928,7 @@ export const OpbMortgageService = {
     const effectiveUser = getEffectiveUser(userProfile);
     if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
       const msg =
-        'Permission Denied: Only Esther Jean is permitted to create Opportunity Bank mortgage records.';
+        'Permission Denied: Only Super Admin or Esther Jean is permitted to create Opportunity Bank mortgage records.';
       showCleanMessage(msg, 'warning');
       return { success: false, error: msg };
     }
@@ -1087,7 +1087,7 @@ export const OpbMortgageService = {
     const effectiveUser = getEffectiveUser(userProfile);
     if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
       const msg =
-        'View-Only Access: Only Esther Jean is permitted to edit Opportunity Bank mortgage records.';
+        'View-Only Access: Only Super Admin or Esther Jean is permitted to edit Opportunity Bank mortgage records.';
       showCleanMessage(msg, 'warning');
       return { success: false, error: msg };
     }
@@ -1201,7 +1201,7 @@ export const OpbMortgageService = {
     const effectiveUser = getEffectiveUser(userProfile);
     if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
       showCleanMessage(
-        'View-Only Access: Only Esther Jean is permitted to delete Opportunity Bank mortgage records.',
+        'View-Only Access: Only Super Admin or Esther Jean is permitted to delete Opportunity Bank mortgage records.',
         'warning'
       );
       return false;
@@ -1253,7 +1253,7 @@ export const OpbMortgageService = {
     const effectiveUser = getEffectiveUser(userProfile);
     if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
       const msg =
-        'Permission Denied: Only Esther Jean is permitted to import Opportunity Bank mortgage records.';
+        'Permission Denied: Only Super Admin or Esther Jean is permitted to import Opportunity Bank mortgage records.';
       showCleanMessage(msg, 'warning');
       return { success: false, count: 0, error: msg };
     }

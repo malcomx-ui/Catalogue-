@@ -314,7 +314,7 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
     if (!canImportCurrentBank) {
       setErrorMsg(
         isEstherOnlyTargetBank
-          ? `Access Denied: Only Esther Jean is authorized to import ${selectedBank} records.`
+          ? `Access Denied: Only Super Admin or Esther Jean is authorized to import ${selectedBank} records.`
           : 'Access Denied: Bulk mortgage import requires a Super Admin role or explicit can_import_mortgages permission.'
       );
       return;
@@ -474,7 +474,7 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
             <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center gap-2.5 text-amber-900 dark:text-amber-200 font-medium">
               <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <span>
-                View-Only Restriction: Only Esther Jean is authorized to import records into {selectedBank}.
+                View-Only Restriction: Only Super Admin or Esther Jean is authorized to import records into {selectedBank}.
               </span>
             </div>
           )}

@@ -5934,6 +5934,7 @@ export function isStrictSuperAdmin(u: any): boolean {
 export function canUserAddCaseNote(u: any, caseItem: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !caseItem) return false;
+  if (isStrictSuperAdmin(effective)) return true;
   if (isFinanceAssistant(effective)) return false;
   if (isManagingPartnerUser(effective)) return true;
   return canUserModifyCase(effective, caseItem);
@@ -6096,6 +6097,7 @@ export function isAnyFinanceAssistant(u: any): boolean {
 export function canViewIndividualCaseDetails(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective) return false;
+  if (isStrictSuperAdmin(effective)) return true;
   if (isKampalaCaseEditAdminUser(effective)) return true;
   if (isFinanceAssistant(effective)) return false;
   return true;
@@ -6146,6 +6148,7 @@ export function isBranchStaff(u: any): boolean {
 export function canUserViewAllBranches(u: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective) return false;
+  if (isStrictSuperAdmin(effective)) return true;
   if (isKampalaCaseEditAdminUser(effective)) return true;
   return isUserAdmin(effective) || isAnyFinanceAssistant(effective) || isUserLawyer(effective);
 }
@@ -6164,6 +6167,7 @@ function normalizeComparableBranchName(val?: string | null): string {
 export function canUserModifyCase(u: any, caseItem: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !caseItem) return false;
+  if (isStrictSuperAdmin(effective)) return true;
   if (isKampalaCaseEditAdminUser(effective)) {
     return isKampalaBranch(caseItem);
   }
@@ -6222,6 +6226,7 @@ export function canUserModifyCase(u: any, caseItem: any): boolean {
 export function canUserModifyMortgage(u: any, record: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !record) return false;
+  if (isStrictSuperAdmin(effective)) return true;
 
   const recordBank = String(record.bank_name || record.client_bank_name || '').toLowerCase().trim();
   const isFtbOrOpb =

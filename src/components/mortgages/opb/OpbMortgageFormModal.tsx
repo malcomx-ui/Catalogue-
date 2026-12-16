@@ -284,7 +284,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
 
     if (!canModifyRecord) {
       const msg =
-        'View-Only Access: Only Esther Jean is authorized to create, edit, or delete Opportunity Bank records.';
+        'View-Only Access: Only Super Admin or Esther Jean is authorized to create, edit, or delete Opportunity Bank records.';
       setErrorMessage(msg);
       showCleanMessage(msg, 'warning');
       return;
@@ -459,7 +459,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
         {/* Feedback Alerts */}
         {!canModifyRecord && (
           <div className="mx-6 mt-4 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-300 font-medium">
-            View-Only Mode: Only Esther Jean is authorized to create, edit, or delete Opportunity Bank records.
+            View-Only Mode: Only Super Admin or Esther Jean is authorized to create, edit, or delete Opportunity Bank records.
           </div>
         )}
         {errorMessage && (

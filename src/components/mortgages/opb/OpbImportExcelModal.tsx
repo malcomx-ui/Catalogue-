@@ -709,7 +709,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
 
     if (!canImportMortgages) {
       setErrorMsg(
-        'Access Denied: Only Esther Jean is authorized to import Opportunity Bank records.'
+        'Access Denied: Only Super Admin or Esther Jean is authorized to import Opportunity Bank records.'
       );
       return;
     }
