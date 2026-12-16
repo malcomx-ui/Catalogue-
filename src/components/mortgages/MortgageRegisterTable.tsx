@@ -117,7 +117,7 @@ export default function MortgageRegisterTable({
   };
 
   const hasActions = Boolean(onInspectRecord || onEditRecord || onDeleteRecord);
-  const colSpanCount = hasActions ? 9 : 8;
+  const colSpanCount = hasActions ? 8 : 7;
 
   return (
     <div className="space-y-3 w-full min-w-0">
@@ -132,7 +132,7 @@ export default function MortgageRegisterTable({
 
       {/* Lightweight Paginated Register Table */}
       <div className="mortgage-print-table-wrap w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth">
-        <table className="mortgage-print-table w-full min-w-[960px] text-left border-collapse">
+        <table className="mortgage-print-table w-full min-w-[800px] text-left border-collapse">
           <thead className="bg-slate-50/90 dark:bg-slate-800/60 print:bg-slate-50 border-b border-slate-200/80 dark:border-slate-800">
             <tr className="divide-x divide-slate-200/60 dark:divide-slate-800 print:divide-x-0">
               <th className="w-12 py-3 px-3 text-center text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">
@@ -140,9 +140,6 @@ export default function MortgageRegisterTable({
               </th>
               <th className="w-[120px] py-3 px-3.5 text-left text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">
                 Date Received
-              </th>
-              <th className="w-[165px] py-3 px-3.5 text-left text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">
-                Bank Branch
               </th>
               <th className="min-w-[200px] py-3 px-3.5 text-left text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">
                 Client Name
@@ -187,12 +184,6 @@ export default function MortgageRegisterTable({
                 const rowNo = (page - 1) * pageSize + idx + 1;
                 const receiptText = formatDate(item.date_of_receipt);
                 const returnText = formatDate(item.date_of_return);
-                const branchText =
-                  item.bank_branch_station ||
-                  item.bank_branch ||
-                  item.client_branch_location ||
-                  item.branch ||
-                  '-';
                 const clientText =
                   item.client_name || item.mortgagor_name || item.borrower_name || item.name || 'N/A';
                 const rimText = item.rim_no || item.file_number || '-';
@@ -201,9 +192,17 @@ export default function MortgageRegisterTable({
                 return (
                   <tr
                     key={item.id || rowNo}
+                    tabIndex={onInspectRecord ? 0 : undefined}
                     onClick={() => onInspectRecord?.(item)}
+                    onKeyDown={(e) => {
+                      if (onInspectRecord && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        onInspectRecord(item);
+                      }
+                    }}
+                    title={onInspectRecord ? 'Click to view mortgage file details' : undefined}
                     className={`hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors divide-x divide-slate-100/70 dark:divide-slate-800 print:divide-x-0 ${
-                      onInspectRecord ? 'cursor-pointer' : ''
+                      onInspectRecord ? 'cursor-pointer focus:outline-none focus:bg-blue-50/60 dark:focus:bg-slate-800/70' : ''
                     }`}
                   >
                     <td className="py-3 px-3 text-center text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 whitespace-nowrap">
@@ -213,11 +212,11 @@ export default function MortgageRegisterTable({
                       {receiptText}
                     </td>
                     <td
-                      className="print-col-text py-3 px-3.5 text-left text-xs font-medium text-slate-700 dark:text-slate-300 truncate max-w-[180px]"
-                      title={branchText}
+                      className="print-col-text py-3 px-3.5 text-left text-xs font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[260px]"
+                      title={clientText}
                     >
-                      <div className="flex items-center gap-1 min-w-0">
-                        <span className="truncate">{branchText}</span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="truncate">{clientText}</span>
                         {!canModifyRow && (
                           <span
                             className="print:hidden text-amber-600 dark:text-amber-400 inline-flex shrink-0"
@@ -227,12 +226,6 @@ export default function MortgageRegisterTable({
                           </span>
                         )}
                       </div>
-                    </td>
-                    <td
-                      className="print-col-text py-3 px-3.5 text-left text-xs font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[260px]"
-                      title={clientText}
-                    >
-                      {clientText}
                     </td>
                     <td className="print-col-text py-3 px-3.5 text-left text-xs font-mono tabular-nums font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap">
                       {rimText}
@@ -304,7 +297,7 @@ export default function MortgageRegisterTable({
                 className="hidden print:table-row mortgage-print-totals-row bg-slate-50 border-t-2 border-[#1e3a8a] font-bold text-slate-900"
                 style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
               >
-                <td colSpan={5} className="print-col-text py-2.5 px-3.5 text-left text-xs uppercase tracking-wider">
+                <td colSpan={4} className="print-col-text py-2.5 px-3.5 text-left text-xs uppercase tracking-wider">
                   TOTAL RECORDS: {totalCount} · TOTAL UGX
                 </td>
                 <td className="print-col-num py-2.5 px-3.5 text-right text-xs font-mono tabular-nums">

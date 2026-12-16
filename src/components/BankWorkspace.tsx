@@ -1502,7 +1502,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                 viewMode === 'cards' ? 'hidden print:block' : ''
               }`}
             >
-              <table className="mortgage-print-table table-fixed w-full min-w-[1280px] text-left border-collapse">
+              <table className="mortgage-print-table table-fixed w-full min-w-[1120px] text-left border-collapse">
               <thead className="bg-slate-50/90 dark:bg-slate-800/60 print:bg-slate-50 border-b border-slate-200/80 dark:border-slate-800">
                 <tr className="divide-x divide-slate-200/60 dark:divide-slate-800 print:divide-x-0">
                   <th className="w-12 py-3.5 px-3 text-center text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">
@@ -1511,16 +1511,13 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                   <th className="w-[110px] py-3.5 px-3.5 text-left text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate whitespace-nowrap">
                     Date of Receipt
                   </th>
-                  <th className="w-[140px] py-3.5 px-3.5 text-left text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate whitespace-nowrap">
-                    Bank Branch
-                  </th>
-                  <th className="w-[180px] py-3.5 px-3.5 text-left text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate whitespace-nowrap">
+                  <th className="w-[200px] py-3.5 px-3.5 text-left text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate whitespace-nowrap">
                     Client Name
                   </th>
                   <th className="w-[120px] py-3.5 px-3.5 text-left text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate whitespace-nowrap">
                     RIM No
                   </th>
-                  <th className="w-[240px] py-3.5 px-3.5 text-left text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate whitespace-nowrap">
+                  <th className="w-[260px] py-3.5 px-3.5 text-left text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate whitespace-nowrap">
                     Description
                   </th>
                   <th className="print-col-num w-[130px] py-3.5 px-3.5 text-right text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate whitespace-nowrap">
@@ -1542,13 +1539,6 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                 {displayedMortgages.map((m, idx) => {
                   const rowNo = (page - 1) * pageSize + idx + 1;
                   const receiptText = formatDate(m.date_of_receipt);
-                  const branchText =
-                    m.bank_branch_station ||
-                    m.bank_branch ||
-                    m.client_branch_location ||
-                    m.branch ||
-                    '-';
-                  const firmOfficeText = m.firm_branch_station || m.branch_name || '';
                   const clientText =
                     m.client_name || m.mortgagor_name || m.borrower_name || m.name || 'N/A';
                   const rimText = m.rim_no || m.file_number || '-';
@@ -1561,8 +1551,16 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                   return (
                     <tr
                       key={m.id || rowNo}
+                      tabIndex={0}
                       onClick={() => setSelectedRecordForView(m)}
-                      className="hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors cursor-pointer divide-x divide-slate-100/70 dark:divide-slate-800 print:divide-x-0"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedRecordForView(m);
+                        }
+                      }}
+                      title="Click to view mortgage file details"
+                      className="hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors cursor-pointer focus:outline-none focus:bg-blue-50/60 dark:focus:bg-slate-800/70 divide-x divide-slate-100/70 dark:divide-slate-800 print:divide-x-0"
                     >
                       <td className="w-12 py-3.5 px-3 text-center text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 print:text-slate-500 whitespace-nowrap">
                         {rowNo}
@@ -1574,15 +1572,11 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                         {receiptText}
                       </td>
                       <td
-                        className="print-col-text py-3.5 px-3.5 text-left text-xs font-medium text-slate-700 dark:text-slate-300 print:text-slate-700 truncate whitespace-nowrap"
-                        title={
-                          `${branchText}${firmOfficeText ? ` · MK Office: ${firmOfficeText}` : ''}${
-                            canModifyRow ? '' : ' (View-only)'
-                          }`
-                        }
+                        className="print-col-text py-3.5 px-3.5 text-left text-xs font-semibold text-slate-900 dark:text-slate-100 print:text-slate-900 truncate whitespace-nowrap"
+                        title={clientText}
                       >
-                        <div className="flex items-center gap-1 min-w-0">
-                          <span className="truncate">{branchText}</span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="truncate">{clientText}</span>
                           {!canModifyRow && (
                             <span
                               className="print:hidden text-amber-600 dark:text-amber-400 inline-flex shrink-0"
@@ -1592,17 +1586,6 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                             </span>
                           )}
                         </div>
-                        {firmOfficeText && (
-                          <div className="print:hidden text-[10px] font-normal text-slate-400 dark:text-slate-500 truncate mt-0.5">
-                            MK: {firmOfficeText}
-                          </div>
-                        )}
-                      </td>
-                      <td
-                        className="print-col-text py-3.5 px-3.5 text-left text-xs font-semibold text-slate-900 dark:text-slate-100 print:text-slate-900 truncate whitespace-nowrap"
-                        title={clientText}
-                      >
-                        {clientText}
                       </td>
                       <td
                         className="print-col-text py-3.5 px-3.5 text-left text-xs font-mono tabular-nums font-medium text-blue-600 dark:text-blue-400 print:text-blue-600 truncate whitespace-nowrap"
@@ -1678,7 +1661,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
                   className="hidden print:table-row mortgage-print-totals-row bg-slate-50 border-t-2 border-[#1e3a8a] font-bold text-slate-900"
                   style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
                 >
-                  <td colSpan={6} className="print-col-text py-2.5 px-3.5 text-left text-xs uppercase tracking-wider">
+                  <td colSpan={5} className="print-col-text py-2.5 px-3.5 text-left text-xs uppercase tracking-wider">
                     TOTAL RECORDS: {activeTotalCount} · TOTAL UGX
                   </td>
                   <td className="print-col-num py-2.5 px-3.5 text-right text-xs font-mono tabular-nums">
@@ -1765,8 +1748,14 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
 
       {/* Full Record Detail View Modal (All Fields) */}
       {selectedRecordForView && (
-        <div className="no-print fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+        <div
+          className="no-print fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={() => setSelectedRecordForView(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 px-6 py-4 text-white flex items-center justify-between shrink-0">
               <div>
                 <div className="flex items-center gap-2 text-xs text-blue-300">

@@ -137,6 +137,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [editingRecord, setEditingRecord] = useState<OpbMortgageRecord | null>(null);
+  const [selectedRecordForView, setSelectedRecordForView] = useState<OpbMortgageRecord | null>(null);
   const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
   const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
   const excelFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -323,6 +324,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       const ok = await OpbMortgageService.deleteOpbMortgage(record.id, effectiveUser, record);
       if (ok) {
         setRecords((prev) => prev.filter((item) => String(item.id) !== String(record.id)));
+        setSelectedRecordForView((prev) =>
+          prev && String(prev.id) === String(record.id) ? null : prev
+        );
         setTotalCount((prev) => Math.max(0, prev - 1));
         showCleanMessage('Opportunity Bank record removed.', 'success');
         if (records.length <= 1 && page > 1) {
@@ -988,12 +992,6 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
                       Borrower Name &amp; Description
                     </th>
-                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
-                      Bank Branch
-                    </th>
-                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
-                      MK Firm Branch
-                    </th>
                     <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap tabular-nums">
                       Loan Amount
                     </th>
@@ -1041,7 +1039,16 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     return (
                       <tr
                         key={rec.id}
-                        className="hover:bg-[#F5F6F7]/70 dark:hover:bg-[#24394E]/25 transition-colors"
+                        tabIndex={0}
+                        onClick={() => setSelectedRecordForView(rec)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedRecordForView(rec);
+                          }
+                        }}
+                        title="Click to view mortgage file details"
+                        className="hover:bg-[#F5F6F7]/80 dark:hover:bg-[#24394E]/30 transition-colors cursor-pointer focus:outline-none focus:bg-[#EBF5FF]/60 dark:focus:bg-[#24394E]/40"
                       >
                         <td className="py-3 px-4 text-left align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[108px] max-w-[140px]">
                           {formattedInstructionDate}
@@ -1062,7 +1069,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                             '-'
                           )}
                         </td>
-                        <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[200px] max-w-[300px]">
+                        <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[200px] max-w-[320px]">
                           <div className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug break-words">
                             {rec.borrower_name || '-'}
                           </div>
@@ -1076,12 +1083,6 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                               Note: {rec.comments}
                             </div>
                           )}
-                        </td>
-                        <td className="py-3 px-4 text-left align-top text-[#1D2D3E] dark:text-[#EAECEE] whitespace-normal break-words min-w-[130px] max-w-[180px]">
-                          {rec.bank_branch_station || '-'}
-                        </td>
-                        <td className="py-3 px-4 text-left align-top text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[130px] max-w-[180px]">
-                          {rec.firm_branch_station || rec.branch_name || '-'}
                         </td>
                         <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
                           {formatUgx(rec.loan_amount)}
@@ -1120,11 +1121,17 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                           })()}
                         </td>
                         {canMutate && (
-                          <td className="py-3 px-4 text-right align-top whitespace-nowrap">
+                          <td
+                            className="py-3 px-4 text-right align-top whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             <div className="inline-flex items-center justify-end gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => setEditingRecord(rec)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingRecord(rec);
+                                }}
                                 className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
                                 title="Edit record"
                               >
@@ -1133,7 +1140,10 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                               <button
                                 type="button"
                                 disabled={deletingId === rec.id}
-                                onClick={() => handleDelete(rec)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDelete(rec);
+                                }}
                                 className="p-1.5 rounded-md border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
                                 title="Delete record"
                               >
@@ -1260,6 +1270,11 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     : item
                 )
               );
+              setSelectedRecordForView((prev) =>
+                prev && String(prev.id) === String(updatedRecord.id)
+                  ? { ...prev, ...updatedRecord }
+                  : prev
+              );
               if (updatedRecord.bank_branch_station) {
                 setAvailableBankBranches((prev) =>
                   mergeDistinctBankBranches(prev, [updatedRecord.bank_branch_station])
@@ -1275,6 +1290,311 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
           }}
         />
       )}
+
+      {/* OPB File Details Modal (Row Click) */}
+      {selectedRecordForView && (() => {
+        const viewRec = selectedRecordForView;
+        const period = getRecordDerivedPeriod(viewRec);
+        const prnParts = splitOpbPrns(viewRec.prn);
+        const prnStatus = extractRecordPrnStatus(viewRec);
+        const paymentStatus = normalizeOpbPaymentStatus(
+          viewRec.status_of_payment,
+          Number(viewRec.amount_paid || 0),
+          Number(viewRec.grand_total || 0),
+          viewRec.date_of_payment || ''
+        );
+        const paymentStatusColor =
+          paymentStatus === 'Paid'
+            ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+            : paymentStatus === 'Partially Paid'
+              ? 'font-semibold text-amber-700 dark:text-amber-400'
+              : 'font-semibold text-rose-700 dark:text-rose-400';
+
+        return (
+          <div
+            className="no-print fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            onClick={() => setSelectedRecordForView(null)}
+          >
+            <div
+              className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 px-6 py-4 text-white flex items-center justify-between gap-4 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-blue-300">
+                    <span className="px-2 py-0.5 rounded bg-blue-500/20 border border-blue-400/30 font-semibold">
+                      Opportunity Bank (OPB)
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {[period.month_sheet || viewRec.month_sheet, period.record_year || viewRec.record_year]
+                        .filter(Boolean)
+                        .join(' ') || 'Register'}
+                    </span>
+                    <span>·</span>
+                    <span className="font-mono">
+                      PRN: {prnParts.length > 0 ? prnParts.join(' / ') : '-'}
+                    </span>
+                  </div>
+                  <h2 className="text-lg font-bold text-white mt-1 truncate">
+                    {viewRec.borrower_name || 'Mortgage File Details'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRecordForView(null)}
+                  className="text-slate-300 hover:text-white p-1.5 rounded-lg hover:bg-white/10 transition shrink-0 cursor-pointer"
+                  aria-label="Close details"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-6 overflow-y-auto space-y-5 text-xs">
+                {/* Section 1: Core Particulars & Branches */}
+                <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-3">
+                  <h3 className="font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider text-[11px]">
+                    1. File Particulars &amp; Branch Allocation
+                  </h3>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Lending Bank</span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        Opportunity Bank (OPB)
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Bank Branch Station</span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {viewRec.bank_branch_station || '-'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">MK Firm Branch (MK Office)</span>
+                      <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                        {viewRec.firm_branch_station || viewRec.branch_name || '-'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Date of Instruction</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatDateShort(viewRec.date_of_instruction || viewRec.date_of_receipt)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Reporting Period</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {[period.month_sheet || viewRec.month_sheet, period.record_year || viewRec.record_year]
+                          .filter(Boolean)
+                          .join(' ') || '-'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">PRN</span>
+                      <span className="font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-400 break-words">
+                        {prnParts.length > 0 ? prnParts.join(' / ') : '-'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Loan Amount</span>
+                      <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100">
+                        {formatUgx(viewRec.loan_amount)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Type of mortgage</span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {viewRec.type_of_mortgage || '-'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Status of Payment</span>
+                      <span className={paymentStatusColor}>{paymentStatus}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">PRN Status</span>
+                      <span
+                        className={
+                          prnStatus === 'Verified'
+                            ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                            : prnStatus === 'Unverified'
+                              ? 'font-semibold text-amber-700 dark:text-amber-400'
+                              : 'font-medium text-slate-500 dark:text-slate-400'
+                        }
+                      >
+                        {prnStatus || '-'}
+                      </span>
+                    </div>
+                    <div className="col-span-2 sm:col-span-2">
+                      <span className="text-slate-500 dark:text-slate-400 block">Property Description</span>
+                      <span className="font-medium text-slate-900 dark:text-slate-100 whitespace-normal break-words">
+                        {viewRec.property_description || '-'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section 2: Disbursements, Legal Fees & Payment Breakdown */}
+                <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-3">
+                  <h3 className="font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider text-[11px]">
+                    2. Statutory Disbursements, Legal Fees &amp; Payment Breakdown
+                  </h3>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Stamp Duty</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatUgx(viewRec.stamp_duty)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Extra Copies</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatUgx(viewRec.extra_copies)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Registration Fee</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatUgx(viewRec.registration_fee)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Other Fees</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatUgx(viewRec.other_fees)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Bank Charges</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatUgx(viewRec.bank_charges)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Transport</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatUgx(viewRec.transport)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Total Disbursements</span>
+                      <span className="font-mono tabular-nums font-bold text-amber-700 dark:text-amber-400">
+                        {formatUgx(viewRec.total_disbursements)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Legal Fees</span>
+                      <span className="font-mono tabular-nums font-bold text-indigo-700 dark:text-indigo-400">
+                        {formatUgx(viewRec.legal_fees)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">VAT (18%)</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatUgx(viewRec.vat_18)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Amount Paid</span>
+                      <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                        {formatUgx(viewRec.amount_paid)}
+                      </span>
+                    </div>
+                    <div className="col-span-2 bg-blue-900 text-white p-2.5 rounded-lg flex items-center justify-between">
+                      <span className="font-semibold text-blue-200">Grand Total</span>
+                      <span className="font-mono tabular-nums font-bold text-sm">
+                        {formatUgx(viewRec.grand_total)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section 3: Dates, Assignment & Comments */}
+                <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-3">
+                  <h3 className="font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider text-[11px]">
+                    3. Dates, Assignment &amp; Comments
+                  </h3>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Date of Payment</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatDateShort(viewRec.date_of_payment)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Date of Return</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatDateShort(viewRec.date_of_return)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Department</span>
+                      <span className="font-medium text-slate-800 dark:text-slate-200">
+                        {viewRec.department || 'Banking & Securities'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">Assigned Advocate</span>
+                      <span className="font-medium text-slate-800 dark:text-slate-200">
+                        {viewRec.assigned_lawyer_name || '-'}
+                      </span>
+                    </div>
+                    <div className="col-span-2 sm:col-span-4">
+                      <span className="text-slate-500 dark:text-slate-400 block">Comments / Remarks</span>
+                      <span className="font-medium text-slate-900 dark:text-slate-100 whitespace-normal break-words">
+                        {viewRec.comments || '-'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-6 py-4 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div>
+                  {!canMutate && (
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                      View-Only Access
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canMutate && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedRecordForView(null);
+                          setEditingRecord(viewRec);
+                        }}
+                        className="px-3.5 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit Record</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingId === viewRec.id}
+                        onClick={() => handleDelete(viewRec)}
+                        className="px-3.5 py-2 border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-45"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRecordForView(null)}
+                    className="px-4 py-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold transition cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Independent OPB Excel Import Modal */}
       {canMutate && isImportOpen && (
