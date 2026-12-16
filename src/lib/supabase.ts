@@ -12,12 +12,18 @@ import {
   sanitizeRoleInputValue,
   isJanetKemigisaUser,
   isBarbaraNyangomaUser,
+  isEstherJeanUser,
+  canModifyFtbOrOpbMortgages,
+  hasBuiltInMortgageViewAccess,
   isKampalaCaseEditAdminUser,
   isKampalaBranch,
 } from '../types';
 export {
   isJanetKemigisaUser,
   isBarbaraNyangomaUser,
+  isEstherJeanUser,
+  canModifyFtbOrOpbMortgages,
+  hasBuiltInMortgageViewAccess,
   isKampalaCaseEditAdminUser,
   isKampalaBranch,
 };
@@ -6217,6 +6223,22 @@ export function canUserModifyMortgage(u: any, record: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !record) return false;
 
+  const recordBank = String(record.bank_name || record.client_bank_name || '').toLowerCase().trim();
+  const isFtbOrOpb =
+    recordBank === 'finance trust' ||
+    recordBank === 'finance trust bank' ||
+    recordBank === 'ftb' ||
+    recordBank === 'finance trust bank (ftb)' ||
+    recordBank === 'opportunity bank' ||
+    recordBank === 'opportunity' ||
+    recordBank === 'opb' ||
+    recordBank === 'opportunity bank (opb)' ||
+    recordBank === 'opportunity bank uganda';
+
+  if (isFtbOrOpb) {
+    return isEstherJeanUser(effective);
+  }
+
   if (isUserAdmin(effective)) {
     return true;
   }
@@ -6239,7 +6261,6 @@ export function canUserModifyMortgage(u: any, record: any): boolean {
     .toLowerCase()
     .trim();
 
-  const recordBank = String(record.bank_name || record.client_bank_name || '').toLowerCase().trim();
   const isCentenaryWithoutFirmBranch =
     recordBank === 'centenary bank' && !recFirmBranchId && !recFirmBranchName;
 

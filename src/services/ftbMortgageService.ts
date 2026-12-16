@@ -13,12 +13,23 @@ import {
 } from '../lib/pocketbase';
 import {
   getEffectiveUser,
-  isUserAdmin,
-  canUserModifyMortgage,
-  canUserImportMortgages,
+  canModifyFtbOrOpbMortgages,
+  hasBuiltInMortgageViewAccess,
   resolveBranchMeta,
 } from '../lib/supabase';
+import {
+  MortgageAccessService,
+  hasCachedMortgageViewAccess,
+} from './mortgageAccessService';
 import { showCleanMessage } from '../utils/notification';
+
+async function ensureFtbViewAuthorized(effectiveUser: any): Promise<boolean> {
+  if (!effectiveUser) return false;
+  if (hasBuiltInMortgageViewAccess(effectiveUser)) return true;
+  if (hasCachedMortgageViewAccess(effectiveUser)) return true;
+  const status = await MortgageAccessService.checkMyAccess(effectiveUser);
+  return Boolean(status.hasViewAccess);
+}
 
 export const FTB_MORTGAGES_COLLECTION = 'ftb_mortgages';
 export const FTB_MORTGAGES_API_BASE = '/api/ftb-mortgages';
@@ -519,6 +530,9 @@ export const FtbMortgageService = {
     return cachedPbRequest(
       cacheKey,
       async () => {
+        if (!(await ensureFtbViewAuthorized(effectiveUser))) {
+          return [];
+        }
         const byId = new Map<string, FtbMortgageRecord>();
 
         const mergeItem = (raw: any) => {
@@ -615,6 +629,15 @@ export const FtbMortgageService = {
     return cachedPbRequest(
       cacheKey,
       async () => {
+        if (!(await ensureFtbViewAuthorized(effectiveUser))) {
+          return {
+            data: [],
+            count: 0,
+            page: safePage,
+            pageSize: safePageSize,
+            totalLoan: 0,
+          };
+        }
         if (options?.forceRefresh) {
           missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
           clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
@@ -775,8 +798,12 @@ export const FtbMortgageService = {
     };
   },
 
-  async fetchFtbMortgageById(id: string): Promise<FtbMortgageRecord | null> {
+  async fetchFtbMortgageById(id: string, userProfile?: any): Promise<FtbMortgageRecord | null> {
     if (!id) return null;
+    const effectiveUser = getEffectiveUser(userProfile);
+    if (!(await ensureFtbViewAuthorized(effectiveUser))) {
+      return null;
+    }
     if (isValidPbId(id)) {
       try {
         const rec = await pb.collection(FTB_MORTGAGES_COLLECTION).getOne(id);
@@ -807,7 +834,12 @@ export const FtbMortgageService = {
     cloudError?: string;
   }> {
     const effectiveUser = getEffectiveUser(userProfile);
-    const isGlobalAdmin = isUserAdmin(effectiveUser);
+    if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
+      const msg =
+        'Permission Denied: Only Esther Jean is permitted to create Finance Trust Bank mortgage records.';
+      showCleanMessage(msg, 'warning');
+      return { success: false, error: msg };
+    }
     const userFirmMeta = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
 
     const rawBranchId = String(payload?.branch_id || payload?.branchId || '').trim();
@@ -818,20 +850,6 @@ export const FtbMortgageService = {
       rawBranchId || rawBranchName
         ? resolveBranchMeta(rawBranchId || undefined, rawBranchName || undefined)
         : userFirmMeta;
-
-    if (
-      !isGlobalAdmin &&
-      (rawBranchId || rawBranchName) &&
-      !canUserModifyMortgage(effectiveUser, {
-        branch_id: targetBranchMeta.id,
-        branch_name: rawBranchName || targetBranchMeta.name,
-        firm_branch_station: rawBranchName || targetBranchMeta.name,
-      })
-    ) {
-      const msg = `Permission Denied: You can only add Finance Trust Bank records for your assigned branch (${userFirmMeta.name}).`;
-      showCleanMessage(msg, 'warning');
-      return { success: false, error: msg };
-    }
 
     const validation = validateFtbRequiredFields(payload);
     if (validation.errors.length > 0) {
@@ -844,13 +862,9 @@ export const FtbMortgageService = {
       client_bank_name: FTB_BANK_NAME,
       prn: validation.prn,
       borrower_name: validation.borrower_name,
-      branch_id: isGlobalAdmin ? targetBranchMeta.id : userFirmMeta.id,
-      branch_name: isGlobalAdmin
-        ? rawBranchName || targetBranchMeta.name
-        : effectiveUser?.branchName || userFirmMeta.name,
-      firm_branch_station: isGlobalAdmin
-        ? rawBranchName || targetBranchMeta.name
-        : effectiveUser?.branchName || userFirmMeta.name,
+      branch_id: targetBranchMeta.id,
+      branch_name: rawBranchName || targetBranchMeta.name,
+      firm_branch_station: rawBranchName || targetBranchMeta.name,
       status: normalizeFtbStatus(payload?.status, Boolean(payload?.date_of_return)),
       record_year: Number(payload?.record_year) || new Date().getFullYear(),
       created_at: payload?.created_at || new Date().toISOString(),
@@ -946,20 +960,14 @@ export const FtbMortgageService = {
     cloudError?: string;
   }> {
     const effectiveUser = getEffectiveUser(userProfile);
+    if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
+      const msg =
+        'View-Only Access: Only Esther Jean is permitted to edit Finance Trust Bank mortgage records.';
+      showCleanMessage(msg, 'warning');
+      return { success: false, error: msg };
+    }
     const cachedRecord =
       existingRecord || readLocalFtbMortgages().find((item) => String(item.id) === String(id));
-
-    if (!isUserAdmin(effectiveUser)) {
-      const userBranchName =
-        effectiveUser?.branchName ||
-        resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName).name ||
-        'your station';
-      if (cachedRecord && !canUserModifyMortgage(effectiveUser, cachedRecord)) {
-        const msg = `View-Only Access: You can only edit Finance Trust records belonging to your assigned branch (${userBranchName}).`;
-        showCleanMessage(msg, 'warning');
-        return { success: false, error: msg };
-      }
-    }
 
     const merged = normalizeFtbRecord({
       ...(cachedRecord || {}),
@@ -1066,21 +1074,12 @@ export const FtbMortgageService = {
     existingRecord?: any
   ): Promise<boolean> {
     const effectiveUser = getEffectiveUser(userProfile);
-    const targetRecord =
-      existingRecord || readLocalFtbMortgages().find((item) => String(item.id) === String(id));
-
-    if (!isUserAdmin(effectiveUser)) {
-      const userBranchName =
-        effectiveUser?.branchName ||
-        resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName).name ||
-        'your station';
-      if (!targetRecord || !canUserModifyMortgage(effectiveUser, targetRecord)) {
-        showCleanMessage(
-          `View-Only Access: You can only delete Finance Trust records belonging to your assigned branch (${userBranchName}).`,
-          'warning'
-        );
-        return false;
-      }
+    if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
+      showCleanMessage(
+        'View-Only Access: Only Esther Jean is permitted to delete Finance Trust Bank mortgage records.',
+        'warning'
+      );
+      return false;
     }
 
     if (isValidPbId(id)) {
@@ -1127,9 +1126,9 @@ export const FtbMortgageService = {
     cloudError?: string;
   }> {
     const effectiveUser = getEffectiveUser(userProfile);
-    if (!canUserImportMortgages(effectiveUser, userPermissions)) {
+    if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
       const msg =
-        'Permission Denied: Bulk Excel mortgage import requires a Super Admin role or explicit can_import_mortgages permission.';
+        'Permission Denied: Only Esther Jean is permitted to import Finance Trust Bank mortgage records.';
       showCleanMessage(msg, 'warning');
       return { success: false, count: 0, error: msg };
     }

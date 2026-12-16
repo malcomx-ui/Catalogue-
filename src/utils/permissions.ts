@@ -220,6 +220,116 @@ export function isBarbaraNyangomaUser(user: UserProfile | Record<string, any> | 
   return false;
 }
 
+export const ESTHER_JEAN_USER_IDS: string[] = ['qqojh8jpybxuvuc'];
+
+export const ESTHER_JEAN_EMAILS: string[] = [
+  'esthernahereza@mkadvocates.ug',
+  'esther.nahereza@mkadvocates.ug',
+  'esther_nahereza@mkadvocates.ug',
+  'estherjean@mkadvocates.ug',
+  'esther.jean@mkadvocates.ug',
+];
+
+/**
+ * Strictly identifies Esther Jean (Esther Jean Nahereza) by user ID, email, or normalized name.
+ * Esther Jean is the sole staff member allowed to create, edit/update, import, or delete
+ * Finance Trust Bank (FTB) and Opportunity Bank (OPB) mortgage records.
+ */
+export function isEstherJeanUser(user: UserProfile | Record<string, any> | null | undefined): boolean {
+  if (!user) return false;
+  const rawEmail = String((user as any).email || '').trim().toLowerCase();
+  if (rawEmail === 'infosightug@gmail.com' || rawEmail === 'charlesmuhumuza@mkadvocates.ug') {
+    return false;
+  }
+
+  const candidateIds = [
+    (user as any).id,
+    (user as any).userId,
+    (user as any).user_id,
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  if (
+    candidateIds.some(
+      (cid) =>
+        ESTHER_JEAN_USER_IDS.includes(cid) ||
+        (cid.includes('esther') && (cid.includes('jean') || cid.includes('nahereza')))
+    )
+  ) {
+    return true;
+  }
+
+  if (rawEmail) {
+    if (ESTHER_JEAN_EMAILS.includes(rawEmail)) {
+      return true;
+    }
+    const localPart = rawEmail.split('@')[0] || '';
+    const compactLocal = localPart.replace(/[._-]+/g, '');
+    if (
+      compactLocal === 'esthernahereza' ||
+      compactLocal === 'naherezaesther' ||
+      compactLocal === 'estherjean' ||
+      compactLocal === 'jeanesther' ||
+      (compactLocal.includes('esther') &&
+        (compactLocal.includes('nahereza') || compactLocal.includes('jean')))
+    ) {
+      return true;
+    }
+  }
+
+  const combinedName = String(
+    (user as any).full_name ||
+      (user as any).fullName ||
+      (user as any).name ||
+      `${(user as any).first_name || (user as any).firstName || ''} ${(user as any).last_name || (user as any).lastName || ''}`
+  )
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (combinedName) {
+    const tokens = combinedName.split(' ').filter(Boolean);
+    if (tokens.includes('esther') && (tokens.includes('jean') || tokens.includes('nahereza'))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Only Esther Jean can create, edit/update, import, or delete records in
+ * Finance Trust Bank (ftb_mortgages) and Opportunity Bank (opb_mortgages).
+ */
+export function canModifyFtbOrOpbMortgages(
+  user: UserProfile | Record<string, any> | null | undefined
+): boolean {
+  return isEstherJeanUser(user);
+}
+
+/**
+ * Built-in view access to MortgagesModule (without requiring a Super Admin grant):
+ * - Esther Jean (full read + write on FTB & OPB)
+ * - Barbara Nyangoma (view-only on FTB & OPB)
+ * - Janet Kemigisa (view-only on FTB & OPB)
+ * - Managing Partner (view-only on FTB & OPB)
+ * - Super Admin (view-only on FTB & OPB, plus approval management)
+ */
+export function hasBuiltInMortgageViewAccess(
+  user: UserProfile | Record<string, any> | null | undefined
+): boolean {
+  if (!user) return false;
+  return Boolean(
+    isStrictSuperAdmin(user as UserProfile) ||
+      isEstherJeanUser(user) ||
+      isBarbaraNyangomaUser(user) ||
+      isJanetKemigisaUser(user) ||
+      isManagingPartner(user as UserProfile)
+  );
+}
+
 const NON_KAMPALA_BRANCH_IDS = new Set([
   'ftp-reg',
   'mbr-reg',

@@ -1,6 +1,10 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp, NavigationTab } from '../context/AppContext';
-import { getEffectiveUser, isUserAdmin } from '../lib/supabase';
+import { getEffectiveUser, isUserAdmin, hasBuiltInMortgageViewAccess } from '../lib/supabase';
+import {
+  MortgageAccessService,
+  MORTGAGE_ACCESS_UPDATED_EVENT,
+} from '../services/mortgageAccessService';
 import { resolveRoleDisplayTitle } from '../types';
 import {
   isSuperAdminUser,
@@ -360,14 +364,48 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     () => getVisibleBanksForUser(effectiveUser),
     [effectiveUser]
   );
+  const [hasMortgageViewAccess, setHasMortgageViewAccess] = useState<boolean>(() =>
+    hasBuiltInMortgageViewAccess(effectiveUser)
+  );
+  useEffect(() => {
+    let active = true;
+    const builtIn = hasBuiltInMortgageViewAccess(effectiveUser);
+    setHasMortgageViewAccess(builtIn);
+    if (!builtIn && effectiveUser) {
+      void MortgageAccessService.checkMyAccess(effectiveUser).then((res) => {
+        if (active) setHasMortgageViewAccess(res.hasViewAccess);
+      });
+    }
+    const onUpdated = () => {
+      if (hasBuiltInMortgageViewAccess(effectiveUser)) {
+        if (active) setHasMortgageViewAccess(true);
+        return;
+      }
+      void MortgageAccessService.checkMyAccess(effectiveUser, true).then((res) => {
+        if (active) setHasMortgageViewAccess(res.hasViewAccess);
+      });
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(MORTGAGE_ACCESS_UPDATED_EVENT, onUpdated);
+    }
+    return () => {
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(MORTGAGE_ACCESS_UPDATED_EVENT, onUpdated);
+      }
+    };
+  }, [effectiveUser]);
+
   const [isMortgagesMenuOpen, setIsMortgagesMenuOpen] = useState<boolean>(
     activeTab === 'mortgages'
   );
   useEffect(() => {
-    if (activeTab === 'mortgages') {
+    if (activeTab === 'mortgages' && hasMortgageViewAccess) {
       setIsMortgagesMenuOpen(true);
+    } else if (!hasMortgageViewAccess) {
+      setIsMortgagesMenuOpen(false);
     }
-  }, [activeTab]);
+  }, [activeTab, hasMortgageViewAccess]);
   const [logoErrorStep, setLogoErrorStep] = useState(0);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
   const [activeReviewLeaveId, setActiveReviewLeaveId] = useState<string | null>(null);
@@ -723,7 +761,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   }, [branchOptions, selectedBranchFilter, effectiveUser?.branchName]);
 
   const activeViewTitle =
-    activeTab === 'mortgages' && selectedMortgageBank
+    activeTab === 'mortgages' && selectedMortgageBank && hasMortgageViewAccess
       ? `Mortgages · ${selectedMortgageBank}`
       : VIEW_TITLES[activeTab] || 'Firm Workspace';
 
@@ -936,6 +974,48 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 const isActionItem = Boolean(item.action && !item.tab);
 
                 if (item.id === 'mortgages') {
+                  if (!hasMortgageViewAccess) {
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('mortgages');
+                          setMobileDrawerOpen(false);
+                        }}
+                        className={`relative w-full h-9 flex items-center justify-between px-2.5 rounded-lg text-[13.5px] tracking-[-0.005em] transition-all duration-150 cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4DB1FF]/60 ${
+                          isActive
+                            ? 'bg-[#24394E] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ring-1 ring-white/[0.12]'
+                            : 'text-[#C8D4E0] hover:bg-white/[0.07] hover:text-white'
+                        }`}
+                      >
+                        {isActive && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-sm bg-[#0070F2]"
+                          />
+                        )}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Icon
+                            strokeWidth={isActive ? 2 : 1.75}
+                            className={`w-[16px] h-[16px] shrink-0 transition-colors duration-150 ${
+                              isActive
+                                ? 'text-[#4DB1FF]'
+                                : 'text-[#8FA3B8] group-hover:text-white'
+                            }`}
+                          />
+                          <span
+                            className={`truncate leading-snug ${
+                              isActive ? 'font-semibold text-white' : 'font-medium'
+                            }`}
+                          >
+                            {item.label}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  }
+
                   return (
                     <div key={item.id} className="space-y-0.5">
                       <button

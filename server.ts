@@ -617,6 +617,7 @@ const DEFAULT_DATABASE = {
   mortgages: [] as any[],
   ftb_mortgages: [] as any[],
   opb_mortgages: [] as any[],
+  mortgage_access_requests: [] as any[],
   requisitions: [] as any[],
   loginSessions: [] as any[],
   deletedUsers: [] as Array<{ id?: string; email?: string; deletedAt: string }>,
@@ -1114,6 +1115,9 @@ function readDatabase(): typeof DEFAULT_DATABASE {
         mortgages: Array.isArray(parsed.mortgages) ? parsed.mortgages : [],
         ftb_mortgages: Array.isArray(parsed.ftb_mortgages) ? parsed.ftb_mortgages : [],
         opb_mortgages: Array.isArray(parsed.opb_mortgages) ? parsed.opb_mortgages : [],
+        mortgage_access_requests: Array.isArray(parsed.mortgage_access_requests)
+          ? parsed.mortgage_access_requests
+          : [],
         requisitions: Array.isArray(parsed.requisitions) ? parsed.requisitions : [],
         loginSessions: Array.isArray(parsed.loginSessions) ? parsed.loginSessions : [],
         deletedUsers: Array.isArray(parsed.deletedUsers) ? parsed.deletedUsers : [],
@@ -2120,6 +2124,9 @@ app.get('/api/database', (req: Request, res: Response) => {
   const db = readDatabase();
   const safeDb = {
     ...db,
+    ftb_mortgages: [],
+    opb_mortgages: [],
+    mortgage_access_requests: [],
     users: (db.users || []).map(sanitizeUserRecordForClient),
   };
   res.json({
@@ -2382,8 +2389,9 @@ app.post('/api/database', (req: Request, res: Response) => {
     hearings: Array.isArray(hearings) ? hearings : current.hearings,
     documents: Array.isArray(documents) ? documents : current.documents,
     mortgages: Array.isArray(mortgages) ? mortgages : (current as any).mortgages || [],
-    ftb_mortgages: Array.isArray(ftb_mortgages) ? ftb_mortgages : (current as any).ftb_mortgages || [],
-    opb_mortgages: Array.isArray(opb_mortgages) ? opb_mortgages : (current as any).opb_mortgages || [],
+    ftb_mortgages: (current as any).ftb_mortgages || [],
+    opb_mortgages: (current as any).opb_mortgages || [],
+    mortgage_access_requests: (current as any).mortgage_access_requests || [],
     branches: Array.isArray(branches) ? branches : current.branches,
     users: mergedUsers,
     roles: Array.isArray(roles) ? roles : current.roles,
@@ -3148,6 +3156,867 @@ function isSuperAdminOnlyBank(bank?: string | null): boolean {
   );
 }
 
+function isServerFtbOrOpbBank(bank?: string | null): boolean {
+  const clean = String(bank || '').trim().toLowerCase();
+  if (!clean) return false;
+  return (
+    clean === 'ftb' ||
+    clean.includes('finance trust') ||
+    clean === 'opb' ||
+    clean.includes('opportunity bank')
+  );
+}
+
+const SERVER_ESTHER_JEAN_IDS = new Set(['qqojh8jpybxuvuc']);
+const SERVER_ESTHER_JEAN_EMAILS = new Set([
+  'esthernahereza@mkadvocates.ug',
+  'esther.nahereza@mkadvocates.ug',
+  'esther_nahereza@mkadvocates.ug',
+  'estherjean@mkadvocates.ug',
+  'esther.jean@mkadvocates.ug',
+]);
+
+const SERVER_BARBARA_IDS = new Set(['user-finance-admin-barbara', '1pgfmt4bfq9qefx']);
+const SERVER_BARBARA_EMAILS = new Set([
+  'barbaranyangoma@mkadvocates.ug',
+  'barbara.nyangoma@mkadvocates.ug',
+  'barbara_nyangoma@mkadvocates.ug',
+  'bnyangoma@mkadvocates.ug',
+]);
+
+const SERVER_JANET_IDS = new Set(['9851n7czfczppe5']);
+const SERVER_JANET_EMAILS = new Set([
+  'janetkemigisa@mkadvocates.ug',
+  'janet.kemigisa@mkadvocates.ug',
+  'janet_kemigisa@mkadvocates.ug',
+  'jkemigisa@mkadvocates.ug',
+]);
+
+function isServerEstherJeanUser(user: any): boolean {
+  if (!user || typeof user !== 'object') return false;
+  const rawEmail = String(user.email || '').trim().toLowerCase();
+  if (rawEmail === 'infosightug@gmail.com' || rawEmail === 'charlesmuhumuza@mkadvocates.ug') {
+    return false;
+  }
+  const ids = [user.id, user.userId, user.user_id, user.pbUserId]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (ids.some((id) => SERVER_ESTHER_JEAN_IDS.has(id))) return true;
+  if (rawEmail && SERVER_ESTHER_JEAN_EMAILS.has(rawEmail)) return true;
+  if (rawEmail) {
+    const compact = (rawEmail.split('@')[0] || '').replace(/[._-]+/g, '');
+    if (
+      compact === 'esthernahereza' ||
+      compact === 'naherezaesther' ||
+      compact === 'estherjean' ||
+      compact === 'jeanesther'
+    ) {
+      return true;
+    }
+  }
+  const nameTokens = String(user.full_name || user.fullName || user.name || '')
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  return nameTokens.includes('esther') && (nameTokens.includes('jean') || nameTokens.includes('nahereza'));
+}
+
+function isServerBarbaraUser(user: any): boolean {
+  if (!user || typeof user !== 'object') return false;
+  const rawEmail = String(user.email || '').trim().toLowerCase();
+  if (rawEmail === 'infosightug@gmail.com' || rawEmail === 'charlesmuhumuza@mkadvocates.ug') {
+    return false;
+  }
+  const ids = [user.id, user.userId, user.user_id, user.pbUserId]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (ids.some((id) => SERVER_BARBARA_IDS.has(id))) return true;
+  if (rawEmail && SERVER_BARBARA_EMAILS.has(rawEmail)) return true;
+  const nameTokens = String(user.full_name || user.fullName || user.name || '')
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  return nameTokens.includes('barbara') && nameTokens.includes('nyangoma');
+}
+
+function isServerJanetUser(user: any): boolean {
+  if (!user || typeof user !== 'object') return false;
+  const rawEmail = String(user.email || '').trim().toLowerCase();
+  if (rawEmail === 'infosightug@gmail.com' || rawEmail === 'charlesmuhumuza@mkadvocates.ug') {
+    return false;
+  }
+  const ids = [user.id, user.userId, user.user_id, user.pbUserId]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (ids.some((id) => SERVER_JANET_IDS.has(id))) return true;
+  if (rawEmail && SERVER_JANET_EMAILS.has(rawEmail)) return true;
+  const nameTokens = String(user.full_name || user.fullName || user.name || '')
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  return nameTokens.includes('janet') && nameTokens.includes('kemigisa');
+}
+
+interface VerifiedServerActor {
+  bearerToken: string;
+  pbUser: any;
+  id: string;
+  email: string;
+  name: string;
+  roleId: string;
+  role: string;
+  roleTitle: string;
+  branchId: string;
+  branchName: string;
+  isSuperAdmin: boolean;
+  isManagingPartner: boolean;
+  isEstherJean: boolean;
+  isBarbara: boolean;
+  isJanet: boolean;
+  hasBuiltInViewAccess: boolean;
+  canMutateFtbOrOpb: boolean;
+}
+
+async function resolveVerifiedServerActor(
+  req: Request,
+  db: typeof DEFAULT_DATABASE
+): Promise<VerifiedServerActor | null> {
+  const bearerToken = extractBearerToken(req);
+  if (!bearerToken) return null;
+  const pbUser = await pbVerifyUserToken(bearerToken);
+  if (!pbUser) return null;
+
+  const pbId = String(pbUser.id || '').trim();
+  const pbEmail = String(pbUser.email || '').trim().toLowerCase();
+  const matchedDbUser = (db.users || []).find(
+    (u: any) =>
+      (pbId && (String(u?.id || '').trim() === pbId || String(u?.pbUserId || '').trim() === pbId)) ||
+      (pbEmail && String(u?.email || '').trim().toLowerCase() === pbEmail)
+  );
+
+  const roleMeta = resolveCanonicalRole(
+    pbUser.role_id || pbUser.role || matchedDbUser?.roleId || matchedDbUser?.role,
+    pbUser.role_title || matchedDbUser?.roleTitle,
+    pbUser.is_super_admin ?? matchedDbUser?.isSuperAdmin,
+    pbEmail || matchedDbUser?.email
+  );
+  const branchMeta = resolveCanonicalBranch(
+    pbUser.branch_id || matchedDbUser?.branchId,
+    pbUser.branch_name || matchedDbUser?.branchName
+  );
+  const combinedUser = {
+    ...(matchedDbUser || {}),
+    ...pbUser,
+    id: pbId || matchedDbUser?.id || '',
+    email: pbEmail || String(matchedDbUser?.email || '').trim().toLowerCase(),
+    name: String(
+      pbUser.full_name || pbUser.name || matchedDbUser?.name || pbEmail || 'Staff User'
+    ).trim(),
+    roleId: roleMeta.roleId,
+    role: roleMeta.role,
+    roleTitle: roleMeta.roleTitle,
+    isSuperAdmin: roleMeta.isSuperAdmin,
+  };
+
+  const isSuperAdmin = Boolean(
+    roleMeta.isSuperAdmin && pbEmail !== 'charlesmuhumuza@mkadvocates.ug'
+  );
+  const isManagingPartner = Boolean(
+    !isSuperAdmin &&
+      (roleMeta.role === 'managing_partner' ||
+        roleMeta.roleId === 'role-managing-partner' ||
+        pbEmail === 'charlesmuhumuza@mkadvocates.ug')
+  );
+  const isEstherJean = isServerEstherJeanUser(combinedUser);
+  const isBarbara = isServerBarbaraUser(combinedUser);
+  const isJanet = isServerJanetUser(combinedUser);
+  const hasBuiltInViewAccess = Boolean(
+    isSuperAdmin || isEstherJean || isBarbara || isJanet || isManagingPartner
+  );
+
+  return {
+    bearerToken,
+    pbUser,
+    id: combinedUser.id,
+    email: combinedUser.email,
+    name: combinedUser.name,
+    roleId: roleMeta.roleId,
+    role: roleMeta.role,
+    roleTitle: roleMeta.roleTitle || '',
+    branchId: branchMeta.id,
+    branchName: branchMeta.name,
+    isSuperAdmin,
+    isManagingPartner,
+    isEstherJean,
+    isBarbara,
+    isJanet,
+    hasBuiltInViewAccess,
+    canMutateFtbOrOpb: isEstherJean,
+  };
+}
+
+// ==============================================================================
+// Mortgage View Access Requests (`mortgage_access_requests`)
+// Controlled strictly by Super Admin inside Access Roles & Security.
+// ==============================================================================
+const MORTGAGE_ACCESS_COLLECTION = 'mortgage_access_requests';
+let lastPbMortgageAccessSyncAt = 0;
+
+const MORTGAGE_ACCESS_PB_FIELDS = [
+  { name: 'user_id', type: 'text', required: true },
+  { name: 'user_name', type: 'text', required: false },
+  { name: 'user_email', type: 'text', required: true },
+  { name: 'user_role', type: 'text', required: false },
+  { name: 'user_role_title', type: 'text', required: false },
+  { name: 'branch_id', type: 'text', required: false },
+  { name: 'branch_name', type: 'text', required: false },
+  {
+    name: 'status',
+    type: 'select',
+    required: true,
+    maxSelect: 1,
+    values: ['Pending', 'Approved', 'Rejected', 'Revoked'],
+  },
+  { name: 'reason', type: 'text', required: false },
+  { name: 'requested_at', type: 'text', required: false },
+  { name: 'reviewed_by_id', type: 'text', required: false },
+  { name: 'reviewed_by_name', type: 'text', required: false },
+  { name: 'reviewed_by_email', type: 'text', required: false },
+  { name: 'reviewed_at', type: 'text', required: false },
+  { name: 'review_notes', type: 'text', required: false },
+];
+
+const MORTGAGE_ACCESS_PB_RULES = {
+  listRule:
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || user_id = @request.auth.id)",
+  viewRule:
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || user_id = @request.auth.id)",
+  createRule: "@request.auth.id != '' && user_id = @request.auth.id && status = 'Pending'",
+  updateRule: "@request.auth.is_super_admin = true || @request.auth.role = 'super_admin'",
+  deleteRule: "@request.auth.is_super_admin = true || @request.auth.role = 'super_admin'",
+};
+
+function normalizeServerMortgageAccessRecord(raw: any): Record<string, any> {
+  const rawStatus = String(raw?.status || 'Pending').trim();
+  const status = (['Pending', 'Approved', 'Rejected', 'Revoked'].includes(rawStatus)
+    ? rawStatus
+    : 'Pending') as 'Pending' | 'Approved' | 'Rejected' | 'Revoked';
+  return {
+    id: String(raw?.id || '').trim(),
+    user_id: String(raw?.user_id || raw?.userId || '').trim(),
+    user_name: String(raw?.user_name || raw?.userName || '').trim(),
+    user_email: String(raw?.user_email || raw?.userEmail || '').trim().toLowerCase(),
+    user_role: String(raw?.user_role || raw?.userRole || '').trim(),
+    user_role_title: String(raw?.user_role_title || raw?.userRoleTitle || '').trim(),
+    branch_id: String(raw?.branch_id || raw?.branchId || '').trim(),
+    branch_name: String(raw?.branch_name || raw?.branchName || '').trim(),
+    status,
+    reason: String(raw?.reason || '').trim(),
+    requested_at: String(raw?.requested_at || raw?.requestedAt || raw?.created || '').trim(),
+    reviewed_by_id: String(raw?.reviewed_by_id || raw?.reviewedById || '').trim(),
+    reviewed_by_name: String(raw?.reviewed_by_name || raw?.reviewedByName || '').trim(),
+    reviewed_by_email: String(raw?.reviewed_by_email || raw?.reviewedByEmail || '').trim().toLowerCase(),
+    reviewed_at: String(raw?.reviewed_at || raw?.reviewedAt || '').trim(),
+    review_notes: String(raw?.review_notes || raw?.reviewNotes || '').trim(),
+    created: String(raw?.created || raw?.requested_at || '').trim(),
+    updated: String(raw?.updated || raw?.reviewed_at || '').trim(),
+  };
+}
+
+async function bootstrapMortgageAccessRequestsCollection(suToken: string): Promise<{
+  ok: boolean;
+  created?: boolean;
+  addedFields: string[];
+  rulesUpdated: boolean;
+  error?: string;
+}> {
+  const existingRes = await pbRequest<any>(`/api/collections/${MORTGAGE_ACCESS_COLLECTION}`, {
+    method: 'GET',
+    token: suToken,
+  });
+
+  if (!existingRes.ok && existingRes.status === 404) {
+    const createRes = await pbRequest<any>('/api/collections', {
+      method: 'POST',
+      token: suToken,
+      body: {
+        name: MORTGAGE_ACCESS_COLLECTION,
+        type: 'base',
+        ...MORTGAGE_ACCESS_PB_RULES,
+        fields: [
+          ...MORTGAGE_ACCESS_PB_FIELDS,
+          { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
+          { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true },
+        ],
+        indexes: [
+          `CREATE INDEX idx_${MORTGAGE_ACCESS_COLLECTION}_user_id ON ${MORTGAGE_ACCESS_COLLECTION} (user_id)`,
+          `CREATE INDEX idx_${MORTGAGE_ACCESS_COLLECTION}_status ON ${MORTGAGE_ACCESS_COLLECTION} (status)`,
+        ],
+      },
+    });
+    if (!createRes.ok) {
+      return {
+        ok: false,
+        addedFields: [],
+        rulesUpdated: false,
+        error: formatServerPbError(createRes, 'Failed to create mortgage_access_requests collection.'),
+      };
+    }
+    return {
+      ok: true,
+      created: true,
+      addedFields: MORTGAGE_ACCESS_PB_FIELDS.map((f) => f.name),
+      rulesUpdated: true,
+    };
+  }
+
+  if (!existingRes.ok || !existingRes.data) {
+    return {
+      ok: false,
+      addedFields: [],
+      rulesUpdated: false,
+      error: formatServerPbError(existingRes, 'Failed to inspect mortgage_access_requests collection.'),
+    };
+  }
+
+  const col = existingRes.data;
+  const usesV23Fields = Array.isArray(col.fields);
+  const currentList: any[] = usesV23Fields
+    ? col.fields.map((f: any) => ({ ...f }))
+    : Array.isArray(col.schema)
+      ? col.schema.map((f: any) => ({ ...f }))
+      : [];
+  const byName = new Map<string, any>();
+  currentList.forEach((f: any) => {
+    const nm = String(f?.name || '').trim();
+    if (nm) byName.set(nm, f);
+  });
+
+  const addedFields: string[] = [];
+  for (const fieldDef of MORTGAGE_ACCESS_PB_FIELDS) {
+    if (!byName.has(fieldDef.name)) {
+      const nextField = usesV23Fields
+        ? { ...fieldDef }
+        : {
+            name: fieldDef.name,
+            type: fieldDef.type,
+            required: Boolean(fieldDef.required),
+            options:
+              fieldDef.type === 'select'
+                ? { maxSelect: fieldDef.maxSelect ?? 1, values: fieldDef.values ?? [] }
+                : {},
+          };
+      currentList.push(nextField);
+      byName.set(fieldDef.name, nextField);
+      addedFields.push(fieldDef.name);
+    }
+  }
+
+  if (usesV23Fields) {
+    const createdField = byName.get('created') || { name: 'created', type: 'autodate', onCreate: true, onUpdate: false };
+    const updatedField = byName.get('updated') || { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true };
+    const withoutAutodates = currentList.filter((f: any) => f?.name !== 'created' && f?.name !== 'updated');
+    currentList.length = 0;
+    currentList.push(...withoutAutodates, createdField, updatedField);
+  }
+
+  const patchBody: Record<string, any> = usesV23Fields
+    ? { fields: currentList }
+    : { schema: currentList };
+  let rulesUpdated = false;
+  (Object.keys(MORTGAGE_ACCESS_PB_RULES) as Array<keyof typeof MORTGAGE_ACCESS_PB_RULES>).forEach((rk) => {
+    if (String(col[rk] ?? '') !== String(MORTGAGE_ACCESS_PB_RULES[rk])) {
+      patchBody[rk] = MORTGAGE_ACCESS_PB_RULES[rk];
+      rulesUpdated = true;
+    }
+  });
+
+  if (addedFields.length === 0 && !rulesUpdated) {
+    return { ok: true, addedFields: [], rulesUpdated: false };
+  }
+
+  const patchRes = await pbRequest<any>(
+    `/api/collections/${encodeURIComponent(col.id || MORTGAGE_ACCESS_COLLECTION)}`,
+    { method: 'PATCH', token: suToken, body: patchBody }
+  );
+  if (!patchRes.ok) {
+    return {
+      ok: false,
+      addedFields: [],
+      rulesUpdated: false,
+      error: formatServerPbError(patchRes, 'Failed to update mortgage_access_requests schema.'),
+    };
+  }
+  return { ok: true, addedFields, rulesUpdated };
+}
+
+async function syncServerMortgageAccessRequestsFromPb(force = false): Promise<any[]> {
+  const db = readDatabase();
+  const existing: any[] = Array.isArray((db as any).mortgage_access_requests)
+    ? (db as any).mortgage_access_requests.map(normalizeServerMortgageAccessRecord)
+    : [];
+  const isStale = Date.now() - lastPbMortgageAccessSyncAt > 15000;
+  if (!force && !isStale && existing.length > 0) {
+    return existing;
+  }
+
+  const suToken = await getPbSuperuserToken();
+  if (!suToken) {
+    return existing;
+  }
+
+  const pbItems = await pbListCollection<any>(MORTGAGE_ACCESS_COLLECTION, suToken, {
+    sort: '-created',
+    perPage: '200',
+  }).catch(() => []);
+  lastPbMortgageAccessSyncAt = Date.now();
+
+  if (pbItems.length === 0) {
+    return existing;
+  }
+
+  const byId = new Map<string, any>();
+  pbItems.forEach((row) => {
+    const norm = normalizeServerMortgageAccessRecord(row);
+    if (norm.id) byId.set(norm.id, norm);
+  });
+  existing.forEach((row) => {
+    const norm = normalizeServerMortgageAccessRecord(row);
+    if (norm.id && !byId.has(norm.id) && !isValidPbRecordIdServer(norm.id)) {
+      byId.set(norm.id, norm);
+    }
+  });
+  const merged = Array.from(byId.values()).sort((a, b) =>
+    String(b.requested_at || b.created || '').localeCompare(String(a.requested_at || a.created || ''))
+  );
+  (db as any).mortgage_access_requests = merged;
+  writeDatabase(db);
+  return merged;
+}
+
+function findLatestMortgageAccessRecordForActor(list: any[], actor: { id: string; email: string }) {
+  const actorIdLower = String(actor.id || '').trim().toLowerCase();
+  const actorEmailLower = String(actor.email || '').trim().toLowerCase();
+  const matching = list
+    .map(normalizeServerMortgageAccessRecord)
+    .filter(
+      (r) =>
+        (actorIdLower && String(r.user_id || '').trim().toLowerCase() === actorIdLower) ||
+        (actorEmailLower && String(r.user_email || '').trim().toLowerCase() === actorEmailLower)
+    )
+    .sort((a, b) =>
+      String(b.reviewed_at || b.requested_at || b.created || '').localeCompare(
+        String(a.reviewed_at || a.requested_at || a.created || '')
+      )
+    );
+  const approved = matching.find((r) => r.status === 'Approved');
+  return approved || matching[0] || null;
+}
+
+async function hasServerApprovedMortgageViewAccess(
+  actor: VerifiedServerActor
+): Promise<{ hasViewAccess: boolean; builtIn: boolean; request: any | null }> {
+  if (actor.hasBuiltInViewAccess) {
+    return { hasViewAccess: true, builtIn: true, request: null };
+  }
+  const list = await syncServerMortgageAccessRequestsFromPb(false);
+  const matched = findLatestMortgageAccessRecordForActor(list, actor);
+  if (matched?.status === 'Approved') {
+    return { hasViewAccess: true, builtIn: false, request: matched };
+  }
+  // Perform one forced check in case Super Admin just approved on another node
+  const freshList = await syncServerMortgageAccessRequestsFromPb(true);
+  const freshMatch = findLatestMortgageAccessRecordForActor(freshList, actor);
+  return {
+    hasViewAccess: freshMatch?.status === 'Approved',
+    builtIn: false,
+    request: freshMatch,
+  };
+}
+
+app.get('/api/mortgage-access-requests/me', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const actor = await resolveVerifiedServerActor(req, db);
+    if (!actor) {
+      return res.status(401).json({
+        success: false,
+        hasViewAccess: false,
+        builtIn: false,
+        error: 'Authentication required.',
+      });
+    }
+    const statusInfo = await hasServerApprovedMortgageViewAccess(actor);
+    return res.json({
+      success: true,
+      hasViewAccess: statusInfo.hasViewAccess,
+      builtIn: statusInfo.builtIn,
+      canMutateFtbOrOpb: actor.canMutateFtbOrOpb,
+      request: statusInfo.request,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      hasViewAccess: false,
+      builtIn: false,
+      error: err?.message || 'Failed to verify mortgage access.',
+    });
+  }
+});
+
+app.get('/api/mortgage-access-requests', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const actor = await resolveVerifiedServerActor(req, db);
+    if (!actor) {
+      return res.status(401).json({ success: false, data: [], error: 'Authentication required.' });
+    }
+    if (!actor.isSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        data: [],
+        error: 'Forbidden: Only Super Admin can manage Mortgage View Access requests.',
+      });
+    }
+    const list = await syncServerMortgageAccessRequestsFromPb(true);
+    return res.json({ success: true, data: list });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      data: [],
+      error: err?.message || 'Failed to load mortgage access requests.',
+    });
+  }
+});
+
+app.post('/api/mortgage-access-requests', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const actor = await resolveVerifiedServerActor(req, db);
+    if (!actor) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+
+    if (actor.hasBuiltInViewAccess) {
+      return res.json({
+        success: true,
+        alreadyAuthorized: true,
+        hasViewAccess: true,
+        message: 'You already have built-in view access to Mortgages.',
+      });
+    }
+
+    const reason = String(req.body?.reason || '').trim().slice(0, 1000);
+    const currentList = await syncServerMortgageAccessRequestsFromPb(true);
+    const existing = findLatestMortgageAccessRecordForActor(currentList, actor);
+
+    if (existing?.status === 'Approved') {
+      return res.json({
+        success: true,
+        alreadyAuthorized: true,
+        hasViewAccess: true,
+        data: existing,
+        message: 'Your view access to Mortgages has already been approved.',
+      });
+    }
+
+    const suToken = await getPbSuperuserToken();
+    const nowIso = new Date().toISOString();
+
+    if (existing?.status === 'Pending' && existing.id) {
+      const updated = normalizeServerMortgageAccessRecord({
+        ...existing,
+        reason: reason || existing.reason,
+        requested_at: nowIso,
+      });
+      if (suToken && isValidPbRecordIdServer(existing.id)) {
+        await pbRequest(
+          `/api/collections/${MORTGAGE_ACCESS_COLLECTION}/records/${encodeURIComponent(existing.id)}`,
+          {
+            method: 'PATCH',
+            token: suToken,
+            body: { reason: updated.reason, requested_at: nowIso },
+          }
+        ).catch(() => null);
+      }
+      const latestDb = readDatabase();
+      const items: any[] = Array.isArray((latestDb as any).mortgage_access_requests)
+        ? (latestDb as any).mortgage_access_requests
+        : [];
+      (latestDb as any).mortgage_access_requests = items.map((r) =>
+        String(r?.id) === String(existing.id) ? updated : r
+      );
+      writeDatabase(latestDb);
+      return res.json({
+        success: true,
+        data: updated,
+        message: 'Your pending Mortgages view-access request is with the Super Admin for review.',
+      });
+    }
+
+    const payload = {
+      user_id: actor.id,
+      user_name: actor.name,
+      user_email: actor.email,
+      user_role: actor.role,
+      user_role_title: actor.roleTitle,
+      branch_id: actor.branchId,
+      branch_name: actor.branchName,
+      status: 'Pending',
+      reason,
+      requested_at: nowIso,
+      reviewed_by_id: '',
+      reviewed_by_name: '',
+      reviewed_by_email: '',
+      reviewed_at: '',
+      review_notes: '',
+    };
+
+    let createdRecord = normalizeServerMortgageAccessRecord({
+      id: `mar-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ...payload,
+    });
+
+    if (suToken) {
+      await bootstrapMortgageAccessRequestsCollection(suToken).catch(() => null);
+      const pbRes = await pbRequest<any>(`/api/collections/${MORTGAGE_ACCESS_COLLECTION}/records`, {
+        method: 'POST',
+        token: suToken,
+        body: payload,
+      });
+      if (pbRes.ok && pbRes.data?.id) {
+        createdRecord = normalizeServerMortgageAccessRecord(pbRes.data);
+      }
+    }
+
+    const latestDb = readDatabase();
+    const items: any[] = Array.isArray((latestDb as any).mortgage_access_requests)
+      ? (latestDb as any).mortgage_access_requests
+      : [];
+    (latestDb as any).mortgage_access_requests = [createdRecord, ...items];
+    writeDatabase(latestDb);
+    lastPbMortgageAccessSyncAt = Date.now();
+
+    return res.json({
+      success: true,
+      data: createdRecord,
+      message: 'View access request submitted to the Super Admin inside Access Roles & Security.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to submit mortgage access request.',
+    });
+  }
+});
+
+app.patch('/api/mortgage-access-requests/:id', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const actor = await resolveVerifiedServerActor(req, db);
+    if (!actor) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    if (!actor.isSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Only Super Admin can approve, reject, or revoke Mortgage view access.',
+      });
+    }
+
+    const { id } = req.params;
+    const requestedStatus = String(req.body?.status || '').trim();
+    if (!['Approved', 'Rejected', 'Revoked'].includes(requestedStatus)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid status. Must be Approved, Rejected, or Revoked.',
+      });
+    }
+    const reviewNotes = String(req.body?.review_notes || req.body?.reviewNotes || '').trim().slice(0, 1000);
+    const list = await syncServerMortgageAccessRequestsFromPb(true);
+    const existing = list.find((r) => String(r.id) === String(id));
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Mortgage access request not found.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedRecord = normalizeServerMortgageAccessRecord({
+      ...existing,
+      status: requestedStatus,
+      reviewed_by_id: actor.id,
+      reviewed_by_name: actor.name,
+      reviewed_by_email: actor.email,
+      reviewed_at: nowIso,
+      review_notes: reviewNotes,
+    });
+
+    const suToken = await getPbSuperuserToken();
+    if (suToken && isValidPbRecordIdServer(existing.id)) {
+      await pbRequest(
+        `/api/collections/${MORTGAGE_ACCESS_COLLECTION}/records/${encodeURIComponent(existing.id)}`,
+        {
+          method: 'PATCH',
+          token: suToken,
+          body: {
+            status: requestedStatus,
+            reviewed_by_id: actor.id,
+            reviewed_by_name: actor.name,
+            reviewed_by_email: actor.email,
+            reviewed_at: nowIso,
+            review_notes: reviewNotes,
+          },
+        }
+      ).catch(() => null);
+    }
+
+    const latestDb = readDatabase();
+    const items: any[] = Array.isArray((latestDb as any).mortgage_access_requests)
+      ? (latestDb as any).mortgage_access_requests
+      : [];
+    const foundIdx = items.findIndex((r) => String(r?.id) === String(existing.id));
+    if (foundIdx >= 0) {
+      items[foundIdx] = updatedRecord;
+    } else {
+      items.unshift(updatedRecord);
+    }
+    (latestDb as any).mortgage_access_requests = items;
+    writeDatabase(latestDb);
+    lastPbMortgageAccessSyncAt = Date.now();
+
+    return res.json({
+      success: true,
+      data: updatedRecord,
+      message:
+        requestedStatus === 'Approved'
+          ? `View-only Mortgages access granted to ${updatedRecord.user_name || updatedRecord.user_email}.`
+          : `Request marked as ${requestedStatus}.`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to update mortgage access request.',
+    });
+  }
+});
+
+app.post('/api/mortgage-access-requests/grant', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const actor = await resolveVerifiedServerActor(req, db);
+    if (!actor) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    if (!actor.isSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Only Super Admin can grant Mortgage view access.',
+      });
+    }
+
+    const targetId = String(req.body?.user_id || req.body?.userId || '').trim();
+    const targetEmail = String(req.body?.user_email || req.body?.userEmail || '').trim().toLowerCase();
+    const targetName = String(req.body?.user_name || req.body?.userName || '').trim();
+    if (!targetId && !targetEmail) {
+      return res.status(400).json({ success: false, error: 'Target user ID or email is required.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const reviewNotes = String(req.body?.review_notes || 'Granted view-only access by Super Admin.').trim();
+    const list = await syncServerMortgageAccessRequestsFromPb(true);
+    const existing = findLatestMortgageAccessRecordForActor(list, { id: targetId, email: targetEmail });
+    const suToken = await getPbSuperuserToken();
+
+    if (existing) {
+      const updated = normalizeServerMortgageAccessRecord({
+        ...existing,
+        status: 'Approved',
+        reviewed_by_id: actor.id,
+        reviewed_by_name: actor.name,
+        reviewed_by_email: actor.email,
+        reviewed_at: nowIso,
+        review_notes: reviewNotes,
+      });
+      if (suToken && isValidPbRecordIdServer(existing.id)) {
+        await pbRequest(
+          `/api/collections/${MORTGAGE_ACCESS_COLLECTION}/records/${encodeURIComponent(existing.id)}`,
+          {
+            method: 'PATCH',
+            token: suToken,
+            body: {
+              status: 'Approved',
+              reviewed_by_id: actor.id,
+              reviewed_by_name: actor.name,
+              reviewed_by_email: actor.email,
+              reviewed_at: nowIso,
+              review_notes: reviewNotes,
+            },
+          }
+        ).catch(() => null);
+      }
+      const latestDb = readDatabase();
+      const items: any[] = Array.isArray((latestDb as any).mortgage_access_requests)
+        ? (latestDb as any).mortgage_access_requests
+        : [];
+      const foundIdx = items.findIndex((r) => String(r?.id) === String(existing.id));
+      if (foundIdx >= 0) items[foundIdx] = updated;
+      else items.unshift(updated);
+      (latestDb as any).mortgage_access_requests = items;
+      writeDatabase(latestDb);
+      return res.json({ success: true, data: updated });
+    }
+
+    const payload = {
+      user_id: targetId || targetEmail,
+      user_name: targetName || targetEmail,
+      user_email: targetEmail || targetId,
+      user_role: String(req.body?.user_role || '').trim(),
+      user_role_title: String(req.body?.user_role_title || '').trim(),
+      branch_id: String(req.body?.branch_id || '').trim(),
+      branch_name: String(req.body?.branch_name || '').trim(),
+      status: 'Approved',
+      reason: 'Direct view-only access grant by Super Admin',
+      requested_at: nowIso,
+      reviewed_by_id: actor.id,
+      reviewed_by_name: actor.name,
+      reviewed_by_email: actor.email,
+      reviewed_at: nowIso,
+      review_notes: reviewNotes,
+    };
+
+    let created = normalizeServerMortgageAccessRecord({
+      id: `mar-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ...payload,
+    });
+    if (suToken) {
+      await bootstrapMortgageAccessRequestsCollection(suToken).catch(() => null);
+      const pbRes = await pbRequest<any>(`/api/collections/${MORTGAGE_ACCESS_COLLECTION}/records`, {
+        method: 'POST',
+        token: suToken,
+        body: payload,
+      });
+      if (pbRes.ok && pbRes.data?.id) {
+        created = normalizeServerMortgageAccessRecord(pbRes.data);
+      }
+    }
+
+    const latestDb = readDatabase();
+    const items: any[] = Array.isArray((latestDb as any).mortgage_access_requests)
+      ? (latestDb as any).mortgage_access_requests
+      : [];
+    (latestDb as any).mortgage_access_requests = [created, ...items];
+    writeDatabase(latestDb);
+    return res.json({ success: true, data: created });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to grant mortgage view access.',
+    });
+  }
+});
+
 let lastPbMortgagesSyncAt = 0;
 
 function isValidPbRecordIdServer(id?: any): boolean {
@@ -3602,6 +4471,15 @@ app.get('/api/mortgages', async (req: Request, res: Response) => {
         (m) => !isSuperAdminOnlyBank(m?.client_bank_name || m?.bank_name)
       );
     }
+    const verifiedMortgageViewer = bearerToken ? await resolveVerifiedServerActor(req, db) : null;
+    const canViewFtbOpbInGeneric = verifiedMortgageViewer
+      ? (await hasServerApprovedMortgageViewAccess(verifiedMortgageViewer)).hasViewAccess
+      : false;
+    if (!canViewFtbOpbInGeneric) {
+      records = records.filter(
+        (m) => !isServerFtbOrOpbBank(m?.client_bank_name || m?.bank_name)
+      );
+    }
 
     const { record_year, client_bank_name, search, month, branch, status, department, lawyerId, branch_id } = req.query;
     if (record_year) {
@@ -3838,8 +4716,12 @@ function getRecordBranchId(record: any): string | null {
 }
 
 function canActorModifyMortgage(actor: ReturnType<typeof resolveRequestActor>, record: any): boolean {
+  const bankRaw = record?.bank_name || record?.client_bank_name;
+  if (isServerFtbOrOpbBank(bankRaw)) {
+    return actor.hasActor && isServerEstherJeanUser(actor);
+  }
   if (!actor.hasActor || actor.isSuperAdmin) return true;
-  const bankLower = String(record?.bank_name || record?.client_bank_name || '').trim().toLowerCase();
+  const bankLower = String(bankRaw || '').trim().toLowerCase();
   const hasFirmBranch = Boolean(
     String(record?.branch_id || record?.branchId || record?.firm_branch_station || record?.firmBranchStation || record?.branch_name || record?.branchName || '').trim()
   );
@@ -3862,6 +4744,19 @@ app.post('/api/mortgages', async (req: Request, res: Response) => {
     delete payload._clientCloudSaved;
 
     const targetBank = payload.client_bank_name || payload.bank_name || 'Centenary Bank';
+    if (isServerFtbOrOpbBank(targetBank)) {
+      const verified = await resolveVerifiedServerActor(req, db);
+      if (!verified) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
+      if (!verified.canMutateFtbOrOpb) {
+        return res.status(403).json({
+          success: false,
+          error:
+            'Permission Denied: Only Esther Jean is permitted to create, edit, or delete Finance Trust Bank or Opportunity Bank mortgage records.',
+        });
+      }
+    }
     if (actor.hasActor && !actor.isSuperAdmin && isSuperAdminOnlyBank(targetBank)) {
       return res.status(403).json({
         success: false,
@@ -4038,6 +4933,22 @@ app.put('/api/mortgages/:id', async (req: Request, res: Response) => {
 
     const existing = currentList[index];
     if (
+      isServerFtbOrOpbBank(existing?.client_bank_name || existing?.bank_name) ||
+      isServerFtbOrOpbBank(updates.client_bank_name || updates.bank_name)
+    ) {
+      const verified = await resolveVerifiedServerActor(req, db);
+      if (!verified) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
+      if (!verified.canMutateFtbOrOpb) {
+        return res.status(403).json({
+          success: false,
+          error:
+            'Permission Denied: Only Esther Jean is permitted to edit Finance Trust Bank or Opportunity Bank mortgage records.',
+        });
+      }
+    }
+    if (
       actor.hasActor &&
       !actor.isSuperAdmin &&
       (isSuperAdminOnlyBank(existing?.client_bank_name || existing?.bank_name) ||
@@ -4142,6 +5053,19 @@ app.delete('/api/mortgages/:id', async (req: Request, res: Response) => {
     const currentList: any[] = (db as any).mortgages || [];
 
     const target = currentList.find((m) => String(m.id) === String(id));
+    if (target && isServerFtbOrOpbBank(target?.client_bank_name || target?.bank_name)) {
+      const verified = await resolveVerifiedServerActor(req, db);
+      if (!verified) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
+      if (!verified.canMutateFtbOrOpb) {
+        return res.status(403).json({
+          success: false,
+          error:
+            'Permission Denied: Only Esther Jean is permitted to delete Finance Trust Bank or Opportunity Bank mortgage records.',
+        });
+      }
+    }
     if (
       target &&
       actor.hasActor &&
@@ -4250,6 +5174,19 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
     const { records, bank_name } = req.body;
     if (!Array.isArray(records) || records.length === 0) {
       return res.status(400).json({ success: false, error: 'Records array is required' });
+    }
+    if (
+      isServerFtbOrOpbBank(bank_name) ||
+      records.some((r: any) => isServerFtbOrOpbBank(r?.bank_name || r?.client_bank_name))
+    ) {
+      const verified = await resolveVerifiedServerActor(req, db);
+      if (!verified || !verified.canMutateFtbOrOpb) {
+        return res.status(403).json({
+          success: false,
+          error:
+            'Permission Denied: Only Esther Jean is permitted to import Finance Trust Bank or Opportunity Bank mortgage records.',
+        });
+      }
     }
     if (
       !actor.isSuperAdmin &&
@@ -4826,14 +5763,15 @@ const FTB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
 
 const FTB_PB_DEFAULT_RULES = {
   listRule:
-    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || branch_id = @request.auth.branch_id)",
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.role = 'managing_partner' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug' || @request.auth.id = '1pgfmt4bfq9qefx' || @request.auth.email = 'barbaranyangoma@mkadvocates.ug' || @request.auth.id = '9851n7czfczppe5' || @request.auth.email = 'janetkemigisa@mkadvocates.ug' || @request.auth.id = '8xmhff37w5xk0bl' || @request.auth.email = 'charlesmuhumuza@mkadvocates.ug')",
   viewRule:
-    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || branch_id = @request.auth.branch_id)",
-  createRule: "@request.auth.id != ''",
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.role = 'managing_partner' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug' || @request.auth.id = '1pgfmt4bfq9qefx' || @request.auth.email = 'barbaranyangoma@mkadvocates.ug' || @request.auth.id = '9851n7czfczppe5' || @request.auth.email = 'janetkemigisa@mkadvocates.ug' || @request.auth.id = '8xmhff37w5xk0bl' || @request.auth.email = 'charlesmuhumuza@mkadvocates.ug')",
+  createRule:
+    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
   updateRule:
-    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || branch_id = @request.auth.branch_id)",
+    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
   deleteRule:
-    "@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.is_branch_admin = true",
+    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
 };
 
 const FTB_PB_DEFAULT_INDEXES = [
@@ -4953,7 +5891,7 @@ async function bootstrapFtbMortgagesCollection(suToken: string): Promise<{
     : { schema: currentList };
   let rulesUpdated = false;
   (Object.keys(FTB_PB_DEFAULT_RULES) as Array<keyof typeof FTB_PB_DEFAULT_RULES>).forEach((rk) => {
-    if (col[rk] === null || col[rk] === undefined) {
+    if (String(col[rk] ?? '') !== String(FTB_PB_DEFAULT_RULES[rk])) {
       patchBody[rk] = FTB_PB_DEFAULT_RULES[rk];
       rulesUpdated = true;
     }
@@ -5068,8 +6006,24 @@ async function syncServerFtbFromPb(bearerToken: string): Promise<any[] | null> {
 app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
-    const actor = resolveRequestActor(req, db);
-    const bearerToken = extractBearerToken(req);
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
+      return res.status(401).json({
+        success: false,
+        data: [],
+        error: 'Authentication required to view Finance Trust Bank mortgage records.',
+      });
+    }
+    const accessCheck = await hasServerApprovedMortgageViewAccess(verified);
+    if (!accessCheck.hasViewAccess) {
+      return res.status(403).json({
+        success: false,
+        data: [],
+        error: 'Access Restricted: Request view access from the Super Admin inside Mortgages.',
+      });
+    }
+
+    const bearerToken = verified.bearerToken;
     const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';
     let list: any[] = Array.isArray((db as any).ftb_mortgages) ? (db as any).ftb_mortgages : [];
 
@@ -5100,17 +6054,6 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
       if (Number.isFinite(targetYear)) {
         filtered = filtered.filter((m) => !m.record_year || Number(m.record_year) === targetYear);
       }
-    }
-
-    // Scope non-admin reads strictly to their branch when actor is present and records carry branch_id
-    const matchedActorRole = (db.roles || []).find((r: any) => r.id === actor.roleId);
-    const canViewAllBranches = Boolean(
-      actor.isSuperAdmin || matchedActorRole?.permissions?.canViewAllBranches
-    );
-    if (actor.hasActor && !canViewAllBranches && actor.branchId) {
-      filtered = filtered.filter(
-        (m) => !m.branch_id || String(m.branch_id) === String(actor.branchId)
-      );
     }
 
     if (search && String(search).trim()) {
@@ -5170,11 +6113,18 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
 app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
-    const actor = resolveRequestActor(req, db);
-    const bearerToken = extractBearerToken(req);
-    if (!actor.hasActor) {
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
+    if (!verified.canMutateFtbOrOpb) {
+      return res.status(403).json({
+        success: false,
+        error:
+          'Permission Denied: Only Esther Jean is permitted to create Finance Trust Bank mortgage records.',
+      });
+    }
+    const bearerToken = verified.bearerToken;
     const payload = { ...(req.body || {}) };
     const alreadySavedToPb = Boolean(payload._clientCloudSaved) && isValidPbRecordIdServer(payload.id);
     delete payload._clientCloudSaved;
@@ -5186,16 +6136,7 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
     const targetBranch =
       incomingBranchId || incomingBranchName
         ? resolveCanonicalBranch(incomingBranchId, incomingBranchName)
-        : actor.hasActor
-          ? resolveCanonicalBranch(actor.branchId, actor.branchName)
-          : resolveCanonicalBranch('kla-hq', 'Kampala Central (Head Office)');
-
-    if (actor.hasActor && !actor.isSuperAdmin && targetBranch.id !== actor.branchId) {
-      return res.status(403).json({
-        success: false,
-        error: `Permission denied: You can only add Finance Trust Bank records for ${actor.branchName}.`,
-      });
-    }
+        : resolveCanonicalBranch(verified.branchId, verified.branchName);
 
     const now = new Date().toISOString();
     let record = normalizeServerFtbRecord({
@@ -5222,8 +6163,7 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
     let cloudError: string | undefined;
 
     if (!alreadySavedToPb) {
-      const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-      const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      const suToken = await getPbSuperuserToken();
       const pbRes = await pbWriteFtbWithFieldPruning(
         'POST',
         `/api/collections/${FTB_PB_COLLECTION}/records`,
@@ -5272,11 +6212,18 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
     delete updates._clientCloudSaved;
 
     const db = readDatabase();
-    const actor = resolveRequestActor(req, db);
-    const bearerToken = extractBearerToken(req);
-    if (!actor.hasActor) {
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
+    if (!verified.canMutateFtbOrOpb) {
+      return res.status(403).json({
+        success: false,
+        error:
+          'View-only access: Only Esther Jean is permitted to edit Finance Trust Bank mortgage records.',
+      });
+    }
+    const bearerToken = verified.bearerToken;
     const currentList: any[] = Array.isArray((db as any).ftb_mortgages) ? (db as any).ftb_mortgages : [];
     const index = currentList.findIndex(
       (m) => String(m.id) === String(id) || String(m.id) === String(promotedClientId)
@@ -5286,25 +6233,12 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
     }
 
     const existing = currentList[index];
-    if (!canActorModifyMortgage(actor, existing)) {
-      return res.status(403).json({
-        success: false,
-        error: `View-only access: You can only edit Finance Trust records belonging to ${actor.branchName}.`,
-      });
-    }
-
     const incomingBranchId = String(updates.branch_id || updates.branchId || '').trim();
     const incomingBranchName = String(
       updates.branch_name || updates.branchName || updates.firm_branch_station || ''
     ).trim();
     if (incomingBranchId || incomingBranchName) {
       const targetBranch = resolveCanonicalBranch(incomingBranchId, incomingBranchName);
-      if (actor.hasActor && !actor.isSuperAdmin && targetBranch.id !== actor.branchId) {
-        return res.status(403).json({
-          success: false,
-          error: `Cross-branch transfer is restricted. You cannot reassign this record away from ${actor.branchName}.`,
-        });
-      }
       updates.branch_id = targetBranch.id;
       updates.branch_name = incomingBranchName || targetBranch.name;
     }
@@ -5327,8 +6261,7 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
     let cloudSaved = alreadySavedToPb;
     let cloudError: string | undefined;
     if (!alreadySavedToPb) {
-      const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-      const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      const suToken = await getPbSuperuserToken();
       const isExistingPbRecord = isValidPbRecordIdServer(promotedClientId);
       const pbRes = await pbWriteFtbWithFieldPruning(
         isExistingPbRecord ? 'PATCH' : 'POST',
@@ -5375,24 +6308,22 @@ app.delete('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const db = readDatabase();
-    const actor = resolveRequestActor(req, db);
-    const bearerToken = extractBearerToken(req);
-    if (!actor.hasActor) {
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
-    const currentList: any[] = Array.isArray((db as any).ftb_mortgages) ? (db as any).ftb_mortgages : [];
-    const target = currentList.find((m) => String(m.id) === String(id));
-
-    if (target && !canActorModifyMortgage(actor, target)) {
+    if (!verified.canMutateFtbOrOpb) {
       return res.status(403).json({
         success: false,
-        error: `View-only access: You can only delete Finance Trust records belonging to ${actor.branchName}.`,
+        error:
+          'View-only access: Only Esther Jean is permitted to delete Finance Trust Bank mortgage records.',
       });
     }
+    const bearerToken = verified.bearerToken;
+    const currentList: any[] = Array.isArray((db as any).ftb_mortgages) ? (db as any).ftb_mortgages : [];
 
     if (isValidPbRecordIdServer(id)) {
-      const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-      const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      const suToken = await getPbSuperuserToken();
       const delToken = bearerToken || suToken || '';
       if (delToken) {
         const delRes = await pbRequest(
@@ -5430,56 +6361,20 @@ app.delete('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
 app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
-    const actor = resolveRequestActor(req, db);
-    let isAuthorizedForImport = Boolean(actor.hasActor && (actor.isSuperAdmin || actor.canImportMortgages));
-
-    const bearerToken = extractBearerToken(req);
-    let verifiedPbImporter: any = null;
-    if (actor.hasActor && (bearerToken || actor.id || actor.email)) {
-      try {
-        let prof: any = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-        if (prof) verifiedPbImporter = prof;
-        if (!prof && actor.email && bearerToken) {
-          const items = await pbListCollection<any>('users', bearerToken, {
-            filter: `email="${escapePbFilter(actor.email)}"`,
-          });
-          if (items[0]) prof = items[0];
-        }
-        if (prof) {
-          const profRoleMeta = resolveCanonicalRole(
-            prof.role_id || prof.role,
-            prof.role_title,
-            prof.is_super_admin,
-            prof.email || actor.email
-          );
-          const matchedRole = (db.roles || []).find((r: any) => r.id === profRoleMeta.roleId);
-          const matchedDbUser = (db.users || []).find(
-            (u: any) =>
-              (actor.id && u.id === actor.id) ||
-              (actor.email && String(u.email || '').trim().toLowerCase() === actor.email)
-          );
-          isAuthorizedForImport = Boolean(
-            profRoleMeta.isSuperAdmin ||
-              isExplicitMortgageImportEmail(prof.email || actor.email) ||
-              prof.can_import_mortgages === true ||
-              matchedDbUser?.can_import_mortgages === true ||
-              matchedDbUser?.canImportMortgages === true ||
-              matchedRole?.permissions?.can_import_mortgages === true ||
-              (matchedRole?.permissions as any)?.canImportMortgages === true
-          );
-        }
-      } catch (authCheckErr) {
-        console.warn('[POST /api/ftb-mortgages/batch] RBAC verification notice:', authCheckErr);
-      }
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
-
-    if (!actor.hasActor || !isAuthorizedForImport) {
+    if (!verified.canMutateFtbOrOpb) {
       return res.status(403).json({
         success: false,
         error:
-          'Forbidden: Bulk Finance Trust import requires a Super Admin role or explicit can_import_mortgages permission.',
+          'Forbidden: Only Esther Jean is permitted to import Finance Trust Bank mortgage records.',
       });
     }
+    const actor = verified;
+    const bearerToken = verified.bearerToken;
+    const verifiedPbImporter = verified.pbUser;
 
     const { records } = req.body;
     if (!Array.isArray(records) || records.length === 0) {
@@ -6063,14 +6958,15 @@ const OPB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
 
 const OPB_PB_DEFAULT_RULES = {
   listRule:
-    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || branch_id = @request.auth.branch_id)",
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.role = 'managing_partner' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug' || @request.auth.id = '1pgfmt4bfq9qefx' || @request.auth.email = 'barbaranyangoma@mkadvocates.ug' || @request.auth.id = '9851n7czfczppe5' || @request.auth.email = 'janetkemigisa@mkadvocates.ug' || @request.auth.id = '8xmhff37w5xk0bl' || @request.auth.email = 'charlesmuhumuza@mkadvocates.ug')",
   viewRule:
-    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || branch_id = @request.auth.branch_id)",
-  createRule: "@request.auth.id != ''",
+    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.role = 'managing_partner' || @request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug' || @request.auth.id = '1pgfmt4bfq9qefx' || @request.auth.email = 'barbaranyangoma@mkadvocates.ug' || @request.auth.id = '9851n7czfczppe5' || @request.auth.email = 'janetkemigisa@mkadvocates.ug' || @request.auth.id = '8xmhff37w5xk0bl' || @request.auth.email = 'charlesmuhumuza@mkadvocates.ug')",
+  createRule:
+    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
   updateRule:
-    "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || branch_id = @request.auth.branch_id)",
+    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
   deleteRule:
-    "@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.is_branch_admin = true",
+    "@request.auth.id != '' && (@request.auth.id = 'qqojh8jpybxuvuc' || @request.auth.email = 'esthernahereza@mkadvocates.ug')",
 };
 
 const OPB_PB_DEFAULT_INDEXES = [
@@ -6189,7 +7085,7 @@ async function bootstrapOpbMortgagesCollection(suToken: string): Promise<{
     : { schema: currentList };
   let rulesUpdated = false;
   (Object.keys(OPB_PB_DEFAULT_RULES) as Array<keyof typeof OPB_PB_DEFAULT_RULES>).forEach((rk) => {
-    if (col[rk] === null || col[rk] === undefined) {
+    if (String(col[rk] ?? '') !== String(OPB_PB_DEFAULT_RULES[rk])) {
       patchBody[rk] = OPB_PB_DEFAULT_RULES[rk];
       rulesUpdated = true;
     }
@@ -6304,8 +7200,24 @@ async function syncServerOpbFromPb(bearerToken: string): Promise<any[] | null> {
 app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
-    const actor = resolveRequestActor(req, db);
-    const bearerToken = extractBearerToken(req);
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
+      return res.status(401).json({
+        success: false,
+        data: [],
+        error: 'Authentication required to view Opportunity Bank mortgage records.',
+      });
+    }
+    const accessCheck = await hasServerApprovedMortgageViewAccess(verified);
+    if (!accessCheck.hasViewAccess) {
+      return res.status(403).json({
+        success: false,
+        data: [],
+        error: 'Access Restricted: Request view access from the Super Admin inside Mortgages.',
+      });
+    }
+
+    const bearerToken = verified.bearerToken;
     const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';
     let list: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
 
@@ -6336,17 +7248,6 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
       if (Number.isFinite(targetYear)) {
         filtered = filtered.filter((m) => !m.record_year || Number(m.record_year) === targetYear);
       }
-    }
-
-    // Scope non-admin reads strictly to their branch when actor is present and records carry branch_id
-    const matchedActorRole = (db.roles || []).find((r: any) => r.id === actor.roleId);
-    const canViewAllBranches = Boolean(
-      actor.isSuperAdmin || matchedActorRole?.permissions?.canViewAllBranches
-    );
-    if (actor.hasActor && !canViewAllBranches && actor.branchId) {
-      filtered = filtered.filter(
-        (m) => !m.branch_id || String(m.branch_id) === String(actor.branchId)
-      );
     }
 
     if (search && String(search).trim()) {
@@ -6407,11 +7308,18 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
 app.post('/api/opb-mortgages', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
-    const actor = resolveRequestActor(req, db);
-    const bearerToken = extractBearerToken(req);
-    if (!actor.hasActor) {
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
+    if (!verified.canMutateFtbOrOpb) {
+      return res.status(403).json({
+        success: false,
+        error:
+          'Permission Denied: Only Esther Jean is permitted to create Opportunity Bank mortgage records.',
+      });
+    }
+    const bearerToken = verified.bearerToken;
     const payload = { ...(req.body || {}) };
     const alreadySavedToPb = Boolean(payload._clientCloudSaved) && isValidPbRecordIdServer(payload.id);
     delete payload._clientCloudSaved;
@@ -6423,14 +7331,7 @@ app.post('/api/opb-mortgages', async (req: Request, res: Response) => {
     const targetBranch =
       incomingBranchId || incomingBranchName
         ? resolveCanonicalBranch(incomingBranchId, incomingBranchName)
-        : resolveCanonicalBranch(actor.branchId, actor.branchName);
-
-    if (!actor.isSuperAdmin && targetBranch.id !== actor.branchId) {
-      return res.status(403).json({
-        success: false,
-        error: `Permission denied: You can only add Opportunity Bank records for ${actor.branchName}.`,
-      });
-    }
+        : resolveCanonicalBranch(verified.branchId, verified.branchName);
 
     const now = new Date().toISOString();
     let record = normalizeServerOpbRecord({
@@ -6457,8 +7358,7 @@ app.post('/api/opb-mortgages', async (req: Request, res: Response) => {
     let cloudError: string | undefined;
 
     if (!alreadySavedToPb) {
-      const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-      const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      const suToken = await getPbSuperuserToken();
       const pbRes = await pbWriteOpbWithFieldPruning(
         'POST',
         `/api/collections/${OPB_PB_COLLECTION}/records`,
@@ -6507,11 +7407,18 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
     delete updates._clientCloudSaved;
 
     const db = readDatabase();
-    const actor = resolveRequestActor(req, db);
-    const bearerToken = extractBearerToken(req);
-    if (!actor.hasActor) {
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
+    if (!verified.canMutateFtbOrOpb) {
+      return res.status(403).json({
+        success: false,
+        error:
+          'View-only access: Only Esther Jean is permitted to edit Opportunity Bank mortgage records.',
+      });
+    }
+    const bearerToken = verified.bearerToken;
     const currentList: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
     const index = currentList.findIndex(
       (m) => String(m.id) === String(id) || String(m.id) === String(promotedClientId)
@@ -6521,25 +7428,12 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
     }
 
     const existing = currentList[index];
-    if (!canActorModifyMortgage(actor, existing)) {
-      return res.status(403).json({
-        success: false,
-        error: `View-only access: You can only edit Opportunity Bank records belonging to ${actor.branchName}.`,
-      });
-    }
-
     const incomingBranchId = String(updates.branch_id || updates.branchId || '').trim();
     const incomingBranchName = String(
       updates.branch_name || updates.branchName || updates.firm_branch_station || ''
     ).trim();
     if (incomingBranchId || incomingBranchName) {
       const targetBranch = resolveCanonicalBranch(incomingBranchId, incomingBranchName);
-      if (!actor.isSuperAdmin && targetBranch.id !== actor.branchId) {
-        return res.status(403).json({
-          success: false,
-          error: `Cross-branch transfer is restricted. You cannot reassign this record away from ${actor.branchName}.`,
-        });
-      }
       updates.branch_id = targetBranch.id;
       updates.branch_name = incomingBranchName || targetBranch.name;
       updates.firm_branch_station = incomingBranchName || targetBranch.name;
@@ -6564,8 +7458,7 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
     let cloudSaved = alreadySavedToPb;
     let cloudError: string | undefined;
     if (!alreadySavedToPb) {
-      const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-      const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      const suToken = await getPbSuperuserToken();
       const pbIsExistingRecord = isValidPbRecordIdServer(promotedClientId);
       const pbRes = await pbWriteOpbWithFieldPruning(
         pbIsExistingRecord ? 'PATCH' : 'POST',
@@ -6609,24 +7502,22 @@ app.delete('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const db = readDatabase();
-    const actor = resolveRequestActor(req, db);
-    const bearerToken = extractBearerToken(req);
-    if (!actor.hasActor) {
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
-    const currentList: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
-    const target = currentList.find((m) => String(m.id) === String(id));
-
-    if (target && !canActorModifyMortgage(actor, target)) {
+    if (!verified.canMutateFtbOrOpb) {
       return res.status(403).json({
         success: false,
-        error: `View-only access: You can only delete Opportunity Bank records belonging to ${actor.branchName}.`,
+        error:
+          'View-only access: Only Esther Jean is permitted to delete Opportunity Bank mortgage records.',
       });
     }
+    const bearerToken = verified.bearerToken;
+    const currentList: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
 
     if (isValidPbRecordIdServer(id)) {
-      const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-      const suToken = verifiedActor ? await getPbSuperuserToken() : null;
+      const suToken = await getPbSuperuserToken();
       const delToken = bearerToken || suToken || '';
       if (delToken) {
         const delRes = await pbRequest(
@@ -6664,56 +7555,20 @@ app.delete('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
 app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
   try {
     const db = readDatabase();
-    const actor = resolveRequestActor(req, db);
-    let isAuthorizedForImport = Boolean(actor.hasActor && (actor.isSuperAdmin || actor.canImportMortgages));
-
-    const bearerToken = extractBearerToken(req);
-    let verifiedPbImporter: any = null;
-    if (actor.hasActor && (bearerToken || actor.id || actor.email)) {
-      try {
-        let prof: any = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
-        if (prof) verifiedPbImporter = prof;
-        if (!prof && actor.email && bearerToken) {
-          const items = await pbListCollection<any>('users', bearerToken, {
-            filter: `email="${escapePbFilter(actor.email)}"`,
-          });
-          if (items[0]) prof = items[0];
-        }
-        if (prof) {
-          const profRoleMeta = resolveCanonicalRole(
-            prof.role_id || prof.role,
-            prof.role_title,
-            prof.is_super_admin,
-            prof.email || actor.email
-          );
-          const matchedRole = (db.roles || []).find((r: any) => r.id === profRoleMeta.roleId);
-          const matchedDbUser = (db.users || []).find(
-            (u: any) =>
-              (actor.id && u.id === actor.id) ||
-              (actor.email && String(u.email || '').trim().toLowerCase() === actor.email)
-          );
-          isAuthorizedForImport = Boolean(
-            profRoleMeta.isSuperAdmin ||
-              isExplicitMortgageImportEmail(prof.email || actor.email) ||
-              prof.can_import_mortgages === true ||
-              matchedDbUser?.can_import_mortgages === true ||
-              matchedDbUser?.canImportMortgages === true ||
-              matchedRole?.permissions?.can_import_mortgages === true ||
-              (matchedRole?.permissions as any)?.canImportMortgages === true
-          );
-        }
-      } catch (authCheckErr) {
-        console.warn('[POST /api/opb-mortgages/batch] RBAC verification notice:', authCheckErr);
-      }
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
-
-    if (!actor.hasActor || !isAuthorizedForImport) {
+    if (!verified.canMutateFtbOrOpb) {
       return res.status(403).json({
         success: false,
         error:
-          'Forbidden: Bulk Opportunity Bank import requires a Super Admin role or explicit can_import_mortgages permission.',
+          'Forbidden: Only Esther Jean is permitted to import Opportunity Bank mortgage records.',
       });
     }
+    const actor = verified;
+    const bearerToken = verified.bearerToken;
+    const verifiedPbImporter = verified.pbUser;
 
     const { records } = req.body;
     if (!Array.isArray(records) || records.length === 0) {
@@ -13542,8 +14397,15 @@ app.post('/api/security/sessions/:id/revoke', async (req: Request, res: Response
 });
 
 // One-click Central Database Backup Download
-app.get('/api/database/backup', (req: Request, res: Response) => {
+app.get('/api/database/backup', async (req: Request, res: Response) => {
   const db = readDatabase();
+  const actor = await resolveVerifiedServerActor(req, db);
+  if (!actor) {
+    return res.status(401).json({ success: false, error: 'Authentication required.' });
+  }
+  if (!actor.isSuperAdmin) {
+    return res.status(403).json({ success: false, error: 'Forbidden: Only Super Admin can download central database backups.' });
+  }
   const dateStr = new Date().toISOString().split('T')[0];
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Content-Disposition', `attachment; filename=mk_firm_central_backup_${dateStr}.json`);
@@ -15711,6 +16573,7 @@ async function start() {
           syncFirmBranchesToPocketBase({ token: suToken, onlyIfMissing: true }),
           bootstrapFtbMortgagesCollection(suToken),
           bootstrapOpbMortgagesCollection(suToken),
+          bootstrapMortgageAccessRequestsCollection(suToken),
         ]);
       })
       .catch(() => null);

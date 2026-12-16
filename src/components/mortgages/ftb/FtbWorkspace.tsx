@@ -20,9 +20,7 @@ import {
 import { MONTHS } from '../banks/bankConfigs';
 import {
   getEffectiveUser,
-  isUserAdmin,
-  canUserImportMortgages,
-  canUserModifyMortgage,
+  canModifyFtbOrOpbMortgages,
 } from '../../../lib/supabase';
 import { canViewTotalPortfolioValue } from '../../../utils/permissions';
 import { useApp } from '../../../context/AppContext';
@@ -51,8 +49,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
 }) => {
   const { userPermissions, selectedBranchFilter, branches } = useApp();
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
-  const isGlobalAdmin = isUserAdmin(effectiveUser);
-  const canImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
+  const canMutate = canModifyFtbOrOpbMortgages(effectiveUser);
   const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
 
   const activeBranchId = userPermissions?.canViewAllBranches
@@ -120,15 +117,23 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     if (!externalActionNonce) return;
     if (externalAction === 'add') {
       setIsImportOpen(false);
-      setIsAddOpen(true);
-    } else if (externalAction === 'import') {
-      if (canImportMortgages) {
+      if (canMutate) {
+        setIsAddOpen(true);
+      } else {
         setIsAddOpen(false);
+        showCleanMessage(
+          'View-Only Access: Only Esther Jean is authorized to add or modify Finance Trust Bank records.',
+          'warning'
+        );
+      }
+    } else if (externalAction === 'import') {
+      setIsAddOpen(false);
+      if (canMutate) {
         setIsImportOpen(true);
       } else {
         setIsImportOpen(false);
         showCleanMessage(
-          'Access Denied: Bulk mortgage import requires a Super Admin role or explicit Mortgage Import permission.',
+          'View-Only Access: Only Esther Jean is authorized to import Finance Trust Bank records.',
           'warning'
         );
       }
@@ -136,7 +141,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       setIsAddOpen(false);
       setIsImportOpen(false);
     }
-  }, [externalAction, externalActionNonce, canImportMortgages]);
+  }, [externalAction, externalActionNonce, canMutate]);
 
   const filteredRecords = records;
   const totalPortfolioValue = totalPortfolioLoan;
@@ -145,11 +150,9 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const endIndex = Math.min(page * pageSize, totalCount);
 
   const handleDelete = async (record: FtbMortgageRecord) => {
-    if (!canUserModifyMortgage(effectiveUser, record)) {
-      const assigned =
-        effectiveUser?.branchName || currentUser?.branchName || 'your assigned branch';
+    if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
       showCleanMessage(
-        `View-Only Access: You can only delete Finance Trust records belonging to your assigned branch (${assigned}).`,
+        'View-Only Access: Only Esther Jean is authorized to delete Finance Trust Bank records.',
         'warning'
       );
       return;
@@ -193,12 +196,17 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
               <span className="text-xs text-[#0070F2] dark:text-[#4DB1FF] font-semibold whitespace-nowrap tabular-nums">
                 · {totalCount.toLocaleString()} {totalCount === 1 ? 'Record' : 'Records'}
               </span>
+              {!canMutate && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap">
+                  View-Only Access
+                </span>
+              )}
             </div>
             <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] mt-0.5">
               Independent FTB Mortgage Module ·{' '}
-              {isGlobalAdmin
-                ? 'Unrestricted Firm-Wide Custody'
-                : `Station: ${effectiveUser?.branchName || currentUser?.branchName || 'All Branch Stations'}`}
+              {canMutate
+                ? 'Full Edit & Custody Access (Esther Jean)'
+                : 'View-Only Mode (Creates, edits & deletes restricted to Esther Jean)'}
             </p>
           </div>
         </div>
@@ -217,7 +225,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             </div>
           )}
 
-          {canImportMortgages && (
+          {canMutate && (
             <>
               <input
                 ref={excelFileInputRef}
@@ -242,17 +250,17 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 <span>Import Excel</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setIsAddOpen(true)}
+                className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
+              >
+                <span>+</span>
+                <span>Add Mortgage File</span>
+              </button>
             </>
           )}
-
-          <button
-            type="button"
-            onClick={() => setIsAddOpen(true)}
-            className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] active:bg-[#0040B0] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
-          >
-            <span>+</span>
-            <span>Add Mortgage File</span>
-          </button>
         </div>
       </div>
 
@@ -355,9 +363,11 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                   <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
                     Status
                   </th>
-                  <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap">
-                    Actions
-                  </th>
+                  {canMutate && (
+                    <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap">
+                      Actions
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EBEEF2] dark:divide-[#2E3742]">
@@ -422,27 +432,29 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                       <td className="py-3 px-4 text-left align-top text-[#1D2D3E] dark:text-[#EAECEE] whitespace-normal break-words min-w-[110px] max-w-[150px]">
                         {rec.status || 'Active'}
                       </td>
-                      <td className="py-3 px-4 text-right align-top whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setEditingRecord(rec)}
-                            className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
-                            title="Edit record"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingId === rec.id}
-                            onClick={() => handleDelete(rec)}
-                            className="p-1.5 rounded-md border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
-                            title="Delete record"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
+                      {canMutate && (
+                        <td className="py-3 px-4 text-right align-top whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingRecord(rec)}
+                              className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
+                              title="Edit record"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === rec.id}
+                              onClick={() => handleDelete(rec)}
+                              className="p-1.5 rounded-md border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
+                              title="Delete record"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -505,7 +517,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       </div>
 
       {/* Independent FTB Create Modal */}
-      {isAddOpen && (
+      {canMutate && isAddOpen && (
         <FtbMortgageFormModal
           key="ftb-add"
           defaultMonth={MONTHS[new Date().getMonth()]}
@@ -533,7 +545,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       )}
 
       {/* Independent FTB Edit Modal */}
-      {editingRecord && (
+      {canMutate && editingRecord && (
         <FtbMortgageFormModal
           key={`ftb-edit-${editingRecord.id}`}
           initialRecord={editingRecord}
@@ -560,7 +572,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       )}
 
       {/* Independent FTB Excel Import Modal */}
-      {canImportMortgages && isImportOpen && (
+      {canMutate && isImportOpen && (
         <FtbImportExcelModal
           defaultMonth={MONTHS[new Date().getMonth()]}
           defaultYear={new Date().getFullYear()}

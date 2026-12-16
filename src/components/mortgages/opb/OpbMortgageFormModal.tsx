@@ -15,7 +15,7 @@ import {
   getEffectiveUser,
   isUserAdmin,
   isStrictSuperAdmin,
-  canUserModifyMortgage,
+  canModifyFtbOrOpbMortgages,
   resolveBranchMeta,
 } from '../../../lib/supabase';
 import { showCleanMessage } from '../../../utils/notification';
@@ -124,9 +124,10 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
     effectiveUser?.branchName || currentUser?.branchName || assignedBranchMeta.name;
 
   const canModifyRecord = useMemo(
-    () => (isEditMode ? canUserModifyMortgage(effectiveUser, initialRecord) : true),
-    [isEditMode, effectiveUser, initialRecord]
+    () => canModifyFtbOrOpbMortgages(effectiveUser),
+    [effectiveUser]
   );
+  const canChooseFirmBranch = isGlobalAdmin || canModifyRecord;
 
   const initialFirmBranch = useMemo(() => {
     if (isEditMode) {
@@ -292,8 +293,9 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
     setErrorMessage(null);
     setSuccessMessage(null);
 
-    if (isEditMode && !canModifyRecord) {
-      const msg = `View-Only Access: You can only edit Opportunity Bank records belonging to your assigned branch (${assignedBranchLabel}).`;
+    if (!canModifyRecord) {
+      const msg =
+        'View-Only Access: Only Esther Jean is authorized to create, edit, or delete Opportunity Bank records.';
       setErrorMessage(msg);
       showCleanMessage(msg, 'warning');
       return;
@@ -314,27 +316,13 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       return;
     }
 
-    const effectiveFirmBranchName = isGlobalAdmin
+    const effectiveFirmBranchName = canChooseFirmBranch
       ? firmBranchStation.trim() || assignedBranchLabel
       : assignedBranchLabel;
     const effectiveFirmMeta = resolveBranchMeta(
-      !isGlobalAdmin ? assignedBranchMeta.id : undefined,
+      !canChooseFirmBranch ? assignedBranchMeta.id : undefined,
       effectiveFirmBranchName
     );
-
-    if (
-      !isGlobalAdmin &&
-      !canUserModifyMortgage(effectiveUser, {
-        branch_id: effectiveFirmMeta.id,
-        firm_branch_station: effectiveFirmBranchName,
-        branch_name: effectiveFirmBranchName,
-      })
-    ) {
-      const msg = `Permission Denied: You can only ${isEditMode ? 'edit' : 'add'} Opportunity Bank records for your assigned MK firm branch (${assignedBranchLabel}).`;
-      setErrorMessage(msg);
-      showCleanMessage(msg, 'warning');
-      return;
-    }
 
     setLoading(true);
 
@@ -448,9 +436,11 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/20 text-blue-300 border border-blue-400/30">
                   Opportunity Bank (OPB)
                 </span>
-                <span className="text-[11px] text-slate-300">
-                  {isEditMode ? `PRN: ${prn || 'N/A'}` : 'Independent OPB Tracker Register'}
-                </span>
+                {isEditMode && (
+                  <span className="text-[11px] text-slate-300">
+                    {`PRN: ${prn || 'N/A'}`}
+                  </span>
+                )}
               </div>
               <h2 className="text-base font-bold text-white tracking-wide mt-0.5">
                 {isEditMode
@@ -470,9 +460,9 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
         </div>
 
         {/* Feedback Alerts */}
-        {isEditMode && !canModifyRecord && (
+        {!canModifyRecord && (
           <div className="mx-6 mt-4 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-300 font-medium">
-            {`View-Only Mode: This Opportunity Bank record belongs to ${firmBranchStation}. Your account can only edit files assigned to your MK branch (${assignedBranchLabel}).`}
+            View-Only Mode: Only Esther Jean is authorized to create, edit, or delete Opportunity Bank records.
           </div>
         )}
         {errorMessage && (
@@ -490,7 +480,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
 
         {/* Form Content */}
         <form onSubmit={handleSubmit} className="p-6 space-y-5 overflow-y-auto flex-1 text-xs">
-          <fieldset disabled={isEditMode && !canModifyRecord} className="space-y-5">
+          <fieldset disabled={!canModifyRecord} className="space-y-5">
             {/* Reporting Period */}
             <div
               className={`grid grid-cols-1 items-start ${
@@ -598,7 +588,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     MK Firm Branch (MK Office)
                   </label>
-                  {isGlobalAdmin ? (
+                  {canChooseFirmBranch ? (
                     <select
                       name="firm_branch_station"
                       value={firmBranchStation}
@@ -1118,7 +1108,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={loading || (isEditMode && !canModifyRecord)}
+              disabled={loading || !canModifyRecord}
               className="px-6 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md font-semibold disabled:opacity-50 transition flex items-center gap-1.5"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}

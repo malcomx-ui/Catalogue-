@@ -1407,6 +1407,9 @@ export {
   canImportMortgages,
   isJanetKemigisaUser,
   isBarbaraNyangomaUser,
+  isEstherJeanUser,
+  canModifyFtbOrOpbMortgages,
+  hasBuiltInMortgageViewAccess,
   isKampalaCaseEditAdminUser,
   isKampalaBranch,
 } from '../utils/permissions';

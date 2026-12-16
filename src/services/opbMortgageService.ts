@@ -13,12 +13,23 @@ import {
 } from '../lib/pocketbase';
 import {
   getEffectiveUser,
-  isUserAdmin,
-  canUserModifyMortgage,
-  canUserImportMortgages,
+  canModifyFtbOrOpbMortgages,
+  hasBuiltInMortgageViewAccess,
   resolveBranchMeta,
 } from '../lib/supabase';
+import {
+  MortgageAccessService,
+  hasCachedMortgageViewAccess,
+} from './mortgageAccessService';
 import { showCleanMessage } from '../utils/notification';
+
+async function ensureOpbViewAuthorized(effectiveUser: any): Promise<boolean> {
+  if (!effectiveUser) return false;
+  if (hasBuiltInMortgageViewAccess(effectiveUser)) return true;
+  if (hasCachedMortgageViewAccess(effectiveUser)) return true;
+  const status = await MortgageAccessService.checkMyAccess(effectiveUser);
+  return Boolean(status.hasViewAccess);
+}
 
 export const OPB_MORTGAGES_COLLECTION = 'opb_mortgages';
 export const OPB_MORTGAGES_API_BASE = '/api/opb-mortgages';
@@ -565,6 +576,9 @@ export const OpbMortgageService = {
     return cachedPbRequest(
       cacheKey,
       async () => {
+        if (!(await ensureOpbViewAuthorized(effectiveUser))) {
+          return [];
+        }
         const byId = new Map<string, OpbMortgageRecord>();
 
         const mergeItem = (raw: any) => {
@@ -661,6 +675,15 @@ export const OpbMortgageService = {
     return cachedPbRequest(
       cacheKey,
       async () => {
+        if (!(await ensureOpbViewAuthorized(effectiveUser))) {
+          return {
+            data: [],
+            count: 0,
+            page: safePage,
+            pageSize: safePageSize,
+            totalLoan: 0,
+          };
+        }
         if (options?.forceRefresh) {
           missingOpbCollections.delete(OPB_MORTGAGES_COLLECTION);
           clearCollectionMissing(OPB_MORTGAGES_COLLECTION);
@@ -822,8 +845,12 @@ export const OpbMortgageService = {
     };
   },
 
-  async fetchOpbMortgageById(id: string): Promise<OpbMortgageRecord | null> {
+  async fetchOpbMortgageById(id: string, userProfile?: any): Promise<OpbMortgageRecord | null> {
     if (!id) return null;
+    const effectiveUser = getEffectiveUser(userProfile);
+    if (!(await ensureOpbViewAuthorized(effectiveUser))) {
+      return null;
+    }
     if (isValidPbId(id)) {
       try {
         const rec = await pb.collection(OPB_MORTGAGES_COLLECTION).getOne(id);
@@ -854,7 +881,12 @@ export const OpbMortgageService = {
     cloudError?: string;
   }> {
     const effectiveUser = getEffectiveUser(userProfile);
-    const isGlobalAdmin = isUserAdmin(effectiveUser);
+    if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
+      const msg =
+        'Permission Denied: Only Esther Jean is permitted to create Opportunity Bank mortgage records.';
+      showCleanMessage(msg, 'warning');
+      return { success: false, error: msg };
+    }
     const userFirmMeta = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
 
     const rawBranchId = String(payload?.branch_id || payload?.branchId || '').trim();
@@ -865,20 +897,6 @@ export const OpbMortgageService = {
       rawBranchId || rawBranchName
         ? resolveBranchMeta(rawBranchId || undefined, rawBranchName || undefined)
         : userFirmMeta;
-
-    if (
-      !isGlobalAdmin &&
-      (rawBranchId || rawBranchName) &&
-      !canUserModifyMortgage(effectiveUser, {
-        branch_id: targetBranchMeta.id,
-        branch_name: rawBranchName || targetBranchMeta.name,
-        firm_branch_station: rawBranchName || targetBranchMeta.name,
-      })
-    ) {
-      const msg = `Permission Denied: You can only add Opportunity Bank records for your assigned branch (${userFirmMeta.name}).`;
-      showCleanMessage(msg, 'warning');
-      return { success: false, error: msg };
-    }
 
     const validation = validateOpbRequiredFields(payload);
     if (validation.errors.length > 0) {
@@ -917,13 +935,9 @@ export const OpbMortgageService = {
         grandTotal,
         payload?.date_of_payment
       ),
-      branch_id: isGlobalAdmin ? targetBranchMeta.id : userFirmMeta.id,
-      branch_name: isGlobalAdmin
-        ? rawBranchName || targetBranchMeta.name
-        : effectiveUser?.branchName || userFirmMeta.name,
-      firm_branch_station: isGlobalAdmin
-        ? rawBranchName || targetBranchMeta.name
-        : effectiveUser?.branchName || userFirmMeta.name,
+      branch_id: targetBranchMeta.id,
+      branch_name: rawBranchName || targetBranchMeta.name,
+      firm_branch_station: rawBranchName || targetBranchMeta.name,
       record_year: Number(payload?.record_year) || new Date().getFullYear(),
       created_at: payload?.created_at || new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -1018,20 +1032,14 @@ export const OpbMortgageService = {
     cloudError?: string;
   }> {
     const effectiveUser = getEffectiveUser(userProfile);
+    if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
+      const msg =
+        'View-Only Access: Only Esther Jean is permitted to edit Opportunity Bank mortgage records.';
+      showCleanMessage(msg, 'warning');
+      return { success: false, error: msg };
+    }
     const cachedRecord =
       existingRecord || readLocalOpbMortgages().find((item) => String(item.id) === String(id));
-
-    if (!isUserAdmin(effectiveUser)) {
-      const userBranchName =
-        effectiveUser?.branchName ||
-        resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName).name ||
-        'your station';
-      if (cachedRecord && !canUserModifyMortgage(effectiveUser, cachedRecord)) {
-        const msg = `View-Only Access: You can only edit Opportunity Bank records belonging to your assigned branch (${userBranchName}).`;
-        showCleanMessage(msg, 'warning');
-        return { success: false, error: msg };
-      }
-    }
 
     const merged = normalizeOpbRecord({
       ...(cachedRecord || {}),
@@ -1138,21 +1146,12 @@ export const OpbMortgageService = {
     existingRecord?: any
   ): Promise<boolean> {
     const effectiveUser = getEffectiveUser(userProfile);
-    const targetRecord =
-      existingRecord || readLocalOpbMortgages().find((item) => String(item.id) === String(id));
-
-    if (!isUserAdmin(effectiveUser)) {
-      const userBranchName =
-        effectiveUser?.branchName ||
-        resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName).name ||
-        'your station';
-      if (!targetRecord || !canUserModifyMortgage(effectiveUser, targetRecord)) {
-        showCleanMessage(
-          `View-Only Access: You can only delete Opportunity Bank records belonging to your assigned branch (${userBranchName}).`,
-          'warning'
-        );
-        return false;
-      }
+    if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
+      showCleanMessage(
+        'View-Only Access: Only Esther Jean is permitted to delete Opportunity Bank mortgage records.',
+        'warning'
+      );
+      return false;
     }
 
     if (isValidPbId(id)) {
@@ -1199,9 +1198,9 @@ export const OpbMortgageService = {
     cloudError?: string;
   }> {
     const effectiveUser = getEffectiveUser(userProfile);
-    if (!canUserImportMortgages(effectiveUser, userPermissions)) {
+    if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
       const msg =
-        'Permission Denied: Bulk Excel mortgage import requires a Super Admin role or explicit can_import_mortgages permission.';
+        'Permission Denied: Only Esther Jean is permitted to import Opportunity Bank mortgage records.';
       showCleanMessage(msg, 'warning');
       return { success: false, count: 0, error: msg };
     }

@@ -7,8 +7,14 @@ import {
   resolveUserRoleMeta,
   resolveBranchId,
   resolveBranchMeta,
+  hasBuiltInMortgageViewAccess,
   BARBARA_FINANCE_ADMIN_PROFILE,
 } from '../../lib/supabase';
+import {
+  MortgageAccessService,
+  MortgageAccessRequestRecord,
+  MORTGAGE_ACCESS_UPDATED_EVENT,
+} from '../../services/mortgageAccessService';
 import { pb, pocketbaseUrl } from '../../lib/pocketbase';
 import {
   Shield,
@@ -39,6 +45,8 @@ import {
   Ban,
   UserPlus,
   UserCheck,
+  Landmark,
+  Clock,
 } from 'lucide-react';
 import { CustomRole, RolePermissions, User, Branch, AuditLog, getUserRoleLabel, getUserRoleBadge, resolveRoleDisplayTitle, sanitizeRoleInputValue } from '../../types';
 import {
@@ -84,10 +92,21 @@ export const AccessRolesManager: React.FC = () => {
     setActiveTab,
   } = useApp();
 
-  const [activeSubTab, setActiveSubTab] = useState<'users' | 'roles' | 'branches' | 'rls' | 'audit'>('users');
+  const [activeSubTab, setActiveSubTab] = useState<'users' | 'roles' | 'branches' | 'mortgage_access' | 'rls' | 'audit'>('users');
   const [copiedSql, setCopiedSql] = useState(false);
   const [isCheckingRls, setIsCheckingRls] = useState(false);
   const [isSyncingPending, setIsSyncingPending] = useState(false);
+
+  // Mortgage View Access Requests State
+  const [mortgageRequests, setMortgageRequests] = useState<MortgageAccessRequestRecord[]>([]);
+  const [loadingMortgageRequests, setLoadingMortgageRequests] = useState(false);
+  const [mortgageAccessFilter, setMortgageAccessFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected' | 'Revoked'>('ALL');
+  const [mortgageAccessSearch, setMortgageAccessSearch] = useState('');
+  const [reviewNoteById, setReviewNoteById] = useState<Record<string, string>>({});
+  const [reviewingRequestId, setReviewingRequestId] = useState<string | null>(null);
+  const [directGrantUserId, setDirectGrantUserId] = useState<string>('');
+  const [directGrantNote, setDirectGrantNote] = useState<string>('');
+  const [grantingDirectAccess, setGrantingDirectAccess] = useState(false);
   const [rlsCheckState, setRlsCheckState] = useState<{
     checked: boolean;
     sqlApplied: boolean;
@@ -230,6 +249,42 @@ export const AccessRolesManager: React.FC = () => {
 
   const isSuperAdmin = isStrictSuperAdmin(getEffectiveUser(currentUser)) || userPermissions.canManageRoles;
   const canDeleteStaff = isOnlySuperAdmin(getEffectiveUser(currentUser));
+
+  const loadMortgageAccessRequests = React.useCallback(
+    async (_forceRefresh = false) => {
+      if (!isSuperAdmin) return;
+      setLoadingMortgageRequests(true);
+      try {
+        const res = await MortgageAccessService.listRequests(getEffectiveUser(currentUser));
+        setMortgageRequests(Array.isArray(res.data) ? res.data : []);
+      } catch {
+        // non-fatal
+      } finally {
+        setLoadingMortgageRequests(false);
+      }
+    },
+    [isSuperAdmin, currentUser]
+  );
+
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    void loadMortgageAccessRequests(false);
+  }, [isSuperAdmin, loadMortgageAccessRequests]);
+
+  useEffect(() => {
+    if (activeSubTab === 'mortgage_access' && isSuperAdmin) {
+      void loadMortgageAccessRequests(true);
+    }
+  }, [activeSubTab, isSuperAdmin, loadMortgageAccessRequests]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isSuperAdmin) return undefined;
+    const onUpdated = () => {
+      void loadMortgageAccessRequests(true);
+    };
+    window.addEventListener(MORTGAGE_ACCESS_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(MORTGAGE_ACCESS_UPDATED_EVENT, onUpdated);
+  }, [isSuperAdmin, loadMortgageAccessRequests]);
   const visibleUsers = React.useMemo(() => {
     const deletedMarkers = readDeletedUsersLocally();
     const delEmails = new Set(
@@ -336,6 +391,51 @@ export const AccessRolesManager: React.FC = () => {
 
   const totalDirectoryStaffCount = visibleUsers.length + nonSystemEmployees.length;
 
+  const pendingMortgageAccessCount = React.useMemo(
+    () => mortgageRequests.filter((r) => r.status === 'Pending').length,
+    [mortgageRequests]
+  );
+
+  const filteredMortgageRequests = React.useMemo(() => {
+    const q = mortgageAccessSearch.trim().toLowerCase();
+    return mortgageRequests.filter((req) => {
+      if (mortgageAccessFilter !== 'ALL' && req.status !== mortgageAccessFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        String(req.user_name || '').toLowerCase().includes(q) ||
+        String(req.user_email || '').toLowerCase().includes(q) ||
+        String(req.user_role || '').toLowerCase().includes(q) ||
+        String(req.branch_name || '').toLowerCase().includes(q) ||
+        String(req.reason || '').toLowerCase().includes(q)
+      );
+    });
+  }, [mortgageRequests, mortgageAccessFilter, mortgageAccessSearch]);
+
+  const directGrantCandidates = React.useMemo(() => {
+    const approvedEmails = new Set(
+      mortgageRequests
+        .filter((r) => r.status === 'Approved')
+        .map((r) => String(r.user_email || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const approvedIds = new Set(
+      mortgageRequests
+        .filter((r) => r.status === 'Approved')
+        .map((r) => String(r.user_id || '').trim())
+        .filter(Boolean)
+    );
+    return visibleUsers.filter((u) => {
+      if (hasBuiltInMortgageViewAccess(u)) return false;
+      const em = String(u.email || '').trim().toLowerCase();
+      const uid = String(u.id || '').trim();
+      if (em && approvedEmails.has(em)) return false;
+      if (uid && approvedIds.has(uid)) return false;
+      return true;
+    });
+  }, [visibleUsers, mortgageRequests]);
+
   const openProvisionModalForEmployee = (emp: UnifiedStaffMember) => {
     const matchedRole =
       roles.find((r) => r.id === emp.roleId) ||
@@ -396,6 +496,78 @@ export const AccessRolesManager: React.FC = () => {
     setTimeout(() => {
       setStatusBanner((prev) => (prev?.message === message ? null : prev));
     }, 5500);
+  };
+
+  const handleReviewMortgageAccess = async (
+    req: MortgageAccessRequestRecord,
+    decision: 'Approved' | 'Rejected' | 'Revoked'
+  ) => {
+    if (reviewingRequestId) return;
+    setReviewingRequestId(req.id);
+    try {
+      const note = (reviewNoteById[req.id] || '').trim();
+      const res = await MortgageAccessService.reviewRequest(
+        req.id,
+        decision,
+        getEffectiveUser(currentUser),
+        note
+      );
+      if (res.success) {
+        const verb =
+          decision === 'Approved'
+            ? 'granted view-only Mortgage access'
+            : decision === 'Rejected'
+            ? 'request declined'
+            : 'Mortgage view access revoked';
+        showToast('success', `${req.user_name || req.user_email}: ${verb}.`);
+        setReviewNoteById((prev) => ({ ...prev, [req.id]: '' }));
+        await loadMortgageAccessRequests(true);
+      } else {
+        showToast('error', res.error || 'Could not update Mortgage view access request.');
+      }
+    } finally {
+      setReviewingRequestId(null);
+    }
+  };
+
+  const handleDirectGrantMortgageViewAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (grantingDirectAccess) return;
+    const target = directGrantCandidates.find((u) => String(u.id) === String(directGrantUserId));
+    if (!target) {
+      showToast('warning', 'Select a staff member to grant view-only Mortgages access.');
+      return;
+    }
+    setGrantingDirectAccess(true);
+    try {
+      const branchMeta = resolveBranchMeta(target.branchId || target.branch_id, target.branchName || target.branch_name || target.branch);
+      const res = await MortgageAccessService.grantDirectViewAccess(
+        {
+          id: target.id,
+          name: target.name || target.email,
+          email: target.email,
+          role: target.role,
+          roleTitle: target.roleTitle || getUserRoleLabel(target.role, target.roleTitle),
+          branchId: branchMeta?.id || target.branchId || '',
+          branchName: branchMeta?.name || target.branchName || '',
+        },
+        getEffectiveUser(currentUser),
+        directGrantNote.trim()
+      );
+      if (res.success) {
+        showToast(
+          'success',
+          `${target.name || target.email} granted view-only access to the Mortgages module.`
+        );
+        setDirectGrantUserId('');
+        setDirectGrantNote('');
+        await loadMortgageAccessRequests(true);
+      } else {
+        showToast('error', res.error || 'Could not grant view-only access.');
+      }
+    } finally {
+      setGrantingDirectAccess(false);
+    }
   };
 
   const handleInlineRoleChange = async (user: User, newRoleId: string) => {
@@ -960,6 +1132,22 @@ NOTIFY pgrst, 'reload schema';`;
           >
             <Building2 className="w-3.5 h-3.5" />
             <span>Branches ({branches.length})</span>
+          </button>
+          <button
+            onClick={() => setActiveSubTab('mortgage_access')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 tabular-nums ${
+              activeSubTab === 'mortgage_access'
+                ? 'bg-white text-slate-900 shadow-sm dark:bg-amber-400 dark:text-slate-950'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            <Landmark className="w-3.5 h-3.5" />
+            <span>Mortgage View Requests</span>
+            {pendingMortgageAccessCount > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-slate-950 tabular-nums">
+                {pendingMortgageAccessCount}
+              </span>
+            )}
           </button>
           <button
             onClick={() => setActiveSubTab('rls')}
@@ -1818,6 +2006,305 @@ NOTIFY pgrst, 'reload schema';`;
                         </td>
                       </tr>
                     ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: MORTGAGE VIEW ACCESS REQUESTS */}
+      {activeSubTab === 'mortgage_access' && (
+        <div className="space-y-4">
+          {/* Policy Summary Banner */}
+          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-900/30 border border-amber-200/70 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <Landmark className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Mortgages Module Access Control (OPB &amp; FTB)
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">Esther Jean Nahereza</span> is the sole staff member authorized to create, edit, import, and delete records in Opportunity Bank (<code className="text-[11px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">opb_mortgages</code>) and Finance Trust Bank (<code className="text-[11px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">ftb_mortgages</code>).{' '}
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">Barbara Nyangoma</span>,{' '}
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">Janet Kemigisa</span>, and the{' '}
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">Managing Partner</span> have built-in view-only access. Approvals granted below allow{' '}
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-300">view-only access</span> (never create, edit, or delete).
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void loadMortgageAccessRequests(true)}
+                disabled={loadingMortgageRequests}
+                className="self-start lg:self-center inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition-colors shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingMortgageRequests ? 'animate-spin' : ''}`} />
+                <span>Refresh Requests</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Direct Grant View-Only Access Form */}
+          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+            <div className="flex items-center gap-2 mb-3">
+              <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Directly Grant View-Only Mortgage Access
+              </h3>
+            </div>
+            <form onSubmit={handleDirectGrantMortgageViewAccess} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-5">
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Staff Member
+                </label>
+                <select
+                  value={directGrantUserId}
+                  onChange={(e) => setDirectGrantUserId(e.target.value)}
+                  className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-600"
+                >
+                  <option value="">Select staff member without access...</option>
+                  {directGrantCandidates.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name || u.email} ({u.email})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-4">
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Approval Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={directGrantNote}
+                  onChange={(e) => setDirectGrantNote(e.target.value)}
+                  placeholder="e.g., View-only access for audit verification"
+                  className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-600"
+                />
+              </div>
+              <div className="md:col-span-3">
+                <button
+                  type="submit"
+                  disabled={!directGrantUserId || grantingDirectAccess}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors"
+                >
+                  {grantingDirectAccess ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                  <span>Grant View Access</span>
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Filter & Search Bar */}
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['ALL', 'Pending', 'Approved', 'Rejected', 'Revoked'] as const).map((statusKey) => {
+                const isSelected = mortgageAccessFilter === statusKey;
+                const count =
+                  statusKey === 'ALL'
+                    ? mortgageRequests.length
+                    : mortgageRequests.filter((r) => r.status === statusKey).length;
+                const labelMap: Record<typeof statusKey, string> = {
+                  ALL: 'All',
+                  Pending: 'Pending',
+                  Approved: 'Approved Viewers',
+                  Rejected: 'Declined',
+                  Revoked: 'Revoked',
+                };
+                return (
+                  <button
+                    key={statusKey}
+                    type="button"
+                    onClick={() => setMortgageAccessFilter(statusKey)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
+                      isSelected
+                        ? 'bg-slate-900 text-white dark:bg-amber-500 dark:text-slate-950'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <span>{labelMap[statusKey]}</span>
+                    <span className="text-[10px] opacity-80 tabular-nums">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="relative min-w-[220px] flex-1 sm:flex-initial">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={mortgageAccessSearch}
+                onChange={(e) => setMortgageAccessSearch(e.target.value)}
+                placeholder="Search staff name, email, branch..."
+                className="w-full pl-8 pr-3 py-1.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-600"
+              />
+            </div>
+          </div>
+
+          {/* Requests Table */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold uppercase text-[10px] tracking-wider">
+                  <tr className="divide-x divide-slate-200/60 dark:divide-slate-700/60">
+                    <th className="py-3 px-4">Staff Member</th>
+                    <th className="py-3 px-4">Role &amp; Branch</th>
+                    <th className="py-3 px-4">Request Reason &amp; Date</th>
+                    <th className="py-3 px-4">Status &amp; Reviewer</th>
+                    <th className="py-3 px-4">Reviewer Note</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {loadingMortgageRequests && filteredMortgageRequests.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-10 text-center text-slate-400 dark:text-slate-500">
+                        <div className="inline-flex items-center gap-2">
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Loading mortgage access requests...</span>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : filteredMortgageRequests.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-10 text-center text-slate-400 dark:text-slate-500">
+                        {pendingMortgageAccessCount === 0 && mortgageRequests.length === 0
+                          ? 'No mortgage view access requests submitted yet.'
+                          : 'No mortgage access requests match your current filter.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredMortgageRequests.map((req) => {
+                      const isProcessing = reviewingRequestId === req.id;
+                      const statusTone =
+                        req.status === 'Approved'
+                          ? 'emerald'
+                          : req.status === 'Pending'
+                          ? 'amber'
+                          : 'rose';
+                      const statusLabel =
+                        req.status === 'Approved'
+                          ? 'Approved (View Only)'
+                          : req.status === 'Pending'
+                          ? 'Pending Review'
+                          : req.status === 'Rejected'
+                          ? 'Declined'
+                          : 'Revoked';
+
+                      return (
+                        <tr
+                          key={req.id}
+                          className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors divide-x divide-slate-100/70 dark:divide-slate-800/70 align-top"
+                        >
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                              {req.user_name || 'Staff Member'}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 break-all">
+                              {req.user_email}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="text-slate-800 dark:text-slate-200 font-medium">
+                              {req.user_role_title || req.user_role || 'Staff'}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              {req.branch_name || 'Firm Station'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 max-w-xs">
+                            <p className="text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
+                              {req.reason || 'Requesting view-only access to the Mortgages module.'}
+                            </p>
+                            <div className="inline-flex items-center gap-1 text-[10px] text-slate-400 dark:text-slate-500 mt-1 tabular-nums">
+                              <Clock className="w-3 h-3" />
+                              <span>
+                                {req.requested_at
+                                  ? new Date(req.requested_at).toLocaleString()
+                                  : '—'}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <StatusBadge tone={statusTone} label={statusLabel} size="xs" />
+                            {req.reviewed_by_name || req.reviewed_at ? (
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5 space-y-0.5">
+                                {req.reviewed_by_name && (
+                                  <div>By: {req.reviewed_by_name}</div>
+                                )}
+                                {req.reviewed_at && (
+                                  <div className="tabular-nums">
+                                    {new Date(req.reviewed_at).toLocaleString()}
+                                  </div>
+                                )}
+                              </div>
+                            ) : null}
+                          </td>
+                          <td className="py-3 px-4 min-w-[180px]">
+                            <input
+                              type="text"
+                              value={reviewNoteById[req.id] ?? req.review_notes ?? ''}
+                              onChange={(e) =>
+                                setReviewNoteById((prev) => ({ ...prev, [req.id]: e.target.value }))
+                              }
+                              placeholder="Optional decision note..."
+                              className="w-full px-2.5 py-1.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-lg text-[11px] focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-600"
+                            />
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {req.status !== 'Approved' && (
+                                <button
+                                  type="button"
+                                  disabled={isProcessing}
+                                  onClick={() => void handleReviewMortgageAccess(req, 'Approved')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-semibold transition-colors"
+                                >
+                                  {isProcessing ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3 h-3" />
+                                  )}
+                                  <span>Approve View</span>
+                                </button>
+                              )}
+                              {req.status === 'Pending' && (
+                                <button
+                                  type="button"
+                                  disabled={isProcessing}
+                                  onClick={() => void handleReviewMortgageAccess(req, 'Rejected')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-[11px] font-semibold transition-colors"
+                                >
+                                  <XCircle className="w-3 h-3" />
+                                  <span>Decline</span>
+                                </button>
+                              )}
+                              {req.status === 'Approved' && (
+                                <button
+                                  type="button"
+                                  disabled={isProcessing}
+                                  onClick={() => void handleReviewMortgageAccess(req, 'Revoked')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-semibold transition-colors"
+                                >
+                                  <Ban className="w-3 h-3" />
+                                  <span>Revoke View</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

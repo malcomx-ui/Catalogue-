@@ -27,6 +27,7 @@ import {
   isUserAdmin,
   isStrictSuperAdmin,
   canUserImportMortgages,
+  canModifyFtbOrOpbMortgages,
   resolveBranchMeta,
 } from '../../lib/supabase';
 import {
@@ -164,6 +165,10 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
 
   const isFtbBank = isFinanceTrustBank(selectedBank);
   const isOpbBank = isOpportunityBank(selectedBank);
+  const isEstherOnlyTargetBank = isFtbBank || isOpbBank;
+  const canImportCurrentBank = isEstherOnlyTargetBank
+    ? canModifyFtbOrOpbMortgages(effectiveUser)
+    : canImportMortgages;
 
   const { validRecords, invalidRecords } = useMemo(() => {
     const valid: any[] = [];
@@ -306,8 +311,12 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    if (!canImportMortgages) {
-      setErrorMsg('Access Denied: Bulk mortgage import requires a Super Admin role or explicit can_import_mortgages permission.');
+    if (!canImportCurrentBank) {
+      setErrorMsg(
+        isEstherOnlyTargetBank
+          ? `Access Denied: Only Esther Jean is authorized to import ${selectedBank} records.`
+          : 'Access Denied: Bulk mortgage import requires a Super Admin role or explicit can_import_mortgages permission.'
+      );
       return;
     }
 
@@ -459,6 +468,14 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
             <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 flex items-center justify-between text-blue-800 dark:text-blue-300">
               <span>{progressMsg}</span>
               <Loader2 className="w-4 h-4 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
+            </div>
+          )}
+          {isEstherOnlyTargetBank && !canImportCurrentBank && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center gap-2.5 text-amber-900 dark:text-amber-200 font-medium">
+              <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>
+                View-Only Restriction: Only Esther Jean is authorized to import records into {selectedBank}.
+              </span>
             </div>
           )}
           {successMsg && (
@@ -786,7 +803,7 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={importing || validRecords.length === 0}
+              disabled={importing || validRecords.length === 0 || !canImportCurrentBank}
               className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold shadow-xs disabled:opacity-50 transition flex items-center gap-1.5"
             >
               <Upload className="w-3.5 h-3.5" />

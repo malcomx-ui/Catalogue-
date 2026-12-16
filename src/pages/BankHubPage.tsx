@@ -5,7 +5,16 @@ import { ImportMortgagesModal } from '../components/ImportMortgagesModal';
 import { AddMortgageModal } from '../components/AddMortgageModal';
 import { hasIndependentModule, isSuperAdminOnlyBank } from '../components/mortgages/banks/bankConfigs';
 import { useApp, MortgageViewAction } from '../context/AppContext';
-import { getEffectiveUser, canUserImportMortgages, isStrictSuperAdmin } from '../lib/supabase';
+import {
+  getEffectiveUser,
+  canUserImportMortgages,
+  isStrictSuperAdmin,
+  hasBuiltInMortgageViewAccess,
+} from '../lib/supabase';
+import {
+  MortgageAccessService,
+  MORTGAGE_ACCESS_UPDATED_EVENT,
+} from '../services/mortgageAccessService';
 import { canViewTotalPortfolioValue } from '../utils/permissions';
 import { showCleanMessage } from '../utils/notification';
 
@@ -35,17 +44,54 @@ export const BankHubPage: React.FC<{
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [cloudRlsNotice, setCloudRlsNotice] = useState<string | null>(null);
 
+  const [hasMortgageViewAccess, setHasMortgageViewAccess] = useState<boolean>(() =>
+    hasBuiltInMortgageViewAccess(effectiveUser)
+  );
+
+  useEffect(() => {
+    let active = true;
+    const builtIn = hasBuiltInMortgageViewAccess(effectiveUser);
+    setHasMortgageViewAccess(builtIn);
+    if (!builtIn && effectiveUser) {
+      void MortgageAccessService.checkMyAccess(effectiveUser).then((res) => {
+        if (active) setHasMortgageViewAccess(res.hasViewAccess);
+      });
+    }
+    const onUpdated = () => {
+      if (hasBuiltInMortgageViewAccess(effectiveUser)) {
+        if (active) setHasMortgageViewAccess(true);
+        return;
+      }
+      void MortgageAccessService.checkMyAccess(effectiveUser, true).then((res) => {
+        if (active) setHasMortgageViewAccess(res.hasViewAccess);
+      });
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(MORTGAGE_ACCESS_UPDATED_EVENT, onUpdated);
+    }
+    return () => {
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(MORTGAGE_ACCESS_UPDATED_EVENT, onUpdated);
+      }
+    };
+  }, [effectiveUser]);
+
   const activeBranchId = userPermissions?.canViewAllBranches
     ? selectedBranchFilter
     : effectiveUser?.branchId || 'all';
   const activeBranchName = branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
 
   useEffect(() => {
-    fetchPortfolios();
-  }, [selectedYear, effectiveUser?.id, effectiveUser?.roleId, canSeeRestrictedBanks, activeBranchId]);
+    if (hasMortgageViewAccess) {
+      fetchPortfolios();
+    } else {
+      setLoading(false);
+    }
+  }, [hasMortgageViewAccess, selectedYear, effectiveUser?.id, effectiveUser?.roleId, canSeeRestrictedBanks, activeBranchId]);
 
   useEffect(() => {
-    if (!externalActionNonce) return;
+    if (!externalActionNonce || !hasMortgageViewAccess) return;
     if (externalAction === 'add') {
       setIsImportModalOpen(false);
       setIsAddModalOpen(true);
@@ -64,9 +110,13 @@ export const BankHubPage: React.FC<{
       setIsAddModalOpen(false);
       setIsImportModalOpen(false);
     }
-  }, [externalAction, externalActionNonce, canBulkImportMortgages]);
+  }, [externalAction, externalActionNonce, canBulkImportMortgages, hasMortgageViewAccess]);
 
   const fetchPortfolios = async (forceRefresh = false) => {
+    if (!hasMortgageViewAccess) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const result = await MortgageService.fetchBankSummaries(selectedYear, currentUser, {
@@ -85,6 +135,10 @@ export const BankHubPage: React.FC<{
       setLoading(false);
     }
   };
+
+  if (!hasMortgageViewAccess) {
+    return null;
+  }
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6 w-full h-full min-h-[500px]">

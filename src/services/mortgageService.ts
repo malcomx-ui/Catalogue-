@@ -18,6 +18,7 @@ import {
   isStrictSuperAdmin,
   canUserModifyMortgage,
   canUserImportMortgages,
+  hasBuiltInMortgageViewAccess,
   resolveBranchMeta,
 } from '../lib/supabase';
 import {
@@ -27,6 +28,7 @@ import {
 } from '../components/mortgages/banks/bankConfigs';
 import { FtbMortgageService } from './ftbMortgageService';
 import { OpbMortgageService } from './opbMortgageService';
+import { hasCachedMortgageViewAccess } from './mortgageAccessService';
 import { showCleanMessage } from '../utils/notification';
 
 async function buildMortgageAuthHeaders(userProfile?: any): Promise<Record<string, string>> {
@@ -2607,6 +2609,20 @@ export const MortgageService = {
     const effectiveUser = getEffectiveUser(options?.userProfile);
     const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
     if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bankName)) {
+      return {
+        data: [],
+        count: 0,
+        page: 1,
+        pageSize,
+        source: 'local',
+        summary: emptySummary,
+      };
+    }
+    if (
+      (isFinanceTrustBank(bankName) || isOpportunityBank(bankName)) &&
+      !hasBuiltInMortgageViewAccess(effectiveUser) &&
+      !hasCachedMortgageViewAccess(effectiveUser)
+    ) {
       return {
         data: [],
         count: 0,

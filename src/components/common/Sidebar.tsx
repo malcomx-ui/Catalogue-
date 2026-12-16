@@ -1,9 +1,10 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useApp, NavigationTab } from '../../context/AppContext';
-import { isUserAdmin, isAdminFinanceAssistant, getEffectiveUser, canUserImportMortgages } from '../../lib/supabase';
+import { isUserAdmin, isAdminFinanceAssistant, getEffectiveUser, canUserImportMortgages, hasBuiltInMortgageViewAccess } from '../../lib/supabase';
 import { isSuperAdminUser, isManagingPartnerUser, canAccessHrManagement } from '../../lib/hrSupabase';
 import { getUserRoleLabel, getUserRoleBadge, resolveRoleDisplayTitle } from '../../types';
 import { buildLegalTeamDirectory } from '../../utils/legalTeam';
+import { MortgageAccessService, MORTGAGE_ACCESS_UPDATED_EVENT } from '../../services/mortgageAccessService';
 import RefreshSessionButton from '../auth/RefreshSessionButton';
 import {
   Briefcase,
@@ -59,12 +60,46 @@ export const Sidebar: React.FC = () => {
   const effectiveUser = getEffectiveUser(currentUser);
   const isAdmin = isUserAdmin(effectiveUser);
   const canBulkImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
+  const [hasMortgageViewAccess, setHasMortgageViewAccess] = useState<boolean>(() =>
+    hasBuiltInMortgageViewAccess(effectiveUser)
+  );
+
+  useEffect(() => {
+    let active = true;
+    const builtIn = hasBuiltInMortgageViewAccess(effectiveUser);
+    setHasMortgageViewAccess(builtIn);
+    if (!builtIn && effectiveUser) {
+      void MortgageAccessService.checkMyAccess(effectiveUser).then((res) => {
+        if (active) setHasMortgageViewAccess(res.hasViewAccess);
+      });
+    }
+    const onUpdated = () => {
+      if (hasBuiltInMortgageViewAccess(effectiveUser)) {
+        if (active) setHasMortgageViewAccess(true);
+        return;
+      }
+      void MortgageAccessService.checkMyAccess(effectiveUser, true).then((res) => {
+        if (active) setHasMortgageViewAccess(res.hasViewAccess);
+      });
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(MORTGAGE_ACCESS_UPDATED_EVENT, onUpdated);
+    }
+    return () => {
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(MORTGAGE_ACCESS_UPDATED_EVENT, onUpdated);
+      }
+    };
+  }, [effectiveUser]);
 
   // Collapsible dropdown states (auto-expand when current route is inside that section)
   const [isLitigationOpen, setIsLitigationOpen] = useState<boolean>(
     activeTab === 'catalogue' || activeTab === 'clients' || activeTab === 'causelist'
   );
-  const [isMortgagesOpen, setIsMortgagesOpen] = useState<boolean>(activeTab === 'mortgages');
+  const [isMortgagesOpen, setIsMortgagesOpen] = useState<boolean>(
+    activeTab === 'mortgages' && hasMortgageViewAccess
+  );
   const [isBranchesOpen, setIsBranchesOpen] = useState<boolean>(activeTab === 'branches');
   const [isLegalTeamOpen, setIsLegalTeamOpen] = useState<boolean>(activeTab === 'legal_team');
   const [teamSearch, setTeamSearch] = useState<string>('');
@@ -73,13 +108,13 @@ export const Sidebar: React.FC = () => {
     if (activeTab === 'catalogue' || activeTab === 'clients' || activeTab === 'causelist') {
       setIsLitigationOpen(true);
     } else if (activeTab === 'mortgages') {
-      setIsMortgagesOpen(true);
+      setIsMortgagesOpen(hasMortgageViewAccess);
     } else if (activeTab === 'branches') {
       setIsBranchesOpen(true);
     } else if (activeTab === 'legal_team') {
       setIsLegalTeamOpen(true);
     }
-  }, [activeTab]);
+  }, [activeTab, hasMortgageViewAccess]);
 
   const activeHearingsCount = hearings.filter((h) => h.status === 'Scheduled').length;
 
@@ -483,7 +518,14 @@ export const Sidebar: React.FC = () => {
         <div className="space-y-0.5">
           <button
             type="button"
-            onClick={() => setIsMortgagesOpen((prev) => !prev)}
+            onClick={() => {
+              if (!hasMortgageViewAccess) {
+                setActiveTab('mortgages');
+                closeMobileIfOpen(isMobile);
+              } else {
+                setIsMortgagesOpen((prev) => !prev);
+              }
+            }}
             className={`w-full text-left px-3 py-2 rounded-xl border-l-[3px] flex items-center justify-between text-xs font-medium transition-all duration-150 min-h-[38px] group cursor-pointer ${
               activeTab === 'mortgages'
                 ? 'border-l-slate-900 dark:border-l-blue-500 bg-slate-100/90 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold'
@@ -498,14 +540,16 @@ export const Sidebar: React.FC = () => {
               />
               <span className="truncate">Mortgages</span>
             </div>
-            <ChevronDown
-              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ease-out shrink-0 ${
-                isMortgagesOpen ? 'rotate-180 text-slate-700 dark:text-slate-200' : ''
-              }`}
-            />
+            {hasMortgageViewAccess && (
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ease-out shrink-0 ${
+                  isMortgagesOpen ? 'rotate-180 text-slate-700 dark:text-slate-200' : ''
+                }`}
+              />
+            )}
           </button>
 
-          {isMortgagesOpen && (
+          {hasMortgageViewAccess && isMortgagesOpen && (
             <div className="pl-3.5 ml-3 border-l border-slate-200/80 dark:border-slate-800 space-y-0.5 py-0.5">
               {/* Bank Workspace (/mortgages/bank-workspace) */}
               <button

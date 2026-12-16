@@ -24,7 +24,7 @@ import { MONTHS, DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
 import {
   getEffectiveUser,
   isUserAdmin,
-  canUserImportMortgages,
+  canModifyFtbOrOpbMortgages,
   resolveBranchMeta,
 } from '../../../lib/supabase';
 
@@ -530,9 +530,10 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isGlobalAdmin = isUserAdmin(effectiveUser);
   const canImportMortgages = useMemo(
-    () => canUserImportMortgages(effectiveUser, userPermissions),
-    [effectiveUser, userPermissions]
+    () => canModifyFtbOrOpbMortgages(effectiveUser),
+    [effectiveUser]
   );
+  const canSelectAnyBranch = isGlobalAdmin || canImportMortgages;
 
   const assignedBranchMeta = useMemo(
     () =>
@@ -573,9 +574,9 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
 
   const parsedRecords = useMemo(() => {
     if (sheets.length === 0) return [];
-    const targetBranchName = isGlobalAdmin ? firmBranchStation : assignedBranchMeta.name;
+    const targetBranchName = canSelectAnyBranch ? firmBranchStation : assignedBranchMeta.name;
     const targetBranchMeta = resolveBranchMeta(
-      isGlobalAdmin ? undefined : assignedBranchMeta.id,
+      canSelectAnyBranch ? undefined : assignedBranchMeta.id,
       targetBranchName
     );
     return extractOpbRecordsFromSheets(sheets, {
@@ -596,7 +597,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     firmBranchStation,
     assignedBranchMeta.id,
     assignedBranchMeta.name,
-    isGlobalAdmin,
+    canSelectAnyBranch,
     assignedLawyerName,
     assignedLawyerId,
     splitSlashPrns,
@@ -726,7 +727,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
 
     if (!canImportMortgages) {
       setErrorMsg(
-        'Access Denied: Bulk Opportunity Bank import requires a Super Admin role or explicit can_import_mortgages permission.'
+        'Access Denied: Only Esther Jean is authorized to import Opportunity Bank records.'
       );
       return;
     }
@@ -850,8 +851,8 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
             <div className="space-y-1">
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Access Restricted</h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Bulk Excel mortgage imports are restricted to Super Admins and staff granted the{' '}
-                <code className="font-mono text-[11px]">can_import_mortgages</code> permission.
+                Bulk Excel imports for Opportunity Bank (OPB) are strictly restricted to{' '}
+                <strong className="text-slate-700 dark:text-slate-200">Esther Jean</strong>.
               </p>
             </div>
             <button
@@ -911,7 +912,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                   <select
                     value={firmBranchStation}
                     onChange={(e) => setFirmBranchStation(e.target.value)}
-                    disabled={importing || !isGlobalAdmin}
+                    disabled={importing || !canSelectAnyBranch}
                     className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-60"
                   >
                     {firmBranchOptions.map((b) => (
