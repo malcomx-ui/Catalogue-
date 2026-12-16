@@ -488,7 +488,20 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
     ),
     date_of_payment: dateOfPayment,
     date_of_return: dateOfReturn,
-    comments: String(raw?.comments ?? meta.comments ?? '').trim(),
+    comments: String(
+      raw?.comments ||
+        raw?.remarks ||
+        raw?.comments_remarks ||
+        raw?.notes ||
+        meta.comments ||
+        meta.remarks ||
+        meta.comments_remarks ||
+        meta.notes ||
+        bsd.comments ||
+        bsd.remarks ||
+        bsd.notes ||
+        ''
+    ).trim(),
     department: String(raw?.department ?? meta.department ?? 'Banking & Securities').trim(),
     assigned_lawyer_name: String(raw?.assigned_lawyer_name ?? meta.assigned_lawyer_name ?? '').trim(),
     assigned_lawyer_id: String(raw?.assigned_lawyer_id ?? meta.assigned_lawyer_id ?? '').trim(),
@@ -506,6 +519,9 @@ function buildOpbPbPayload(record: Record<string, any>): Record<string, any> {
     status: _ignoredMetaStatus,
     payment_status_prn: _ignoredLegacyPrnStatus,
     PRN_Status: _ignoredCapPrnStatus,
+    remarks: _ignoredMetaRemarks,
+    comments_remarks: _ignoredMetaCommentsRemarks,
+    notes: _ignoredMetaNotes,
     ...cleanMeta
   } = existingMeta;
 
@@ -935,7 +951,8 @@ export const OpbMortgageService = {
               String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
               String(rec.property_description || '').toLowerCase().includes(qLower) ||
               String(rec.status_of_payment || '').toLowerCase().includes(qLower) ||
-              String(extractRecordPrnStatus(rec) || '').toLowerCase().includes(qLower)
+              String(extractRecordPrnStatus(rec) || '').toLowerCase().includes(qLower) ||
+              String(rec.comments || '').toLowerCase().includes(qLower)
             );
           });
           const totalLoan = filtered.reduce(
@@ -1280,6 +1297,31 @@ export const OpbMortgageService = {
     if ('prn_status' in normalizedUpdates) {
       normalizedUpdates.payment_status_prn = normalizedUpdates.prn_status;
       normalizedUpdates.PRN_Status = normalizedUpdates.prn_status;
+    }
+    if ('comments' in normalizedUpdates) {
+      const nextComments = String(normalizedUpdates.comments ?? '').trim();
+      normalizedUpdates.comments = nextComments;
+      normalizedUpdates.remarks = nextComments;
+      normalizedUpdates.comments_remarks = nextComments;
+      normalizedUpdates.notes = nextComments;
+      const existingMeta = parseMetaObj(cachedRecord?.metadata);
+      normalizedUpdates.metadata = {
+        ...existingMeta,
+        ...parseMetaObj(normalizedUpdates.metadata),
+        comments: nextComments,
+        remarks: nextComments,
+        comments_remarks: nextComments,
+        notes: nextComments,
+      };
+      if (cachedRecord?.bank_specific_data) {
+        const existingBsd = parseMetaObj(cachedRecord.bank_specific_data);
+        normalizedUpdates.bank_specific_data = {
+          ...existingBsd,
+          comments: nextComments,
+          remarks: nextComments,
+          notes: nextComments,
+        };
+      }
     }
 
     const merged = normalizeOpbRecord({

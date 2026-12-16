@@ -456,7 +456,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         'Date of Return',
         'Month Sheet',
         'Record Year',
-        'Comments',
+        'Comments / Remarks',
       ];
 
       const sheetData: any[][] = [
@@ -578,7 +578,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       'PRN Status',
       'Date of Payment',
       'Date of Return',
-      'Comments',
+      'Comments / Remarks',
     ];
     const rows = reportRecords.map((rec) => {
       const period = getRecordDerivedPeriod(rec);
@@ -810,7 +810,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search PRN, Borrower Name, Type of Mortgage, Bank Branch, or Status..."
+              placeholder="Search PRN, Borrower Name, Type of Mortgage, Bank Branch, Status, or Comments..."
               className="w-full bg-transparent text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-slate-400 focus:outline-none"
             />
             {searchQuery && (
@@ -1013,6 +1013,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
                       PRN Status
                     </th>
+                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                      Comments / Remarks
+                    </th>
                     {canMutate && (
                       <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap">
                         Actions
@@ -1085,11 +1088,6 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                               {rec.property_description}
                             </div>
                           )}
-                          {rec.comments && (
-                            <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1 italic leading-snug whitespace-normal break-words">
-                              Note: {rec.comments}
-                            </div>
-                          )}
                         </td>
                         <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
                           {formatUgx(rec.loan_amount)}
@@ -1126,6 +1124,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                               </span>
                             );
                           })()}
+                        </td>
+                        <td className="py-3 px-4 text-left align-top text-[#556B82] dark:text-[#8A9DB2] whitespace-pre-wrap break-words min-w-[150px] max-w-[240px]">
+                          {rec.comments || '-'}
                         </td>
                         {canMutate && (
                           <td
@@ -1548,7 +1549,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     </div>
                     <div className="col-span-2 sm:col-span-4">
                       <span className="text-slate-500 dark:text-slate-400 block">Comments / Remarks</span>
-                      <span className="font-medium text-slate-900 dark:text-slate-100 whitespace-normal break-words">
+                      <span className="font-medium text-slate-900 dark:text-slate-100 whitespace-pre-wrap break-words">
                         {viewRec.comments || '-'}
                       </span>
                     </div>
@@ -1744,6 +1745,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Amount Paid</th>
                     <th className="py-2.5 px-3 font-semibold text-left">Status of Payment</th>
                     <th className="py-2.5 px-3 font-semibold text-left">PRN Status</th>
+                    <th className="py-2.5 px-3 font-semibold text-left">Comments / Remarks</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
@@ -1794,6 +1796,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                         </td>
                         <td className="py-2 px-3 align-top whitespace-normal">
                           {extractRecordPrnStatus(rec) || '-'}
+                        </td>
+                        <td className="py-2 px-3 align-top whitespace-pre-wrap break-words max-w-[200px]">
+                          {rec.comments || '-'}
                         </td>
                       </tr>
                     );

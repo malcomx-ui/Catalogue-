@@ -434,7 +434,20 @@ function extractOpbRecordsFromSheets(
         getVal(['Date of Return', '18. Date of Return', 'date_of_return', 'Return Date', 'Date Returned'], ['return'])
       );
       const rawComments = getVal(
-        ['Comments', '19. Comments', 'comments', 'Comment', 'Remarks', 'Notes'],
+        [
+          'Comments / Remarks',
+          'Comments/Remarks',
+          '19. Comments / Remarks',
+          'Comments',
+          '19. Comments',
+          'comments',
+          'comments_remarks',
+          'Comment',
+          'Remarks',
+          'remarks',
+          'Notes',
+          'notes',
+        ],
         ['comment', 'remark', 'note']
       );
       const comments = rawComments ? String(rawComments).trim() : '';
@@ -987,7 +1000,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                   {fileName || 'Click to choose or drag & drop an OPB .xlsx, .xls, or .csv file'}
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 text-center">
-                  Maps Date of Instruction, PRN, Borrower Name *, Bank Branch, Property Description, Loan Amount, Type of mortgage, Disbursements, Legal Fees, 18% VAT, Grand Total, Amount Paid, Status of Payment, PRN Status, Dates &amp; Comments
+                  Maps Date of Instruction, PRN, Borrower Name *, Bank Branch, Property Description, Loan Amount, Type of mortgage, Disbursements, Legal Fees, 18% VAT, Grand Total, Amount Paid, Status of Payment, PRN Status, Dates &amp; Comments / Remarks
                 </span>
                 <input
                   type="file"
@@ -1104,7 +1117,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Amount Paid</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">Status of Payment</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">PRN Status</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Comments</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Comments / Remarks</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">

@@ -94,7 +94,7 @@ export const BANK_FORM_SCHEMAS: Record<string, BankFormSchema> = {
         title: 'Instruction, PRN & Facility Details',
         fields: [
           { name: 'date_of_instruction', label: 'Date of Instruction', type: 'date' },
-          { name: 'prn', label: 'PRN', type: 'text', required: true },
+          { name: 'prn', label: 'PRN', type: 'text', required: false },
           { name: 'borrower_name', label: 'Borrower Name', type: 'text', required: true },
           { name: 'bank_branch_station', label: 'Bank Branch Station', type: 'text' },
           { name: 'firm_branch_station', label: 'MK Firm Branch', type: 'text' },
@@ -144,9 +144,18 @@ export const BANK_FORM_SCHEMAS: Record<string, BankFormSchema> = {
               { value: 'Partially Paid', label: 'Partially Paid' },
             ],
           },
+          {
+            name: 'prn_status',
+            label: 'PRN Status',
+            type: 'select',
+            options: [
+              { value: 'Verified', label: 'Verified' },
+              { value: 'Unverified', label: 'Unverified' },
+            ],
+          },
           { name: 'date_of_payment', label: 'Date of Payment', type: 'date' },
           { name: 'date_of_return', label: 'Date of Return', type: 'date' },
-          { name: 'comments', label: 'Comments', type: 'textarea', colSpan: 2 },
+          { name: 'comments', label: 'Comments / Remarks', type: 'textarea', colSpan: 2 },
         ],
       },
     ],

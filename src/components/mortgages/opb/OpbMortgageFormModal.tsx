@@ -306,7 +306,15 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
     initialRecord?.date_of_return ? String(initialRecord.date_of_return).slice(0, 10) : ''
   );
   const [comments, setComments] = useState<string>(() =>
-    String(initialRecord?.comments ?? '').trim()
+    String(
+      initialRecord?.comments ||
+        initialRecord?.remarks ||
+        initialRecord?.comments_remarks ||
+        initialRecord?.notes ||
+        initialRecord?.metadata?.comments ||
+        initialRecord?.metadata?.remarks ||
+        ''
+    ).trim()
   );
 
   // UI feedback state
@@ -1141,14 +1149,14 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
               </div>
             </div>
 
-            {/* Section 4: Settlement Dates & Comments */}
+            {/* Section 4: Settlement Dates & Comments / Remarks */}
             <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
               <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
                 <Calendar className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span>4. Payment, Return Dates &amp; Comments</span>
+                <span>4. Payment, Return Dates &amp; Comments / Remarks</span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-start">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     17. Date of Payment
@@ -1175,17 +1183,17 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
-                    19. Comments
+                    19. Comments / Remarks
                   </label>
-                  <input
-                    type="text"
+                  <textarea
                     name="comments"
-                    placeholder="e.g. Cleared and returned to bank registry"
+                    rows={2}
+                    placeholder="e.g. Cleared and returned to bank registry, pending stamp duty assessment, or file remarks..."
                     value={comments}
                     onChange={(e) => setComments(e.target.value)}
-                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none resize-y"
                   />
                 </div>
               </div>

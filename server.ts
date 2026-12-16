@@ -7755,7 +7755,20 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     ),
     date_of_payment: dateOfPayment,
     date_of_return: dateOfReturn,
-    comments: String(raw?.comments ?? meta.comments ?? '').trim(),
+    comments: String(
+      raw?.comments ||
+        raw?.remarks ||
+        raw?.comments_remarks ||
+        raw?.notes ||
+        meta.comments ||
+        meta.remarks ||
+        meta.comments_remarks ||
+        meta.notes ||
+        bsd.comments ||
+        bsd.remarks ||
+        bsd.notes ||
+        ''
+    ).trim(),
     department: String(raw?.department ?? meta.department ?? 'Banking & Securities').trim(),
     assigned_lawyer_name: String(raw?.assigned_lawyer_name ?? meta.assigned_lawyer_name ?? '').trim(),
     assigned_lawyer_id: String(raw?.assigned_lawyer_id ?? meta.assigned_lawyer_id ?? '').trim(),
@@ -7774,6 +7787,9 @@ function buildServerOpbPbPayload(record: Record<string, any>): Record<string, an
     status: _ignoredMetaStatus,
     payment_status_prn: _legacyPrnStatus,
     PRN_Status: _legacyUpperPrnStatus,
+    remarks: _ignoredMetaRemarks,
+    comments_remarks: _ignoredMetaCommentsRemarks,
+    notes: _ignoredMetaNotes,
     ...cleanMeta
   } = existingMeta;
 
@@ -8259,6 +8275,7 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
           rec.prn_status || rec.PRN_Status || rec.payment_status_prn,
           rec.month_sheet,
           rec.record_year,
+          rec.comments,
         ].some((v) => String(v || '').toLowerCase().includes(q))
       );
     }
@@ -8470,6 +8487,31 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
         updates.bank_branch_station,
         getPersistedServerBankBranches(db, 'opb')
       );
+    }
+    if ('comments' in updates) {
+      const nextComments = String(updates.comments ?? '').trim();
+      updates.comments = nextComments;
+      updates.remarks = nextComments;
+      updates.comments_remarks = nextComments;
+      updates.notes = nextComments;
+      const existingMeta = parseServerOpbMeta(existing?.metadata);
+      updates.metadata = {
+        ...existingMeta,
+        ...parseServerOpbMeta(updates.metadata),
+        comments: nextComments,
+        remarks: nextComments,
+        comments_remarks: nextComments,
+        notes: nextComments,
+      };
+      if (existing?.bank_specific_data) {
+        const existingBsd = parseServerOpbMeta(existing.bank_specific_data);
+        updates.bank_specific_data = {
+          ...existingBsd,
+          comments: nextComments,
+          remarks: nextComments,
+          notes: nextComments,
+        };
+      }
     }
     const updatedMerged = normalizeServerOpbRecord({
       ...existing,
