@@ -407,18 +407,19 @@ function extractFtbRecordsFromSheets(
       );
       const status = normalizeFtbStatus(rawStatus, Boolean(dateOfReturn));
 
-      const rawPaymentStatusPrn = getVal(
+      const rawPrnStatus = getVal(
         [
+          'PRN Status',
+          'prn_status',
           'Payment status PRN',
           'Payment Status PRN',
           'PRN Payment Status',
           'Payment Status (PRN)',
-          'PRN Status',
           'payment_status_prn',
         ],
-        ['payment status prn', 'prn payment status', 'prn status']
+        ['prn status', 'payment status prn', 'prn payment status']
       );
-      const paymentStatusPrn = normalizePrnPaymentStatus(rawPaymentStatusPrn);
+      const prnStatus = normalizePrnPaymentStatus(rawPrnStatus);
 
       const rawYear = getVal(['Record Year', 'record_year', 'Year'], []);
       const rawMonth = getVal(['Month Sheet', 'month_sheet', 'Month'], []);
@@ -454,7 +455,7 @@ function extractFtbRecordsFromSheets(
         property_description: propertyDescription,
         loan_amount: loanAmount,
         status,
-        payment_status_prn: paymentStatusPrn,
+        prn_status: prnStatus,
         stamp_duty: stampDuty,
         extra_copies: extraCopies,
         registration_fee: registrationFee,
@@ -601,7 +602,6 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
       if (check.errors.length > 0) {
         const missing: string[] = [];
         if (check.fieldErrors.borrower_name) missing.push('Borrower Name');
-        if (check.fieldErrors.prn) missing.push('PRN');
         invalid.push({ record: rec, rowNum, missing });
       } else {
         valid.push(rec);
@@ -712,7 +712,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
 
     if (validRecords.length === 0) {
       setErrorMsg(
-        `Cannot import: all ${invalidRecords.length} detected row(s) are missing a required Borrower Name or PRN. Please update those columns and re-upload.`
+        `Cannot import: all ${invalidRecords.length} detected row(s) are missing a required Borrower Name. Please update that column and re-upload.`
       );
       return;
     }
@@ -927,7 +927,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                   {fileName || 'Click to choose or drag & drop an FTB .xlsx, .xls, or .csv file'}
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 text-center">
-                  Maps Date of Instruction, PRN *, Borrower Name *, Bank Branch, Property Description, Loan Amount, Disbursements, Legal Fees, 18% VAT, Grand Total, Payment status PRN, Dates &amp; Comments
+                  Maps Date of Instruction, PRN, Borrower Name *, Bank Branch, Property Description, Loan Amount, Disbursements, Legal Fees, 18% VAT, Grand Total, PRN Status, Dates &amp; Comments
                 </span>
                 <input
                   type="file"
@@ -1008,7 +1008,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                     <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                     <div className="space-y-0.5">
                       <div className="font-semibold">
-                        {invalidRecords.length} row(s) are missing required Borrower Name or PRN.
+                        {invalidRecords.length} row(s) are missing required Borrower Name.
                       </div>
                       <div className="text-[11px] opacity-90">
                         Skipped rows (e.g. Row{' '}
@@ -1031,9 +1031,9 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Date of Instruction</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Period (Auto)</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Client / Borrower Name *</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[135px]">PRN *</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[135px]">PRN</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[100px]">Status</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">Payment status PRN</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">PRN Status</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">Bank Branch</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">MK Firm Branch</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[180px]">Property Description</th>
@@ -1087,15 +1087,9 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                               >
                                 {missingName ? 'Missing Borrower Name' : rec.borrower_name}
                               </td>
-                              <td
-                                className={`py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[180px] ${
-                                  missingPrn
-                                    ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40 font-semibold'
-                                    : ''
-                                }`}
-                              >
+                              <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[180px]">
                                 {missingPrn ? (
-                                  'Missing PRN'
+                                  '-'
                                 ) : (
                                   <div className="flex flex-col items-start gap-0.5">
                                     {prnParts.map((part, pIdx) => (
@@ -1110,7 +1104,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                                 {rec.status}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[135px]">
-                                {rec.payment_status_prn || '-'}
+                                {rec.prn_status || rec.payment_status_prn || '-'}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top whitespace-normal break-words max-w-[160px]">
                                 {rec.bank_branch_station || '-'}

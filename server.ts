@@ -5812,7 +5812,7 @@ const FTB_VALID_STATUSES = [
   'Discharged',
 ];
 const FTB_VALID_STATUS_SET = new Set(FTB_VALID_STATUSES);
-const FTB_CORE_REQUIRED_FIELDS = new Set(['prn', 'borrower_name', 'branch_id', 'status']);
+const FTB_CORE_REQUIRED_FIELDS = new Set(['borrower_name', 'branch_id', 'status']);
 
 function toServerFtbNum(val: any): number {
   if (val === null || val === undefined || val === '') return 0;
@@ -6138,12 +6138,15 @@ function matchesServerPaymentStatusPrnFilter(
 ): boolean {
   const rawFilter = String(paymentStatusPrn ?? '').trim();
   if (!rawFilter || rawFilter.toLowerCase() === 'all') return true;
+  const currentStatus = normalizeServerPrnPaymentStatus(
+    rec?.prn_status || rec?.payment_status_prn
+  );
   if (rawFilter.toLowerCase() === 'unset' || rawFilter.toLowerCase() === 'empty') {
-    return !normalizeServerPrnPaymentStatus(rec?.payment_status_prn);
+    return !currentStatus;
   }
   const target = normalizeServerPrnPaymentStatus(rawFilter);
   if (!target) return true;
-  return normalizeServerPrnPaymentStatus(rec?.payment_status_prn) === target;
+  return currentStatus === target;
 }
 
 function filterServerMortgageRecordsByPeriod(
@@ -6220,7 +6223,11 @@ function filterServerMortgageRecordsByPeriod(
     query.bankBranch ?? query.bank_branch_station ?? ''
   ).trim();
   const paymentStatusPrnFilter = String(
-    query.paymentStatusPrn ?? query.payment_status_prn ?? ''
+    query.prnStatus ??
+      query.prn_status ??
+      query.paymentStatusPrn ??
+      query.payment_status_prn ??
+      ''
   ).trim();
 
   const filtered = records.filter((rec) => {
@@ -6345,8 +6352,8 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     ).trim(),
     loan_amount: toServerFtbNum(raw?.loan_amount ?? meta.loan_amount),
     status: normalizeServerFtbStatus(raw?.status ?? meta.status, Boolean(dateOfReturn)),
-    payment_status_prn: normalizeServerPrnPaymentStatus(
-      raw?.payment_status_prn ?? meta.payment_status_prn
+    prn_status: normalizeServerPrnPaymentStatus(
+      raw?.prn_status || raw?.payment_status_prn || meta.prn_status || meta.payment_status_prn
     ),
     stamp_duty: stampDuty,
     extra_copies: extraCopies,
@@ -6373,6 +6380,7 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
 function buildServerFtbPbPayload(record: Record<string, any>): Record<string, any> {
   const norm = normalizeServerFtbRecord(record);
   const existingMeta = parseServerFtbMeta(record?.metadata);
+  const { payment_status_prn: _legacyPrnStatus, ...cleanMeta } = existingMeta;
   const structuredFields = {
     bank_name: FTB_CANONICAL_BANK,
     record_year: norm.record_year,
@@ -6388,7 +6396,7 @@ function buildServerFtbPbPayload(record: Record<string, any>): Record<string, an
     property_description: norm.property_description,
     loan_amount: norm.loan_amount,
     status: norm.status,
-    payment_status_prn: norm.payment_status_prn || '',
+    prn_status: norm.prn_status || '',
     stamp_duty: norm.stamp_duty,
     extra_copies: norm.extra_copies,
     registration_fee: norm.registration_fee,
@@ -6410,7 +6418,7 @@ function buildServerFtbPbPayload(record: Record<string, any>): Record<string, an
   return {
     ...structuredFields,
     metadata: {
-      ...existingMeta,
+      ...cleanMeta,
       ...structuredFields,
     },
   };
@@ -6473,7 +6481,7 @@ const FTB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
   { name: 'firm_branch_station', type: 'text', required: false },
   { name: 'branch_id', type: 'text', required: true },
   { name: 'branch_name', type: 'text', required: false },
-  { name: 'prn', type: 'text', required: true },
+  { name: 'prn', type: 'text', required: false },
   { name: 'borrower_name', type: 'text', required: true },
   { name: 'property_description', type: 'text', required: false },
   { name: 'loan_amount', type: 'number', required: false },
@@ -6485,7 +6493,7 @@ const FTB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
     values: [...FTB_VALID_STATUSES],
   },
   {
-    name: 'payment_status_prn',
+    name: 'prn_status',
     type: 'select',
     required: false,
     maxSelect: 1,
@@ -6622,6 +6630,9 @@ async function bootstrapFtbMortgagesCollection(suToken: string): Promise<{
       addedFields.push(fieldDef.name);
     } else if (fieldDef.required && !existingField.required) {
       existingField.required = true;
+      updatedRequiredFields.push(fieldDef.name);
+    } else if (fieldDef.name === 'prn' && !fieldDef.required && existingField.required) {
+      existingField.required = false;
       updatedRequiredFields.push(fieldDef.name);
     }
   }
@@ -6844,7 +6855,7 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
           rec.branch_name,
           rec.property_description,
           rec.status,
-          rec.payment_status_prn,
+          rec.prn_status || rec.payment_status_prn,
           rec.month_sheet,
           rec.record_year,
         ].some((v) => String(v || '').toLowerCase().includes(q))
@@ -6951,11 +6962,8 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
       updated_at: now,
     });
 
-    if (!record.borrower_name || !record.prn) {
-      const missing: string[] = [];
-      if (!record.borrower_name) missing.push('Client / Borrower Name is required.');
-      if (!record.prn) missing.push('PRN is required.');
-      return res.status(400).json({ success: false, error: missing.join(' ') });
+    if (!record.borrower_name) {
+      return res.status(400).json({ success: false, error: 'Client / Borrower Name is required.' });
     }
 
     let cloudSaved = alreadySavedToPb;
@@ -7042,6 +7050,9 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
       updates.branch_name = incomingBranchName || targetBranch.name;
     }
 
+    if ('prn_status' in updates) {
+      updates.payment_status_prn = updates.prn_status;
+    }
     let updatedMerged = normalizeServerFtbRecord({
       ...existing,
       ...updates,
@@ -7050,11 +7061,8 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
       client_bank_name: FTB_CANONICAL_BANK,
       updated_at: new Date().toISOString(),
     });
-    if (!updatedMerged.borrower_name || !updatedMerged.prn) {
-      const missing: string[] = [];
-      if (!updatedMerged.borrower_name) missing.push('Client / Borrower Name is required.');
-      if (!updatedMerged.prn) missing.push('PRN is required.');
-      return res.status(400).json({ success: false, error: missing.join(' ') });
+    if (!updatedMerged.borrower_name) {
+      return res.status(400).json({ success: false, error: 'Client / Borrower Name is required.' });
     }
 
     let cloudSaved = alreadySavedToPb;
@@ -7240,14 +7248,12 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
         cleanSource.branch_name || cleanSource.firm_branch_station || branchMeta.name
       ).trim();
 
-      if (!resolvedBorrower || !resolvedPrn) {
+      if (!resolvedBorrower) {
         pbFailedCount += 1;
         pbErrors.push({
           rowIndex,
-          clientName: resolvedBorrower || `Row ${rowIndex}`,
-          error: !resolvedBorrower
-            ? 'Borrower Name is required.'
-            : 'PRN is required for Finance Trust Bank mortgages.',
+          clientName: `Row ${rowIndex}`,
+          error: 'Borrower Name is required.',
         });
         continue;
       }
@@ -7416,7 +7422,7 @@ const OPB_TYPE_OF_MORTGAGE_VALUES = [
 ] as const;
 
 const OPB_PAYMENT_STATUS_VALUES = ['Paid', 'Unpaid', 'Partially Paid'] as const;
-const OPB_CORE_REQUIRED_FIELDS = new Set(['prn', 'borrower_name', 'branch_id']);
+const OPB_CORE_REQUIRED_FIELDS = new Set(['borrower_name', 'branch_id']);
 
 function toServerOpbNum(val: any): number {
   if (val === null || val === undefined || val === '') return 0;
@@ -7617,8 +7623,13 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     grand_total: grandTotal,
     amount_paid: amountPaid,
     status_of_payment: statusOfPayment,
-    payment_status_prn: normalizeServerPrnPaymentStatus(
-      raw?.payment_status_prn ?? meta.payment_status_prn ?? bsd.payment_status_prn
+    prn_status: normalizeServerPrnPaymentStatus(
+      raw?.prn_status ||
+        raw?.payment_status_prn ||
+        meta.prn_status ||
+        meta.payment_status_prn ||
+        bsd.prn_status ||
+        bsd.payment_status_prn
     ),
     date_of_payment: dateOfPayment,
     date_of_return: dateOfReturn,
@@ -7636,7 +7647,12 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
 function buildServerOpbPbPayload(record: Record<string, any>): Record<string, any> {
   const norm = normalizeServerOpbRecord(record);
   const existingMeta = parseServerOpbMeta(record?.metadata);
-  const { statutory_disbursements: _ignoredMetaStat, status: _ignoredMetaStatus, ...cleanMeta } = existingMeta;
+  const {
+    statutory_disbursements: _ignoredMetaStat,
+    status: _ignoredMetaStatus,
+    payment_status_prn: _legacyPrnStatus,
+    ...cleanMeta
+  } = existingMeta;
 
   const structuredFields = {
     bank_name: OPB_CANONICAL_BANK,
@@ -7665,7 +7681,7 @@ function buildServerOpbPbPayload(record: Record<string, any>): Record<string, an
     grand_total: norm.grand_total,
     amount_paid: norm.amount_paid,
     status_of_payment: norm.status_of_payment,
-    payment_status_prn: norm.payment_status_prn || '',
+    prn_status: norm.prn_status || '',
     date_of_payment: norm.date_of_payment,
     date_of_return: norm.date_of_return,
     comments: norm.comments,
@@ -7740,7 +7756,7 @@ const OPB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
   { name: 'firm_branch_station', type: 'text', required: false },
   { name: 'branch_id', type: 'text', required: true },
   { name: 'branch_name', type: 'text', required: false },
-  { name: 'prn', type: 'text', required: true },
+  { name: 'prn', type: 'text', required: false },
   { name: 'borrower_name', type: 'text', required: true },
   { name: 'property_description', type: 'text', required: false },
   { name: 'loan_amount', type: 'number', required: false },
@@ -7764,7 +7780,7 @@ const OPB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
     values: [...OPB_PAYMENT_STATUS_VALUES],
   },
   {
-    name: 'payment_status_prn',
+    name: 'prn_status',
     type: 'select',
     required: false,
     maxSelect: 1,
@@ -7891,6 +7907,9 @@ async function bootstrapOpbMortgagesCollection(suToken: string): Promise<{
       addedFields.push(fieldDef.name);
     } else if (fieldDef.required && !existingField.required) {
       existingField.required = true;
+      updatedRequiredFields.push(fieldDef.name);
+    } else if (fieldDef.name === 'prn' && !fieldDef.required && existingField.required) {
+      existingField.required = false;
       updatedRequiredFields.push(fieldDef.name);
     }
   }
@@ -8113,7 +8132,7 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
           rec.branch_name,
           rec.property_description,
           rec.status_of_payment,
-          rec.payment_status_prn,
+          rec.prn_status || rec.payment_status_prn,
           rec.month_sheet,
           rec.record_year,
         ].some((v) => String(v || '').toLowerCase().includes(q))
@@ -8220,11 +8239,8 @@ app.post('/api/opb-mortgages', async (req: Request, res: Response) => {
       updated_at: now,
     });
 
-    if (!record.borrower_name || !record.prn) {
-      const missing: string[] = [];
-      if (!record.borrower_name) missing.push('Client / Borrower Name is required.');
-      if (!record.prn) missing.push('PRN is required.');
-      return res.status(400).json({ success: false, error: missing.join(' ') });
+    if (!record.borrower_name) {
+      return res.status(400).json({ success: false, error: 'Client / Borrower Name is required.' });
     }
 
     let cloudSaved = alreadySavedToPb;
@@ -8312,6 +8328,9 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
       updates.firm_branch_station = incomingBranchName || targetBranch.name;
     }
 
+    if ('prn_status' in updates) {
+      updates.payment_status_prn = updates.prn_status;
+    }
     const updatedMerged = normalizeServerOpbRecord({
       ...existing,
       ...updates,
@@ -8320,11 +8339,8 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
       client_bank_name: OPB_CANONICAL_BANK,
       updated_at: new Date().toISOString(),
     });
-    if (!updatedMerged.borrower_name || !updatedMerged.prn) {
-      const missing: string[] = [];
-      if (!updatedMerged.borrower_name) missing.push('Client / Borrower Name is required.');
-      if (!updatedMerged.prn) missing.push('PRN is required.');
-      return res.status(400).json({ success: false, error: missing.join(' ') });
+    if (!updatedMerged.borrower_name) {
+      return res.status(400).json({ success: false, error: 'Client / Borrower Name is required.' });
     }
     currentList[index] = updatedMerged;
 
@@ -8508,14 +8524,12 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
         cleanSource.branch_name || cleanSource.firm_branch_station || branchMeta.name
       ).trim();
 
-      if (!resolvedBorrower || !resolvedPrn) {
+      if (!resolvedBorrower) {
         pbFailedCount += 1;
         pbErrors.push({
           rowIndex,
-          clientName: resolvedBorrower || `Row ${rowIndex}`,
-          error: !resolvedBorrower
-            ? 'Borrower Name is required.'
-            : 'PRN is required for Opportunity Bank mortgages.',
+          clientName: `Row ${rowIndex}`,
+          error: 'Borrower Name is required.',
         });
         continue;
       }

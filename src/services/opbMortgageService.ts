@@ -194,10 +194,6 @@ export function validateOpbRequiredFields(raw: Record<string, any>): {
     fieldErrors.borrower_name = 'Client / Borrower Name is required.';
     errors.push(fieldErrors.borrower_name);
   }
-  if (!prn) {
-    fieldErrors.prn = 'PRN is required.';
-    errors.push(fieldErrors.prn);
-  }
   return { prn, borrower_name, errors, fieldErrors };
 }
 
@@ -230,6 +226,7 @@ export interface OpbMortgageRecord {
   grand_total: number;
   amount_paid: number;
   status_of_payment: OpbPaymentStatus;
+  prn_status?: PrnPaymentStatus;
   payment_status_prn?: PrnPaymentStatus;
   date_of_payment: string;
   date_of_return: string;
@@ -449,8 +446,13 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
     grand_total: grandTotal,
     amount_paid: amountPaid,
     status_of_payment: statusOfPayment,
-    payment_status_prn: normalizePrnPaymentStatus(
-      raw?.payment_status_prn ?? meta.payment_status_prn ?? bsd.payment_status_prn
+    prn_status: normalizePrnPaymentStatus(
+      raw?.prn_status ||
+        raw?.payment_status_prn ||
+        meta.prn_status ||
+        meta.payment_status_prn ||
+        bsd.prn_status ||
+        bsd.payment_status_prn
     ),
     date_of_payment: dateOfPayment,
     date_of_return: dateOfReturn,
@@ -496,7 +498,7 @@ function buildOpbPbPayload(record: Record<string, any>): Record<string, any> {
     grand_total: norm.grand_total,
     amount_paid: norm.amount_paid,
     status_of_payment: norm.status_of_payment,
-    payment_status_prn: norm.payment_status_prn || '',
+    prn_status: norm.prn_status || '',
     date_of_payment: norm.date_of_payment,
     date_of_return: norm.date_of_return,
     comments: norm.comments,
@@ -514,7 +516,7 @@ function buildOpbPbPayload(record: Record<string, any>): Record<string, any> {
   };
 }
 
-const OPB_CORE_REQUIRED_PB_FIELDS = new Set(['prn', 'borrower_name', 'branch_id']);
+const OPB_CORE_REQUIRED_PB_FIELDS = new Set(['borrower_name', 'branch_id']);
 
 async function safeOpbPbMutation(
   operation: 'create' | 'update',
@@ -791,7 +793,7 @@ export const OpbMortgageService = {
             if (dateToFilter) params.set('dateTo', dateToFilter);
             if (mkOfficeFilter) params.set('mkOffice', mkOfficeFilter);
             if (bankBranchFilter) params.set('bankBranch', bankBranchFilter);
-            if (paymentStatusPrnFilter) params.set('paymentStatusPrn', paymentStatusPrnFilter);
+            if (paymentStatusPrnFilter) params.set('prnStatus', paymentStatusPrnFilter);
             const res = await fetch(`${OPB_MORTGAGES_API_BASE}?${params.toString()}`, {
               headers: authHeaders,
             });
@@ -895,7 +897,7 @@ export const OpbMortgageService = {
               String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
               String(rec.property_description || '').toLowerCase().includes(qLower) ||
               String(rec.status_of_payment || '').toLowerCase().includes(qLower) ||
-              String(rec.payment_status_prn || '').toLowerCase().includes(qLower)
+              String(rec.prn_status ?? rec.payment_status_prn ?? '').toLowerCase().includes(qLower)
             );
           });
           const totalLoan = filtered.reduce(
@@ -1088,7 +1090,7 @@ export const OpbMortgageService = {
         grandTotal,
         payload?.date_of_payment
       ),
-      payment_status_prn: normalizePrnPaymentStatus(payload?.payment_status_prn),
+      prn_status: normalizePrnPaymentStatus(payload?.prn_status ?? payload?.payment_status_prn),
       branch_id: targetBranchMeta.id,
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
@@ -1434,7 +1436,7 @@ export const OpbMortgageService = {
           grandTotal,
           raw.date_of_payment
         ),
-        payment_status_prn: normalizePrnPaymentStatus(raw.payment_status_prn),
+        prn_status: normalizePrnPaymentStatus(raw.prn_status ?? raw.payment_status_prn),
         date_of_instruction: resolvedDateInstruction,
         date_of_receipt: String(raw.date_of_receipt ?? resolvedDateInstruction).trim(),
         branch_id: String(raw.branch_id || userBranchMeta.id).trim(),

@@ -422,12 +422,13 @@ export function matchesPaymentStatusPrnFilter(
 ): boolean {
   const rawFilter = String(paymentStatusPrn ?? '').trim();
   if (!rawFilter || rawFilter.toLowerCase() === 'all') return true;
+  const recStatus = normalizePrnPaymentStatus(rec?.prn_status || rec?.payment_status_prn);
   if (rawFilter.toLowerCase() === 'unset' || rawFilter.toLowerCase() === 'empty') {
-    return !normalizePrnPaymentStatus(rec?.payment_status_prn);
+    return !recStatus;
   }
   const target = normalizePrnPaymentStatus(rawFilter);
   if (!target) return true;
-  return normalizePrnPaymentStatus(rec?.payment_status_prn) === target;
+  return recStatus === target;
 }
 
 export function formatActivePeriodSummary(filters: {
@@ -437,13 +438,15 @@ export function formatActivePeriodSummary(filters: {
   dateTo?: string;
   mkOffice?: string;
   bankBranch?: string;
+  prnStatus?: string;
   paymentStatusPrn?: string;
   search?: string;
 }): string {
   const parts: string[] = [];
   if (filters.mkOffice) parts.push(`MK Office: ${filters.mkOffice}`);
   if (filters.bankBranch) parts.push(`Bank Branch: ${filters.bankBranch}`);
-  if (filters.paymentStatusPrn) parts.push(`Payment status PRN: ${filters.paymentStatusPrn}`);
+  const activePrnStatus = filters.prnStatus || filters.paymentStatusPrn;
+  if (activePrnStatus) parts.push(`PRN Status: ${activePrnStatus}`);
   if (filters.month) parts.push(`Month: ${filters.month}`);
   if (filters.year) parts.push(`Year: ${filters.year}`);
   if (filters.dateFrom && filters.dateTo) {

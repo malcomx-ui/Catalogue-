@@ -233,8 +233,8 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       initialRecord?.date_of_payment
     )
   );
-  const [paymentStatusPrn, setPaymentStatusPrn] = useState<PrnPaymentStatus>(() =>
-    normalizePrnPaymentStatus(initialRecord?.payment_status_prn)
+  const [prnStatus, setPrnStatus] = useState<PrnPaymentStatus>(() =>
+    normalizePrnPaymentStatus(initialRecord?.prn_status ?? initialRecord?.payment_status_prn)
   );
 
   // Section 4: Settlement Dates & Comments
@@ -302,9 +302,6 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
     if (!trimmedBorrower) {
       nextFieldErrors.borrower_name = 'Client / Borrower Name is required.';
     }
-    if (!trimmedPrn) {
-      nextFieldErrors.prn = 'PRN is required.';
-    }
     setFieldErrors(nextFieldErrors);
     if (Object.keys(nextFieldErrors).length > 0) {
       setErrorMessage(Object.values(nextFieldErrors).join(' '));
@@ -365,7 +362,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       grand_total: effectiveGrandTotal,
       amount_paid: resolvedAmountPaid,
       status_of_payment: normalizedPaymentStatus,
-      payment_status_prn: paymentStatusPrn,
+      prn_status: prnStatus,
       date_of_payment: dateOfPayment || '',
       date_of_return: dateOfReturn || '',
       comments: comments.trim(),
@@ -596,12 +593,11 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                 {/* 4. prn */}
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
-                    PRN <span className="text-rose-500">*</span>
+                    PRN
                   </label>
                   <input
                     type="text"
                     name="prn"
-                    required
                     placeholder="e.g. 2260019482710"
                     value={prn}
                     onChange={(e) => {
@@ -1014,12 +1010,12 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
 
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
-                    Payment status PRN
+                    PRN Status
                   </label>
                   <select
-                    name="payment_status_prn"
-                    value={paymentStatusPrn}
-                    onChange={(e) => setPaymentStatusPrn(normalizePrnPaymentStatus(e.target.value))}
+                    name="prn_status"
+                    value={prnStatus}
+                    onChange={(e) => setPrnStatus(normalizePrnPaymentStatus(e.target.value))}
                     className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   >
                     <option value="">-- Select / Unset --</option>

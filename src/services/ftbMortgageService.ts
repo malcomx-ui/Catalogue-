@@ -177,10 +177,6 @@ export function validateFtbRequiredFields(raw: Record<string, any>): {
     fieldErrors.borrower_name = 'Client / Borrower Name is required.';
     errors.push(fieldErrors.borrower_name);
   }
-  if (!prn) {
-    fieldErrors.prn = 'PRN is required.';
-    errors.push(fieldErrors.prn);
-  }
   return { prn, borrower_name, errors, fieldErrors };
 }
 
@@ -201,6 +197,7 @@ export interface FtbMortgageRecord {
   property_description: string;
   loan_amount: number;
   status: string;
+  prn_status?: PrnPaymentStatus;
   payment_status_prn?: PrnPaymentStatus;
   stamp_duty: number;
   extra_copies: number;
@@ -396,8 +393,8 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     ).trim(),
     loan_amount: toNum(raw?.loan_amount ?? meta.loan_amount),
     status: normalizeFtbStatus(raw?.status ?? meta.status, Boolean(dateOfReturn)),
-    payment_status_prn: normalizePrnPaymentStatus(
-      raw?.payment_status_prn ?? meta.payment_status_prn
+    prn_status: normalizePrnPaymentStatus(
+      raw?.prn_status || raw?.payment_status_prn || meta.prn_status || meta.payment_status_prn
     ),
     stamp_duty: stampDuty,
     extra_copies: extraCopies,
@@ -439,7 +436,7 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
     property_description: norm.property_description,
     loan_amount: norm.loan_amount,
     status: norm.status,
-    payment_status_prn: norm.payment_status_prn || '',
+    prn_status: norm.prn_status || '',
     stamp_duty: norm.stamp_duty,
     extra_copies: norm.extra_copies,
     registration_fee: norm.registration_fee,
@@ -467,7 +464,7 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
   };
 }
 
-const FTB_CORE_REQUIRED_PB_FIELDS = new Set(['prn', 'borrower_name', 'branch_id', 'status']);
+const FTB_CORE_REQUIRED_PB_FIELDS = new Set(['borrower_name', 'branch_id', 'status']);
 
 async function safeFtbPbMutation(
   operation: 'create' | 'update',
@@ -744,7 +741,7 @@ export const FtbMortgageService = {
             if (dateToFilter) params.set('dateTo', dateToFilter);
             if (mkOfficeFilter) params.set('mkOffice', mkOfficeFilter);
             if (bankBranchFilter) params.set('bankBranch', bankBranchFilter);
-            if (paymentStatusPrnFilter) params.set('paymentStatusPrn', paymentStatusPrnFilter);
+            if (paymentStatusPrnFilter) params.set('prnStatus', paymentStatusPrnFilter);
             const res = await fetch(`${FTB_MORTGAGES_API_BASE}?${params.toString()}`, {
               headers: authHeaders,
             });
@@ -847,7 +844,7 @@ export const FtbMortgageService = {
               String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
               String(rec.property_description || '').toLowerCase().includes(qLower) ||
               String(rec.status || '').toLowerCase().includes(qLower) ||
-              String(rec.payment_status_prn || '').toLowerCase().includes(qLower)
+              String(rec.prn_status ?? rec.payment_status_prn ?? '').toLowerCase().includes(qLower)
             );
           });
           const totalLoan = filtered.reduce(
@@ -1018,7 +1015,7 @@ export const FtbMortgageService = {
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
       status: normalizeFtbStatus(payload?.status, Boolean(payload?.date_of_return)),
-      payment_status_prn: normalizePrnPaymentStatus(payload?.payment_status_prn),
+      prn_status: normalizePrnPaymentStatus(payload?.prn_status ?? payload?.payment_status_prn),
       month_sheet: derivedPeriod.month_sheet,
       record_year: derivedPeriod.record_year || new Date().getFullYear(),
       created_at: payload?.created_at || new Date().toISOString(),
@@ -1357,7 +1354,7 @@ export const FtbMortgageService = {
         branch_name: resolvedBranchName,
         firm_branch_station: String(raw.firm_branch_station || resolvedBranchName).trim(),
         status: normalizeFtbStatus(raw.status, Boolean(raw.date_of_return)),
-        payment_status_prn: normalizePrnPaymentStatus(raw.payment_status_prn),
+        prn_status: normalizePrnPaymentStatus(raw.prn_status ?? raw.payment_status_prn),
         month_sheet: derivedRowPeriod.month_sheet,
         record_year: derivedRowPeriod.record_year || new Date().getFullYear(),
       };

@@ -440,18 +440,19 @@ function extractOpbRecordsFromSheets(
         dateOfPayment
       );
 
-      const rawPaymentStatusPrn = getVal(
+      const rawPrnStatus = getVal(
         [
+          'PRN Status',
+          'prn_status',
           'Payment status PRN',
           'Payment Status PRN',
           'PRN Payment Status',
           'Payment Status (PRN)',
-          'PRN Status',
           'payment_status_prn',
         ],
-        ['payment status prn', 'prn payment status', 'prn status']
+        ['prn status', 'payment status prn', 'prn payment status']
       );
-      const paymentStatusPrn = normalizePrnPaymentStatus(rawPaymentStatusPrn);
+      const prnStatus = normalizePrnPaymentStatus(rawPrnStatus);
 
       const rawYear = getVal(['Record Year', 'record_year', 'Year'], []);
       const rawMonth = getVal(['Month Sheet', 'month_sheet', 'Month'], []);
@@ -499,7 +500,7 @@ function extractOpbRecordsFromSheets(
         grand_total: grandTotal,
         amount_paid: amountPaid,
         status_of_payment: statusOfPayment,
-        payment_status_prn: paymentStatusPrn,
+        prn_status: prnStatus,
         date_of_payment: dateOfPayment,
         date_of_return: dateOfReturn,
         comments,
@@ -636,7 +637,6 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       if (check.errors.length > 0) {
         const missing: string[] = [];
         if (check.fieldErrors.borrower_name) missing.push('Borrower Name');
-        if (check.fieldErrors.prn) missing.push('PRN');
         invalid.push({ record: rec, rowNum, missing });
       } else {
         valid.push(rec);
@@ -747,7 +747,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
 
     if (validRecords.length === 0) {
       setErrorMsg(
-        `Cannot import: all ${invalidRecords.length} detected row(s) are missing a required Borrower Name or PRN. Please update those columns and re-upload.`
+        `Cannot import: all ${invalidRecords.length} detected row(s) are missing a required Borrower Name. Please update that column and re-upload.`
       );
       return;
     }
@@ -962,7 +962,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                   {fileName || 'Click to choose or drag & drop an OPB .xlsx, .xls, or .csv file'}
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 text-center">
-                  Maps Date of Instruction, PRN *, Borrower Name *, Bank Branch, Property Description, Loan Amount, Type of mortgage, Disbursements, Legal Fees, 18% VAT, Grand Total, Amount Paid, Status of Payment, Payment status PRN, Dates &amp; Comments
+                  Maps Date of Instruction, PRN, Borrower Name *, Bank Branch, Property Description, Loan Amount, Type of mortgage, Disbursements, Legal Fees, 18% VAT, Grand Total, Amount Paid, Status of Payment, PRN Status, Dates &amp; Comments
                 </span>
                 <input
                   type="file"
@@ -1043,7 +1043,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                     <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                     <div className="space-y-0.5">
                       <div className="font-semibold">
-                        {invalidRecords.length} row(s) are missing required Borrower Name or PRN.
+                        {invalidRecords.length} row(s) are missing required Borrower Name.
                       </div>
                       <div className="text-[11px] opacity-90">
                         Skipped rows (e.g. Row{' '}
@@ -1066,7 +1066,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Date of Instruction</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Period (Auto)</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Client / Borrower Name *</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[135px]">PRN *</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[135px]">PRN</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">Bank Branch</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">MK Firm Branch</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[180px]">Property Description</th>
@@ -1078,7 +1078,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Grand Total</th>
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Amount Paid</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">Status of Payment</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">Payment status PRN</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">PRN Status</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Comments</th>
                         </tr>
                       </thead>
@@ -1124,15 +1124,9 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                               >
                                 {missingName ? 'Missing Borrower Name' : rec.borrower_name}
                               </td>
-                              <td
-                                className={`py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[180px] ${
-                                  missingPrn
-                                    ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40 font-semibold'
-                                    : ''
-                                }`}
-                              >
+                              <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[180px]">
                                 {missingPrn ? (
-                                  'Missing PRN'
+                                  '-'
                                 ) : (
                                   <div className="flex flex-col items-start gap-0.5">
                                     {prnParts.map((part, pIdx) => (
@@ -1177,7 +1171,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                                 {rec.status_of_payment || 'Unpaid'}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[135px]">
-                                {rec.payment_status_prn || '-'}
+                                {rec.prn_status || rec.payment_status_prn || '-'}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top text-slate-600 dark:text-slate-400 whitespace-normal break-words max-w-[220px]">
                                 {rec.comments || '-'}

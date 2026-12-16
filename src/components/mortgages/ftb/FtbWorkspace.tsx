@@ -369,7 +369,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         rec.branch_name,
         rec.property_description,
         rec.status,
-        rec.payment_status_prn,
+        rec.prn_status ?? rec.payment_status_prn,
         rec.month_sheet,
         rec.record_year,
         rec.comments,
@@ -441,7 +441,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         'Date of Payment',
         'Date of Return',
         'Status',
-        'Payment status PRN',
+        'PRN Status',
         'Month Sheet',
         'Record Year',
         'Comments',
@@ -473,7 +473,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
             formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
             String(rec.status || 'Active'),
-            normalizePrnPaymentStatus(rec.payment_status_prn),
+            normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn),
             period.month_sheet || String(rec.month_sheet || ''),
             period.record_year || rec.record_year || '',
             String(rec.comments || ''),
@@ -550,7 +550,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       'VAT 18% (UGX)',
       'Grand Total (UGX)',
       'Status',
-      'Payment status PRN',
+      'PRN Status',
       'Date of Payment',
       'Date of Return',
       'Comments',
@@ -572,7 +572,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         Number(rec.vat_18 || 0),
         Number(rec.grand_total || 0),
         String(rec.status || 'Active'),
-        normalizePrnPaymentStatus(rec.payment_status_prn),
+        normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn),
         formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
         formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
         String(rec.comments || ''),
@@ -841,13 +841,13 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           </select>
 
           <select
-            aria-label="Filter by Payment status PRN"
-            title="Filter by Payment status PRN"
+            aria-label="Filter by PRN Status"
+            title="Filter by PRN Status"
             value={filterPaymentStatusPrn}
             onChange={(e) => setFilterPaymentStatusPrn(e.target.value)}
             className="bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2.5 py-1.5 text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
           >
-            <option value="">All PRN Payment Statuses</option>
+            <option value="">All PRN Statuses</option>
             {PRN_PAYMENT_STATUS_OPTIONS.map((opt) => (
               <option key={opt} value={opt}>
                 {opt}
@@ -955,7 +955,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                     Status
                   </th>
                   <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
-                    Payment status PRN
+                    PRN Status
                   </th>
                   {canMutate && (
                     <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap">
@@ -1028,7 +1028,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                       </td>
                       <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[130px] max-w-[160px]">
                         {(() => {
-                          const prnStatus = normalizePrnPaymentStatus(rec.payment_status_prn);
+                          const prnStatus = normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn);
                           if (!prnStatus) {
                             return <span className="text-[#556B82] dark:text-[#8A9DB2]">-</span>;
                           }
@@ -1228,7 +1228,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                   dateTo,
                   mkOffice: filterMkOffice,
                   bankBranch: filterBankBranch,
-                  paymentStatusPrn: filterPaymentStatusPrn,
+                  prnStatus: filterPaymentStatusPrn,
                   search: debouncedSearch || searchQuery.trim(),
                 })}
                 {!filterMkOffice && activeBranchId !== 'all' && activeBranchName
@@ -1313,7 +1313,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                     <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Loan Amount</th>
                     <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Grand Total</th>
                     <th className="py-2.5 px-3 font-semibold text-left">Status</th>
-                    <th className="py-2.5 px-3 font-semibold text-left">Payment status PRN</th>
+                    <th className="py-2.5 px-3 font-semibold text-left">PRN Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
@@ -1357,7 +1357,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                           {rec.status || 'Active'}
                         </td>
                         <td className="py-2 px-3 align-top whitespace-normal">
-                          {normalizePrnPaymentStatus(rec.payment_status_prn) || '-'}
+                          {normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn) || '-'}
                         </td>
                       </tr>
                     );

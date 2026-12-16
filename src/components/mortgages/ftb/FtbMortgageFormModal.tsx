@@ -175,8 +175,8 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
   const [status, setStatus] = useState<string>(() =>
     normalizeFtbStatus(initialRecord?.status || 'Active', Boolean(initialRecord?.date_of_return))
   );
-  const [paymentStatusPrn, setPaymentStatusPrn] = useState<PrnPaymentStatus>(() =>
-    normalizePrnPaymentStatus(initialRecord?.payment_status_prn)
+  const [prnStatus, setPrnStatus] = useState<PrnPaymentStatus>(() =>
+    normalizePrnPaymentStatus(initialRecord?.prn_status ?? initialRecord?.payment_status_prn)
   );
 
   // Section 2: Statutory Fees & Registry Disbursements
@@ -281,9 +281,6 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
     if (!trimmedBorrower) {
       nextFieldErrors.borrower_name = 'Client / Borrower Name is required.';
     }
-    if (!trimmedPrn) {
-      nextFieldErrors.prn = 'PRN is required.';
-    }
     setFieldErrors(nextFieldErrors);
     if (Object.keys(nextFieldErrors).length > 0) {
       setErrorMessage(Object.values(nextFieldErrors).join(' '));
@@ -323,7 +320,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
       property_description: propertyDescription.trim(),
       loan_amount: cleanFloat(loanAmount),
       status: normalizedStatus,
-      payment_status_prn: paymentStatusPrn,
+      prn_status: prnStatus,
       stamp_duty: cleanFloat(stampDuty),
       extra_copies: cleanFloat(extraCopies),
       registration_fee: cleanFloat(registrationFee),
@@ -561,15 +558,14 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                   </p>
                 </div>
 
-                {/* 4. prn (replaces Mortgage / RIM NO. *) */}
+                {/* 4. prn */}
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
-                    PRN <span className="text-rose-500">*</span>
+                    PRN
                   </label>
                   <input
                     type="text"
                     name="prn"
-                    required
                     placeholder="e.g. 2260019482710"
                     value={prn}
                     onChange={(e) => {
@@ -672,15 +668,15 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                   </select>
                 </div>
 
-                {/* payment_status_prn */}
+                {/* prn_status */}
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
-                    Payment status PRN
+                    PRN Status
                   </label>
                   <select
-                    name="payment_status_prn"
-                    value={paymentStatusPrn}
-                    onChange={(e) => setPaymentStatusPrn(normalizePrnPaymentStatus(e.target.value))}
+                    name="prn_status"
+                    value={prnStatus}
+                    onChange={(e) => setPrnStatus(normalizePrnPaymentStatus(e.target.value))}
                     className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   >
                     <option value="">-- Select / Unset --</option>
