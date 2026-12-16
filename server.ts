@@ -5645,15 +5645,133 @@ function deriveServerMortgagePeriod(
   };
 }
 
+const SERVER_CANONICAL_MK_OFFICES: Array<{ id: string; name: string }> = [
+  { id: 'kla-hq', name: 'Kampala Central (Head Office)' },
+  { id: 'ftp-reg', name: 'Fort Portal Regional Office' },
+  { id: 'mbr-reg', name: 'Mbarara Regional Office' },
+  { id: 'msk-reg', name: 'Masaka Regional Office' },
+  { id: 'jnj-reg', name: 'Jinja Regional Office' },
+  { id: 'glu-reg', name: 'Gulu Regional Office' },
+  { id: 'msn-reg', name: 'Masindi Regional Office' },
+];
+
+function resolveKnownServerMkOfficeKey(branchId?: any, branchName?: any): string | null {
+  const cleanId = String(branchId ?? '').trim().replace(/\s+/g, ' ');
+  const cleanName = String(branchName ?? '').trim().replace(/\s+/g, ' ');
+  if (cleanId && SERVER_CANONICAL_MK_OFFICES.some((o) => o.id === cleanId)) {
+    return cleanId;
+  }
+  if (cleanId && cleanId.startsWith('br-')) {
+    return cleanId.toLowerCase();
+  }
+  const combined = `${cleanName} ${cleanId}`.toLowerCase().trim();
+  if (!combined) return null;
+  if (combined.includes('fort') || combined.includes('portal') || /\bftp\b/.test(combined)) {
+    return 'ftp-reg';
+  }
+  if (combined.includes('mbarara') || /\bmbr\b/.test(combined)) {
+    return 'mbr-reg';
+  }
+  if (combined.includes('masaka') || /\bmsk\b/.test(combined)) {
+    return 'msk-reg';
+  }
+  if (combined.includes('jinja') || /\bjnj\b/.test(combined)) {
+    return 'jnj-reg';
+  }
+  if (combined.includes('gulu') || /\bglu\b/.test(combined)) {
+    return 'glu-reg';
+  }
+  if (combined.includes('masindi') || /\bmsn\b/.test(combined)) {
+    return 'msn-reg';
+  }
+  if (
+    combined.includes('kampala') ||
+    combined.includes('head office') ||
+    /\bhq\b/.test(combined) ||
+    /\bkla\b/.test(combined)
+  ) {
+    return 'kla-hq';
+  }
+  return null;
+}
+
+function resolveServerMkOfficeLabel(branchId?: any, branchName?: any): string {
+  const knownKey = resolveKnownServerMkOfficeKey(branchId, branchName);
+  if (knownKey) {
+    const found = SERVER_CANONICAL_MK_OFFICES.find((o) => o.id === knownKey);
+    if (found) return found.name;
+  }
+  return String(branchName ?? branchId ?? '').trim().replace(/\s+/g, ' ');
+}
+
+function matchesServerMkOfficeFilter(rec: Record<string, any>, mkOffice?: string): boolean {
+  const targetClean = String(mkOffice ?? '').trim().replace(/\s+/g, ' ');
+  if (!targetClean || targetClean.toLowerCase() === 'all') return true;
+  const targetKnownKey = resolveKnownServerMkOfficeKey(targetClean, targetClean);
+  const recName = String(rec?.firm_branch_station ?? rec?.branch_name ?? '')
+    .trim()
+    .replace(/\s+/g, ' ');
+  const recId = String(rec?.branch_id ?? '').trim().replace(/\s+/g, ' ');
+  if (!recName && !recId) return false;
+
+  if (targetKnownKey) {
+    const recKnownKey = resolveKnownServerMkOfficeKey(recId, recName);
+    if (recKnownKey && recKnownKey === targetKnownKey) return true;
+  }
+  const targetLower = targetClean.toLowerCase();
+  return Boolean(
+    (recName && recName.toLowerCase() === targetLower) ||
+      (recId && recId.toLowerCase() === targetLower)
+  );
+}
+
+function matchesServerBankBranchFilter(rec: Record<string, any>, bankBranch?: string): boolean {
+  const target = String(bankBranch ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  if (!target || target === 'all') return true;
+  const recBranch = String(rec?.bank_branch_station ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  return Boolean(recBranch && recBranch === target);
+}
+
 function filterServerMortgageRecordsByPeriod(
   records: Array<Record<string, any>>,
-  query: Record<string, any>
-): { filtered: Array<Record<string, any>>; availableYears: number[] } {
+  query: Record<string, any>,
+  systemBranches: Array<Record<string, any>> = []
+): {
+  filtered: Array<Record<string, any>>;
+  availableYears: number[];
+  availableMkOffices: string[];
+  availableBankBranches: string[];
+} {
   const yearsSet = new Set<number>();
   const currentYear = new Date().getFullYear();
   for (let y = currentYear; y >= Math.max(2019, currentYear - 6); y -= 1) {
     yearsSet.add(y);
   }
+
+  const mkOfficeByKey = new Map<string, string>();
+  const registerMkOffice = (rawId?: any, rawName?: any) => {
+    const label = resolveServerMkOfficeLabel(rawId, rawName);
+    if (!label) return;
+    const knownKey = resolveKnownServerMkOfficeKey(rawId, rawName);
+    const mapKey = knownKey || `label:${label.toLowerCase()}`;
+    if (!mkOfficeByKey.has(mapKey)) {
+      mkOfficeByKey.set(mapKey, label);
+    }
+  };
+
+  SERVER_CANONICAL_MK_OFFICES.forEach((o) => registerMkOffice(o.id, o.name));
+  systemBranches.forEach((b) => {
+    if (b) registerMkOffice(b.id || b.branch_id, b.branch_name || b.name);
+  });
+
+  const bankBranchByLower = new Map<string, string>();
+
   records.forEach((rec) => {
     const p = deriveServerMortgagePeriod(
       rec.date_of_instruction,
@@ -5664,6 +5782,21 @@ function filterServerMortgageRecordsByPeriod(
     if (p.record_year && p.record_year >= 1990 && p.record_year <= 2100) {
       yearsSet.add(p.record_year);
     }
+    const recFirmName = rec.firm_branch_station || rec.branch_name || '';
+    const recFirmId = rec.branch_id || '';
+    if (String(recFirmName).trim() || String(recFirmId).trim()) {
+      registerMkOffice(recFirmId, recFirmName);
+    }
+    const rawBankBranch = String(rec?.bank_branch_station ?? '')
+      .trim()
+      .replace(/\s+/g, ' ');
+    if (rawBankBranch) {
+      const lower = rawBankBranch.toLowerCase();
+      const prev = bankBranchByLower.get(lower);
+      if (!prev || (prev === prev.toLowerCase() && rawBankBranch !== rawBankBranch.toLowerCase())) {
+        bankBranchByLower.set(lower, rawBankBranch);
+      }
+    }
   });
 
   const targetYearRaw = query.record_year ?? query.year ?? '';
@@ -5672,6 +5805,12 @@ function filterServerMortgageRecordsByPeriod(
   const targetMonth = normalizeServerCanonicalMonthName(query.month ?? query.month_sheet ?? '');
   const dateFrom = parseServerMortgageIsoDate(query.dateFrom ?? query.date_from);
   const dateTo = parseServerMortgageIsoDate(query.dateTo ?? query.date_to);
+  const mkOfficeFilter = String(
+    query.mkOffice ?? query.firmBranch ?? query.firm_branch_station ?? ''
+  ).trim();
+  const bankBranchFilter = String(
+    query.bankBranch ?? query.bank_branch_station ?? ''
+  ).trim();
 
   const filtered = records.filter((rec) => {
     const p = deriveServerMortgagePeriod(
@@ -5693,12 +5832,22 @@ function filterServerMortgageRecordsByPeriod(
       if (dateFrom && p.isoDate < dateFrom) return false;
       if (dateTo && p.isoDate > dateTo) return false;
     }
+    if (mkOfficeFilter && !matchesServerMkOfficeFilter(rec, mkOfficeFilter)) {
+      return false;
+    }
+    if (bankBranchFilter && !matchesServerBankBranchFilter(rec, bankBranchFilter)) {
+      return false;
+    }
     return true;
   });
 
   return {
     filtered,
     availableYears: Array.from(yearsSet).sort((a, b) => b - a),
+    availableMkOffices: Array.from(mkOfficeByKey.values()),
+    availableBankBranches: Array.from(bankBranchByLower.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base' })
+    ),
   };
 }
 
@@ -6220,9 +6369,15 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
 
     const { search } = req.query;
     const normalizedAll = list.map((item) => normalizeServerFtbRecord(item));
-    const { filtered: periodFiltered, availableYears } = filterServerMortgageRecordsByPeriod(
+    const {
+      filtered: periodFiltered,
+      availableYears,
+      availableMkOffices,
+      availableBankBranches,
+    } = filterServerMortgageRecordsByPeriod(
       normalizedAll,
-      req.query as Record<string, any>
+      req.query as Record<string, any>,
+      Array.isArray((db as any).branches) ? (db as any).branches : []
     );
     let filtered = periodFiltered;
 
@@ -6265,7 +6420,13 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
         page: safePage,
         limit: safeLimit,
         totalPages: Math.max(1, Math.ceil(filtered.length / safeLimit)),
-        summary: { totalCount: filtered.length, totalLoan, availableYears },
+        summary: {
+          totalCount: filtered.length,
+          totalLoan,
+          availableYears,
+          availableMkOffices,
+          availableBankBranches,
+        },
         collection: FTB_PB_COLLECTION,
       });
     }
@@ -6274,7 +6435,13 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
       success: true,
       data: filtered,
       total: filtered.length,
-      summary: { totalCount: filtered.length, totalLoan, availableYears },
+      summary: {
+        totalCount: filtered.length,
+        totalLoan,
+        availableYears,
+        availableMkOffices,
+        availableBankBranches,
+      },
       collection: FTB_PB_COLLECTION,
     });
   } catch (err: any) {
@@ -7434,9 +7601,15 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
 
     const { search } = req.query;
     const normalizedAll = list.map((item) => normalizeServerOpbRecord(item));
-    const { filtered: periodFiltered, availableYears } = filterServerMortgageRecordsByPeriod(
+    const {
+      filtered: periodFiltered,
+      availableYears,
+      availableMkOffices,
+      availableBankBranches,
+    } = filterServerMortgageRecordsByPeriod(
       normalizedAll,
-      req.query as Record<string, any>
+      req.query as Record<string, any>,
+      Array.isArray((db as any).branches) ? (db as any).branches : []
     );
     let filtered = periodFiltered;
 
@@ -7480,7 +7653,13 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
         page: safePage,
         limit: safeLimit,
         totalPages: Math.max(1, Math.ceil(filtered.length / safeLimit)),
-        summary: { totalCount: filtered.length, totalLoan, availableYears },
+        summary: {
+          totalCount: filtered.length,
+          totalLoan,
+          availableYears,
+          availableMkOffices,
+          availableBankBranches,
+        },
         collection: OPB_PB_COLLECTION,
       });
     }
@@ -7489,7 +7668,13 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
       success: true,
       data: filtered,
       total: filtered.length,
-      summary: { totalCount: filtered.length, totalLoan, availableYears },
+      summary: {
+        totalCount: filtered.length,
+        totalLoan,
+        availableYears,
+        availableMkOffices,
+        availableBankBranches,
+      },
       collection: OPB_PB_COLLECTION,
     });
   } catch (err: any) {

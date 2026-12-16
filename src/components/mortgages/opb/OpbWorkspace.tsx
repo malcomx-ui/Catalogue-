@@ -26,8 +26,12 @@ import {
 import {
   CANONICAL_MONTHS,
   extractAvailableMortgageYears,
+  extractDistinctBankBranches,
+  extractDistinctMkOffices,
   formatActivePeriodSummary,
   getRecordDerivedPeriod,
+  matchesBankBranchFilter,
+  matchesMkOfficeFilter,
   matchesMortgagePeriodFilters,
 } from '../../../utils/mortgagePeriod';
 import {
@@ -38,6 +42,7 @@ import {
 import { canViewTotalPortfolioValue } from '../../../utils/permissions';
 import { useApp } from '../../../context/AppContext';
 import { showCleanMessage } from '../../../utils/notification';
+import { DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
 import { OpbMortgageFormModal } from './OpbMortgageFormModal';
 import { OpbImportExcelModal } from './OpbImportExcelModal';
 
@@ -91,6 +96,8 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
   const [exporting, setExporting] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
+  const [filterMkOffice, setFilterMkOffice] = useState<string>('');
+  const [filterBankBranch, setFilterBankBranch] = useState<string>('');
   const [filterMonth, setFilterMonth] = useState<string>('');
   const [filterYear, setFilterYear] = useState<string>('');
   const [dateFrom, setDateFrom] = useState<string>('');
@@ -98,6 +105,10 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
   const [availableYears, setAvailableYears] = useState<number[]>(() =>
     extractAvailableMortgageYears([])
   );
+  const [availableMkOffices, setAvailableMkOffices] = useState<string[]>(() =>
+    extractDistinctMkOffices([], [...(branches || []), ...DEFAULT_FIRM_BRANCHES])
+  );
+  const [availableBankBranches, setAvailableBankBranches] = useState<string[]>([]);
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(25);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -114,6 +125,12 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
   const [reportRecords, setReportRecords] = useState<OpbMortgageRecord[]>([]);
 
   useEffect(() => {
+    setAvailableMkOffices((prev) =>
+      extractDistinctMkOffices([], [...(branches || []), ...DEFAULT_FIRM_BRANCHES], prev)
+    );
+  }, [branches]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(searchQuery.trim());
     }, 250);
@@ -122,15 +139,34 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
 
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch, filterMonth, filterYear, dateFrom, dateTo, pageSize, activeBranchId]);
+  }, [
+    debouncedSearch,
+    filterMkOffice,
+    filterBankBranch,
+    filterMonth,
+    filterYear,
+    dateFrom,
+    dateTo,
+    pageSize,
+    activeBranchId,
+  ]);
 
   const hasActiveFilters = Boolean(
-    searchQuery.trim() || debouncedSearch || filterMonth || filterYear || dateFrom || dateTo
+    searchQuery.trim() ||
+      debouncedSearch ||
+      filterMkOffice ||
+      filterBankBranch ||
+      filterMonth ||
+      filterYear ||
+      dateFrom ||
+      dateTo
   );
 
   const resetFilters = () => {
     setSearchQuery('');
     setDebouncedSearch('');
+    setFilterMkOffice('');
+    setFilterBankBranch('');
     setFilterMonth('');
     setFilterYear('');
     setDateFrom('');
@@ -146,6 +182,8 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
           page,
           pageSize,
           search: debouncedSearch,
+          mkOffice: filterMkOffice || undefined,
+          bankBranch: filterBankBranch || undefined,
           month: filterMonth || undefined,
           year: filterYear || undefined,
           dateFrom: dateFrom || undefined,
@@ -160,6 +198,22 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         if (res.availableYears && res.availableYears.length > 0) {
           setAvailableYears(res.availableYears);
         }
+        if (res.availableMkOffices && res.availableMkOffices.length > 0) {
+          setAvailableMkOffices(
+            extractDistinctMkOffices(
+              [],
+              [...(branches || []), ...DEFAULT_FIRM_BRANCHES],
+              res.availableMkOffices
+            )
+          );
+        }
+        if (res.availableBankBranches && res.availableBankBranches.length > 0) {
+          setAvailableBankBranches(res.availableBankBranches);
+        } else if (!filterBankBranch && res.data.length > 0) {
+          setAvailableBankBranches((prev) =>
+            prev.length > 0 ? prev : extractDistinctBankBranches(res.data)
+          );
+        }
       } catch (err: any) {
         console.warn('[OpbWorkspace] Notice loading opb_mortgages:', err?.message || err);
       } finally {
@@ -171,12 +225,15 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       page,
       pageSize,
       debouncedSearch,
+      filterMkOffice,
+      filterBankBranch,
       filterMonth,
       filterYear,
       dateFrom,
       dateTo,
       activeBranchId,
       activeBranchName,
+      branches,
     ]
   );
 
@@ -265,6 +322,12 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       ) {
         return false;
       }
+      if (filterMkOffice && !matchesMkOfficeFilter(rec, filterMkOffice)) {
+        return false;
+      }
+      if (filterBankBranch && !matchesBankBranchFilter(rec, filterBankBranch)) {
+        return false;
+      }
       if (!needle) return true;
       const haystack = [
         rec.prn,
@@ -289,6 +352,8 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
     activeBranchName,
     debouncedSearch,
     searchQuery,
+    filterMkOffice,
+    filterBankBranch,
     filterMonth,
     filterYear,
     dateFrom,
@@ -714,6 +779,36 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
           </div>
 
           <select
+            aria-label="Filter by MK Office"
+            title="Filter by MK Office"
+            value={filterMkOffice}
+            onChange={(e) => setFilterMkOffice(e.target.value)}
+            className="bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2.5 py-1.5 text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+          >
+            <option value="">All MK Offices</option>
+            {availableMkOffices.map((office) => (
+              <option key={office} value={office}>
+                {office}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by Bank Branch"
+            title="Filter by Bank Branch"
+            value={filterBankBranch}
+            onChange={(e) => setFilterBankBranch(e.target.value)}
+            className="bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2.5 py-1.5 text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+          >
+            <option value="">All Bank Branches</option>
+            {availableBankBranches.map((branchLabel) => (
+              <option key={branchLabel} value={branchLabel}>
+                {branchLabel}
+              </option>
+            ))}
+          </select>
+
+          <select
             aria-label="Filter by month"
             value={filterMonth}
             onChange={(e) => setFilterMonth(e.target.value)}
@@ -797,7 +892,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
             <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] max-w-lg mx-auto leading-relaxed">
               {!hasActiveFilters
                 ? `Click "+ Add Mortgage File" or "Import Excel" to add Opportunity Bank records in the dedicated ${OPB_MORTGAGES_COLLECTION} register.`
-                : 'Try adjusting your Month, Year, Dates, or Search filters to view matching Opportunity Bank records.'}
+                : 'Try adjusting your MK Office, Bank Branch, Month, Year, Dates, or Search filters to view matching Opportunity Bank records.'}
             </p>
             {hasActiveFilters && (
               <button
@@ -1122,9 +1217,13 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                   year: filterYear,
                   dateFrom,
                   dateTo,
+                  mkOffice: filterMkOffice,
+                  bankBranch: filterBankBranch,
                   search: debouncedSearch || searchQuery.trim(),
                 })}
-                {activeBranchId !== 'all' && activeBranchName ? ` · Branch: ${activeBranchName}` : ''}
+                {!filterMkOffice && activeBranchId !== 'all' && activeBranchName
+                  ? ` · Branch: ${activeBranchName}`
+                  : ''}
                 {` · Generated: ${new Date().toLocaleDateString()}`}
               </p>
             </div>

@@ -1,3 +1,5 @@
+import { CANONICAL_BRANCH_REGISTRY } from '../lib/branchRegistry';
+
 export const CANONICAL_MONTHS = [
   'January',
   'February',
@@ -230,14 +232,177 @@ export function extractAvailableMortgageYears(records: Array<Record<string, any>
   return Array.from(years).sort((a, b) => b - a);
 }
 
+const normalizeWhitespace = (raw?: any): string =>
+  String(raw ?? '')
+    .trim()
+    .replace(/\s+/g, ' ');
+
+const normalizeBranchText = (raw?: any): string => normalizeWhitespace(raw).toLowerCase();
+
+export function resolveKnownMkOfficeKey(
+  branchId?: any,
+  branchName?: any
+): string | null {
+  const cleanId = normalizeWhitespace(branchId);
+  const cleanName = normalizeWhitespace(branchName);
+  if (cleanId && CANONICAL_BRANCH_REGISTRY[cleanId]) {
+    return cleanId;
+  }
+  if (cleanId && cleanId.startsWith('br-')) {
+    return cleanId.toLowerCase();
+  }
+  const combined = `${cleanName} ${cleanId}`.toLowerCase().trim();
+  if (!combined) return null;
+  if (combined.includes('fort') || combined.includes('portal') || /\bftp\b/.test(combined)) {
+    return 'ftp-reg';
+  }
+  if (combined.includes('mbarara') || /\bmbr\b/.test(combined)) {
+    return 'mbr-reg';
+  }
+  if (combined.includes('masaka') || /\bmsk\b/.test(combined)) {
+    return 'msk-reg';
+  }
+  if (combined.includes('jinja') || /\bjnj\b/.test(combined)) {
+    return 'jnj-reg';
+  }
+  if (combined.includes('gulu') || /\bglu\b/.test(combined)) {
+    return 'glu-reg';
+  }
+  if (combined.includes('masindi') || /\bmsn\b/.test(combined)) {
+    return 'msn-reg';
+  }
+  if (
+    combined.includes('kampala') ||
+    combined.includes('head office') ||
+    /\bhq\b/.test(combined) ||
+    /\bkla\b/.test(combined)
+  ) {
+    return 'kla-hq';
+  }
+  return null;
+}
+
+export function resolveMkOfficeDisplayLabel(
+  branchId?: any,
+  branchName?: any
+): string {
+  const knownKey = resolveKnownMkOfficeKey(branchId, branchName);
+  if (knownKey && CANONICAL_BRANCH_REGISTRY[knownKey]) {
+    return CANONICAL_BRANCH_REGISTRY[knownKey].name;
+  }
+  return normalizeWhitespace(branchName || branchId);
+}
+
+export function extractDistinctMkOffices(
+  records: Array<Record<string, any>>,
+  systemBranches: Array<{ id?: string; name?: string; branch_name?: string }> = [],
+  extraLabels: string[] = []
+): string[] {
+  const byKey = new Map<string, string>();
+
+  const registerOffice = (rawId?: any, rawName?: any) => {
+    const label = resolveMkOfficeDisplayLabel(rawId, rawName);
+    if (!label) return;
+    const knownKey = resolveKnownMkOfficeKey(rawId, rawName);
+    const mapKey = knownKey || `label:${normalizeBranchText(label)}`;
+    if (!byKey.has(mapKey)) {
+      byKey.set(mapKey, label);
+    }
+  };
+
+  systemBranches.forEach((b) => {
+    if (!b) return;
+    registerOffice(b.id, b.branch_name || b.name);
+  });
+
+  extraLabels.forEach((label) => {
+    registerOffice('', label);
+  });
+
+  records.forEach((rec) => {
+    if (!rec) return;
+    const recName = rec.firm_branch_station || rec.branch_name || '';
+    const recId = rec.branch_id || '';
+    if (normalizeWhitespace(recName) || normalizeWhitespace(recId)) {
+      registerOffice(recId, recName);
+    }
+  });
+
+  return Array.from(byKey.values());
+}
+
+export function matchesMkOfficeFilter(
+  rec: Record<string, any>,
+  mkOffice?: string
+): boolean {
+  const targetClean = normalizeWhitespace(mkOffice);
+  if (!targetClean || targetClean.toLowerCase() === 'all') return true;
+
+  const targetKnownKey = resolveKnownMkOfficeKey(targetClean, targetClean);
+  const recName = normalizeWhitespace(rec?.firm_branch_station || rec?.branch_name);
+  const recId = normalizeWhitespace(rec?.branch_id);
+
+  if (!recName && !recId) return false;
+
+  if (targetKnownKey) {
+    const recKnownKey = resolveKnownMkOfficeKey(recId, recName);
+    if (recKnownKey && recKnownKey === targetKnownKey) {
+      return true;
+    }
+  }
+
+  const targetLower = targetClean.toLowerCase();
+  return Boolean(
+    (recName && recName.toLowerCase() === targetLower) ||
+      (recId && recId.toLowerCase() === targetLower)
+  );
+}
+
+export function extractDistinctBankBranches(
+  records: Array<Record<string, any>>
+): string[] {
+  const byLower = new Map<string, string>();
+
+  records.forEach((rec) => {
+    const raw = normalizeWhitespace(rec?.bank_branch_station);
+    if (!raw) return;
+    const key = raw.toLowerCase();
+    const existing = byLower.get(key);
+    if (!existing) {
+      byLower.set(key, raw);
+    } else if (existing === existing.toLowerCase() && raw !== raw.toLowerCase()) {
+      // Prefer mixed/capitalized display casing if present across records
+      byLower.set(key, raw);
+    }
+  });
+
+  return Array.from(byLower.values()).sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: 'base' })
+  );
+}
+
+export function matchesBankBranchFilter(
+  rec: Record<string, any>,
+  bankBranch?: string
+): boolean {
+  const target = normalizeBranchText(bankBranch);
+  if (!target || target === 'all') return true;
+  const recBranch = normalizeBranchText(rec?.bank_branch_station);
+  return Boolean(recBranch && recBranch === target);
+}
+
 export function formatActivePeriodSummary(filters: {
   month?: string;
   year?: string | number;
   dateFrom?: string;
   dateTo?: string;
+  mkOffice?: string;
+  bankBranch?: string;
   search?: string;
 }): string {
   const parts: string[] = [];
+  if (filters.mkOffice) parts.push(`MK Office: ${filters.mkOffice}`);
+  if (filters.bankBranch) parts.push(`Bank Branch: ${filters.bankBranch}`);
   if (filters.month) parts.push(`Month: ${filters.month}`);
   if (filters.year) parts.push(`Year: ${filters.year}`);
   if (filters.dateFrom && filters.dateTo) {

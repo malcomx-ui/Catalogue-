@@ -24,6 +24,10 @@ import { showCleanMessage } from '../utils/notification';
 import {
   derivePeriodFromInstructionDate,
   extractAvailableMortgageYears,
+  extractDistinctBankBranches,
+  extractDistinctMkOffices,
+  matchesBankBranchFilter,
+  matchesMkOfficeFilter,
   matchesMortgagePeriodFilters,
   normalizeCanonicalMonthName,
   parseInstructionIsoDate,
@@ -624,6 +628,8 @@ export const FtbMortgageService = {
       year?: string | number;
       dateFrom?: string;
       dateTo?: string;
+      mkOffice?: string;
+      bankBranch?: string;
       branchId?: string;
       branchName?: string;
       forceRefresh?: boolean;
@@ -635,6 +641,8 @@ export const FtbMortgageService = {
     pageSize: number;
     totalLoan: number;
     availableYears?: number[];
+    availableMkOffices?: string[];
+    availableBankBranches?: string[];
   }> {
     const effectiveUser = getEffectiveUser(userProfile);
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
@@ -648,10 +656,18 @@ export const FtbMortgageService = {
         : '';
     const dateFromFilter = parseInstructionIsoDate(options?.dateFrom);
     const dateToFilter = parseInstructionIsoDate(options?.dateTo);
+    const mkOfficeFilter = String(options?.mkOffice || '').trim();
+    const bankBranchFilter = String(options?.bankBranch || '').trim();
     const hasFilter = Boolean(
-      searchQ || monthFilter || yearFilter || dateFromFilter || dateToFilter
+      searchQ ||
+        monthFilter ||
+        yearFilter ||
+        dateFromFilter ||
+        dateToFilter ||
+        mkOfficeFilter ||
+        bankBranchFilter
     );
-    const cacheKey = `ftb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}`;
+    const cacheKey = `ftb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -664,6 +680,8 @@ export const FtbMortgageService = {
             pageSize: safePageSize,
             totalLoan: 0,
             availableYears: [],
+            availableMkOffices: [],
+            availableBankBranches: [],
           };
         }
         if (options?.forceRefresh) {
@@ -676,6 +694,8 @@ export const FtbMortgageService = {
         let apiTotal = 0;
         let apiTotalLoan = 0;
         let apiAvailableYears: number[] | undefined;
+        let apiAvailableMkOffices: string[] | undefined;
+        let apiAvailableBankBranches: string[] | undefined;
 
         const apiPromise = (async () => {
           try {
@@ -690,6 +710,8 @@ export const FtbMortgageService = {
             if (yearFilter) params.set('record_year', yearFilter);
             if (dateFromFilter) params.set('dateFrom', dateFromFilter);
             if (dateToFilter) params.set('dateTo', dateToFilter);
+            if (mkOfficeFilter) params.set('mkOffice', mkOfficeFilter);
+            if (bankBranchFilter) params.set('bankBranch', bankBranchFilter);
             const res = await fetch(`${FTB_MORTGAGES_API_BASE}?${params.toString()}`, {
               headers: authHeaders,
             });
@@ -705,6 +727,16 @@ export const FtbMortgageService = {
                   apiAvailableYears = json.summary.availableYears
                     .map((y: any) => Number(y))
                     .filter((y: number) => Number.isFinite(y));
+                }
+                if (Array.isArray(json.summary?.availableMkOffices)) {
+                  apiAvailableMkOffices = json.summary.availableMkOffices
+                    .map((v: any) => String(v || '').trim())
+                    .filter(Boolean);
+                }
+                if (Array.isArray(json.summary?.availableBankBranches)) {
+                  apiAvailableBankBranches = json.summary.availableBankBranches
+                    .map((v: any) => String(v || '').trim())
+                    .filter(Boolean);
                 }
               }
             }
@@ -750,6 +782,12 @@ export const FtbMortgageService = {
             ) {
               return false;
             }
+            if (mkOfficeFilter && !matchesMkOfficeFilter(rec, mkOfficeFilter)) {
+              return false;
+            }
+            if (bankBranchFilter && !matchesBankBranchFilter(rec, bankBranchFilter)) {
+              return false;
+            }
             if (!qLower) return true;
             const normalizedPrns = splitFtbPrns(rec.prn).join(' ').toLowerCase();
             return (
@@ -774,6 +812,8 @@ export const FtbMortgageService = {
             pageSize: safePageSize,
             totalLoan,
             availableYears: extractAvailableMortgageYears(allRecords),
+            availableMkOffices: extractDistinctMkOffices(allRecords),
+            availableBankBranches: extractDistinctBankBranches(allRecords),
           };
         }
 
@@ -809,6 +849,8 @@ export const FtbMortgageService = {
               (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
               0
             );
+        const fallbackOptionSeed =
+          !apiOk ? [...pageRows, ...readLocalFtbMortgages().map(normalizeFtbRecord)] : pageRows;
 
         return {
           data: pageRows,
@@ -816,7 +858,10 @@ export const FtbMortgageService = {
           page: safePage,
           pageSize: safePageSize,
           totalLoan,
-          availableYears: apiAvailableYears || extractAvailableMortgageYears(pageRows),
+          availableYears: apiAvailableYears || extractAvailableMortgageYears(fallbackOptionSeed),
+          availableMkOffices: apiAvailableMkOffices || extractDistinctMkOffices(fallbackOptionSeed),
+          availableBankBranches:
+            apiAvailableBankBranches || extractDistinctBankBranches(fallbackOptionSeed),
         };
       },
       12000,

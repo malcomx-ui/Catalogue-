@@ -24,6 +24,10 @@ import { showCleanMessage } from '../utils/notification';
 import {
   derivePeriodFromInstructionDate,
   extractAvailableMortgageYears,
+  extractDistinctBankBranches,
+  extractDistinctMkOffices,
+  matchesBankBranchFilter,
+  matchesMkOfficeFilter,
   matchesMortgagePeriodFilters,
   normalizeCanonicalMonthName,
   parseInstructionIsoDate,
@@ -671,6 +675,8 @@ export const OpbMortgageService = {
       year?: string | number;
       dateFrom?: string;
       dateTo?: string;
+      mkOffice?: string;
+      bankBranch?: string;
       branchId?: string;
       branchName?: string;
       forceRefresh?: boolean;
@@ -682,6 +688,8 @@ export const OpbMortgageService = {
     pageSize: number;
     totalLoan: number;
     availableYears?: number[];
+    availableMkOffices?: string[];
+    availableBankBranches?: string[];
   }> {
     const effectiveUser = getEffectiveUser(userProfile);
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
@@ -695,10 +703,18 @@ export const OpbMortgageService = {
         : '';
     const dateFromFilter = parseInstructionIsoDate(options?.dateFrom);
     const dateToFilter = parseInstructionIsoDate(options?.dateTo);
+    const mkOfficeFilter = String(options?.mkOffice || '').trim();
+    const bankBranchFilter = String(options?.bankBranch || '').trim();
     const hasFilter = Boolean(
-      searchQ || monthFilter || yearFilter || dateFromFilter || dateToFilter
+      searchQ ||
+        monthFilter ||
+        yearFilter ||
+        dateFromFilter ||
+        dateToFilter ||
+        mkOfficeFilter ||
+        bankBranchFilter
     );
-    const cacheKey = `opb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}`;
+    const cacheKey = `opb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -711,6 +727,8 @@ export const OpbMortgageService = {
             pageSize: safePageSize,
             totalLoan: 0,
             availableYears: [],
+            availableMkOffices: [],
+            availableBankBranches: [],
           };
         }
         if (options?.forceRefresh) {
@@ -723,6 +741,8 @@ export const OpbMortgageService = {
         let apiTotal = 0;
         let apiTotalLoan = 0;
         let apiAvailableYears: number[] | undefined;
+        let apiAvailableMkOffices: string[] | undefined;
+        let apiAvailableBankBranches: string[] | undefined;
 
         const apiPromise = (async () => {
           try {
@@ -737,6 +757,8 @@ export const OpbMortgageService = {
             if (yearFilter) params.set('record_year', yearFilter);
             if (dateFromFilter) params.set('dateFrom', dateFromFilter);
             if (dateToFilter) params.set('dateTo', dateToFilter);
+            if (mkOfficeFilter) params.set('mkOffice', mkOfficeFilter);
+            if (bankBranchFilter) params.set('bankBranch', bankBranchFilter);
             const res = await fetch(`${OPB_MORTGAGES_API_BASE}?${params.toString()}`, {
               headers: authHeaders,
             });
@@ -752,6 +774,16 @@ export const OpbMortgageService = {
                   apiAvailableYears = json.summary.availableYears
                     .map((y: any) => Number(y))
                     .filter((y: number) => Number.isFinite(y));
+                }
+                if (Array.isArray(json.summary?.availableMkOffices)) {
+                  apiAvailableMkOffices = json.summary.availableMkOffices
+                    .map((v: any) => String(v || '').trim())
+                    .filter(Boolean);
+                }
+                if (Array.isArray(json.summary?.availableBankBranches)) {
+                  apiAvailableBankBranches = json.summary.availableBankBranches
+                    .map((v: any) => String(v || '').trim())
+                    .filter(Boolean);
                 }
               }
             }
@@ -797,6 +829,12 @@ export const OpbMortgageService = {
             ) {
               return false;
             }
+            if (mkOfficeFilter && !matchesMkOfficeFilter(rec, mkOfficeFilter)) {
+              return false;
+            }
+            if (bankBranchFilter && !matchesBankBranchFilter(rec, bankBranchFilter)) {
+              return false;
+            }
             if (!qLower) return true;
             const normalizedPrns = splitOpbPrns(rec.prn).join(' ').toLowerCase();
             return (
@@ -822,6 +860,8 @@ export const OpbMortgageService = {
             pageSize: safePageSize,
             totalLoan,
             availableYears: extractAvailableMortgageYears(allRecords),
+            availableMkOffices: extractDistinctMkOffices(allRecords),
+            availableBankBranches: extractDistinctBankBranches(allRecords),
           };
         }
 
@@ -857,6 +897,8 @@ export const OpbMortgageService = {
               (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
               0
             );
+        const fallbackOptionSeed =
+          !apiOk ? [...pageRows, ...readLocalOpbMortgages().map(normalizeOpbRecord)] : pageRows;
 
         return {
           data: pageRows,
@@ -864,7 +906,10 @@ export const OpbMortgageService = {
           page: safePage,
           pageSize: safePageSize,
           totalLoan,
-          availableYears: apiAvailableYears || extractAvailableMortgageYears(pageRows),
+          availableYears: apiAvailableYears || extractAvailableMortgageYears(fallbackOptionSeed),
+          availableMkOffices: apiAvailableMkOffices || extractDistinctMkOffices(fallbackOptionSeed),
+          availableBankBranches:
+            apiAvailableBankBranches || extractDistinctBankBranches(fallbackOptionSeed),
         };
       },
       12000,
