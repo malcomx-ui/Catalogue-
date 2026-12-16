@@ -88,7 +88,68 @@ export const BANK_FORM_SCHEMAS: Record<string, BankFormSchema> = {
   opportunity_bank: {
     bankKey: 'opportunity_bank',
     bankName: 'Opportunity Bank',
-    sections: [],
+    sections: [
+      {
+        id: 'opb_instruction_details',
+        title: 'Instruction, PRN & Facility Details',
+        fields: [
+          { name: 'date_of_instruction', label: 'Date of Instruction', type: 'date' },
+          { name: 'prn', label: 'PRN', type: 'text', required: true },
+          { name: 'borrower_name', label: 'Borrower Name', type: 'text', required: true },
+          { name: 'bank_branch_station', label: 'Bank Branch Station', type: 'text' },
+          { name: 'firm_branch_station', label: 'MK Firm Branch', type: 'text' },
+          { name: 'loan_amount', label: 'Loan Amount (UGX)', type: 'number' },
+          {
+            name: 'type_of_mortgage',
+            label: 'Type of mortgage',
+            type: 'select',
+            options: [
+              { value: 'Fresh mortgage', label: 'Fresh mortgage' },
+              { value: 'Further charge', label: 'Further charge' },
+              { value: 'Third party mortgage', label: 'Third party mortgage' },
+              { value: 'Mortgage & Release', label: 'Mortgage & Release' },
+            ],
+          },
+          { name: 'property_description', label: 'Property Description', type: 'textarea', colSpan: 2 },
+        ],
+      },
+      {
+        id: 'opb_disbursements',
+        title: 'Disbursements & Statutory Fees',
+        fields: [
+          { name: 'stamp_duty', label: 'Stamp Duty (UGX)', type: 'number' },
+          { name: 'extra_copies', label: 'Extra Copies (UGX)', type: 'number' },
+          { name: 'registration_fee', label: 'Registration Fee (UGX)', type: 'number' },
+          { name: 'other_fees', label: 'Other Fees (UGX)', type: 'number' },
+          { name: 'bank_charges', label: 'Bank Charges (UGX)', type: 'number' },
+          { name: 'transport', label: 'Transport (UGX)', type: 'number' },
+          { name: 'total_disbursements', label: 'Total Disbursements (UGX)', type: 'number' },
+        ],
+      },
+      {
+        id: 'opb_billing_payment',
+        title: 'Legal Fees, Payment & Tracking',
+        fields: [
+          { name: 'legal_fees', label: 'Legal Fees (UGX)', type: 'number' },
+          { name: 'vat_18', label: 'VAT 18% (UGX)', type: 'number' },
+          { name: 'grand_total', label: 'Grand Total (UGX)', type: 'number' },
+          { name: 'amount_paid', label: 'Amount Paid (UGX)', type: 'number' },
+          {
+            name: 'status_of_payment',
+            label: 'Status of Payment',
+            type: 'select',
+            options: [
+              { value: 'Paid', label: 'Paid' },
+              { value: 'Unpaid', label: 'Unpaid' },
+              { value: 'Partially Paid', label: 'Partially Paid' },
+            ],
+          },
+          { name: 'date_of_payment', label: 'Date of Payment', type: 'date' },
+          { name: 'date_of_return', label: 'Date of Return', type: 'date' },
+          { name: 'comments', label: 'Comments', type: 'textarea', colSpan: 2 },
+        ],
+      },
+    ],
   },
   im_bank: {
     bankKey: 'im_bank',

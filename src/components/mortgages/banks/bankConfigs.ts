@@ -67,7 +67,7 @@ export const isKCBBank = (bank?: string | null): boolean => {
 export const SUPERADMIN_ONLY_BANKS = ['I&M Bank', 'Bank of Baroda', 'KCB'] as const;
 
 export const hasIndependentModule = (bank?: string | null): boolean =>
-  hasBankFormFields(bank);
+  isOpportunityBank(bank) || hasBankFormFields(bank);
 
 export const isSuperAdminOnlyBank = (bank?: string | null): boolean => {
   if (isIMBank(bank) || isBarodaBank(bank) || isKCBBank(bank)) return true;

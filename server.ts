@@ -6177,12 +6177,11 @@ async function bootstrapOpbMortgagesCollection(suToken: string): Promise<{
   }
 
   if (usesV23Fields) {
-    if (!byName.has('created')) {
-      currentList.push({ name: 'created', type: 'autodate', onCreate: true, onUpdate: false });
-    }
-    if (!byName.has('updated')) {
-      currentList.push({ name: 'updated', type: 'autodate', onCreate: true, onUpdate: true });
-    }
+    const createdField = byName.get('created') || { name: 'created', type: 'autodate', onCreate: true, onUpdate: false };
+    const updatedField = byName.get('updated') || { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true };
+    const withoutAutodates = currentList.filter((f: any) => f?.name !== 'created' && f?.name !== 'updated');
+    currentList.length = 0;
+    currentList.push(...withoutAutodates, createdField, updatedField);
   }
 
   const patchBody: Record<string, any> = usesV23Fields

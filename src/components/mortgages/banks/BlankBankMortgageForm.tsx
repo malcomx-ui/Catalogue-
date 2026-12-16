@@ -20,6 +20,7 @@ import {
   getBankFormSchema,
   BankFormFieldDefinition,
 } from './bankFormSchemas';
+import { OpbMortgageFormModal } from '../opb/OpbMortgageFormModal';
 
 export interface BlankBankMortgageFormProps {
   bankName: string;
@@ -45,6 +46,21 @@ export const BlankBankMortgageForm: React.FC<BlankBankMortgageFormProps> = ({
   onClose,
   onSuccess,
 }) => {
+  if (isOpportunityBank(bankName)) {
+    return (
+      <OpbMortgageFormModal
+        key={initialRecord?.id ? `opb-edit-${initialRecord.id}` : 'opb-add-direct'}
+        initialRecord={initialRecord}
+        allowBankSelection={allowBankSelection}
+        onBankChange={onBankChange}
+        defaultMonth={defaultMonth}
+        currentUser={currentUser}
+        onClose={onClose}
+        onSuccess={onSuccess}
+      />
+    );
+  }
+
   const isEditMode = Boolean(initialRecord?.id);
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isStrictSuper = isStrictSuperAdmin(effectiveUser);
