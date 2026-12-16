@@ -16,8 +16,8 @@ import {
   resolveBranchMeta,
 } from '../../../lib/supabase';
 import { showCleanMessage } from '../../../utils/notification';
+import { derivePeriodFromInstructionDate } from '../../../utils/mortgagePeriod';
 import {
-  MONTHS,
   DEFAULT_FIRM_BRANCHES,
   isSuperAdminOnlyBank,
 } from '../banks/bankConfigs';
@@ -70,23 +70,10 @@ const toNumericInputString = (val: any): string => {
   return Number.isFinite(num) && num !== 0 ? String(num) : '';
 };
 
-const normalizeMonthValue = (raw?: string, fallback?: string): string => {
-  const candidate = raw || fallback || '';
-  if (candidate) {
-    const clean = String(candidate).trim().toLowerCase();
-    const matched = MONTHS.find(
-      (m) => m.toLowerCase() === clean || m.toLowerCase().startsWith(clean.slice(0, 3))
-    );
-    if (matched) return matched;
-  }
-  return MONTHS[new Date().getMonth()];
-};
-
 export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
   initialRecord,
   allowBankSelection = false,
   onBankChange,
-  defaultMonth,
   currentUser,
   onClose,
   onSuccess,
@@ -152,19 +139,21 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
     return Array.from(map.values());
   }, [assignedBranchLabel, initialFirmBranch]);
 
-  // Reporting Period
-  const [recordYear, setRecordYear] = useState<number>(() =>
-    initialRecord?.record_year ? Number(initialRecord.record_year) : new Date().getFullYear()
-  );
-  const [monthSheet, setMonthSheet] = useState<string>(() =>
-    normalizeMonthValue(initialRecord?.month_sheet, defaultMonth)
-  );
-
   // Section 1: Basic File Particulars & Instruction (PRN replaces Mortgage / RIM NO.)
   const [dateOfReceipt, setDateOfReceipt] = useState<string>(() =>
     initialRecord?.date_of_instruction || initialRecord?.date_of_receipt
       ? String(initialRecord?.date_of_instruction || initialRecord?.date_of_receipt).slice(0, 10)
       : new Date().toISOString().slice(0, 10)
+  );
+  const derivedPeriod = useMemo(
+    () =>
+      derivePeriodFromInstructionDate(
+        dateOfReceipt,
+        dateOfReceipt,
+        initialRecord?.month_sheet,
+        initialRecord?.record_year
+      ),
+    [dateOfReceipt, initialRecord?.month_sheet, initialRecord?.record_year]
   );
   const [bankBranchStation, setBankBranchStation] = useState<string>(() =>
     String(initialRecord?.bank_branch_station ?? '').trim()
@@ -306,12 +295,19 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
     setLoading(true);
 
     const normalizedStatus = normalizeFtbStatus(status, Boolean(dateOfReturn));
+    const effectiveInstructionDate = dateOfReceipt || new Date().toISOString().slice(0, 10);
+    const submitPeriod = derivePeriodFromInstructionDate(
+      effectiveInstructionDate,
+      effectiveInstructionDate,
+      initialRecord?.month_sheet,
+      initialRecord?.record_year
+    );
     const payload: Record<string, any> = {
       bank_name: FTB_BANK_NAME,
-      record_year: recordYear ? parseInt(String(recordYear), 10) : new Date().getFullYear(),
-      month_sheet: monthSheet || MONTHS[new Date().getMonth()],
-      date_of_instruction: dateOfReceipt || new Date().toISOString().slice(0, 10),
-      date_of_receipt: dateOfReceipt || new Date().toISOString().slice(0, 10),
+      record_year: submitPeriod.record_year || new Date().getFullYear(),
+      month_sheet: submitPeriod.month_sheet,
+      date_of_instruction: effectiveInstructionDate,
+      date_of_receipt: effectiveInstructionDate,
       bank_branch_station: bankBranchStation.trim(),
       firm_branch_station: effectiveFirmBranchName,
       branch_id: effectiveFirmMeta.id,
@@ -450,66 +446,26 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
         {/* Form Content */}
         <form onSubmit={handleSubmit} className="p-6 space-y-5 overflow-y-auto flex-1 text-xs">
           <fieldset disabled={!canModifyRecord} className="space-y-5">
-            {/* Reporting Period: Lending Partner (when selectable), Record Year & Month Sheet */}
-            <div
-              className={`grid grid-cols-1 items-start ${
-                allowBankSelection && onBankChange && !isEditMode ? 'md:grid-cols-3' : 'md:grid-cols-2'
-              } gap-4 bg-blue-50/60 dark:bg-blue-950/30 p-5 rounded-2xl border border-blue-100 dark:border-blue-900/60`}
-            >
-              {allowBankSelection && onBankChange && !isEditMode && (
-                <div>
-                  <label className="block font-bold text-blue-900 dark:text-blue-200 mb-1 leading-snug">
-                    Lending Bank / SACCO <span className="text-rose-500">*</span>
-                  </label>
-                  <select
-                    name="bank_name"
-                    required
-                    value={FTB_BANK_NAME}
-                    onChange={(e) => onBankChange(e.target.value)}
-                    className="w-full text-left bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  >
-                    {visibleBanks.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-              <div>
+            {allowBankSelection && onBankChange && !isEditMode && (
+              <div className="bg-blue-50/60 dark:bg-blue-950/30 p-5 rounded-2xl border border-blue-100 dark:border-blue-900/60">
                 <label className="block font-bold text-blue-900 dark:text-blue-200 mb-1 leading-snug">
-                  Record Year <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="number"
-                  name="record_year"
-                  required
-                  value={recordYear}
-                  onChange={(e) =>
-                    setRecordYear(parseInt(e.target.value, 10) || new Date().getFullYear())
-                  }
-                  className="w-full text-right bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-mono font-semibold tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-blue-900 dark:text-blue-200 mb-1">
-                  Month Sheet <span className="text-rose-500">*</span>
+                  Lending Bank / SACCO <span className="text-rose-500">*</span>
                 </label>
                 <select
-                  name="month_sheet"
+                  name="bank_name"
                   required
-                  value={monthSheet}
-                  onChange={(e) => setMonthSheet(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  value={FTB_BANK_NAME}
+                  onChange={(e) => onBankChange(e.target.value)}
+                  className="w-full text-left bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-sm text-blue-950 dark:text-blue-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
                 >
-                  {MONTHS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
+                  {visibleBanks.map((b) => (
+                    <option key={b} value={b}>
+                      {b}
                     </option>
                   ))}
                 </select>
               </div>
-            </div>
+            )}
 
             {/* Section 1: Basic File Particulars & Receipt */}
             <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
@@ -532,6 +488,11 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     onChange={(e) => setDateOfReceipt(e.target.value)}
                     className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 font-medium tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                    {derivedPeriod.month_sheet && derivedPeriod.record_year
+                      ? `Period: ${derivedPeriod.month_sheet} ${derivedPeriod.record_year}`
+                      : 'Month & year derived automatically'}
+                  </p>
                 </div>
 
                 {/* 2a. bank_branch_station */}

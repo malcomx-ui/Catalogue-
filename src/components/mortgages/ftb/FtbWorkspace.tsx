@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import * as XLSX from 'xlsx';
 import {
   FileSpreadsheet,
+  Download,
+  Printer,
+  FileText,
   AlertTriangle,
   X,
   Edit3,
@@ -10,6 +14,7 @@ import {
   Search,
   ChevronLeft,
   ChevronRight,
+  RotateCcw,
 } from 'lucide-react';
 import {
   FtbMortgageService,
@@ -17,7 +22,13 @@ import {
   FTB_MORTGAGES_COLLECTION,
   splitFtbPrns,
 } from '../../../services/ftbMortgageService';
-import { MONTHS } from '../banks/bankConfigs';
+import {
+  CANONICAL_MONTHS,
+  extractAvailableMortgageYears,
+  formatActivePeriodSummary,
+  getRecordDerivedPeriod,
+  matchesMortgagePeriodFilters,
+} from '../../../utils/mortgagePeriod';
 import {
   getEffectiveUser,
   canModifyFtbOrOpbMortgages,
@@ -41,6 +52,20 @@ const formatUgx = (val?: number | null): string => {
   return `UGX ${n.toLocaleString()}`;
 };
 
+const formatDateShort = (raw?: string | null): string => {
+  const clean = String(raw || '').trim();
+  if (!clean) return '-';
+  return /^\d{4}-\d{2}-\d{2}/.test(clean) ? clean.slice(0, 10) : clean;
+};
+
+const escapeCsvCell = (val: string | number | null | undefined): string => {
+  const raw = String(val ?? '');
+  if (raw.includes(',') || raw.includes('"') || raw.includes('\n')) {
+    return `"${raw.replace(/"/g, '""')}"`;
+  }
+  return raw;
+};
+
 export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   currentUser,
   onBack,
@@ -60,8 +85,16 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
 
   const [records, setRecords] = useState<FtbMortgageRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [exporting, setExporting] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
+  const [filterMonth, setFilterMonth] = useState<string>('');
+  const [filterYear, setFilterYear] = useState<string>('');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
+  const [availableYears, setAvailableYears] = useState<number[]>(() =>
+    extractAvailableMortgageYears([])
+  );
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(25);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -73,6 +106,9 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
   const excelFileInputRef = useRef<HTMLInputElement | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [isReportOpen, setIsReportOpen] = useState<boolean>(false);
+  const [reportLoading, setReportLoading] = useState<boolean>(false);
+  const [reportRecords, setReportRecords] = useState<FtbMortgageRecord[]>([]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -83,7 +119,21 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
 
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch, pageSize, activeBranchId]);
+  }, [debouncedSearch, filterMonth, filterYear, dateFrom, dateTo, pageSize, activeBranchId]);
+
+  const hasActiveFilters = Boolean(
+    searchQuery.trim() || debouncedSearch || filterMonth || filterYear || dateFrom || dateTo
+  );
+
+  const resetFilters = () => {
+    setSearchQuery('');
+    setDebouncedSearch('');
+    setFilterMonth('');
+    setFilterYear('');
+    setDateFrom('');
+    setDateTo('');
+    setPage(1);
+  };
 
   const loadFtbRecords = useCallback(
     async (forceRefresh = false) => {
@@ -93,6 +143,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           page,
           pageSize,
           search: debouncedSearch,
+          month: filterMonth || undefined,
+          year: filterYear || undefined,
+          dateFrom: dateFrom || undefined,
+          dateTo: dateTo || undefined,
           branchId: activeBranchId,
           branchName: activeBranchName,
           forceRefresh,
@@ -100,13 +154,27 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         setRecords(res.data);
         setTotalCount(res.count);
         setTotalPortfolioLoan(res.totalLoan);
+        if (res.availableYears && res.availableYears.length > 0) {
+          setAvailableYears(res.availableYears);
+        }
       } catch (err: any) {
         console.warn('[FtbWorkspace] Notice loading ftb_mortgages:', err?.message || err);
       } finally {
         setLoading(false);
       }
     },
-    [effectiveUser, page, pageSize, debouncedSearch, activeBranchId, activeBranchName]
+    [
+      effectiveUser,
+      page,
+      pageSize,
+      debouncedSearch,
+      filterMonth,
+      filterYear,
+      dateFrom,
+      dateTo,
+      activeBranchId,
+      activeBranchName,
+    ]
   );
 
   useEffect(() => {
@@ -175,8 +243,265 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     }
   };
 
+  const fetchFilteredFtbRecords = useCallback(async (): Promise<FtbMortgageRecord[]> => {
+    const allRecords = await FtbMortgageService.fetchFtbMortgages(effectiveUser, {
+      branchId: activeBranchId,
+      branchName: activeBranchName,
+      forceRefresh: false,
+    });
+
+    const needle = (debouncedSearch || searchQuery.trim()).toLowerCase();
+    return allRecords.filter((rec) => {
+      if (
+        !matchesMortgagePeriodFilters(rec, {
+          month: filterMonth,
+          year: filterYear,
+          dateFrom,
+          dateTo,
+        })
+      ) {
+        return false;
+      }
+      if (!needle) return true;
+      const haystack = [
+        rec.prn,
+        rec.borrower_name,
+        rec.bank_branch_station,
+        rec.firm_branch_station,
+        rec.branch_name,
+        rec.property_description,
+        rec.status,
+        rec.month_sheet,
+        rec.record_year,
+        rec.comments,
+      ]
+        .map((v) => String(v || '').toLowerCase())
+        .join(' ');
+      return haystack.includes(needle);
+    });
+  }, [
+    effectiveUser,
+    activeBranchId,
+    activeBranchName,
+    debouncedSearch,
+    searchQuery,
+    filterMonth,
+    filterYear,
+    dateFrom,
+    dateTo,
+  ]);
+
+  const handleOpenReport = async () => {
+    setReportLoading(true);
+    try {
+      const matching = await fetchFilteredFtbRecords();
+      if (matching.length === 0) {
+        showCleanMessage('No Finance Trust records match the selected filters for this report.', 'warning');
+        return;
+      }
+      setReportRecords(matching);
+      setIsReportOpen(true);
+    } catch (err: any) {
+      console.error('[FtbWorkspace] Report load failed:', err);
+      showCleanMessage(err?.message || 'Failed to generate Finance Trust report.', 'warning');
+    } finally {
+      setReportLoading(false);
+    }
+  };
+
+  const handleExportExcel = async (overrideRows?: FtbMortgageRecord[]) => {
+    setExporting(true);
+    try {
+      const rowsToExport = overrideRows || (await fetchFilteredFtbRecords());
+      if (rowsToExport.length === 0) {
+        showCleanMessage('No Finance Trust records available to export for the active filters.', 'warning');
+        return;
+      }
+
+      const headers = [
+        'Date of Instruction',
+        'PRN',
+        'Borrower Name',
+        'Property Description',
+        'Bank Branch Station',
+        'MK Firm Branch',
+        'Loan Amount',
+        'Stamp Duty',
+        'Extra Copies',
+        'Registration Fee',
+        'Other Fees',
+        'Bank Charges',
+        'Transport',
+        'Total Disbursements',
+        'Legal Fees',
+        'VAT 18%',
+        'Grand Total',
+        'Date of Payment',
+        'Date of Return',
+        'Status',
+        'Month Sheet',
+        'Record Year',
+        'Comments',
+      ];
+
+      const sheetData: any[][] = [
+        headers,
+        ...rowsToExport.map((rec) => {
+          const period = getRecordDerivedPeriod(rec);
+          const instructionDate = formatDateShort(rec.date_of_instruction || rec.date_of_receipt);
+          return [
+            instructionDate === '-' ? '' : instructionDate,
+            String(rec.prn || ''),
+            String(rec.borrower_name || ''),
+            String(rec.property_description || ''),
+            String(rec.bank_branch_station || ''),
+            String(rec.firm_branch_station || rec.branch_name || ''),
+            Number(rec.loan_amount || 0),
+            Number(rec.stamp_duty || 0),
+            Number(rec.extra_copies || 0),
+            Number(rec.registration_fee || 0),
+            Number(rec.other_fees || 0),
+            Number(rec.bank_charges || 0),
+            Number(rec.transport || 0),
+            Number(rec.total_disbursements || 0),
+            Number(rec.legal_fees || 0),
+            Number(rec.vat_18 || 0),
+            Number(rec.grand_total || 0),
+            formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
+            formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
+            String(rec.status || 'Active'),
+            period.month_sheet || String(rec.month_sheet || ''),
+            period.record_year || rec.record_year || '',
+            String(rec.comments || ''),
+          ];
+        }),
+      ];
+
+      const ws = XLSX.utils.aoa_to_sheet(sheetData);
+      for (let r = 1; r < sheetData.length; r++) {
+        const cellAddr = XLSX.utils.encode_cell({ r, c: 1 });
+        if (ws[cellAddr]) {
+          ws[cellAddr].t = 's';
+          ws[cellAddr].z = '@';
+          ws[cellAddr].v = String(sheetData[r][1] ?? '');
+        }
+      }
+
+      ws['!cols'] = [
+        { wch: 16 },
+        { wch: 22 },
+        { wch: 28 },
+        { wch: 30 },
+        { wch: 20 },
+        { wch: 22 },
+        { wch: 16 },
+        { wch: 14 },
+        { wch: 14 },
+        { wch: 16 },
+        { wch: 14 },
+        { wch: 14 },
+        { wch: 14 },
+        { wch: 18 },
+        { wch: 16 },
+        { wch: 14 },
+        { wch: 16 },
+        { wch: 16 },
+        { wch: 16 },
+        { wch: 16 },
+        { wch: 14 },
+        { wch: 12 },
+        { wch: 30 },
+      ];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'FTB Mortgages');
+      const stamp = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(wb, `FTB_Mortgages_${stamp}.xlsx`);
+      showCleanMessage(
+        `Exported ${rowsToExport.length.toLocaleString()} Finance Trust record(s) to Excel.`,
+        'success'
+      );
+    } catch (err: any) {
+      console.error('[FtbWorkspace] Excel export failed:', err);
+      showCleanMessage(err?.message || 'Failed to export Finance Trust register.', 'warning');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportReportCsv = () => {
+    if (reportRecords.length === 0) return;
+    const headers = [
+      'Date of Instruction',
+      'Period',
+      'PRN',
+      'Borrower Name',
+      'Property Description',
+      'Bank Branch',
+      'MK Firm Branch',
+      'Loan Amount (UGX)',
+      'Total Disbursements (UGX)',
+      'Legal Fees (UGX)',
+      'VAT 18% (UGX)',
+      'Grand Total (UGX)',
+      'Status',
+      'Date of Payment',
+      'Date of Return',
+      'Comments',
+    ];
+    const rows = reportRecords.map((rec) => {
+      const period = getRecordDerivedPeriod(rec);
+      const instr = formatDateShort(rec.date_of_instruction || rec.date_of_receipt);
+      return [
+        instr === '-' ? '' : instr,
+        [period.month_sheet || rec.month_sheet, period.record_year || rec.record_year].filter(Boolean).join(' '),
+        String(rec.prn || ''),
+        String(rec.borrower_name || ''),
+        String(rec.property_description || ''),
+        String(rec.bank_branch_station || ''),
+        String(rec.firm_branch_station || rec.branch_name || ''),
+        Number(rec.loan_amount || 0),
+        Number(rec.total_disbursements || 0),
+        Number(rec.legal_fees || 0),
+        Number(rec.vat_18 || 0),
+        Number(rec.grand_total || 0),
+        String(rec.status || 'Active'),
+        formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
+        formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
+        String(rec.comments || ''),
+      ];
+    });
+    const csvContent = [headers, ...rows]
+      .map((line) => line.map((cell) => escapeCsvCell(cell)).join(','))
+      .join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `FTB_Report_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const reportSummary = useMemo(() => {
+    return reportRecords.reduce(
+      (acc, rec) => {
+        acc.loan += Number(rec.loan_amount || 0);
+        acc.disbursements += Number(rec.total_disbursements || 0);
+        acc.legalFees += Number(rec.legal_fees || 0);
+        acc.vat += Number(rec.vat_18 || 0);
+        acc.grandTotal += Number(rec.grand_total || 0);
+        return acc;
+      },
+      { loan: 0, disbursements: 0, legalFees: 0, vat: 0, grandTotal: 0 }
+    );
+  }, [reportRecords]);
+
   return (
-    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5 w-full min-w-0">
+    <>
+    <div className={`${isReportOpen ? 'no-print ' : ''}p-4 sm:p-6 max-w-7xl mx-auto space-y-5 w-full min-w-0`}>
       {/* Header */}
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-white dark:bg-[#1D232A] p-5 sm:p-6 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] w-full min-w-0">
         <div className="flex flex-wrap items-center gap-3 sm:gap-4 min-w-0">
@@ -224,6 +549,34 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
               </span>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={handleOpenReport}
+            disabled={reportLoading || loading || totalCount === 0}
+            className="px-3.5 py-2 border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            {reportLoading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Printer className="w-3.5 h-3.5" />
+            )}
+            <span>Generate Report</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExportExcel()}
+            disabled={exporting || loading || totalCount === 0}
+            className="px-3.5 py-2 border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            {exporting ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>Export Excel</span>
+          </button>
 
           {canMutate && (
             <>
@@ -286,25 +639,89 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Search Bar */}
-      {(totalCount > 0 || records.length > 0 || searchQuery.trim().length > 0) && (
-        <div className="bg-white dark:bg-[#1D232A] p-3.5 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] flex items-center gap-2.5">
-          <Search className="w-4 h-4 text-slate-400 shrink-0" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search Finance Trust register by PRN, Borrower Name, Bank Branch, Property, or Status..."
-            className="w-full bg-transparent text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-slate-400 focus:outline-none"
-          />
-          {searchQuery && (
+      {/* Search & Period Filters */}
+      {(totalCount > 0 || records.length > 0 || hasActiveFilters) && (
+        <div className="bg-white dark:bg-[#1D232A] p-3.5 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2 flex-1 min-w-[220px] bg-[#F5F6F7] dark:bg-[#171C22] px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742]">
+            <Search className="w-4 h-4 text-slate-400 shrink-0" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search PRN, Borrower Name, Bank Branch, Property, or Status..."
+              className="w-full bg-transparent text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-slate-400 focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <select
+            aria-label="Filter by month"
+            value={filterMonth}
+            onChange={(e) => setFilterMonth(e.target.value)}
+            className="bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2.5 py-1.5 text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+          >
+            <option value="">All Months</option>
+            {CANONICAL_MONTHS.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by year"
+            value={filterYear}
+            onChange={(e) => setFilterYear(e.target.value)}
+            className="bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2.5 py-1.5 text-xs font-mono tabular-nums font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+          >
+            <option value="">All Years</option>
+            {availableYears.map((y) => (
+              <option key={y} value={String(y)}>
+                {y}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap">
+              Dates:
+            </span>
+            <input
+              type="date"
+              aria-label="Filter from instruction date"
+              title="Instruction Date From"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2 py-1 text-xs font-mono tabular-nums text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+            />
+            <span className="text-[#556B82] dark:text-[#8A9DB2]">–</span>
+            <input
+              type="date"
+              aria-label="Filter to instruction date"
+              title="Instruction Date To"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2 py-1 text-xs font-mono tabular-nums text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+            />
+          </div>
+
+          {hasActiveFilters && (
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1"
-              aria-label="Clear search"
+              onClick={resetFilters}
+              className="px-2.5 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3 h-3" />
+              <span>Reset</span>
             </button>
           )}
         </div>
@@ -323,15 +740,25 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
               <Database className="w-5 h-5" />
             </div>
             <h2 className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-              {records.length === 0
+              {!hasActiveFilters
                 ? 'No Finance Trust Bank Records Yet'
                 : 'No Matching Finance Trust Records'}
             </h2>
             <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] max-w-lg mx-auto leading-relaxed">
-              {records.length === 0
+              {!hasActiveFilters
                 ? `Click "+ Add Mortgage File" to create a Finance Trust Bank record in the dedicated ${FTB_MORTGAGES_COLLECTION} register.`
-                : 'Try adjusting your search query to locate the Finance Trust record by PRN or borrower name.'}
+                : 'Try adjusting your Month, Year, Dates, or Search filters to view matching Finance Trust records.'}
             </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Filters</span>
+              </button>
+            )}
           </div>
         ) : (
           <>
@@ -520,7 +947,6 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       {canMutate && isAddOpen && (
         <FtbMortgageFormModal
           key="ftb-add"
-          defaultMonth={MONTHS[new Date().getMonth()]}
           currentUser={currentUser}
           onClose={() => setIsAddOpen(false)}
           onSuccess={(savedRecord, meta) => {
@@ -574,8 +1000,6 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       {/* Independent FTB Excel Import Modal */}
       {canMutate && isImportOpen && (
         <FtbImportExcelModal
-          defaultMonth={MONTHS[new Date().getMonth()]}
-          defaultYear={new Date().getFullYear()}
           initialFile={selectedImportFile}
           currentUser={effectiveUser}
           userPermissions={userPermissions}
@@ -598,6 +1022,194 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         />
       )}
     </div>
+
+    {isReportOpen && (
+      <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto print:static print:bg-white print:p-0 print:block print:overflow-visible">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden print:shadow-none print:border-none print:max-w-none print:max-h-none print:overflow-visible">
+          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4 bg-slate-50 dark:bg-slate-900 print:bg-white">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+                MK Advocates · Mortgage Register Report
+              </p>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                Finance Trust Bank (FTB) Report
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                {formatActivePeriodSummary({
+                  month: filterMonth,
+                  year: filterYear,
+                  dateFrom,
+                  dateTo,
+                  search: debouncedSearch || searchQuery.trim(),
+                })}
+                {activeBranchId !== 'all' && activeBranchName ? ` · Branch: ${activeBranchName}` : ''}
+                {` · Generated: ${new Date().toLocaleDateString()}`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsReportOpen(false)}
+              className="no-print text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-slate-800 transition cursor-pointer"
+              aria-label="Close report"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="p-6 space-y-5 overflow-y-auto flex-1 print:overflow-visible">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  Matching Records
+                </span>
+                <span className="text-sm font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
+                  {reportRecords.length.toLocaleString()}
+                </span>
+              </div>
+              {canViewPortfolioValue && (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                    Total Loan Value
+                  </span>
+                  <span className="text-sm font-bold text-blue-700 dark:text-blue-400 font-mono tabular-nums">
+                    {`UGX ${reportSummary.loan.toLocaleString()}`}
+                  </span>
+                </div>
+              )}
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  Disbursements
+                </span>
+                <span className="text-sm font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
+                  {`UGX ${reportSummary.disbursements.toLocaleString()}`}
+                </span>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  Legal Fees
+                </span>
+                <span className="text-sm font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
+                  {`UGX ${reportSummary.legalFees.toLocaleString()}`}
+                </span>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  VAT 18%
+                </span>
+                <span className="text-sm font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
+                  {`UGX ${reportSummary.vat.toLocaleString()}`}
+                </span>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  Grand Total
+                </span>
+                <span className="text-sm font-bold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
+                  {`UGX ${reportSummary.grandTotal.toLocaleString()}`}
+                </span>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl print:overflow-visible">
+              <table className="w-full text-left text-[11px] border-collapse">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                  <tr>
+                    <th className="py-2.5 px-3 font-semibold text-left">Date</th>
+                    <th className="py-2.5 px-3 font-semibold text-left">Period</th>
+                    <th className="py-2.5 px-3 font-semibold text-left">PRN</th>
+                    <th className="py-2.5 px-3 font-semibold text-left">Borrower &amp; Description</th>
+                    <th className="py-2.5 px-3 font-semibold text-left">Bank / Firm Branch</th>
+                    <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Loan Amount</th>
+                    <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Grand Total</th>
+                    <th className="py-2.5 px-3 font-semibold text-left">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
+                  {reportRecords.map((rec) => {
+                    const period = getRecordDerivedPeriod(rec);
+                    const prnParts = splitFtbPrns(rec.prn);
+                    return (
+                      <tr key={`rep-${rec.id}`}>
+                        <td className="py-2 px-3 align-top font-mono tabular-nums whitespace-nowrap">
+                          {formatDateShort(rec.date_of_instruction || rec.date_of_receipt)}
+                        </td>
+                        <td className="py-2 px-3 align-top font-mono tabular-nums whitespace-nowrap">
+                          {[period.month_sheet || rec.month_sheet, period.record_year || rec.record_year]
+                            .filter(Boolean)
+                            .join(' ') || '-'}
+                        </td>
+                        <td className="py-2 px-3 align-top font-mono tabular-nums whitespace-normal break-words max-w-[160px]">
+                          {prnParts.length > 0 ? prnParts.join(' / ') : '-'}
+                        </td>
+                        <td className="py-2 px-3 align-top whitespace-normal break-words max-w-[240px]">
+                          <div className="font-semibold">{rec.borrower_name || '-'}</div>
+                          {rec.property_description && (
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              {rec.property_description}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 align-top whitespace-normal break-words max-w-[160px]">
+                          <div>{rec.bank_branch_station || '-'}</div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {rec.firm_branch_station || rec.branch_name || '-'}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3 align-top text-right font-mono tabular-nums whitespace-nowrap">
+                          {formatUgx(rec.loan_amount)}
+                        </td>
+                        <td className="py-2 px-3 align-top text-right font-mono tabular-nums font-semibold whitespace-nowrap">
+                          {formatUgx(rec.grand_total)}
+                        </td>
+                        <td className="py-2 px-3 align-top whitespace-normal">
+                          {rec.status || 'Active'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="no-print px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={handleExportReportCsv}
+              className="px-3.5 py-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportExcel(reportRecords)}
+              disabled={exporting}
+              className="px-3.5 py-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export Excel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="px-4 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Print Report</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsReportOpen(false)}
+              className="px-3.5 py-2 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-xs font-medium transition cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 };
 

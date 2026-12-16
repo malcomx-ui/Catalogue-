@@ -5536,13 +5536,172 @@ function normalizeServerFtbStatus(rawStatus?: any, hasReturnDate = false): strin
   return hasReturnDate ? 'Completed' : 'Active';
 }
 
+const SERVER_CANONICAL_MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+function normalizeServerCanonicalMonthName(raw?: any): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const idx = Math.trunc(raw);
+    return idx >= 1 && idx <= 12 ? SERVER_CANONICAL_MONTHS[idx - 1] : '';
+  }
+  const clean = String(raw).trim().toLowerCase();
+  if (!clean) return '';
+  if (/^\d{1,2}$/.test(clean)) {
+    const idx = Number(clean);
+    return idx >= 1 && idx <= 12 ? SERVER_CANONICAL_MONTHS[idx - 1] : '';
+  }
+  const exact = SERVER_CANONICAL_MONTHS.find((m) => m.toLowerCase() === clean);
+  if (exact) return exact;
+  const prefix3 = clean.slice(0, 3);
+  return SERVER_CANONICAL_MONTHS.find((m) => m.toLowerCase().startsWith(prefix3)) || '';
+}
+
+function parseServerMortgageIsoDate(raw?: any): string {
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${raw.getFullYear()}-${pad(raw.getMonth() + 1)}-${pad(raw.getDate())}`;
+  }
+  const str = String(raw).replace(/\u00a0/g, ' ').trim();
+  if (!str) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const ymd = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/);
+  if (ymd) {
+    const y = Number(ymd[1]);
+    const m = Number(ymd[2]);
+    const d = Number(ymd[3]);
+    if (y >= 1900 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${pad(m)}-${pad(d)}`;
+    }
+  }
+  const dmy = str.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:\s.*)?$/);
+  if (dmy) {
+    const first = Number(dmy[1]);
+    const second = Number(dmy[2]);
+    let y = Number(dmy[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    if (y >= 1900 && y <= 2100) {
+      if (second >= 1 && second <= 12 && first >= 1 && first <= 31) {
+        return `${y}-${pad(second)}-${pad(first)}`;
+      }
+      if (first >= 1 && first <= 12 && second >= 1 && second <= 31) {
+        return `${y}-${pad(first)}-${pad(second)}`;
+      }
+    }
+  }
+  const parsed = new Date(str);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    if (y >= 1900 && y <= 2100) {
+      return `${y}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`;
+    }
+  }
+  return '';
+}
+
+function deriveServerMortgagePeriod(
+  dateOfInstruction?: any,
+  fallbackDate?: any,
+  existingMonth?: any,
+  existingYear?: any
+): { month_sheet: string; record_year: number | undefined; isoDate: string } {
+  const isoDate =
+    parseServerMortgageIsoDate(dateOfInstruction) || parseServerMortgageIsoDate(fallbackDate);
+  if (isoDate) {
+    const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) {
+      const y = Number(m[1]);
+      const monthIdx = Number(m[2]);
+      return {
+        month_sheet: monthIdx >= 1 && monthIdx <= 12 ? SERVER_CANONICAL_MONTHS[monthIdx - 1] : '',
+        record_year: Number.isFinite(y) ? y : undefined,
+        isoDate,
+      };
+    }
+  }
+  const fallbackYear = Number(existingYear);
+  return {
+    month_sheet: normalizeServerCanonicalMonthName(existingMonth),
+    record_year:
+      Number.isFinite(fallbackYear) && fallbackYear >= 1900 ? fallbackYear : undefined,
+    isoDate: '',
+  };
+}
+
+function filterServerMortgageRecordsByPeriod(
+  records: Array<Record<string, any>>,
+  query: Record<string, any>
+): { filtered: Array<Record<string, any>>; availableYears: number[] } {
+  const yearsSet = new Set<number>();
+  const currentYear = new Date().getFullYear();
+  for (let y = currentYear; y >= Math.max(2019, currentYear - 6); y -= 1) {
+    yearsSet.add(y);
+  }
+  records.forEach((rec) => {
+    const p = deriveServerMortgagePeriod(
+      rec.date_of_instruction,
+      rec.date_of_receipt,
+      rec.month_sheet,
+      rec.record_year
+    );
+    if (p.record_year && p.record_year >= 1990 && p.record_year <= 2100) {
+      yearsSet.add(p.record_year);
+    }
+  });
+
+  const targetYearRaw = query.record_year ?? query.year ?? '';
+  const targetYear =
+    String(targetYearRaw).trim() !== '' ? Number(targetYearRaw) : NaN;
+  const targetMonth = normalizeServerCanonicalMonthName(query.month ?? query.month_sheet ?? '');
+  const dateFrom = parseServerMortgageIsoDate(query.dateFrom ?? query.date_from);
+  const dateTo = parseServerMortgageIsoDate(query.dateTo ?? query.date_to);
+
+  const filtered = records.filter((rec) => {
+    const p = deriveServerMortgagePeriod(
+      rec.date_of_instruction,
+      rec.date_of_receipt,
+      rec.month_sheet,
+      rec.record_year
+    );
+    if (Number.isFinite(targetYear) && targetYear > 0) {
+      if (!p.record_year || Number(p.record_year) !== targetYear) return false;
+    }
+    if (targetMonth) {
+      if (!p.month_sheet || p.month_sheet.toLowerCase() !== targetMonth.toLowerCase()) {
+        return false;
+      }
+    }
+    if (dateFrom || dateTo) {
+      if (!p.isoDate) return false;
+      if (dateFrom && p.isoDate < dateFrom) return false;
+      if (dateTo && p.isoDate > dateTo) return false;
+    }
+    return true;
+  });
+
+  return {
+    filtered,
+    availableYears: Array.from(yearsSet).sort((a, b) => b - a),
+  };
+}
+
 function normalizeServerFtbRecord(raw: any): Record<string, any> {
   const meta = parseServerFtbMeta(raw?.metadata);
   const created = raw?.created_at || raw?.created || new Date().toISOString();
   const updated = raw?.updated_at || raw?.updated || created;
-  const yearVal =
-    Number(raw?.record_year ?? meta.record_year) ||
-    (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
   const dateOfReturn = String(raw?.date_of_return ?? meta.date_of_return ?? '').trim();
   const stampDuty = toServerFtbNum(raw?.stamp_duty ?? meta.stamp_duty);
@@ -5585,6 +5744,15 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
   const dateOfReceipt = String(
     raw?.date_of_receipt ?? meta.date_of_receipt ?? dateOfInstruction
   ).trim();
+  const derivedPeriod = deriveServerMortgagePeriod(
+    dateOfInstruction,
+    dateOfReceipt,
+    raw?.month_sheet ?? meta.month_sheet,
+    raw?.record_year ?? meta.record_year
+  );
+  const yearVal =
+    derivedPeriod.record_year ||
+    (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
   return {
     ...meta,
@@ -5593,7 +5761,7 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     bank_name: FTB_CANONICAL_BANK,
     client_bank_name: FTB_CANONICAL_BANK,
     record_year: yearVal,
-    month_sheet: String(raw?.month_sheet ?? meta.month_sheet ?? '').trim(),
+    month_sheet: derivedPeriod.month_sheet,
     date_of_instruction: dateOfInstruction,
     date_of_receipt: dateOfReceipt,
     bank_branch_station: String(raw?.bank_branch_station ?? meta.bank_branch_station ?? '').trim(),
@@ -6046,15 +6214,13 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
         });
     }
 
-    const { record_year, search } = req.query;
-    let filtered = list.map((item) => normalizeServerFtbRecord(item));
-
-    if (record_year && String(record_year).trim() !== '') {
-      const targetYear = Number(record_year);
-      if (Number.isFinite(targetYear)) {
-        filtered = filtered.filter((m) => !m.record_year || Number(m.record_year) === targetYear);
-      }
-    }
+    const { search } = req.query;
+    const normalizedAll = list.map((item) => normalizeServerFtbRecord(item));
+    const { filtered: periodFiltered, availableYears } = filterServerMortgageRecordsByPeriod(
+      normalizedAll,
+      req.query as Record<string, any>
+    );
+    let filtered = periodFiltered;
 
     if (search && String(search).trim()) {
       const q = String(search).trim().toLowerCase();
@@ -6067,6 +6233,8 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
           rec.branch_name,
           rec.property_description,
           rec.status,
+          rec.month_sheet,
+          rec.record_year,
         ].some((v) => String(v || '').toLowerCase().includes(q))
       );
     }
@@ -6093,7 +6261,7 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
         page: safePage,
         limit: safeLimit,
         totalPages: Math.max(1, Math.ceil(filtered.length / safeLimit)),
-        summary: { totalCount: filtered.length, totalLoan },
+        summary: { totalCount: filtered.length, totalLoan, availableYears },
         collection: FTB_PB_COLLECTION,
       });
     }
@@ -6102,7 +6270,7 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
       success: true,
       data: filtered,
       total: filtered.length,
-      summary: { totalCount: filtered.length, totalLoan },
+      summary: { totalCount: filtered.length, totalLoan, availableYears },
       collection: FTB_PB_COLLECTION,
     });
   } catch (err: any) {
@@ -6139,6 +6307,12 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
         : resolveCanonicalBranch(verified.branchId, verified.branchName);
 
     const now = new Date().toISOString();
+    const derivedPostPeriod = deriveServerMortgagePeriod(
+      payload.date_of_instruction ?? payload.date_of_instructions ?? payload.instruction_date,
+      payload.date_of_receipt,
+      payload.month_sheet,
+      payload.record_year
+    );
     let record = normalizeServerFtbRecord({
       ...payload,
       id: payload.id || `ftb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -6147,7 +6321,8 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
       branch_id: targetBranch.id,
       branch_name: incomingBranchName || targetBranch.name,
       firm_branch_station: incomingBranchName || targetBranch.name,
-      record_year: Number(payload.record_year) || new Date().getFullYear(),
+      month_sheet: derivedPostPeriod.month_sheet,
+      record_year: derivedPostPeriod.record_year || new Date().getFullYear(),
       created_at: payload.created_at || now,
       updated_at: now,
     });
@@ -6460,6 +6635,12 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
           cleanSource.date_of_receipt ??
           ''
       ).trim();
+      const derivedBatchPeriod = deriveServerMortgagePeriod(
+        resolvedDateInstruction,
+        cleanSource.date_of_receipt,
+        cleanSource.month_sheet,
+        cleanSource.record_year
+      );
 
       let rec = normalizeServerFtbRecord({
         ...cleanSource,
@@ -6474,7 +6655,8 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
         branch_name: resolvedBranchName,
         firm_branch_station: String(cleanSource.firm_branch_station || resolvedBranchName).trim(),
         status: normalizeServerFtbStatus(cleanSource.status, Boolean(cleanSource.date_of_return)),
-        record_year: Number(cleanSource.record_year) || new Date().getFullYear(),
+        month_sheet: derivedBatchPeriod.month_sheet,
+        record_year: derivedBatchPeriod.record_year || new Date().getFullYear(),
         created_at: cleanSource.created_at || now,
         updated_at: now,
       });
@@ -6705,9 +6887,6 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
   const bsd = parseServerOpbMeta(raw?.bank_specific_data || meta.bank_specific_data);
   const created = raw?.created_at || raw?.created || new Date().toISOString();
   const updated = raw?.updated_at || raw?.updated || created;
-  const yearVal =
-    Number(raw?.record_year ?? meta.record_year) ||
-    (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
   const dateOfReturn = String(raw?.date_of_return ?? meta.date_of_return ?? '').trim();
   const dateOfPayment = String(raw?.date_of_payment ?? meta.date_of_payment ?? '').trim();
@@ -6768,6 +6947,15 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
   const dateOfReceipt = String(
     raw?.date_of_receipt ?? meta.date_of_receipt ?? dateOfInstruction
   ).trim();
+  const derivedPeriod = deriveServerMortgagePeriod(
+    dateOfInstruction,
+    dateOfReceipt,
+    raw?.month_sheet ?? meta.month_sheet,
+    raw?.record_year ?? meta.record_year
+  );
+  const yearVal =
+    derivedPeriod.record_year ||
+    (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
   const { statutory_disbursements: _ignoredStat, ...restRaw } = raw || {};
   const { statutory_disbursements: _ignoredMetaStat, ...cleanMeta } = meta;
@@ -6779,7 +6967,7 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     bank_name: OPB_CANONICAL_BANK,
     client_bank_name: OPB_CANONICAL_BANK,
     record_year: yearVal,
-    month_sheet: String(raw?.month_sheet ?? meta.month_sheet ?? '').trim(),
+    month_sheet: derivedPeriod.month_sheet,
     date_of_instruction: dateOfInstruction,
     date_of_receipt: dateOfReceipt,
     bank_branch_station: String(raw?.bank_branch_station ?? meta.bank_branch_station ?? '').trim(),
@@ -7240,15 +7428,13 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
         });
     }
 
-    const { record_year, search } = req.query;
-    let filtered = list.map((item) => normalizeServerOpbRecord(item));
-
-    if (record_year && String(record_year).trim() !== '') {
-      const targetYear = Number(record_year);
-      if (Number.isFinite(targetYear)) {
-        filtered = filtered.filter((m) => !m.record_year || Number(m.record_year) === targetYear);
-      }
-    }
+    const { search } = req.query;
+    const normalizedAll = list.map((item) => normalizeServerOpbRecord(item));
+    const { filtered: periodFiltered, availableYears } = filterServerMortgageRecordsByPeriod(
+      normalizedAll,
+      req.query as Record<string, any>
+    );
+    let filtered = periodFiltered;
 
     if (search && String(search).trim()) {
       const q = String(search).trim().toLowerCase();
@@ -7262,6 +7448,8 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
           rec.branch_name,
           rec.property_description,
           rec.status_of_payment,
+          rec.month_sheet,
+          rec.record_year,
         ].some((v) => String(v || '').toLowerCase().includes(q))
       );
     }
@@ -7288,7 +7476,7 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
         page: safePage,
         limit: safeLimit,
         totalPages: Math.max(1, Math.ceil(filtered.length / safeLimit)),
-        summary: { totalCount: filtered.length, totalLoan },
+        summary: { totalCount: filtered.length, totalLoan, availableYears },
         collection: OPB_PB_COLLECTION,
       });
     }
@@ -7297,7 +7485,7 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
       success: true,
       data: filtered,
       total: filtered.length,
-      summary: { totalCount: filtered.length, totalLoan },
+      summary: { totalCount: filtered.length, totalLoan, availableYears },
       collection: OPB_PB_COLLECTION,
     });
   } catch (err: any) {
@@ -7334,6 +7522,12 @@ app.post('/api/opb-mortgages', async (req: Request, res: Response) => {
         : resolveCanonicalBranch(verified.branchId, verified.branchName);
 
     const now = new Date().toISOString();
+    const derivedOpbPostPeriod = deriveServerMortgagePeriod(
+      payload.date_of_instruction ?? payload.date_of_instructions ?? payload.instruction_date,
+      payload.date_of_receipt,
+      payload.month_sheet,
+      payload.record_year
+    );
     let record = normalizeServerOpbRecord({
       ...payload,
       id: payload.id || `opb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -7342,7 +7536,8 @@ app.post('/api/opb-mortgages', async (req: Request, res: Response) => {
       branch_id: targetBranch.id,
       branch_name: incomingBranchName || targetBranch.name,
       firm_branch_station: incomingBranchName || targetBranch.name,
-      record_year: Number(payload.record_year) || new Date().getFullYear(),
+      month_sheet: derivedOpbPostPeriod.month_sheet,
+      record_year: derivedOpbPostPeriod.record_year || new Date().getFullYear(),
       created_at: payload.created_at || now,
       updated_at: now,
     });
@@ -7654,6 +7849,12 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
           cleanSource.date_of_receipt ??
           ''
       ).trim();
+      const derivedOpbBatchPeriod = deriveServerMortgagePeriod(
+        resolvedDateInstruction,
+        cleanSource.date_of_receipt,
+        cleanSource.month_sheet,
+        cleanSource.record_year
+      );
 
       let rec = normalizeServerOpbRecord({
         ...cleanSource,
@@ -7667,7 +7868,8 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
         branch_id: branchMeta.id,
         branch_name: resolvedBranchName,
         firm_branch_station: String(cleanSource.firm_branch_station || resolvedBranchName).trim(),
-        record_year: Number(cleanSource.record_year) || new Date().getFullYear(),
+        month_sheet: derivedOpbBatchPeriod.month_sheet,
+        record_year: derivedOpbBatchPeriod.record_year || new Date().getFullYear(),
         created_at: cleanSource.created_at || now,
         updated_at: now,
       });

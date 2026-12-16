@@ -20,7 +20,8 @@ import {
   validateOpbRequiredFields,
   splitOpbPrns,
 } from '../../../services/opbMortgageService';
-import { MONTHS, DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
+import { DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
+import { derivePeriodFromInstructionDate } from '../../../utils/mortgagePeriod';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -141,8 +142,6 @@ function extractExactSheetRows(ws: XLSX.WorkSheet): any[][] {
 function extractOpbRecordsFromSheets(
   sheets: OpbSheetData[],
   options: {
-    monthSheet: string;
-    recordYear: number;
     sheetSelection: string;
     firmBranchStation: string;
     branchId: string;
@@ -435,9 +434,13 @@ function extractOpbRecordsFromSheets(
       );
 
       const rawYear = getVal(['Record Year', 'record_year', 'Year'], []);
-      const rowYear = Number(rawYear) || options.recordYear;
       const rawMonth = getVal(['Month Sheet', 'month_sheet', 'Month'], []);
-      const rowMonth = rawMonth ? String(rawMonth).trim() : options.monthSheet;
+      const derivedPeriod = derivePeriodFromInstructionDate(
+        dateOfInstruction,
+        dateOfInstruction,
+        rawMonth,
+        rawYear
+      );
 
       const rowTextJoined = row
         .map((c) => String(c ?? '').trim())
@@ -451,8 +454,8 @@ function extractOpbRecordsFromSheets(
       const baseRecord = {
         bank_name: OPB_BANK_NAME,
         client_bank_name: OPB_BANK_NAME,
-        record_year: rowYear,
-        month_sheet: rowMonth,
+        record_year: derivedPeriod.record_year,
+        month_sheet: derivedPeriod.month_sheet,
         source_sheet: sheet.sheetName,
         date_of_instruction: dateOfInstruction,
         date_of_receipt: dateOfInstruction,
@@ -514,18 +517,12 @@ function extractOpbRecordsFromSheets(
 }
 
 export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
-  defaultMonth,
-  defaultYear,
   initialFile = null,
   currentUser,
   userPermissions,
   onClose,
   onSuccess,
 }) => {
-  const initialMonth =
-    defaultMonth && MONTHS.includes(defaultMonth)
-      ? defaultMonth
-      : MONTHS[new Date().getMonth()];
 
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isGlobalAdmin = isUserAdmin(effectiveUser);
@@ -553,8 +550,6 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     return Array.from(map.values());
   }, [assignedBranchMeta]);
 
-  const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth);
-  const [recordYear, setRecordYear] = useState<number>(defaultYear || new Date().getFullYear());
   const [firmBranchStation, setFirmBranchStation] = useState<string>(() => assignedBranchMeta.name);
 
   const [fileName, setFileName] = useState<string>('');
@@ -580,8 +575,6 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       targetBranchName
     );
     return extractOpbRecordsFromSheets(sheets, {
-      monthSheet: selectedMonth,
-      recordYear: recordYear || new Date().getFullYear(),
       sheetSelection,
       firmBranchStation: targetBranchName || targetBranchMeta.name,
       branchId: targetBranchMeta.id,
@@ -591,8 +584,6 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     });
   }, [
     sheets,
-    selectedMonth,
-    recordYear,
     sheetSelection,
     firmBranchStation,
     assignedBranchMeta.id,
@@ -671,17 +662,8 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
 
         setSheets(extractedSheets);
 
-        const shortMonth = initialMonth.slice(0, 3).toLowerCase();
-        const fullMonth = initialMonth.toLowerCase();
-        const matchingSheet = extractedSheets.find((s) => {
-          const clean = s.sheetName.trim().toLowerCase();
-          return clean === fullMonth || clean === shortMonth || clean.includes(fullMonth);
-        });
-
         if (extractedSheets.length === 1) {
           setSheetSelection(extractedSheets[0].sheetName);
-        } else if (matchingSheet) {
-          setSheetSelection(matchingSheet.sheetName);
         } else {
           setSheetSelection('ALL');
         }
@@ -693,7 +675,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
         );
       }
     },
-    [initialMonth]
+    []
   );
 
   useEffect(() => {
@@ -764,7 +746,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
 
       if (result.success && result.cloudSaved && !result.failedCount) {
         setSuccessMsg(
-          `Successfully imported and synced ${result.count} Opportunity Bank record(s) to ${OPB_MORTGAGES_COLLECTION} (${selectedMonth} ${recordYear}).`
+          `Successfully imported and synced ${result.count} Opportunity Bank record(s) to ${OPB_MORTGAGES_COLLECTION} (periods derived from Date of Instruction).`
         );
         setTimeout(() => {
           onSuccess({
@@ -888,10 +870,10 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
             <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3">
               <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
                 <Building2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>1. Target OPB Collection &amp; Reporting Period</span>
+                <span>1. Target OPB Collection</span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Lending Bank
@@ -925,36 +907,11 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
 
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Target Month <span className="text-rose-500">*</span>
+                    Reporting Period
                   </label>
-                  <select
-                    value={selectedMonth}
-                    onChange={(e) => setSelectedMonth(e.target.value)}
-                    disabled={importing}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  >
-                    {MONTHS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Record Year <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={recordYear}
-                    onChange={(e) =>
-                      setRecordYear(parseInt(e.target.value, 10) || new Date().getFullYear())
-                    }
-                    disabled={importing}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold tabular-nums focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  />
+                  <div className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-600 dark:text-slate-300 font-medium">
+                    Auto-derived from Date of Instruction
+                  </div>
                 </div>
               </div>
             </div>
@@ -1011,7 +968,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                       <strong className="font-mono text-emerald-700 dark:text-emerald-400">
                         {OPB_MORTGAGES_COLLECTION}
                       </strong>{' '}
-                      · <strong className="text-blue-700 dark:text-blue-400">{selectedMonth} {recordYear}</strong>
+                      · <strong className="text-blue-700 dark:text-blue-400">Period derived per row from Date of Instruction</strong>
                     </span>
                   </div>
 
@@ -1086,6 +1043,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                         <tr className="divide-x divide-slate-200/60 dark:divide-slate-800">
                           <th className="py-2.5 px-3 font-semibold text-right align-top tabular-nums whitespace-nowrap">Row</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Date of Instruction</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Period (Auto)</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Client / Borrower Name *</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[135px]">PRN *</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">Bank Branch</th>
@@ -1131,6 +1089,9 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[130px]">
                                 {formattedInstr || '-'}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums text-blue-700 dark:text-blue-300 whitespace-nowrap">
+                                {[rec.month_sheet, rec.record_year].filter(Boolean).join(' ') || '-'}
                               </td>
                               <td
                                 className={`py-2.5 px-3.5 text-left align-top font-semibold whitespace-normal break-words max-w-[220px] ${

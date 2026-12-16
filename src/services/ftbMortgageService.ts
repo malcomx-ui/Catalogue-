@@ -5,7 +5,6 @@ import {
   formatPocketBaseError,
   safePbGetFullList,
   safePbGetPage,
-  escapePbFilterValue,
   isValidPocketBaseId,
   cachedPbRequest,
   invalidatePbCache,
@@ -22,6 +21,13 @@ import {
   hasCachedMortgageViewAccess,
 } from './mortgageAccessService';
 import { showCleanMessage } from '../utils/notification';
+import {
+  derivePeriodFromInstructionDate,
+  extractAvailableMortgageYears,
+  matchesMortgagePeriodFilters,
+  normalizeCanonicalMonthName,
+  parseInstructionIsoDate,
+} from '../utils/mortgagePeriod';
 
 async function ensureFtbViewAuthorized(effectiveUser: any): Promise<boolean> {
   if (!effectiveUser) return false;
@@ -302,9 +308,6 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
   const meta = parseMetaObj(raw?.metadata);
   const created = raw?.created_at || raw?.created || new Date().toISOString();
   const updated = raw?.updated_at || raw?.updated || created;
-  const yearVal =
-    Number(raw?.record_year ?? meta.record_year) ||
-    (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
   const dateOfReturn = String(raw?.date_of_return ?? meta.date_of_return ?? '').trim();
   const stampDuty = toNum(raw?.stamp_duty ?? meta.stamp_duty);
@@ -348,6 +351,15 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
   const dateOfReceipt = String(
     raw?.date_of_receipt ?? meta.date_of_receipt ?? dateOfInstruction
   ).trim();
+  const derivedPeriod = derivePeriodFromInstructionDate(
+    dateOfInstruction,
+    dateOfReceipt,
+    raw?.month_sheet ?? meta.month_sheet,
+    raw?.record_year ?? meta.record_year
+  );
+  const yearVal =
+    derivedPeriod.record_year ||
+    (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
   return {
     ...meta,
@@ -356,7 +368,7 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     bank_name: FTB_BANK_NAME,
     client_bank_name: FTB_BANK_NAME,
     record_year: yearVal,
-    month_sheet: String(raw?.month_sheet ?? meta.month_sheet ?? '').trim(),
+    month_sheet: derivedPeriod.month_sheet,
     date_of_instruction: dateOfInstruction,
     date_of_receipt: dateOfReceipt,
     bank_branch_station: String(raw?.bank_branch_station ?? meta.bank_branch_station ?? '').trim(),
@@ -608,6 +620,10 @@ export const FtbMortgageService = {
       page?: number;
       pageSize?: number;
       search?: string;
+      month?: string;
+      year?: string | number;
+      dateFrom?: string;
+      dateTo?: string;
       branchId?: string;
       branchName?: string;
       forceRefresh?: boolean;
@@ -618,13 +634,24 @@ export const FtbMortgageService = {
     page: number;
     pageSize: number;
     totalLoan: number;
+    availableYears?: number[];
   }> {
     const effectiveUser = getEffectiveUser(userProfile);
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
     const safePage = Math.max(1, Math.floor(Number(options?.page) || 1));
     const safePageSize = Math.max(1, Math.min(100, Math.floor(Number(options?.pageSize) || 25)));
     const searchQ = String(options?.search || '').trim();
-    const cacheKey = `ftb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}`;
+    const monthFilter = normalizeCanonicalMonthName(options?.month);
+    const yearFilter =
+      options?.year !== undefined && options?.year !== null && String(options.year).trim() !== ''
+        ? String(options.year).trim()
+        : '';
+    const dateFromFilter = parseInstructionIsoDate(options?.dateFrom);
+    const dateToFilter = parseInstructionIsoDate(options?.dateTo);
+    const hasFilter = Boolean(
+      searchQ || monthFilter || yearFilter || dateFromFilter || dateToFilter
+    );
+    const cacheKey = `ftb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -636,6 +663,7 @@ export const FtbMortgageService = {
             page: safePage,
             pageSize: safePageSize,
             totalLoan: 0,
+            availableYears: [],
           };
         }
         if (options?.forceRefresh) {
@@ -647,6 +675,7 @@ export const FtbMortgageService = {
         let apiRows: FtbMortgageRecord[] = [];
         let apiTotal = 0;
         let apiTotalLoan = 0;
+        let apiAvailableYears: number[] | undefined;
 
         const apiPromise = (async () => {
           try {
@@ -657,6 +686,10 @@ export const FtbMortgageService = {
             });
             if (options?.forceRefresh) params.set('sync', '1');
             if (searchQ) params.set('search', searchQ);
+            if (monthFilter) params.set('month', monthFilter);
+            if (yearFilter) params.set('record_year', yearFilter);
+            if (dateFromFilter) params.set('dateFrom', dateFromFilter);
+            if (dateToFilter) params.set('dateTo', dateToFilter);
             const res = await fetch(`${FTB_MORTGAGES_API_BASE}?${params.toString()}`, {
               headers: authHeaders,
             });
@@ -668,6 +701,11 @@ export const FtbMortgageService = {
                 apiRows = json.data.map(normalizeFtbRecord);
                 apiTotal = Number(json.total ?? apiRows.length) || 0;
                 apiTotalLoan = Number(json.summary?.totalLoan ?? 0) || 0;
+                if (Array.isArray(json.summary?.availableYears)) {
+                  apiAvailableYears = json.summary.availableYears
+                    .map((y: any) => Number(y))
+                    .filter((y: number) => Number.isFinite(y));
+                }
               }
             }
           } catch {
@@ -677,17 +715,11 @@ export const FtbMortgageService = {
 
         let pbItems: FtbMortgageRecord[] = [];
         let pbTotal = 0;
-        const safeSearch = searchQ ? escapePbFilterValue(searchQ) : '';
-        const pbFilter =
-          safeSearch && !apiOk
-            ? `(prn~"${safeSearch}" || borrower_name~"${safeSearch}" || bank_branch_station~"${safeSearch}" || status~"${safeSearch}")`
-            : undefined;
 
         const pbPromise =
-          !searchQ && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)
+          !hasFilter && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)
             ? safePbGetPage<any>(FTB_MORTGAGES_COLLECTION, safePage, safePageSize, {
                 sort: '-created',
-                ...(pbFilter ? { filter: pbFilter } : {}),
                 skipCache: options?.forceRefresh,
               })
                 .then((res) => {
@@ -704,10 +736,21 @@ export const FtbMortgageService = {
 
         await Promise.all([apiPromise, pbPromise]);
 
-        if (searchQ && !apiOk) {
+        if (hasFilter && !apiOk) {
           const allRecords = await this.fetchFtbMortgages(userProfile, options);
           const qLower = searchQ.toLowerCase();
           const filtered = allRecords.filter((rec) => {
+            if (
+              !matchesMortgagePeriodFilters(rec, {
+                month: monthFilter,
+                year: yearFilter,
+                dateFrom: dateFromFilter,
+                dateTo: dateToFilter,
+              })
+            ) {
+              return false;
+            }
+            if (!qLower) return true;
             const normalizedPrns = splitFtbPrns(rec.prn).join(' ').toLowerCase();
             return (
               String(rec.prn || '').toLowerCase().includes(qLower) ||
@@ -730,15 +773,16 @@ export const FtbMortgageService = {
             page: safePage,
             pageSize: safePageSize,
             totalLoan,
+            availableYears: extractAvailableMortgageYears(allRecords),
           };
         }
 
         const byId = new Map<string, FtbMortgageRecord>();
-        if (apiOk && apiRows.length > 0) {
+        if (apiOk) {
           apiRows.forEach((item) => {
             if (item.id) byId.set(item.id, item);
           });
-          if (!searchQ && safePage === 1) {
+          if (!hasFilter && safePage === 1) {
             pbItems.forEach((item) => {
               if (item.id && !byId.has(item.id)) byId.set(item.id, item);
             });
@@ -747,7 +791,7 @@ export const FtbMortgageService = {
           pbItems.forEach((item) => {
             if (item.id) byId.set(item.id, item);
           });
-          if (!searchQ && safePage === 1) {
+          if (!hasFilter && safePage === 1) {
             readLocalFtbMortgages().forEach((item) => {
               const norm = normalizeFtbRecord(item);
               if (norm.id && !byId.has(norm.id)) byId.set(norm.id, norm);
@@ -759,13 +803,12 @@ export const FtbMortgageService = {
         const totalCount = apiOk
           ? Math.max(apiTotal, pageRows.length)
           : Math.max(pbTotal, pageRows.length);
-        const totalLoan =
-          apiOk && apiTotalLoan > 0
-            ? apiTotalLoan
-            : pageRows.reduce(
-                (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
-                0
-              );
+        const totalLoan = apiOk
+          ? apiTotalLoan
+          : pageRows.reduce(
+              (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
+              0
+            );
 
         return {
           data: pageRows,
@@ -773,6 +816,7 @@ export const FtbMortgageService = {
           page: safePage,
           pageSize: safePageSize,
           totalLoan,
+          availableYears: apiAvailableYears || extractAvailableMortgageYears(pageRows),
         };
       },
       12000,
@@ -856,6 +900,13 @@ export const FtbMortgageService = {
       return { success: false, error: validation.errors.join(' ') };
     }
 
+    const derivedPeriod = derivePeriodFromInstructionDate(
+      payload?.date_of_instruction ?? payload?.date_of_instructions ?? payload?.instruction_date,
+      payload?.date_of_receipt,
+      payload?.month_sheet,
+      payload?.record_year
+    );
+
     const prepared: Record<string, any> = {
       ...payload,
       bank_name: FTB_BANK_NAME,
@@ -866,7 +917,8 @@ export const FtbMortgageService = {
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
       status: normalizeFtbStatus(payload?.status, Boolean(payload?.date_of_return)),
-      record_year: Number(payload?.record_year) || new Date().getFullYear(),
+      month_sheet: derivedPeriod.month_sheet,
+      record_year: derivedPeriod.record_year || new Date().getFullYear(),
       created_at: payload?.created_at || new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -1185,6 +1237,12 @@ export const FtbMortgageService = {
       const resolvedDateInstruction = String(
         raw.date_of_instruction ?? raw.date_of_instructions ?? raw.instruction_date ?? raw.date_of_receipt ?? ''
       ).trim();
+      const derivedRowPeriod = derivePeriodFromInstructionDate(
+        resolvedDateInstruction,
+        raw.date_of_receipt,
+        raw.month_sheet,
+        raw.record_year
+      );
       const prepared = {
         ...raw,
         bank_name: FTB_BANK_NAME,
@@ -1197,7 +1255,8 @@ export const FtbMortgageService = {
         branch_name: resolvedBranchName,
         firm_branch_station: String(raw.firm_branch_station || resolvedBranchName).trim(),
         status: normalizeFtbStatus(raw.status, Boolean(raw.date_of_return)),
-        record_year: Number(raw.record_year) || new Date().getFullYear(),
+        month_sheet: derivedRowPeriod.month_sheet,
+        record_year: derivedRowPeriod.record_year || new Date().getFullYear(),
       };
       const rowValidation = validateFtbRequiredFields(prepared);
       if (rowValidation.errors.length > 0) {
