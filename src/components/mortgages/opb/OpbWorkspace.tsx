@@ -1,22 +1,26 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import * as XLSX from 'xlsx';
 import {
   FileSpreadsheet,
+  Download,
   AlertTriangle,
   X,
   Edit3,
   Trash2,
   Loader2,
   Database,
+  Search,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
 import {
   OpbMortgageService,
   OpbMortgageRecord,
-  OPB_BANK_NAME,
   OPB_MORTGAGES_COLLECTION,
+  splitOpbPrns,
+  normalizeOpbPaymentStatus,
 } from '../../../services/opbMortgageService';
-import { MONTHS } from '../../../services/mortgageService';
+import { MONTHS } from '../banks/bankConfigs';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -26,9 +30,8 @@ import {
 import { canViewTotalPortfolioValue } from '../../../utils/permissions';
 import { useApp } from '../../../context/AppContext';
 import { showCleanMessage } from '../../../utils/notification';
-import { BlankBankMortgageForm } from '../banks/BlankBankMortgageForm';
-import { ImportMortgagesModal } from '../ImportMortgagesModal';
-import { hasBankFormFields } from '../banks/bankFormSchemas';
+import { OpbMortgageFormModal } from './OpbMortgageFormModal';
+import { OpbImportExcelModal } from './OpbImportExcelModal';
 
 export interface OpbWorkspaceProps {
   currentUser?: any;
@@ -36,6 +39,18 @@ export interface OpbWorkspaceProps {
   externalAction?: 'workspace' | 'add' | 'import';
   externalActionNonce?: number;
 }
+
+const formatUgx = (val?: number | null): string => {
+  const n = Number(val || 0);
+  if (!Number.isFinite(n) || n === 0) return '-';
+  return `UGX ${n.toLocaleString()}`;
+};
+
+const formatDateShort = (raw?: string | null): string => {
+  const clean = String(raw || '').trim();
+  if (!clean) return '-';
+  return /^\d{4}-\d{2}-\d{2}/.test(clean) ? clean.slice(0, 10) : clean;
+};
 
 export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
   currentUser,
@@ -48,7 +63,6 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
   const isGlobalAdmin = isUserAdmin(effectiveUser);
   const canImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
   const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
-  const hasConfiguredFields = hasBankFormFields(OPB_BANK_NAME);
 
   const activeBranchId = userPermissions?.canViewAllBranches
     ? selectedBranchFilter || 'all'
@@ -58,6 +72,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
 
   const [records, setRecords] = useState<OpbMortgageRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [exporting, setExporting] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(25);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -71,8 +88,15 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
     setPage(1);
-  }, [pageSize, activeBranchId]);
+  }, [debouncedSearch, pageSize, activeBranchId]);
 
   const loadOpbRecords = useCallback(
     async (forceRefresh = false) => {
@@ -81,6 +105,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         const res = await OpbMortgageService.fetchOpbMortgagesPage(effectiveUser, {
           page,
           pageSize,
+          search: debouncedSearch,
           branchId: activeBranchId,
           branchName: activeBranchName,
           forceRefresh,
@@ -94,7 +119,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         setLoading(false);
       }
     },
-    [effectiveUser, page, pageSize, activeBranchId, activeBranchName]
+    [effectiveUser, page, pageSize, debouncedSearch, activeBranchId, activeBranchName]
   );
 
   useEffect(() => {
@@ -123,6 +148,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
     }
   }, [externalAction, externalActionNonce, canImportMortgages]);
 
+  const filteredRecords = records;
   const totalPortfolioValue = totalPortfolioLoan;
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const startIndex = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
@@ -153,6 +179,163 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       }
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    setExporting(true);
+    try {
+      const allRecords = await OpbMortgageService.fetchOpbMortgages(effectiveUser, {
+        branchId: activeBranchId,
+        branchName: activeBranchName,
+        forceRefresh: false,
+      });
+
+      const needle = debouncedSearch.toLowerCase();
+      const rowsToExport = needle
+        ? allRecords.filter((rec) => {
+            const haystack = [
+              rec.prn,
+              rec.borrower_name,
+              rec.type_of_mortgage,
+              rec.bank_branch_station,
+              rec.firm_branch_station,
+              rec.branch_name,
+              rec.property_description,
+              rec.status_of_payment,
+              rec.comments,
+            ]
+              .map((v) => String(v || '').toLowerCase())
+              .join(' ');
+            return haystack.includes(needle);
+          })
+        : allRecords;
+
+      if (rowsToExport.length === 0) {
+        showCleanMessage('No Opportunity Bank records available to export.', 'warning');
+        return;
+      }
+
+      const headers = [
+        'Date of Instruction',
+        'PRN',
+        'Borrower Name',
+        'Property Description',
+        'Bank Branch Station',
+        'MK Firm Branch',
+        'Loan Amount',
+        'Type of mortgage',
+        'Stamp Duty',
+        'Extra Copies',
+        'Registration Fee',
+        'Other Fees',
+        'Bank Charges',
+        'Transport',
+        'Total Disbursements',
+        'Legal Fees',
+        'VAT 18%',
+        'Grand Total',
+        'Amount Paid',
+        'Status of Payment',
+        'Date of Payment',
+        'Date of Return',
+        'Month Sheet',
+        'Record Year',
+        'Comments',
+      ];
+
+      const sheetData: any[][] = [
+        headers,
+        ...rowsToExport.map((rec) => {
+          const paymentStatus = normalizeOpbPaymentStatus(
+            rec.status_of_payment,
+            Number(rec.amount_paid || 0),
+            Number(rec.grand_total || 0),
+            rec.date_of_payment || ''
+          );
+          const instructionDate = formatDateShort(rec.date_of_instruction || rec.date_of_receipt);
+          return [
+            instructionDate === '-' ? '' : instructionDate,
+            String(rec.prn || ''),
+            String(rec.borrower_name || ''),
+            String(rec.property_description || ''),
+            String(rec.bank_branch_station || ''),
+            String(rec.firm_branch_station || rec.branch_name || ''),
+            Number(rec.loan_amount || 0),
+            String(rec.type_of_mortgage || ''),
+            Number(rec.stamp_duty || 0),
+            Number(rec.extra_copies || 0),
+            Number(rec.registration_fee || 0),
+            Number(rec.other_fees || 0),
+            Number(rec.bank_charges || 0),
+            Number(rec.transport || 0),
+            Number(rec.total_disbursements || 0),
+            Number(rec.legal_fees || 0),
+            Number(rec.vat_18 || 0),
+            Number(rec.grand_total || 0),
+            Number(rec.amount_paid || 0),
+            paymentStatus,
+            formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
+            formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
+            String(rec.month_sheet || ''),
+            rec.record_year || '',
+            String(rec.comments || ''),
+          ];
+        }),
+      ];
+
+      const ws = XLSX.utils.aoa_to_sheet(sheetData);
+      // Preserve PRN values as exact strings in Excel (column index 1)
+      for (let r = 1; r < sheetData.length; r++) {
+        const cellAddr = XLSX.utils.encode_cell({ r, c: 1 });
+        if (ws[cellAddr]) {
+          ws[cellAddr].t = 's';
+          ws[cellAddr].z = '@';
+          ws[cellAddr].v = String(sheetData[r][1] ?? '');
+        }
+      }
+
+      ws['!cols'] = [
+        { wch: 16 }, // Date of Instruction
+        { wch: 22 }, // PRN
+        { wch: 28 }, // Borrower Name
+        { wch: 30 }, // Property Description
+        { wch: 20 }, // Bank Branch Station
+        { wch: 22 }, // MK Firm Branch
+        { wch: 16 }, // Loan Amount
+        { wch: 22 }, // Type of mortgage
+        { wch: 14 }, // Stamp Duty
+        { wch: 14 }, // Extra Copies
+        { wch: 16 }, // Registration Fee
+        { wch: 14 }, // Other Fees
+        { wch: 14 }, // Bank Charges
+        { wch: 14 }, // Transport
+        { wch: 18 }, // Total Disbursements
+        { wch: 16 }, // Legal Fees
+        { wch: 14 }, // VAT 18%
+        { wch: 16 }, // Grand Total
+        { wch: 16 }, // Amount Paid
+        { wch: 18 }, // Status of Payment
+        { wch: 16 }, // Date of Payment
+        { wch: 16 }, // Date of Return
+        { wch: 14 }, // Month Sheet
+        { wch: 12 }, // Record Year
+        { wch: 30 }, // Comments
+      ];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'OPB Mortgages');
+      const stamp = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(wb, `OPB_Mortgages_${stamp}.xlsx`);
+      showCleanMessage(
+        `Exported ${rowsToExport.length.toLocaleString()} Opportunity Bank record(s) to Excel.`,
+        'success'
+      );
+    } catch (err: any) {
+      console.error('[OpbWorkspace] Excel export failed:', err);
+      showCleanMessage(err?.message || 'Failed to export Opportunity Bank register.', 'warning');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -201,13 +384,28 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
             </div>
           )}
 
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            disabled={exporting || loading || totalCount === 0}
+            className="px-3.5 py-2 border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            {exporting ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>Export Excel</span>
+          </button>
+
           {canImportMortgages && (
             <>
               <input
                 ref={excelFileInputRef}
                 type="file"
                 accept=".xlsx,.xls,.csv"
-                className="hidden"
+                className="sr-only"
+                aria-label="Import Opportunity Bank Excel file"
                 onChange={(e) => {
                   const picked = e.target.files?.[0] || null;
                   e.target.value = '';
@@ -261,146 +459,268 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Independent Blank OPB Structure / Existing Records Container */}
+      {/* Search Bar */}
+      {(totalCount > 0 || records.length > 0 || searchQuery.trim().length > 0) && (
+        <div className="bg-white dark:bg-[#1D232A] p-3.5 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] flex items-center gap-2.5">
+          <Search className="w-4 h-4 text-slate-400 shrink-0" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search Opportunity Bank register by PRN, Borrower Name, Type of Mortgage, Bank Branch, Property, or Status of Payment..."
+            className="w-full bg-transparent text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-slate-400 focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1"
+              aria-label="Clear search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Independent OPB Register Table */}
       <div className="bg-white dark:bg-[#1D232A] rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] shadow-[0_1px_2px_rgba(29,45,62,0.04)] overflow-hidden w-full min-w-0">
         {loading ? (
           <div className="py-16 flex flex-col items-center justify-center text-slate-500 dark:text-slate-400 gap-2 text-xs">
             <Loader2 className="w-5 h-5 animate-spin text-[#0070F2]" />
             <span>Loading Opportunity Bank register...</span>
           </div>
-        ) : records.length === 0 ? (
+        ) : filteredRecords.length === 0 ? (
           <div className="py-16 px-6 text-center space-y-2.5">
             <div className="w-11 h-11 mx-auto rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
               <Database className="w-5 h-5" />
             </div>
             <h2 className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
-              {hasConfiguredFields
+              {records.length === 0 && !debouncedSearch
                 ? 'No Opportunity Bank Records Yet'
-                : 'Opportunity Bank Structure Ready'}
+                : 'No Matching Opportunity Bank Records'}
             </h2>
             <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] max-w-lg mx-auto leading-relaxed">
-              {hasConfiguredFields
-                ? 'Add an Opportunity Bank mortgage record or import an Excel sheet to populate this register.'
-                : `Opportunity Bank now runs independently on its own dedicated collection (${OPB_MORTGAGES_COLLECTION}) with a blank structure ready for OPB-specific fields and columns.`}
+              {records.length === 0 && !debouncedSearch
+                ? `Click "+ Add Mortgage File" or "Import Excel" to add Opportunity Bank records in the dedicated ${OPB_MORTGAGES_COLLECTION} register.`
+                : 'Try adjusting your search query to locate the Opportunity Bank record by PRN, borrower name, or mortgage type.'}
             </p>
           </div>
         ) : (
           <>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#8A9DB2] uppercase tracking-wider text-[11px]">
-                <tr>
-                  <th className="py-3 px-4 font-semibold">Record ID</th>
-                  <th className="py-3 px-4 font-semibold">Branch</th>
-                  <th className="py-3 px-4 font-semibold">Period</th>
-                  <th className="py-3 px-4 font-semibold">Status</th>
-                  <th className="py-3 px-4 font-semibold text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EBEEF2] dark:divide-[#2E3742]">
-                {records.map((rec) => (
-                  <tr
-                    key={rec.id}
-                    className="hover:bg-[#F5F6F7]/70 dark:hover:bg-[#24394E]/25 transition-colors"
-                  >
-                    <td className="py-3 px-4 font-mono tabular-nums text-[#1D2D3E] dark:text-[#EAECEE]">
-                      {rec.id}
-                    </td>
-                    <td className="py-3 px-4 text-[#1D2D3E] dark:text-[#EAECEE]">
-                      {rec.branch_name || '-'}
-                    </td>
-                    <td className="py-3 px-4 font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2]">
-                      {[rec.month_sheet, rec.record_year].filter(Boolean).join(' ') || '-'}
-                    </td>
-                    <td className="py-3 px-4 text-[#1D2D3E] dark:text-[#EAECEE]">
-                      {rec.status || '-'}
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setEditingRecord(rec)}
-                          className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
-                          title="Edit record"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingId === rec.id}
-                          onClick={() => handleDelete(rec)}
-                          className="p-1.5 rounded-md border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
-                          title="Delete record"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse table-auto">
+                <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#8A9DB2] uppercase tracking-wider text-[11px]">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                      Date of Instruction
+                    </th>
+                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                      PRN
+                    </th>
+                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                      Borrower Name &amp; Description
+                    </th>
+                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                      Bank Branch
+                    </th>
+                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                      MK Firm Branch
+                    </th>
+                    <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap tabular-nums">
+                      Loan Amount
+                    </th>
+                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                      Type of mortgage
+                    </th>
+                    <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap tabular-nums">
+                      Amount Paid
+                    </th>
+                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                      Period
+                    </th>
+                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                      Status of Payment
+                    </th>
+                    <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap">
+                      Actions
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="px-4 sm:px-5 py-3 border-t border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/70 dark:bg-[#171C22] flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-3 text-[#556B82] dark:text-[#8A9DB2]">
-              <span className="font-mono tabular-nums">
-                Showing <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{startIndex}–{endIndex}</strong> of{' '}
-                <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{totalCount.toLocaleString()}</strong> records
-              </span>
+                </thead>
+                <tbody className="divide-y divide-[#EBEEF2] dark:divide-[#2E3742]">
+                  {filteredRecords.map((rec) => {
+                    const formattedInstructionDate = formatDateShort(
+                      rec.date_of_instruction || rec.date_of_receipt
+                    );
+                    const prnParts = splitOpbPrns(rec.prn);
+                    const paymentStatus = normalizeOpbPaymentStatus(
+                      rec.status_of_payment,
+                      Number(rec.amount_paid || 0),
+                      Number(rec.grand_total || 0),
+                      rec.date_of_payment || ''
+                    );
+                    const statusColorClass =
+                      paymentStatus === 'Paid'
+                        ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                        : paymentStatus === 'Partially Paid'
+                          ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                          : 'text-rose-700 dark:text-rose-400 font-semibold';
 
-              <label className="inline-flex items-center gap-1.5">
-                <span>Rows:</span>
-                <select
-                  aria-label="Rows per page"
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setPage(1);
-                  }}
-                  className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2 py-1 text-xs font-mono tabular-nums text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+                    return (
+                      <tr
+                        key={rec.id}
+                        className="hover:bg-[#F5F6F7]/70 dark:hover:bg-[#24394E]/25 transition-colors"
+                      >
+                        <td className="py-3 px-4 text-left align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[108px] max-w-[140px]">
+                          {formattedInstructionDate}
+                        </td>
+                        <td className="py-3 px-4 text-left align-top font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] whitespace-normal break-words min-w-[130px] max-w-[190px]">
+                          {prnParts.length > 0 ? (
+                            <div className="flex flex-col items-start gap-0.5">
+                              {prnParts.map((part, prnIdx) => (
+                                <span
+                                  key={`${rec.id}-prn-${prnIdx}`}
+                                  className="break-words leading-snug"
+                                >
+                                  {part}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            '-'
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[200px] max-w-[300px]">
+                          <div className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug break-words">
+                            {rec.borrower_name || '-'}
+                          </div>
+                          {rec.property_description && (
+                            <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1 leading-snug whitespace-normal break-words">
+                              {rec.property_description}
+                            </div>
+                          )}
+                          {rec.comments && (
+                            <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1 italic leading-snug whitespace-normal break-words">
+                              Note: {rec.comments}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-left align-top text-[#1D2D3E] dark:text-[#EAECEE] whitespace-normal break-words min-w-[130px] max-w-[180px]">
+                          {rec.bank_branch_station || '-'}
+                        </td>
+                        <td className="py-3 px-4 text-left align-top text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[130px] max-w-[180px]">
+                          {rec.firm_branch_station || rec.branch_name || '-'}
+                        </td>
+                        <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
+                          {formatUgx(rec.loan_amount)}
+                        </td>
+                        <td className="py-3 px-4 text-left align-top text-[#1D2D3E] dark:text-[#EAECEE] whitespace-normal break-words min-w-[140px] max-w-[200px]">
+                          {rec.type_of_mortgage || '-'}
+                        </td>
+                        <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
+                          {formatUgx(rec.amount_paid)}
+                        </td>
+                        <td className="py-3 px-4 text-left align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[96px]">
+                          {[rec.month_sheet, rec.record_year].filter(Boolean).join(' ') || '-'}
+                        </td>
+                        <td
+                          className={`py-3 px-4 text-left align-top whitespace-normal break-words min-w-[120px] max-w-[160px] ${statusColorClass}`}
+                        >
+                          {paymentStatus}
+                        </td>
+                        <td className="py-3 px-4 text-right align-top whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingRecord(rec)}
+                              className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
+                              title="Edit record"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === rec.id}
+                              onClick={() => handleDelete(rec)}
+                              className="p-1.5 rounded-md border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
+                              title="Delete record"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="px-4 sm:px-5 py-3 border-t border-[#D9DFE6] dark:border-[#2E3742] bg-[#F5F6F7]/70 dark:bg-[#171C22] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-[#556B82] dark:text-[#8A9DB2]">
+                <span className="font-mono tabular-nums">
+                  Showing{' '}
+                  <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
+                    {startIndex}–{endIndex}
+                  </strong>{' '}
+                  of{' '}
+                  <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">
+                    {totalCount.toLocaleString()}
+                  </strong>{' '}
+                  records
+                </span>
+
+                <label className="inline-flex items-center gap-1.5">
+                  <span>Rows:</span>
+                  <select
+                    aria-label="Rows per page"
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value));
+                      setPage(1);
+                    }}
+                    className="bg-white dark:bg-[#1D232A] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2 py-1 text-xs font-mono tabular-nums text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+                  >
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={page <= 1 || loading}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap cursor-pointer"
                 >
-                  <option value={25}>25</option>
-                  <option value={50}>50</option>
-                </select>
-              </label>
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Previous</span>
+                </button>
+
+                <span className="px-2 text-xs font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap">
+                  Page <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{page}</strong> of{' '}
+                  <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{totalPages}</strong>
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={page >= totalPages || loading}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap cursor-pointer"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                disabled={page <= 1 || loading}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Previous</span>
-              </button>
-
-              <span className="px-2 text-xs font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap">
-                Page <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{page}</strong> of{' '}
-                <strong className="text-[#1D2D3E] dark:text-[#EAECEE]">{totalPages}</strong>
-              </span>
-
-              <button
-                type="button"
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                disabled={page >= totalPages || loading}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#1D232A] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#EBEEF2] dark:hover:bg-[#24394E]/40 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap cursor-pointer"
-              >
-                <span>Next</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
           </>
         )}
       </div>
 
-      {/* Add OPB Mortgage Modal (Blank Form Structure) */}
+      {/* Independent OPB Create Modal */}
       {isAddOpen && (
-        <BlankBankMortgageForm
+        <OpbMortgageFormModal
           key="opb-add"
-          bankName={OPB_BANK_NAME}
           defaultMonth={MONTHS[new Date().getMonth()]}
           currentUser={currentUser}
           onClose={() => setIsAddOpen(false)}
@@ -425,11 +745,10 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         />
       )}
 
-      {/* Edit OPB Mortgage Modal (Blank Form Structure) */}
+      {/* Independent OPB Edit Modal */}
       {editingRecord && (
-        <BlankBankMortgageForm
+        <OpbMortgageFormModal
           key={`opb-edit-${editingRecord.id}`}
-          bankName={OPB_BANK_NAME}
           initialRecord={editingRecord}
           currentUser={currentUser}
           onClose={() => setEditingRecord(null)}
@@ -455,8 +774,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
 
       {/* Independent OPB Excel Import Modal */}
       {canImportMortgages && isImportOpen && (
-        <ImportMortgagesModal
-          defaultBank={OPB_BANK_NAME}
+        <OpbImportExcelModal
           defaultMonth={MONTHS[new Date().getMonth()]}
           defaultYear={new Date().getFullYear()}
           initialFile={selectedImportFile}

@@ -14,9 +14,11 @@ import {
   isSuperAdminOnlyBank,
   isCentenaryBank,
   isFinanceTrustBank,
+  isOpportunityBank,
 } from './banks/bankConfigs';
 import { BlankBankMortgageForm } from './banks/BlankBankMortgageForm';
 import { FtbMortgageFormModal } from './ftb/FtbMortgageFormModal';
+import { OpbMortgageFormModal } from './opb/OpbMortgageFormModal';
 
 export interface EditMortgageModalProps {
   record: any;
@@ -442,6 +444,19 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
     return (
       <FtbMortgageFormModal
         key={`ftb-edit-${record?.id || 'record'}`}
+        initialRecord={record}
+        currentUser={currentUser}
+        onClose={onClose}
+        onSuccess={onSuccess}
+      />
+    );
+  }
+
+  // Route Opportunity Bank edits to its independent OPB mortgage form (`opb_mortgages`)
+  if (isOpportunityBank(bankNameField)) {
+    return (
+      <OpbMortgageFormModal
+        key={`opb-edit-${record?.id || 'record'}`}
         initialRecord={record}
         currentUser={currentUser}
         onClose={onClose}

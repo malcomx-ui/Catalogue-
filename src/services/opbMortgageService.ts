@@ -5,6 +5,7 @@ import {
   formatPocketBaseError,
   safePbGetFullList,
   safePbGetPage,
+  escapePbFilterValue,
   isValidPocketBaseId,
   cachedPbRequest,
   invalidatePbCache,
@@ -26,23 +27,197 @@ export const OPB_BANK_NAME = 'Opportunity Bank';
 const OPB_LOCAL_STORAGE_KEY = 'mk_opb_mortgages_cache_v1';
 const missingOpbCollections = new Set<string>();
 
+export const OPB_TYPE_OF_MORTGAGE_OPTIONS = [
+  'Fresh mortgage',
+  'Further charge',
+  'Third party mortgage',
+  'Mortgage & Release',
+] as const;
+
+export const OPB_PAYMENT_STATUS_OPTIONS = [
+  'Paid',
+  'Unpaid',
+  'Partially Paid',
+] as const;
+
+export type OpbPaymentStatus = (typeof OPB_PAYMENT_STATUS_OPTIONS)[number];
+
+export function normalizeOpbTypeOfMortgage(raw?: any): string {
+  const clean = String(raw ?? '').trim();
+  if (!clean) return '';
+  const presetMatch = OPB_TYPE_OF_MORTGAGE_OPTIONS.find(
+    (opt) => opt.toLowerCase() === clean.toLowerCase()
+  );
+  return presetMatch || clean;
+}
+
+export function normalizeOpbPaymentStatus(
+  rawStatus?: any,
+  amountPaid = 0,
+  grandTotal = 0,
+  dateOfPayment = ''
+): OpbPaymentStatus {
+  const clean = String(rawStatus ?? '').trim().toLowerCase();
+  if (clean === 'paid' || clean === 'fully paid' || clean === 'settled') return 'Paid';
+  if (
+    clean === 'partially paid' ||
+    clean === 'partial' ||
+    clean === 'part paid' ||
+    clean === 'partially_paid' ||
+    clean.includes('partial')
+  ) {
+    return 'Partially Paid';
+  }
+  if (clean === 'unpaid' || clean === 'not paid' || clean === 'pending payment') return 'Unpaid';
+  if (amountPaid > 0) {
+    return grandTotal > 0 && amountPaid < grandTotal ? 'Partially Paid' : 'Paid';
+  }
+  if (String(dateOfPayment || '').trim()) return 'Paid';
+  return 'Unpaid';
+}
+
+export function normalizeOpbStatus(rawStatus?: any, hasReturnDate = false): OpbPaymentStatus {
+  return normalizeOpbPaymentStatus(rawStatus, 0, 0, hasReturnDate ? 'paid' : '');
+}
+
+function expandScientificNotationString(input: string): string {
+  const match = input.match(/^([+-]?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/);
+  if (!match) return input;
+  const sign = match[1] === '-' ? '-' : '';
+  const intPart = match[2];
+  const fracPart = match[3] || '';
+  const exp = parseInt(match[4], 10);
+  if (!Number.isFinite(exp) || Math.abs(exp) > 100) return input;
+  const digits = intPart + fracPart;
+  const decimalPos = intPart.length + exp;
+  if (decimalPos <= 0) {
+    const decimals = `${'0'.repeat(Math.abs(decimalPos))}${digits}`.replace(/0+$/, '');
+    return decimals ? `${sign}0.${decimals}` : '0';
+  }
+  if (decimalPos >= digits.length) {
+    return `${sign}${digits}${'0'.repeat(decimalPos - digits.length)}`;
+  }
+  const left = digits.slice(0, decimalPos);
+  const right = digits.slice(decimalPos).replace(/0+$/, '');
+  return right ? `${sign}${left}.${right}` : `${sign}${left}`;
+}
+
+export function formatExactOpbPrn(raw: any): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return '';
+    if (Math.abs(raw) < 1e21 && Number.isInteger(raw)) {
+      return raw.toFixed(0);
+    }
+    return expandScientificNotationString(String(raw));
+  }
+  const cleaned = String(raw).replace(/\u00a0/g, ' ').trim();
+  if (!cleaned) return '';
+  if (/^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(cleaned)) {
+    return expandScientificNotationString(cleaned);
+  }
+  if (/^\d+\.0+$/.test(cleaned)) {
+    return cleaned.replace(/\.0+$/, '');
+  }
+  return cleaned;
+}
+
+export function splitOpbPrns(raw: any): string[] {
+  if (raw === null || raw === undefined) return [];
+  if (typeof raw === 'number') {
+    const single = formatExactOpbPrn(raw);
+    return single ? [single] : [];
+  }
+  const str = String(raw).replace(/\u00a0/g, ' ').trim();
+  if (!str) return [];
+  if (!str.includes('/')) {
+    const single = formatExactOpbPrn(str);
+    return single ? [single] : [];
+  }
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const segment of str.split('/')) {
+    const formatted = formatExactOpbPrn(segment);
+    if (formatted && !seen.has(formatted)) {
+      seen.add(formatted);
+      parts.push(formatted);
+    }
+  }
+  return parts;
+}
+
+export function normalizeOpbPrnString(raw: any): string {
+  return splitOpbPrns(raw).join(' / ');
+}
+
+export function validateOpbRequiredFields(raw: Record<string, any>): {
+  prn: string;
+  borrower_name: string;
+  errors: string[];
+  fieldErrors: { prn?: string; borrower_name?: string };
+} {
+  const borrower_name = String(raw?.borrower_name ?? raw?.client_name ?? '').trim();
+  const prn = normalizeOpbPrnString(raw?.prn ?? '');
+  const errors: string[] = [];
+  const fieldErrors: { prn?: string; borrower_name?: string } = {};
+  if (!borrower_name) {
+    fieldErrors.borrower_name = 'Client / Borrower Name is required.';
+    errors.push(fieldErrors.borrower_name);
+  }
+  if (!prn) {
+    fieldErrors.prn = 'PRN is required.';
+    errors.push(fieldErrors.prn);
+  }
+  return { prn, borrower_name, errors, fieldErrors };
+}
+
 export interface OpbMortgageRecord {
   id: string;
   bank_name: string;
   client_bank_name: string;
-  branch_id?: string;
-  branch_name?: string;
-  record_year?: number;
-  month_sheet?: string;
-  status?: string;
+  record_year: number;
+  month_sheet: string;
+  date_of_instruction?: string;
+  date_of_receipt: string;
+  bank_branch_station: string;
+  firm_branch_station: string;
+  branch_id: string;
+  branch_name: string;
+  prn: string;
+  borrower_name: string;
+  property_description: string;
+  loan_amount: number;
+  type_of_mortgage: string;
+  stamp_duty: number;
+  extra_copies: number;
+  registration_fee: number;
+  other_fees: number;
+  bank_charges: number;
+  transport: number;
+  total_disbursements: number;
+  legal_fees: number;
+  vat_18: number;
+  grand_total: number;
+  amount_paid: number;
+  status_of_payment: OpbPaymentStatus;
+  date_of_payment: string;
+  date_of_return: string;
+  comments: string;
+  department?: string;
+  assigned_lawyer_name?: string;
+  assigned_lawyer_id?: string;
   metadata?: Record<string, any>;
-  bank_specific_data?: Record<string, any>;
   created_at?: string;
   updated_at?: string;
   [key: string]: any;
 }
 
 const isValidPbId = (val?: string | null): boolean => isValidPocketBaseId(val);
+const toNum = (val: any): number => {
+  if (val === null || val === undefined || val === '') return 0;
+  const n = typeof val === 'number' ? val : parseFloat(String(val).replace(/,/g, '').trim());
+  return Number.isFinite(n) ? n : 0;
+};
 
 async function buildOpbAuthHeaders(userProfile?: any): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -131,107 +306,182 @@ function parseMetaObj(raw: any): Record<string, any> {
   return typeof raw === 'object' ? { ...raw } : {};
 }
 
-const OPB_VALID_STATUSES = [
-  'Active',
-  'Processing',
-  'Completed',
-  'Pending Valuation',
-  'On Hold',
-  'Under Preparation',
-  'Sent for Registration',
-  'Registered',
-  'Pending Release',
-  'Discharged',
-];
-
-export function normalizeOpbStatus(rawStatus?: any, hasReturnDate = false): string {
-  const raw = String(rawStatus ?? '').trim();
-  if (!raw) return hasReturnDate ? 'Completed' : 'Active';
-  const exact = OPB_VALID_STATUSES.find((s) => s.toLowerCase() === raw.toLowerCase());
-  if (exact) return exact;
-  const firstSegment = raw.split(/[\/|,;]+/)[0].trim().toLowerCase();
-  const segMatch = OPB_VALID_STATUSES.find((s) => s.toLowerCase() === firstSegment);
-  if (segMatch) return segMatch;
-  const lower = raw.toLowerCase();
-  if (lower.includes('discharg')) return 'Discharged';
-  if (lower.includes('complet') || lower.includes('return')) return 'Completed';
-  if (lower.includes('sent')) return 'Sent for Registration';
-  if (lower.includes('regist')) return 'Registered';
-  if (lower.includes('release')) return 'Pending Release';
-  if (lower.includes('valuat')) return 'Pending Valuation';
-  if (lower.includes('hold')) return 'On Hold';
-  if (lower.includes('prepar')) return 'Under Preparation';
-  if (lower.includes('process')) return 'Processing';
-  return hasReturnDate ? 'Completed' : 'Active';
-}
-
 export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
   const meta = parseMetaObj(raw?.metadata);
   const bsd = parseMetaObj(raw?.bank_specific_data || meta.bank_specific_data);
   const created = raw?.created_at || raw?.created || new Date().toISOString();
   const updated = raw?.updated_at || raw?.updated || created;
   const yearVal =
-    Number(raw?.record_year || meta.record_year) ||
+    Number(raw?.record_year ?? meta.record_year) ||
     (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
+  const dateOfReturn = String(raw?.date_of_return ?? meta.date_of_return ?? '').trim();
+  const dateOfPayment = String(raw?.date_of_payment ?? meta.date_of_payment ?? '').trim();
+  const stampDuty = toNum(raw?.stamp_duty ?? meta.stamp_duty);
+  const extraCopies = toNum(raw?.extra_copies ?? meta.extra_copies);
+  const registrationFee = toNum(raw?.registration_fee ?? meta.registration_fee);
+  const otherFees = toNum(raw?.other_fees ?? meta.other_fees);
+  const bankCharges = toNum(raw?.bank_charges ?? meta.bank_charges);
+  const transport = toNum(raw?.transport ?? meta.transport);
+  const computedDisb = stampDuty + extraCopies + registrationFee + otherFees + bankCharges + transport;
+  const totalDisbursements =
+    raw?.total_disbursements !== undefined || meta.total_disbursements !== undefined
+      ? toNum(raw?.total_disbursements ?? meta.total_disbursements)
+      : computedDisb;
+  const legalFees = toNum(raw?.legal_fees ?? meta.legal_fees);
+  const vat18 =
+    raw?.vat_18 !== undefined || meta.vat_18 !== undefined
+      ? toNum(raw?.vat_18 ?? meta.vat_18)
+      : Math.round(legalFees * 0.18);
+  const grandTotal =
+    raw?.grand_total !== undefined || meta.grand_total !== undefined
+      ? toNum(raw?.grand_total ?? meta.grand_total)
+      : totalDisbursements + legalFees + vat18;
+
+  const amountPaid = toNum(raw?.amount_paid ?? meta.amount_paid ?? bsd.amount_paid);
+  const typeOfMortgage = normalizeOpbTypeOfMortgage(
+    raw?.type_of_mortgage ?? meta.type_of_mortgage ?? bsd.type_of_mortgage ?? ''
+  );
+  const statusOfPayment = normalizeOpbPaymentStatus(
+    raw?.status_of_payment ??
+      meta.status_of_payment ??
+      bsd.status_of_payment ??
+      raw?.payment_status ??
+      meta.payment_status ??
+      raw?.status ??
+      meta.status,
+    amountPaid,
+    grandTotal,
+    dateOfPayment
+  );
+
+  const firmBranch = String(
+    raw?.firm_branch_station ?? meta.firm_branch_station ?? raw?.branch_name ?? meta.branch_name ?? ''
+  ).trim();
+  const prn = normalizeOpbPrnString(raw?.prn ?? meta.prn ?? '');
+  const borrowerName = String(
+    raw?.borrower_name ?? meta.borrower_name ?? raw?.client_name ?? meta.client_name ?? ''
+  ).trim();
+  const dateOfInstruction = String(
+    raw?.date_of_instruction ??
+      raw?.date_of_instructions ??
+      raw?.instruction_date ??
+      meta.date_of_instruction ??
+      raw?.date_of_receipt ??
+      meta.date_of_receipt ??
+      ''
+  ).trim();
+  const dateOfReceipt = String(
+    raw?.date_of_receipt ?? meta.date_of_receipt ?? dateOfInstruction
+  ).trim();
+
+  const { statutory_disbursements: _ignoredStat, ...restRaw } = raw || {};
+  const { statutory_disbursements: _ignoredMetaStat, ...cleanMeta } = meta;
+
   return {
-    ...meta,
-    ...raw,
+    ...cleanMeta,
+    ...restRaw,
     id: String(raw?.id || ''),
     bank_name: OPB_BANK_NAME,
     client_bank_name: OPB_BANK_NAME,
-    branch_id: String(raw?.branch_id || meta.branch_id || '').trim(),
-    branch_name: String(raw?.branch_name || meta.branch_name || '').trim(),
     record_year: yearVal,
-    month_sheet: String(raw?.month_sheet || meta.month_sheet || '').trim(),
-    status: normalizeOpbStatus(raw?.status || meta.status, Boolean(raw?.date_of_return || meta.date_of_return)),
-    metadata: meta,
-    bank_specific_data: Object.keys(bsd).length > 0 ? bsd : undefined,
+    month_sheet: String(raw?.month_sheet ?? meta.month_sheet ?? '').trim(),
+    date_of_instruction: dateOfInstruction,
+    date_of_receipt: dateOfReceipt,
+    bank_branch_station: String(raw?.bank_branch_station ?? meta.bank_branch_station ?? '').trim(),
+    firm_branch_station: firmBranch,
+    branch_id: String(raw?.branch_id ?? meta.branch_id ?? '').trim(),
+    branch_name: String(raw?.branch_name ?? meta.branch_name ?? firmBranch).trim(),
+    prn,
+    borrower_name: borrowerName,
+    property_description: String(
+      raw?.property_description ?? meta.property_description ?? ''
+    ).trim(),
+    loan_amount: toNum(raw?.loan_amount ?? meta.loan_amount),
+    type_of_mortgage: typeOfMortgage,
+    stamp_duty: stampDuty,
+    extra_copies: extraCopies,
+    registration_fee: registrationFee,
+    other_fees: otherFees,
+    bank_charges: bankCharges,
+    transport,
+    total_disbursements: totalDisbursements,
+    legal_fees: legalFees,
+    vat_18: vat18,
+    grand_total: grandTotal,
+    amount_paid: amountPaid,
+    status_of_payment: statusOfPayment,
+    date_of_payment: dateOfPayment,
+    date_of_return: dateOfReturn,
+    comments: String(raw?.comments ?? meta.comments ?? '').trim(),
+    department: String(raw?.department ?? meta.department ?? 'Banking & Securities').trim(),
+    assigned_lawyer_name: String(raw?.assigned_lawyer_name ?? meta.assigned_lawyer_name ?? '').trim(),
+    assigned_lawyer_id: String(raw?.assigned_lawyer_id ?? meta.assigned_lawyer_id ?? '').trim(),
+    metadata: cleanMeta,
     created_at: created,
     updated_at: updated,
   };
 }
 
 function buildOpbPbPayload(record: Record<string, any>): Record<string, any> {
-  const {
-    id: _id,
-    collectionId: _cid,
-    collectionName: _cname,
-    created: _created,
-    updated: _updated,
-    expand: _expand,
-    _clientCloudSaved,
-    _rowIndex,
-    _hasUuid,
-    ...rest
-  } = record || {};
+  const norm = normalizeOpbRecord(record);
+  const existingMeta = parseMetaObj(record?.metadata);
+  const { statutory_disbursements: _ignoredMetaStat, status: _ignoredMetaStatus, ...cleanMeta } = existingMeta;
 
-  const existingMeta = parseMetaObj(rest.metadata);
-  const bsd = parseMetaObj(rest.bank_specific_data);
-  const mergedMeta: Record<string, any> = {
-    ...existingMeta,
+  const structuredFields = {
     bank_name: OPB_BANK_NAME,
-    client_bank_name: OPB_BANK_NAME,
-    ...(rest.branch_id ? { branch_id: rest.branch_id } : {}),
-    ...(rest.branch_name ? { branch_name: rest.branch_name } : {}),
-    ...(rest.record_year ? { record_year: Number(rest.record_year) } : {}),
-    ...(rest.month_sheet ? { month_sheet: rest.month_sheet } : {}),
-    ...(Object.keys(bsd).length > 0 ? { bank_specific_data: bsd } : {}),
+    record_year: norm.record_year,
+    month_sheet: norm.month_sheet,
+    date_of_instruction: norm.date_of_instruction || norm.date_of_receipt || '',
+    date_of_receipt: norm.date_of_receipt || norm.date_of_instruction || '',
+    bank_branch_station: norm.bank_branch_station,
+    firm_branch_station: norm.firm_branch_station,
+    branch_id: norm.branch_id,
+    branch_name: norm.branch_name,
+    prn: norm.prn,
+    borrower_name: norm.borrower_name,
+    property_description: norm.property_description,
+    loan_amount: norm.loan_amount,
+    type_of_mortgage: norm.type_of_mortgage,
+    stamp_duty: norm.stamp_duty,
+    extra_copies: norm.extra_copies,
+    registration_fee: norm.registration_fee,
+    other_fees: norm.other_fees,
+    bank_charges: norm.bank_charges,
+    transport: norm.transport,
+    total_disbursements: norm.total_disbursements,
+    legal_fees: norm.legal_fees,
+    vat_18: norm.vat_18,
+    grand_total: norm.grand_total,
+    amount_paid: norm.amount_paid,
+    status_of_payment: norm.status_of_payment,
+    date_of_payment: norm.date_of_payment,
+    date_of_return: norm.date_of_return,
+    comments: norm.comments,
+    department: norm.department || 'Banking & Securities',
+    assigned_lawyer_name: norm.assigned_lawyer_name || '',
+    assigned_lawyer_id: norm.assigned_lawyer_id || '',
   };
 
   return {
-    ...rest,
-    bank_name: OPB_BANK_NAME,
-    client_bank_name: OPB_BANK_NAME,
-    metadata: mergedMeta,
+    ...structuredFields,
+    metadata: {
+      ...cleanMeta,
+      ...structuredFields,
+    },
   };
 }
+
+const OPB_CORE_REQUIRED_PB_FIELDS = new Set(['prn', 'borrower_name', 'branch_id']);
 
 async function safeOpbPbMutation(
   operation: 'create' | 'update',
   payload: Record<string, any>,
   recordId?: string
-): Promise<{ data: any | null; error: { message: string; missingCollection?: boolean } | null }> {
+): Promise<{
+  data: any | null;
+  error: { message: string; missingCollection?: boolean; superuserRestricted?: boolean } | null;
+}> {
   const attemptBody: Record<string, any> = { ...payload };
   let lastErr: any = null;
 
@@ -252,14 +502,29 @@ async function safeOpbPbMutation(
           data: null,
           error: {
             message:
-              'Collection opb_mortgages has not been created in the central database yet. Records were saved to the firm register; create the opb_mortgages collection to enable cross-computer sync.',
+              'Collection opb_mortgages has not been created in the central database yet. Your entry was saved to the firm register; create the opb_mortgages collection in the central database to enable cross-computer sync.',
             missingCollection: true,
+          },
+        };
+      }
+      const rawErrLower = String(err?.response?.message || err?.message || '').toLowerCase();
+      if (Number(err?.status) === 403 && rawErrLower.includes('only superusers can perform this action')) {
+        return {
+          data: null,
+          error: {
+            message:
+              'Collection opb_mortgages API rules are currently locked to Superusers only in the central database. Saved to the firm register; unlock the 5 opb_mortgages API rules (@request.auth.id != "") in the central database to enable cross-computer sync.',
+            superuserRestricted: true,
           },
         };
       }
       const fieldErrors = err?.response?.data || err?.data?.data;
       if (err?.status === 400 && fieldErrors && typeof fieldErrors === 'object') {
         const badKeys = Object.keys(fieldErrors);
+        const hasCoreValidationErr = badKeys.some((k) => OPB_CORE_REQUIRED_PB_FIELDS.has(k));
+        if (hasCoreValidationErr) {
+          break;
+        }
         let pruned = false;
         for (const k of badKeys) {
           if (k in attemptBody) {
@@ -374,6 +639,7 @@ export const OpbMortgageService = {
     options?: {
       page?: number;
       pageSize?: number;
+      search?: string;
       branchId?: string;
       branchName?: string;
       forceRefresh?: boolean;
@@ -389,7 +655,8 @@ export const OpbMortgageService = {
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
     const safePage = Math.max(1, Math.floor(Number(options?.page) || 1));
     const safePageSize = Math.max(1, Math.min(100, Math.floor(Number(options?.pageSize) || 25)));
-    const cacheKey = `opb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}`;
+    const searchQ = String(options?.search || '').trim();
+    const cacheKey = `opb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -412,6 +679,7 @@ export const OpbMortgageService = {
               limit: String(safePageSize),
             });
             if (options?.forceRefresh) params.set('sync', '1');
+            if (searchQ) params.set('search', searchQ);
             const res = await fetch(`${OPB_MORTGAGES_API_BASE}?${params.toString()}`, {
               headers: authHeaders,
             });
@@ -432,32 +700,69 @@ export const OpbMortgageService = {
 
         let pbItems: OpbMortgageRecord[] = [];
         let pbTotal = 0;
+        const safeSearch = searchQ ? escapePbFilterValue(searchQ) : '';
+        const pbFilter =
+          safeSearch && !apiOk
+            ? `(prn~"${safeSearch}" || borrower_name~"${safeSearch}" || type_of_mortgage~"${safeSearch}" || bank_branch_station~"${safeSearch}" || status_of_payment~"${safeSearch}")`
+            : undefined;
 
-        const pbPromise = !missingOpbCollections.has(OPB_MORTGAGES_COLLECTION)
-          ? safePbGetPage<any>(OPB_MORTGAGES_COLLECTION, safePage, safePageSize, {
-              sort: '-created',
-              skipCache: options?.forceRefresh,
-            })
-              .then((res) => {
-                if (res.missingCollection) {
-                  missingOpbCollections.add(OPB_MORTGAGES_COLLECTION);
-                } else {
-                  missingOpbCollections.delete(OPB_MORTGAGES_COLLECTION);
-                  pbItems = (res.items || []).map(normalizeOpbRecord);
-                  pbTotal = Number(res.totalItems || 0);
-                }
+        const pbPromise =
+          !searchQ && !missingOpbCollections.has(OPB_MORTGAGES_COLLECTION)
+            ? safePbGetPage<any>(OPB_MORTGAGES_COLLECTION, safePage, safePageSize, {
+                sort: '-created',
+                ...(pbFilter ? { filter: pbFilter } : {}),
+                skipCache: options?.forceRefresh,
               })
-              .catch(() => undefined)
-          : Promise.resolve();
+                .then((res) => {
+                  if (res.missingCollection) {
+                    missingOpbCollections.add(OPB_MORTGAGES_COLLECTION);
+                  } else {
+                    missingOpbCollections.delete(OPB_MORTGAGES_COLLECTION);
+                    pbItems = (res.items || []).map(normalizeOpbRecord);
+                    pbTotal = Number(res.totalItems || 0);
+                  }
+                })
+                .catch(() => undefined)
+            : Promise.resolve();
 
         await Promise.all([apiPromise, pbPromise]);
+
+        if (searchQ && !apiOk) {
+          const allRecords = await this.fetchOpbMortgages(userProfile, options);
+          const qLower = searchQ.toLowerCase();
+          const filtered = allRecords.filter((rec) => {
+            const normalizedPrns = splitOpbPrns(rec.prn).join(' ').toLowerCase();
+            return (
+              String(rec.prn || '').toLowerCase().includes(qLower) ||
+              normalizedPrns.includes(qLower) ||
+              String(rec.borrower_name || '').toLowerCase().includes(qLower) ||
+              String(rec.type_of_mortgage || '').toLowerCase().includes(qLower) ||
+              String(rec.bank_branch_station || '').toLowerCase().includes(qLower) ||
+              String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
+              String(rec.property_description || '').toLowerCase().includes(qLower) ||
+              String(rec.status_of_payment || '').toLowerCase().includes(qLower)
+            );
+          });
+          const totalLoan = filtered.reduce(
+            (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
+            0
+          );
+          const from = (safePage - 1) * safePageSize;
+          return {
+            data: filtered.slice(from, from + safePageSize),
+            count: filtered.length,
+            page: safePage,
+            pageSize: safePageSize,
+            totalLoan,
+          };
+        }
 
         const byId = new Map<string, OpbMortgageRecord>();
         if (apiOk && apiRows.length > 0) {
           apiRows.forEach((item) => {
             if (item.id) byId.set(item.id, item);
           });
-          if (safePage === 1) {
+          if (!searchQ && safePage === 1) {
             pbItems.forEach((item) => {
               if (item.id && !byId.has(item.id)) byId.set(item.id, item);
             });
@@ -466,7 +771,7 @@ export const OpbMortgageService = {
           pbItems.forEach((item) => {
             if (item.id) byId.set(item.id, item);
           });
-          if (safePage === 1) {
+          if (!searchQ && safePage === 1) {
             readLocalOpbMortgages().forEach((item) => {
               const norm = normalizeOpbRecord(item);
               if (norm.id && !byId.has(norm.id)) byId.set(norm.id, norm);
@@ -519,10 +824,14 @@ export const OpbMortgageService = {
 
   async fetchOpbMortgageById(id: string): Promise<OpbMortgageRecord | null> {
     if (!id) return null;
-    if (isValidPbId(id) && !missingOpbCollections.has(OPB_MORTGAGES_COLLECTION)) {
+    if (isValidPbId(id)) {
       try {
         const rec = await pb.collection(OPB_MORTGAGES_COLLECTION).getOne(id);
-        if (rec) return normalizeOpbRecord(rec);
+        if (rec) {
+          missingOpbCollections.delete(OPB_MORTGAGES_COLLECTION);
+          clearCollectionMissing(OPB_MORTGAGES_COLLECTION);
+          return normalizeOpbRecord(rec);
+        }
       } catch (err: any) {
         if (isMissingCollectionError(err)) {
           missingOpbCollections.add(OPB_MORTGAGES_COLLECTION);
@@ -571,12 +880,48 @@ export const OpbMortgageService = {
       return { success: false, error: msg };
     }
 
+    const validation = validateOpbRequiredFields(payload);
+    if (validation.errors.length > 0) {
+      return { success: false, error: validation.errors.join(' ') };
+    }
+
+    const amountPaid = toNum(payload?.amount_paid);
+    const totalDisbursements =
+      payload?.total_disbursements !== undefined
+        ? toNum(payload.total_disbursements)
+        : toNum(payload?.stamp_duty) +
+          toNum(payload?.extra_copies) +
+          toNum(payload?.registration_fee) +
+          toNum(payload?.other_fees) +
+          toNum(payload?.bank_charges) +
+          toNum(payload?.transport);
+    const legalFees = toNum(payload?.legal_fees);
+    const vat18 =
+      payload?.vat_18 !== undefined ? toNum(payload.vat_18) : Math.round(legalFees * 0.18);
+    const grandTotal =
+      payload?.grand_total !== undefined
+        ? toNum(payload.grand_total)
+        : totalDisbursements + legalFees + vat18;
+
     const prepared: Record<string, any> = {
       ...payload,
       bank_name: OPB_BANK_NAME,
       client_bank_name: OPB_BANK_NAME,
+      prn: validation.prn,
+      borrower_name: validation.borrower_name,
+      type_of_mortgage: normalizeOpbTypeOfMortgage(payload?.type_of_mortgage),
+      amount_paid: amountPaid,
+      status_of_payment: normalizeOpbPaymentStatus(
+        payload?.status_of_payment ?? payload?.payment_status,
+        amountPaid,
+        grandTotal,
+        payload?.date_of_payment
+      ),
       branch_id: isGlobalAdmin ? targetBranchMeta.id : userFirmMeta.id,
       branch_name: isGlobalAdmin
+        ? rawBranchName || targetBranchMeta.name
+        : effectiveUser?.branchName || userFirmMeta.name,
+      firm_branch_station: isGlobalAdmin
         ? rawBranchName || targetBranchMeta.name
         : effectiveUser?.branchName || userFirmMeta.name,
       record_year: Number(payload?.record_year) || new Date().getFullYear(),
@@ -697,6 +1042,11 @@ export const OpbMortgageService = {
       updated_at: new Date().toISOString(),
     });
 
+    const validation = validateOpbRequiredFields(merged);
+    if (validation.errors.length > 0) {
+      return { success: false, error: validation.errors.join(' ') };
+    }
+
     let updatedRecord: OpbMortgageRecord | null = null;
     let cloudSaved = false;
     let cloudError: string | undefined;
@@ -709,35 +1059,50 @@ export const OpbMortgageService = {
       } else if (pbRes.error) {
         cloudError = pbRes.error.message;
       }
+    } else {
+      const pbRes = await safeOpbPbMutation('create', buildOpbPbPayload(merged));
+      if (pbRes.data?.id) {
+        updatedRecord = normalizeOpbRecord({ ...merged, ...pbRes.data });
+        cloudSaved = true;
+      } else if (pbRes.error) {
+        cloudError = pbRes.error.message;
+      }
     }
 
     let localServerSaved = false;
     try {
       const authHeaders = await buildOpbAuthHeaders(effectiveUser);
+      const serverSyncPayload = updatedRecord || merged;
       const res = await fetch(`${OPB_MORTGAGES_API_BASE}/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: authHeaders,
-        body: JSON.stringify({ ...merged, _clientCloudSaved: cloudSaved }),
+        body: JSON.stringify({ ...serverSyncPayload, _clientCloudSaved: cloudSaved }),
       });
       const ct = res.headers.get('content-type') || '';
       const json = ct.includes('application/json') ? await res.json().catch(() => null) : null;
       if (res.ok && json?.data) {
-        updatedRecord = updatedRecord || normalizeOpbRecord(json.data);
+        updatedRecord = json.cloudSaved || !updatedRecord ? normalizeOpbRecord(json.data) : updatedRecord;
         localServerSaved = true;
         if (json.cloudSaved) {
           cloudSaved = true;
           cloudError = undefined;
+        } else if (json.cloudError && !cloudError) {
+          cloudError = json.cloudError;
         }
       } else if (res.status === 404) {
         const postRes = await fetch(OPB_MORTGAGES_API_BASE, {
           method: 'POST',
           headers: authHeaders,
-          body: JSON.stringify({ ...merged, _clientCloudSaved: cloudSaved }),
+          body: JSON.stringify({ ...serverSyncPayload, _clientCloudSaved: cloudSaved }),
         });
         if (postRes.ok) {
           const postJson = await postRes.json().catch(() => null);
           updatedRecord = updatedRecord || (postJson?.data ? normalizeOpbRecord(postJson.data) : merged);
           localServerSaved = true;
+          if (postJson?.cloudSaved) {
+            cloudSaved = true;
+            cloudError = undefined;
+          }
         }
       } else if (json?.error && !cloudSaved) {
         return { success: false, error: json.error };
@@ -754,6 +1119,9 @@ export const OpbMortgageService = {
       };
     }
 
+    if (finalRec.id && String(finalRec.id) !== String(id)) {
+      deleteLocalOpbMortgage(id);
+    }
     upsertLocalOpbMortgage(finalRec);
     invalidateOpbMortgageCache();
     return {
@@ -787,9 +1155,11 @@ export const OpbMortgageService = {
       }
     }
 
-    if (isValidPbId(id) && !missingOpbCollections.has(OPB_MORTGAGES_COLLECTION)) {
+    if (isValidPbId(id)) {
       try {
         await pb.collection(OPB_MORTGAGES_COLLECTION).delete(id);
+        missingOpbCollections.delete(OPB_MORTGAGES_COLLECTION);
+        clearCollectionMissing(OPB_MORTGAGES_COLLECTION);
       } catch (err: any) {
         if (isMissingCollectionError(err)) {
           missingOpbCollections.add(OPB_MORTGAGES_COLLECTION);
@@ -839,27 +1209,102 @@ export const OpbMortgageService = {
       return { success: false, count: 0, error: 'No records provided for Opportunity Bank import.' };
     }
 
+    const expandedRecords: any[] = [];
+    for (let i = 0; i < records.length; i += 1) {
+      const raw = records[i] || {};
+      const rowIndex = Number(raw._rowIndex || i + 1);
+      const rawPrnVal = raw.prn ?? raw.PRN ?? raw.mortgage_no ?? raw.rim_no ?? '';
+      const shouldSplit = raw._splitSlashPrns !== false;
+      const prnParts = shouldSplit ? splitOpbPrns(rawPrnVal) : [];
+      if (shouldSplit && prnParts.length > 1) {
+        prnParts.forEach((singlePrn, partIdx) => {
+          expandedRecords.push({
+            ...raw,
+            prn: singlePrn,
+            _rowIndex: rowIndex,
+            _splitPart: raw._splitPart ?? partIdx + 1,
+            _splitTotal: raw._splitTotal ?? prnParts.length,
+            _alreadySplitPrn: true,
+          });
+        });
+      } else {
+        expandedRecords.push({
+          ...raw,
+          prn: normalizeOpbPrnString(rawPrnVal),
+          _rowIndex: rowIndex,
+        });
+      }
+    }
+
     const userBranchMeta = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
     const batchPayloads: any[] = [];
     let directSavedCount = 0;
     let firstError: string | undefined;
     const directFailed: Array<{ rowIndex: number; clientName: string; error: string }> = [];
 
-    for (let i = 0; i < records.length; i += 1) {
-      const raw = records[i] || {};
+    let directCloudBlockedError: string | undefined;
+
+    for (let i = 0; i < expandedRecords.length; i += 1) {
+      const raw = expandedRecords[i] || {};
       const rowIndex = Number(raw._rowIndex || i + 1);
       if (onProgress && i % 10 === 0) {
-        onProgress(`Syncing Opportunity Bank row ${i + 1} of ${records.length} to opb_mortgages...`);
+        onProgress(`Syncing Opportunity Bank row ${i + 1} of ${expandedRecords.length} to opb_mortgages...`);
       }
+      const resolvedPrn = normalizeOpbPrnString(raw.prn ?? raw.PRN ?? raw.mortgage_no ?? raw.rim_no ?? '');
+      const resolvedBorrower = String(raw.borrower_name ?? raw.client_name ?? '').trim();
+      const resolvedBranchName = String(
+        raw.branch_name || raw.firm_branch_station || userBranchMeta.name
+      ).trim();
+      const resolvedDateInstruction = String(
+        raw.date_of_instruction ?? raw.date_of_instructions ?? raw.instruction_date ?? raw.date_of_receipt ?? ''
+      ).trim();
+      const amountPaid = toNum(raw.amount_paid);
+      const grandTotal = toNum(raw.grand_total);
       const prepared = {
         ...raw,
         bank_name: OPB_BANK_NAME,
         client_bank_name: OPB_BANK_NAME,
+        prn: resolvedPrn,
+        borrower_name: resolvedBorrower,
+        type_of_mortgage: normalizeOpbTypeOfMortgage(raw.type_of_mortgage),
+        amount_paid: amountPaid,
+        status_of_payment: normalizeOpbPaymentStatus(
+          raw.status_of_payment ?? raw.payment_status ?? raw.status,
+          amountPaid,
+          grandTotal,
+          raw.date_of_payment
+        ),
+        date_of_instruction: resolvedDateInstruction,
+        date_of_receipt: String(raw.date_of_receipt ?? resolvedDateInstruction).trim(),
         branch_id: String(raw.branch_id || userBranchMeta.id).trim(),
-        branch_name: String(raw.branch_name || raw.firm_branch_station || userBranchMeta.name).trim(),
-        status: normalizeOpbStatus(raw.status, Boolean(raw.date_of_return)),
+        branch_name: resolvedBranchName,
+        firm_branch_station: String(raw.firm_branch_station || resolvedBranchName).trim(),
         record_year: Number(raw.record_year) || new Date().getFullYear(),
       };
+      const rowValidation = validateOpbRequiredFields(prepared);
+      if (rowValidation.errors.length > 0) {
+        const rowValidationError = rowValidation.errors.join(' ');
+        if (!firstError) firstError = rowValidationError;
+        directFailed.push({
+          rowIndex,
+          clientName: resolvedBorrower || `Row ${rowIndex}`,
+          error: rowValidationError,
+        });
+        continue;
+      }
+      if (directCloudBlockedError) {
+        directFailed.push({
+          rowIndex,
+          clientName: resolvedBorrower || `Row ${rowIndex}`,
+          error: directCloudBlockedError,
+        });
+        batchPayloads.push({
+          ...prepared,
+          _clientCloudSaved: false,
+          _rowIndex: rowIndex,
+        });
+        continue;
+      }
       const pbRes = await safeOpbPbMutation('create', buildOpbPbPayload(prepared));
       if (pbRes.data?.id) {
         directSavedCount += 1;
@@ -871,9 +1316,12 @@ export const OpbMortgageService = {
       } else {
         const errMsg = pbRes.error?.message || 'Failed to write row to opb_mortgages.';
         if (!firstError) firstError = errMsg;
+        if (pbRes.error?.missingCollection || pbRes.error?.superuserRestricted) {
+          directCloudBlockedError = errMsg;
+        }
         directFailed.push({
           rowIndex,
-          clientName: String(raw.client_name || raw.borrower_name || `Row ${rowIndex}`),
+          clientName: resolvedBorrower || `Row ${rowIndex}`,
           error: errMsg,
         });
         batchPayloads.push({
@@ -884,59 +1332,79 @@ export const OpbMortgageService = {
       }
     }
 
-    if (onProgress) {
-      onProgress(`Mirroring ${records.length} Opportunity Bank records to central server...`);
-    }
+    const clientValidationFailed = directFailed.filter(
+      (f) => !batchPayloads.some((bp) => bp._rowIndex === f.rowIndex)
+    );
 
     let serverOk = false;
     let serverSavedCount = 0;
     let serverErrors: Array<{ rowIndex: number; clientName: string; error: string }> = [];
     let persistedRecords: OpbMortgageRecord[] = batchPayloads
       .filter((r) => r._clientCloudSaved)
-      .map(({ _clientCloudSaved, _rowIndex, ...clean }) => normalizeOpbRecord(clean));
+      .map(
+        ({
+          _clientCloudSaved,
+          _rowIndex,
+          _alreadySplitPrn,
+          _splitSlashPrns,
+          _splitPart,
+          _splitTotal,
+          _sourceRowNumber,
+          _originalPrn,
+          ...clean
+        }) => normalizeOpbRecord(clean)
+      );
 
-    try {
-      const authHeaders = await buildOpbAuthHeaders(effectiveUser);
-      const res = await fetch(`${OPB_MORTGAGES_API_BASE}/batch`, {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ records: batchPayloads }),
-      });
-      const ct = res.headers.get('content-type') || '';
-      const json = ct.includes('application/json') ? await res.json().catch(() => null) : null;
-      if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
-          return {
-            success: false,
-            count: 0,
-            totalAttempted: records.length,
-            error:
-              json?.error ||
-              'Forbidden: Bulk import requires a Super Admin role or explicit can_import_mortgages permission.',
-          };
-        }
-        if (!firstError) firstError = json?.error || `Server sync failed (HTTP ${res.status})`;
-      } else if (json) {
-        serverOk = true;
-        serverSavedCount = Number(json.pbSavedCount ?? 0);
-        if (Array.isArray(json.pbErrors)) {
-          serverErrors = json.pbErrors;
-          if (!firstError && serverErrors[0]?.error) {
-            firstError = serverErrors[0].error;
+    if (batchPayloads.length > 0) {
+      if (onProgress) {
+        onProgress(`Mirroring ${batchPayloads.length} Opportunity Bank records to central server...`);
+      }
+
+      try {
+        const authHeaders = await buildOpbAuthHeaders(effectiveUser);
+        const res = await fetch(`${OPB_MORTGAGES_API_BASE}/batch`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ records: batchPayloads }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        const json = ct.includes('application/json') ? await res.json().catch(() => null) : null;
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) {
+            return {
+              success: false,
+              count: 0,
+              totalAttempted: expandedRecords.length,
+              error:
+                json?.error ||
+                'Forbidden: Bulk import requires a Super Admin role or explicit can_import_mortgages permission.',
+            };
+          }
+          if (!firstError) firstError = json?.error || `Server sync failed (HTTP ${res.status})`;
+        } else if (json) {
+          serverOk = true;
+          serverSavedCount = Number(json.pbSavedCount ?? 0);
+          if (Array.isArray(json.pbErrors)) {
+            serverErrors = json.pbErrors;
+            if (!firstError && serverErrors[0]?.error) {
+              firstError = serverErrors[0].error;
+            }
+          }
+          if (Array.isArray(json.records)) {
+            persistedRecords = json.records.map((r: any) => normalizeOpbRecord(r));
           }
         }
-        if (Array.isArray(json.records)) {
-          persistedRecords = json.records.map((r: any) => normalizeOpbRecord(r));
-        }
+      } catch {
+        // ignore offline server notice
       }
-    } catch {
-      // ignore offline server notice
     }
 
     const totalCloudSaved = Math.max(directSavedCount, serverSavedCount);
     const totalEffectiveSaved = totalCloudSaved > 0 ? totalCloudSaved : serverOk ? persistedRecords.length : 0;
-    const failedRows = serverOk ? serverErrors : directFailed;
-    const fullySaved = totalCloudSaved >= records.length && failedRows.length === 0;
+    const failedRows = serverOk
+      ? [...clientValidationFailed, ...serverErrors]
+      : directFailed;
+    const fullySaved = totalCloudSaved >= expandedRecords.length && failedRows.length === 0;
 
     if (persistedRecords.length > 0) {
       upsertLocalOpbBatch(persistedRecords);
@@ -948,10 +1416,10 @@ export const OpbMortgageService = {
       return {
         success: false,
         count: 0,
-        totalAttempted: records.length,
+        totalAttempted: expandedRecords.length,
         cloudSaved: false,
         cloudSavedCount: 0,
-        failedCount: failedRows.length || records.length,
+        failedCount: failedRows.length || expandedRecords.length,
         failedRows,
         cloudError: msg,
         error: msg,
@@ -961,7 +1429,7 @@ export const OpbMortgageService = {
     return {
       success: true,
       count: totalEffectiveSaved,
-      totalAttempted: records.length,
+      totalAttempted: expandedRecords.length,
       cloudSaved: fullySaved,
       cloudSavedCount: totalCloudSaved,
       failedCount: failedRows.length,

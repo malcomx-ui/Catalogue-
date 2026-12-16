@@ -25,9 +25,11 @@ import {
   isSuperAdminOnlyBank,
   isCentenaryBank,
   isFinanceTrustBank,
+  isOpportunityBank,
 } from './banks/bankConfigs';
 import { BlankBankMortgageForm } from './banks/BlankBankMortgageForm';
 import { FtbMortgageFormModal } from './ftb/FtbMortgageFormModal';
+import { OpbMortgageFormModal } from './opb/OpbMortgageFormModal';
 
 export interface AddMortgageModalProps {
   bankName?: string;
@@ -353,6 +355,21 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
     return (
       <FtbMortgageFormModal
         key="ftb-add-modal"
+        allowBankSelection={allowBankSelection}
+        onBankChange={setSelectedBank}
+        defaultMonth={defaultMonth}
+        currentUser={currentUser}
+        onClose={onClose}
+        onSuccess={onSuccess}
+      />
+    );
+  }
+
+  // Route Opportunity Bank to its independent OPB mortgage form (`opb_mortgages`)
+  if (isOpportunityBank(effectiveSelectedBank)) {
+    return (
+      <OpbMortgageFormModal
+        key="opb-add-modal"
         allowBankSelection={allowBankSelection}
         onBankChange={setSelectedBank}
         defaultMonth={defaultMonth}

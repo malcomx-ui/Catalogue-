@@ -21,7 +21,7 @@ import {
   validateFtbRequiredFields,
   normalizeFtbStatus,
 } from '../../services/ftbMortgageService';
-import { normalizeOpbStatus } from '../../services/opbMortgageService';
+import { normalizeOpbPaymentStatus } from '../../services/opbMortgageService';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -196,7 +196,12 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
           ...rec,
           borrower_name: borrower,
           client_name: borrower,
-          status: normalizeOpbStatus(rec.status, Boolean(rec.date_of_return)),
+          status_of_payment: normalizeOpbPaymentStatus(
+            rec.status_of_payment ?? rec.status,
+            Number(rec.amount_paid || 0),
+            Number(rec.grand_total || 0),
+            rec.date_of_payment || ''
+          ),
         };
         const hasAnyData = Boolean(
           borrower ||
@@ -684,7 +689,12 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
                         const displayStatus = isFtbBank
                           ? normalizeFtbStatus(rec.status, Boolean(rec.date_of_return))
                           : isOpbBank
-                          ? normalizeOpbStatus(rec.status, Boolean(rec.date_of_return))
+                          ? normalizeOpbPaymentStatus(
+                              rec.status_of_payment ?? rec.status,
+                              Number(rec.amount_paid || 0),
+                              Number(rec.grand_total || 0),
+                              rec.date_of_payment || ''
+                            )
                           : normalizeMortgageStatus(rec.status, Boolean(rec.date_of_return));
                         return (
                           <tr
