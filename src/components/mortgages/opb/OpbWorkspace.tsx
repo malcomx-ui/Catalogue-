@@ -1002,6 +1002,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                       Type of mortgage
                     </th>
                     <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap tabular-nums">
+                      Grand Total
+                    </th>
+                    <th className="py-3 px-4 font-bold text-right align-top whitespace-nowrap tabular-nums text-emerald-800 dark:text-emerald-300">
                       Amount Paid
                     </th>
                     <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
@@ -1096,6 +1099,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                           {rec.type_of_mortgage || '-'}
                         </td>
                         <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
+                          {formatUgx(rec.grand_total)}
+                        </td>
+                        <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                           {formatUgx(rec.amount_paid)}
                         </td>
                         <td className="py-3 px-4 text-left align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[96px]">
@@ -1502,19 +1508,28 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                         {formatUgx(viewRec.vat_18)}
                       </span>
                     </div>
-                    <div>
-                      <span className="text-slate-500 dark:text-slate-400 block">Amount Paid</span>
-                      <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
-                        {formatUgx(viewRec.amount_paid)}
-                      </span>
-                    </div>
-                    <div className="col-span-2 bg-blue-900 text-white p-2.5 rounded-lg flex items-center justify-between">
+                    <div className="col-span-2 sm:col-span-3 bg-blue-900 text-white p-2.5 rounded-lg flex items-center justify-between">
                       <span className="font-semibold text-blue-200">Grand Total</span>
                       <span className="font-mono tabular-nums font-bold text-sm">
                         {formatUgx(viewRec.grand_total)}
                       </span>
                     </div>
                   </div>
+                </div>
+
+                {/* Standalone Amount Paid Card (After Grand Total) */}
+                <div className="bg-emerald-50/80 dark:bg-emerald-950/30 border-2 border-emerald-200 dark:border-emerald-800/70 p-4 rounded-xl flex items-center justify-between gap-4">
+                  <div>
+                    <span className="text-sm font-bold text-slate-900 dark:text-white block">
+                      Amount Paid
+                    </span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Standalone payment entry (independent of fee &amp; Grand Total calculations)
+                    </span>
+                  </div>
+                  <span className="font-mono tabular-nums font-bold text-base text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                    {formatUgx(viewRec.amount_paid)}
+                  </span>
                 </div>
 
                 {/* Section 3: Dates, Assignment & Comments */}
@@ -1713,8 +1728,8 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                   {`UGX ${reportSummary.grandTotal.toLocaleString()}`}
                 </span>
               </div>
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+              <div className="p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border-2 border-emerald-200 dark:border-emerald-800/70">
+                <span className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200 block">
                   Amount Paid
                 </span>
                 <span className="text-sm font-bold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
@@ -1742,7 +1757,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     <th className="py-2.5 px-3 font-semibold text-left">Type of mortgage</th>
                     <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Loan Amount</th>
                     <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Grand Total</th>
-                    <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Amount Paid</th>
+                    <th className="py-2.5 px-3 font-bold text-right tabular-nums text-emerald-800 dark:text-emerald-300">Amount Paid</th>
                     <th className="py-2.5 px-3 font-semibold text-left">Status of Payment</th>
                     <th className="py-2.5 px-3 font-semibold text-left">PRN Status</th>
                     <th className="py-2.5 px-3 font-semibold text-left">Comments / Remarks</th>
@@ -1788,7 +1803,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                         <td className="py-2 px-3 align-top text-right font-mono tabular-nums whitespace-nowrap">
                           {formatUgx(rec.grand_total)}
                         </td>
-                        <td className="py-2 px-3 align-top text-right font-mono tabular-nums font-semibold whitespace-nowrap">
+                        <td className="py-2 px-3 align-top text-right font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                           {formatUgx(rec.amount_paid)}
                         </td>
                         <td className="py-2 px-3 align-top whitespace-normal">

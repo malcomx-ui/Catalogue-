@@ -1114,7 +1114,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Legal Fees</th>
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">VAT 18%</th>
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Grand Total</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Amount Paid</th>
+                          <th className="py-2.5 px-3.5 font-bold text-right align-top tabular-nums whitespace-nowrap text-emerald-800 dark:text-emerald-300">Amount Paid</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">Status of Payment</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">PRN Status</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Comments / Remarks</th>
@@ -1202,7 +1202,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                               <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
                                 UGX {Number(rec.grand_total || 0).toLocaleString()}
                               </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                                 UGX {Number(rec.amount_paid || 0).toLocaleString()}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[140px]">

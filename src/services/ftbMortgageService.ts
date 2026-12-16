@@ -236,6 +236,7 @@ export interface FtbMortgageRecord {
   legal_fees: number;
   vat_18: number;
   grand_total: number;
+  amount_paid: number;
   date_of_payment: string;
   date_of_return: string;
   comments: string;
@@ -440,6 +441,7 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     legal_fees: legalFees,
     vat_18: vat18,
     grand_total: grandTotal,
+    amount_paid: toNum(raw?.amount_paid ?? meta.amount_paid),
     date_of_payment: String(raw?.date_of_payment ?? meta.date_of_payment ?? '').trim(),
     date_of_return: dateOfReturn,
     comments: String(raw?.comments ?? meta.comments ?? '').trim(),
@@ -486,6 +488,7 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
     legal_fees: norm.legal_fees,
     vat_18: norm.vat_18,
     grand_total: norm.grand_total,
+    amount_paid: norm.amount_paid,
     date_of_payment: norm.date_of_payment,
     date_of_return: norm.date_of_return,
     comments: norm.comments,

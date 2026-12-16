@@ -1020,12 +1020,12 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
               </div>
             </div>
 
-            {/* Section 3: Legal Fees, VAT 18%, Grand Total & Payment Status */}
+            {/* Section 3: Legal Fees, VAT 18% & Grand Total */}
             <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
                   <Calculator className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>3. Legal Fees, VAT 18%, Grand Total &amp; Payment Status</span>
+                  <span>3. Legal Fees, VAT 18% &amp; Grand Total</span>
                 </div>
                 <div className="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300 select-none">
                   <label className="inline-flex items-center gap-1 cursor-pointer">
@@ -1106,29 +1106,49 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                   />
                 </div>
               </div>
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start pt-2 border-t border-slate-200 dark:border-slate-700">
+            {/* Standalone Amount Paid Card (Independent of Fee / Grand Total Formulas) */}
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/25 p-5 rounded-2xl border-2 border-emerald-200 dark:border-emerald-800/70 shadow-2xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
+                  <label
+                    htmlFor="opb-amount-paid"
+                    className="block text-sm font-bold text-slate-900 dark:text-white tracking-wide"
+                  >
                     Amount Paid (UGX)
                   </label>
-                  <div className="relative">
-                    <span className="absolute left-2.5 top-2.5 text-slate-400 font-mono text-[10px]">
-                      UGX
-                    </span>
-                    <input
-                      type="number"
-                      name="amount_paid"
-                      min="0"
-                      step="any"
-                      placeholder="0"
-                      value={amountPaid}
-                      onChange={(e) => setAmountPaid(e.target.value)}
-                      className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg pl-10 pr-3 py-2 font-mono tabular-nums text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
-                  </div>
+                  <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400 mt-0.5">
+                    Standalone payment figure — independent of Disbursements, Legal Fees, VAT 18%, and Grand Total.
+                  </p>
                 </div>
+                <div className="relative w-full sm:w-72 shrink-0">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-emerald-700 dark:text-emerald-400 font-mono text-xs font-bold">
+                    UGX
+                  </span>
+                  <input
+                    id="opb-amount-paid"
+                    type="number"
+                    name="amount_paid"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={amountPaid}
+                    onChange={(e) => setAmountPaid(e.target.value)}
+                    className="w-full text-right bg-white dark:bg-slate-900 border-2 border-emerald-300 dark:border-emerald-700 rounded-xl pl-12 pr-3.5 py-2.5 font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
 
+            {/* Section 4: Payment Status, Settlement Dates & Comments / Remarks */}
+            <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
+              <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
+                <Calendar className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>4. Payment Status, Return Dates &amp; Comments / Remarks</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-start">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Status of Payment
@@ -1146,17 +1166,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                     ))}
                   </select>
                 </div>
-              </div>
-            </div>
 
-            {/* Section 4: Settlement Dates & Comments / Remarks */}
-            <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
-              <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-100 font-bold uppercase tracking-wider text-[11px]">
-                <Calendar className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span>4. Payment, Return Dates &amp; Comments / Remarks</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     17. Date of Payment
@@ -1183,7 +1193,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                   />
                 </div>
 
-                <div className="sm:col-span-2">
+                <div className="sm:col-span-3">
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     19. Comments / Remarks
                   </label>

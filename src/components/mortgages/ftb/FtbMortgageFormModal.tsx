@@ -276,6 +276,9 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
     toNumericInputString(initialRecord?.grand_total)
   );
   const [autoCalcGrandTotal, setAutoCalcGrandTotal] = useState<boolean>(true);
+  const [amountPaid, setAmountPaid] = useState<string>(() =>
+    toNumericInputString(initialRecord?.amount_paid)
+  );
 
   // Section 4: Settlement Dates & Comments
   const [dateOfPayment, setDateOfPayment] = useState<string>(() =>
@@ -392,6 +395,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
       legal_fees: cleanFloat(legalFees),
       vat_18: effectiveVat,
       grand_total: effectiveGrandTotal,
+      amount_paid: cleanFloat(amountPaid),
       date_of_payment: dateOfPayment || '',
       date_of_return: dateOfReturn || '',
       comments: comments.trim(),
@@ -1040,6 +1044,39 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                         ? 'bg-gradient-to-r from-blue-900 to-indigo-900 text-white border-blue-700'
                         : 'bg-white dark:bg-slate-900 border-blue-400 text-blue-900 dark:text-blue-300 focus:ring-2 focus:ring-blue-500'
                     }`}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Standalone Amount Paid Card (Independent of Fee / Grand Total Formulas) */}
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/25 p-5 rounded-2xl border-2 border-emerald-200 dark:border-emerald-800/70 shadow-2xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+                <div>
+                  <label
+                    htmlFor="ftb-amount-paid"
+                    className="block text-sm font-bold text-slate-900 dark:text-white tracking-wide"
+                  >
+                    Amount Paid (UGX)
+                  </label>
+                  <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400 mt-0.5">
+                    Standalone payment figure — independent of Disbursements, Legal Fees, VAT 18%, and Grand Total.
+                  </p>
+                </div>
+                <div className="relative w-full sm:w-72 shrink-0">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-emerald-700 dark:text-emerald-400 font-mono text-xs font-bold">
+                    UGX
+                  </span>
+                  <input
+                    id="ftb-amount-paid"
+                    type="number"
+                    name="amount_paid"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={amountPaid}
+                    onChange={(e) => setAmountPaid(e.target.value)}
+                    className="w-full text-right bg-white dark:bg-slate-900 border-2 border-emerald-300 dark:border-emerald-700 rounded-xl pl-12 pr-3.5 py-2.5 font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
               </div>

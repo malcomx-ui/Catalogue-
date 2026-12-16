@@ -405,6 +405,13 @@ function extractFtbRecordsFromSheets(
       const computedGrand = totalDisbursements + legalFees + vat18;
       const grandTotal = rawGrandTotal !== null ? cleanFloat(rawGrandTotal) : computedGrand;
 
+      const amountPaid = cleanFloat(
+        getVal(
+          ['Amount Paid', 'Amount Paid (UGX)', 'amount_paid', 'Paid Amount', 'Amount Settled'],
+          ['amount paid']
+        )
+      );
+
       const dateOfPayment = parseExcelDate(
         getVal(
           ['Date of Payment', '17. Date of Payment', 'date_of_payment', 'Payment Date', 'Date Paid'],
@@ -483,6 +490,7 @@ function extractFtbRecordsFromSheets(
         legal_fees: legalFees,
         vat_18: vat18,
         grand_total: grandTotal,
+        amount_paid: amountPaid,
         date_of_payment: dateOfPayment,
         date_of_return: dateOfReturn,
         comments,
@@ -952,7 +960,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                   {fileName || 'Click to choose or drag & drop an FTB .xlsx, .xls, or .csv file'}
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 text-center">
-                  Maps Date of Instruction, PRN, Borrower Name *, Bank Branch, Property Description, Loan Amount, Disbursements, Legal Fees, 18% VAT, Grand Total, PRN Status, Dates &amp; Comments
+                  Maps Date of Instruction, PRN, Borrower Name *, Bank Branch, Property Description, Loan Amount, Disbursements, Legal Fees, 18% VAT, Grand Total, Amount Paid, PRN Status, Dates &amp; Comments / Remarks
                 </span>
                 <input
                   type="file"
@@ -1067,7 +1075,8 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Legal Fees</th>
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">VAT 18%</th>
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Grand Total</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Comments</th>
+                          <th className="py-2.5 px-3.5 font-bold text-right align-top tabular-nums whitespace-nowrap text-emerald-800 dark:text-emerald-300">Amount Paid</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Comments / Remarks</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
@@ -1154,6 +1163,9 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                               </td>
                               <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
                                 UGX {Number(rec.grand_total || 0).toLocaleString()}
+                              </td>
+                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                                UGX {Number(rec.amount_paid || 0).toLocaleString()}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top text-slate-600 dark:text-slate-400 whitespace-normal break-words max-w-[220px]">
                                 {rec.comments || '-'}
