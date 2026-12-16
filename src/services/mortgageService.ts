@@ -19,6 +19,8 @@ import {
   canUserModifyMortgage,
   canUserImportMortgages,
   hasBuiltInMortgageViewAccess,
+  isBranchScopedMortgageViewer,
+  doesMortgageRecordMatchAssignedBranch,
   isEstherJeanUser,
   resolveBranchMeta,
 } from '../lib/supabase';
@@ -1928,9 +1930,25 @@ export const MortgageService = {
     const effectiveUser = getEffectiveUser(userProfile);
     const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
     const isEstherRestricted = !canSeeRestrictedBanks && isEstherJeanUser(effectiveUser);
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    const assignedBranch = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
+    const hasAccess = hasBuiltInMortgageViewAccess(effectiveUser) || hasCachedMortgageViewAccess(effectiveUser);
     const visibleBanks = DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b));
-    const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
-    const cacheKey = `mortgage:summaries:${year}:${canSeeRestrictedBanks}:${isEstherRestricted}:${branchFilter || 'all'}`;
+    const effectiveBranchId = isBranchScoped ? assignedBranch.id : options?.branchId;
+    const effectiveBranchName = isBranchScoped ? assignedBranch.name : options?.branchName;
+    const branchFilter = buildMortgageBranchFilter(effectiveBranchId, effectiveBranchName);
+    const cacheKey = `mortgage:summaries:${year}:${canSeeRestrictedBanks}:${isEstherRestricted}:${isBranchScoped ? assignedBranch.id : 'unscoped'}:${branchFilter || 'all'}`;
+
+    if (isBranchScoped && !hasAccess) {
+      return {
+        summaries: visibleBanks.map((bank_name) => ({
+          bank_name,
+          file_count: 0,
+          total_loan: 0,
+        })),
+        hasCloudTable: true,
+      };
+    }
 
     return cachedPbRequest(
       cacheKey,
@@ -1957,6 +1975,7 @@ export const MortgageService = {
               });
               if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
               if (
+                !isBranchScoped &&
                 branchFilter &&
                 !mcRes.missingCollection &&
                 (!Array.isArray(mcRes.data) || mcRes.data.length === 0)
@@ -1978,6 +1997,7 @@ export const MortgageService = {
                   const bank = item.bank_name || item.client_bank_name || 'Centenary Bank';
                   if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
                   if (!canUserAccessMortgageBank(effectiveUser, bank)) return;
+                  if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(item, effectiveUser)) return;
                   if (item.id && seenIds.has(String(item.id))) return;
                   if (item.id) seenIds.add(String(item.id));
                   if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
@@ -2005,6 +2025,7 @@ export const MortgageService = {
                   const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
                   if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
                   if (!canUserAccessMortgageBank(effectiveUser, bank)) return;
+                  if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(item, effectiveUser)) return;
                   if (item.id && seenIds.has(String(item.id))) return;
                   if (item.id) seenIds.add(String(item.id));
                   if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
@@ -2024,6 +2045,7 @@ export const MortgageService = {
             const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
             if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
             if (!canUserAccessMortgageBank(effectiveUser, bank)) return;
+            if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(item, effectiveUser)) return;
             if (item.id && seenIds.has(String(item.id))) return;
             if (item.id) seenIds.add(String(item.id));
             if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
@@ -2078,6 +2100,10 @@ export const MortgageService = {
     if (!isStrictSuperAdmin(effectiveUser) && isEstherJeanUser(effectiveUser)) {
       return [];
     }
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    if (isBranchScoped && !hasCachedMortgageViewAccess(effectiveUser)) {
+      return [];
+    }
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
@@ -2090,7 +2116,9 @@ export const MortgageService = {
           ) {
             return parsed.items.filter((row: any) => {
               const bank = row?.client_bank_name || row?.bank_name || '';
-              return canUserAccessMortgageBank(effectiveUser, bank);
+              if (!canUserAccessMortgageBank(effectiveUser, bank)) return false;
+              if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(row, effectiveUser)) return false;
+              return true;
             });
           }
         }
@@ -2100,7 +2128,9 @@ export const MortgageService = {
     }
     return readLocalMortgages().filter((row: any) => {
       const bank = row?.client_bank_name || row?.bank_name || '';
-      return canUserAccessMortgageBank(effectiveUser, bank);
+      if (!canUserAccessMortgageBank(effectiveUser, bank)) return false;
+      if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(row, effectiveUser)) return false;
+      return true;
     });
   },
 
@@ -2114,9 +2144,16 @@ export const MortgageService = {
     if (isEstherRestricted) {
       return [];
     }
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    if (isBranchScoped && !hasCachedMortgageViewAccess(effectiveUser)) {
+      return [];
+    }
+    const assignedBranch = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
-    const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
-    const cacheKey = `mortgage:all:${activeUserKey}:${canSeeRestrictedBanks}:${isEstherRestricted}:${branchFilter || 'all'}`;
+    const effectiveBranchId = isBranchScoped ? assignedBranch.id : options?.branchId;
+    const effectiveBranchName = isBranchScoped ? assignedBranch.name : options?.branchName;
+    const branchFilter = buildMortgageBranchFilter(effectiveBranchId, effectiveBranchName);
+    const cacheKey = `mortgage:all:${activeUserKey}:${canSeeRestrictedBanks}:${isEstherRestricted}:${isBranchScoped ? assignedBranch.id : 'unscoped'}:${branchFilter || 'all'}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -2128,6 +2165,7 @@ export const MortgageService = {
           const recBank = normalized.client_bank_name || normalized.bank_name || '';
           if (isFinanceTrustBank(recBank) || isOpportunityBank(recBank)) return;
           if (!canUserAccessMortgageBank(effectiveUser, recBank)) return;
+          if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(normalized, effectiveUser)) return;
           const id = String(normalized.id);
           const existingIdx = indexById.get(id);
           if (existingIdx === undefined) {
@@ -2158,6 +2196,7 @@ export const MortgageService = {
           });
           if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
           if (
+            !isBranchScoped &&
             branchFilter &&
             !mcRes.missingCollection &&
             (!Array.isArray(mcRes.data) || mcRes.data.length === 0)
@@ -2221,7 +2260,7 @@ export const MortgageService = {
           mergeRecord(normalizeMortgageRecord(row, bank), true);
         });
 
-        if (!branchFilter && typeof window !== 'undefined' && window.localStorage) {
+        if (!branchFilter && !isBranchScoped && typeof window !== 'undefined' && window.localStorage) {
           try {
             window.localStorage.setItem(
               MORTGAGES_SNAPSHOT_KEY,
@@ -2259,6 +2298,11 @@ export const MortgageService = {
     if (!canUserAccessMortgageBank(effectiveUser, bankName)) {
       return [];
     }
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    if (isBranchScoped && !hasCachedMortgageViewAccess(effectiveUser)) {
+      return [];
+    }
+    const assignedBranch = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
 
     const targetBankClean = bankName.trim();
     const targetBankLower = targetBankClean.toLowerCase();
@@ -2276,9 +2320,11 @@ export const MortgageService = {
       : targetBankClean;
     const safeToken = escapePbFilterValue(bankSearchToken);
     const bankPbFilter = `(bank_name~"${safeToken}" || client_bank_name~"${safeToken}")`;
-    const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
+    const effectiveBranchId = isBranchScoped ? assignedBranch.id : options?.branchId;
+    const effectiveBranchName = isBranchScoped ? assignedBranch.name : options?.branchName;
+    const branchFilter = buildMortgageBranchFilter(effectiveBranchId, effectiveBranchName);
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
-    const cacheKey = `mortgage:bank:${targetBankLower}:${activeUserKey}:${branchFilter || 'all'}`;
+    const cacheKey = `mortgage:bank:${targetBankLower}:${activeUserKey}:${isBranchScoped ? assignedBranch.id : 'unscoped'}:${branchFilter || 'all'}`;
 
     const matchesTargetBank = (row: any): boolean => {
       const cb = String(row?.client_bank_name || '').trim().toLowerCase();
@@ -2300,6 +2346,7 @@ export const MortgageService = {
 
         const mergeRecord = (normalized: any, preferIncoming = false) => {
           if (!matchesTargetBank(normalized)) return;
+          if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(normalized, effectiveUser)) return;
           const recBank = normalized.client_bank_name || normalized.bank_name || targetBankClean;
           const id = String(normalized.id || '').trim();
           if (!id) return;
@@ -2336,6 +2383,7 @@ export const MortgageService = {
             });
             if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
             if (
+              !isBranchScoped &&
               branchFilter &&
               !mcRes.missingCollection &&
               (!Array.isArray(mcRes.data) || mcRes.data.length === 0)
@@ -2431,6 +2479,11 @@ export const MortgageService = {
     if (options?.userProfile && !canUserAccessMortgageBank(effectiveUser, 'Centenary Bank')) {
       return { records: [], source: 'local' };
     }
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    if (isBranchScoped && !hasCachedMortgageViewAccess(effectiveUser)) {
+      return { records: [], source: 'local' };
+    }
+    const assignedBranch = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
     const searchQ = (filters?.search || '').trim().toLowerCase();
     const monthQ = (filters?.month || '').trim().toLowerCase();
     const branchQ = (filters?.branch || '').trim().toLowerCase();
@@ -2438,7 +2491,7 @@ export const MortgageService = {
     const deptQ = (filters?.department || '').trim();
     const lawyerQ = (filters?.lawyerId || '').trim();
 
-    const baseCacheKey = `mortgage:centenary:base:all`;
+    const baseCacheKey = `mortgage:centenary:base:${isBranchScoped ? assignedBranch.id : 'all'}`;
     const baseData = await cachedPbRequest(
       baseCacheKey,
       async () => {
@@ -2448,6 +2501,7 @@ export const MortgageService = {
         const upsertCombined = (rawRow: any, preferIncoming = false) => {
           const norm = normalizeMortgageRecord(rawRow, 'Centenary Bank');
           if (!isCentenaryBankName(norm.client_bank_name || norm.bank_name || 'Centenary Bank')) return;
+          if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(norm, effectiveUser)) return;
           const id = String(norm.id || '').trim();
           if (!id) return;
           const existing = byId.get(id);
@@ -2622,7 +2676,10 @@ export const MortgageService = {
     };
 
     const effectiveUser = getEffectiveUser(options?.userProfile);
-    if (!canUserAccessMortgageBank(effectiveUser, bankName)) {
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    const hasAccess =
+      hasBuiltInMortgageViewAccess(effectiveUser) || hasCachedMortgageViewAccess(effectiveUser);
+    if (!canUserAccessMortgageBank(effectiveUser, bankName) || !hasAccess) {
       return {
         data: [],
         count: 0,
@@ -2632,20 +2689,10 @@ export const MortgageService = {
         summary: emptySummary,
       };
     }
-    if (
-      (isFinanceTrustBank(bankName) || isOpportunityBank(bankName)) &&
-      !hasBuiltInMortgageViewAccess(effectiveUser) &&
-      !hasCachedMortgageViewAccess(effectiveUser)
-    ) {
-      return {
-        data: [],
-        count: 0,
-        page: 1,
-        pageSize,
-        source: 'local',
-        summary: emptySummary,
-      };
-    }
+
+    const assignedBranch = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
+    const effectiveBranchId = isBranchScoped ? assignedBranch.id : options?.branchId;
+    const effectiveBranchName = isBranchScoped ? assignedBranch.name : options?.branchName;
 
     const safePage = Math.max(1, Math.floor(Number(page) || 1));
     const safePageSize = Math.max(1, Math.min(100, Math.floor(Number(pageSize) || 25)));
@@ -2665,7 +2712,7 @@ export const MortgageService = {
       : cleanBank;
     const safeToken = escapePbFilterValue(bankToken);
     const bankPbFilter = `(bank_name~"${safeToken}" || client_bank_name~"${safeToken}")`;
-    const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
+    const branchFilter = buildMortgageBranchFilter(effectiveBranchId, effectiveBranchName);
     const hasUiFilters = Boolean(
       (filters?.search || '').trim() ||
         (filters?.month || '').trim() ||
@@ -2683,7 +2730,8 @@ export const MortgageService = {
       status: (filters?.status || '').trim(),
       department: (filters?.department || '').trim(),
       lawyerId: (filters?.lawyerId || '').trim(),
-      branchId: options?.branchId || 'all',
+      branchId: effectiveBranchId || 'all',
+      isBranchScoped,
     });
     const cacheKey = `mortgage:page:${bankLower}:${activeUserKey}:${safePage}:${safePageSize}:${filterKey}`;
 
@@ -2705,7 +2753,7 @@ export const MortgageService = {
               limit: String(safePageSize),
             });
             if (options?.forceRefresh) params.set('sync', '1');
-            if (options?.branchId && options.branchId !== 'all') params.set('branch_id', options.branchId);
+            if (effectiveBranchId && effectiveBranchId !== 'all') params.set('branch_id', effectiveBranchId);
             if (filters?.search?.trim()) params.set('search', filters.search.trim());
             if (filters?.month?.trim()) params.set('month', filters.month.trim());
             if (filters?.branch?.trim() && filters.branch !== 'ALL') params.set('branch', filters.branch.trim());
@@ -2719,17 +2767,23 @@ export const MortgageService = {
               const json = await res.json();
               if (json?.success && Array.isArray(json.data)) {
                 apiOk = true;
-                apiRows = json.data.map((r: any) => normalizeMortgageRecord(r, cleanBank));
-                apiTotal = Number(json.total ?? apiRows.length) || 0;
+                apiRows = json.data
+                  .map((r: any) => normalizeMortgageRecord(r, cleanBank))
+                  .filter((r: any) => !isBranchScoped || doesMortgageRecordMatchAssignedBranch(r, effectiveUser));
+                apiTotal = isBranchScoped ? apiRows.length : Number(json.total ?? apiRows.length) || 0;
                 if (json.summary) {
                   apiSummary = {
-                    totalCount: Number(json.summary.totalCount ?? apiTotal) || 0,
+                    totalCount: isBranchScoped ? apiRows.length : Number(json.summary.totalCount ?? apiTotal) || 0,
                     totalLoan: Number(json.summary.totalLoan || 0),
                     totalDisbursements: Number(json.summary.totalDisbursements || 0),
                     totalLegalFees: Number(json.summary.totalLegalFees || 0),
                     totalVat: Number(json.summary.totalVat || 0),
                     totalGrandTotal: Number(json.summary.totalGrandTotal || 0),
-                    branches: Array.isArray(json.summary.branches) ? json.summary.branches : [],
+                    branches: isBranchScoped
+                      ? [assignedBranch.name]
+                      : Array.isArray(json.summary.branches)
+                      ? json.summary.branches
+                      : [],
                   };
                 }
               }
@@ -2754,13 +2808,18 @@ export const MortgageService = {
                 skipCache: options?.forceRefresh,
               }).then((res) => {
                 if (res.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
-                pbMcItems = (res.items || []).map((r) => normalizeMortgageRecord(r, cleanBank));
-                pbMcTotal = Number(res.totalItems || 0);
+                pbMcItems = (res.items || [])
+                  .map((r) => normalizeMortgageRecord(r, cleanBank))
+                  .filter((r) => !isBranchScoped || doesMortgageRecordMatchAssignedBranch(r, effectiveUser));
+                pbMcTotal = isBranchScoped ? pbMcItems.length : Number(res.totalItems || 0);
               })
             : Promise.resolve();
 
         const pbCentPromise =
-          !hasUiFilters && isCentenaryTarget && !missingPbMortgageCollections.has('centenary_mortgage_cases')
+          !hasUiFilters &&
+          !isBranchScoped &&
+          isCentenaryTarget &&
+          !missingPbMortgageCollections.has('centenary_mortgage_cases')
             ? safePbGetPage<any>('centenary_mortgage_cases', safePage, safePageSize, {
                 sort: '-created',
                 skipCache: options?.forceRefresh,
@@ -2776,8 +2835,8 @@ export const MortgageService = {
         // Static-only fallback when filters are active and backend API is unreachable
         if (hasUiFilters && !apiOk) {
           const allBankRecords = await this.fetchMortgages(cleanBank, effectiveUser, {
-            branchId: options?.branchId,
-            branchName: options?.branchName,
+            branchId: effectiveBranchId,
+            branchName: effectiveBranchName,
             forceRefresh: options?.forceRefresh,
           });
           const searchQ = (filters?.search || '').trim().toLowerCase();
@@ -2788,6 +2847,7 @@ export const MortgageService = {
           const lawyerQ = (filters?.lawyerId || '').trim();
 
           const filtered = allBankRecords.filter((m: any) => {
+            if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(m, effectiveUser)) return false;
             if (searchQ) {
               const hit = [
                 m.client_name,
@@ -2841,7 +2901,9 @@ export const MortgageService = {
             },
             { ...emptySummary }
           );
-          summary.branches = Array.from(branchSet).sort((a, b) => a.localeCompare(b));
+          summary.branches = isBranchScoped
+            ? [assignedBranch.name]
+            : Array.from(branchSet).sort((a, b) => a.localeCompare(b));
           const from = (safePage - 1) * safePageSize;
           return {
             data: filtered.slice(from, from + safePageSize),
@@ -2866,6 +2928,7 @@ export const MortgageService = {
           ) {
             return;
           }
+          if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(norm, effectiveUser)) return;
           const id = String(norm.id || '').trim();
           if (!id) return;
           const prev = byId.get(id);
@@ -2916,10 +2979,14 @@ export const MortgageService = {
               acc.totalVat += Number(row.vat_18 ?? row.vat ?? 0);
               acc.totalGrandTotal += Number(row.grand_total || 0);
               const br = String(row.bank_branch_station || row.bank_branch || row.branch || '').trim();
-              if (br && br !== '-' && !acc.branches.includes(br)) acc.branches.push(br);
+              if (!isBranchScoped && br && br !== '-' && !acc.branches.includes(br)) acc.branches.push(br);
               return acc;
             },
-            { ...emptySummary, totalCount, branches: [] as string[] }
+            {
+              ...emptySummary,
+              totalCount,
+              branches: isBranchScoped ? [assignedBranch.name] : ([] as string[]),
+            }
           );
 
         const source: 'mortgage_cases' | 'centenary_mortgage_cases' | 'local' =
@@ -3004,8 +3071,17 @@ export const MortgageService = {
   /**
    * Lazily fetches the complete record for a single mortgage ID.
    */
-  async fetchMortgageById(id: string, fallbackBankName: string = 'Centenary Bank'): Promise<any | null> {
+  async fetchMortgageById(
+    id: string,
+    fallbackBankName: string = 'Centenary Bank',
+    userProfile?: any
+  ): Promise<any | null> {
     if (!id) return null;
+    const effectiveUser = getEffectiveUser(userProfile);
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    if (isBranchScoped && !hasCachedMortgageViewAccess(effectiveUser)) {
+      return null;
+    }
 
     if (isValidRecordId(id)) {
       for (const table of ['mortgage_cases', 'centenary_mortgage_cases'] as const) {
@@ -3013,7 +3089,11 @@ export const MortgageService = {
         try {
           const data = await pb.collection(table).getOne(id);
           if (data) {
-            return normalizeMortgageRecord(data, fallbackBankName);
+            const norm = normalizeMortgageRecord(data, fallbackBankName);
+            if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(norm, effectiveUser)) {
+              return null;
+            }
+            return norm;
           }
         } catch (err: any) {
           if (isMissingCollectionError(err)) {
@@ -3024,7 +3104,12 @@ export const MortgageService = {
     }
 
     const localMatch = readLocalMortgages().find((item: any) => String(item.id) === String(id));
-    return localMatch ? normalizeMortgageRecord(localMatch, fallbackBankName) : null;
+    if (!localMatch) return null;
+    const norm = normalizeMortgageRecord(localMatch, fallbackBankName);
+    if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(norm, effectiveUser)) {
+      return null;
+    }
+    return norm;
   },
 
   /**

@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { Lock, Send, RefreshCw, Clock, CheckCircle2, XCircle, Loader2, ShieldAlert } from 'lucide-react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { Lock, Send, RefreshCw, Clock, CheckCircle2, XCircle, Loader2, ShieldAlert, Building2, FileText, Landmark } from 'lucide-react';
 import { BankWorkspace } from '../BankWorkspace';
 import { FtbWorkspace } from '../mortgages/ftb/FtbWorkspace';
 import { OpbWorkspace } from '../mortgages/opb/OpbWorkspace';
@@ -8,12 +8,14 @@ import {
   getEffectiveUser,
   isStrictSuperAdmin,
   hasBuiltInMortgageViewAccess,
+  resolveBranchMeta,
 } from '../../lib/supabase';
 import {
   MortgageAccessService,
   MortgageAccessRequestRecord,
   MORTGAGE_ACCESS_UPDATED_EVENT,
 } from '../../services/mortgageAccessService';
+import { DEFAULT_BANKS } from '../../services/mortgageService';
 import { showCleanMessage } from '../../utils/notification';
 import {
   canUserAccessMortgageBank,
@@ -34,13 +36,28 @@ export const MortgagesModule: React.FC = () => {
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const hasBuiltInAccess = hasBuiltInMortgageViewAccess(effectiveUser);
   const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
+  const assignedBranchMeta = useMemo(
+    () =>
+      resolveBranchMeta(
+        effectiveUser?.branchId || (effectiveUser as any)?.branch_id,
+        effectiveUser?.branchName || (effectiveUser as any)?.branch_name || (effectiveUser as any)?.branch
+      ),
+    [effectiveUser]
+  );
+  const requestableBanks = useMemo(
+    () => DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b)),
+    [effectiveUser]
+  );
 
   const [checkingAccess, setCheckingAccess] = useState<boolean>(() => !hasBuiltInAccess);
   const [hasViewAccess, setHasViewAccess] = useState<boolean>(() => hasBuiltInAccess);
   const [latestRequest, setLatestRequest] = useState<MortgageAccessRequestRecord | null>(null);
+  const [requestedBank, setRequestedBank] = useState<string>('');
+  const [requestedFile, setRequestedFile] = useState<string>('');
   const [requestReason, setRequestReason] = useState<string>('');
   const [submittingRequest, setSubmittingRequest] = useState<boolean>(false);
   const [refreshingStatus, setRefreshingStatus] = useState<boolean>(false);
+  const appliedGrantedBankRef = useRef<string>('');
 
   const checkAccess = useCallback(
     async (forceRefresh = false) => {
@@ -71,10 +88,22 @@ export const MortgagesModule: React.FC = () => {
   useEffect(() => {
     setHasViewAccess(hasBuiltInAccess);
     setCheckingAccess(!hasBuiltInAccess);
+    appliedGrantedBankRef.current = '';
     if (!hasBuiltInAccess) {
       void checkAccess(false);
     }
   }, [hasBuiltInAccess, effectiveUser?.id, effectiveUser?.email]);
+
+  useEffect(() => {
+    if (latestRequest?.requested_bank && !requestedBank) {
+      if (requestableBanks.includes(latestRequest.requested_bank)) {
+        setRequestedBank(latestRequest.requested_bank);
+      }
+    }
+    if (latestRequest?.requested_file && !requestedFile) {
+      setRequestedFile(latestRequest.requested_file);
+    }
+  }, [latestRequest?.id, latestRequest?.requested_bank, latestRequest?.requested_file, requestableBanks]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -91,22 +120,54 @@ export const MortgagesModule: React.FC = () => {
   );
 
   useEffect(() => {
+    if (!hasViewAccess) return;
     if (
-      hasViewAccess &&
-      (!selectedMortgageBank || !canUserAccessMortgageBank(effectiveUser, selectedMortgageBank))
+      !hasBuiltInAccess &&
+      latestRequest?.status === 'Approved' &&
+      latestRequest?.requested_bank &&
+      appliedGrantedBankRef.current !== latestRequest.id &&
+      canUserAccessMortgageBank(effectiveUser, latestRequest.requested_bank)
     ) {
+      appliedGrantedBankRef.current = latestRequest.id;
+      setSelectedMortgageBank(latestRequest.requested_bank);
+      return;
+    }
+    if (!selectedMortgageBank || !canUserAccessMortgageBank(effectiveUser, selectedMortgageBank)) {
       setSelectedMortgageBank(defaultAllowedBank);
     }
-  }, [hasViewAccess, selectedMortgageBank, effectiveUser, defaultAllowedBank, setSelectedMortgageBank]);
+  }, [
+    hasViewAccess,
+    hasBuiltInAccess,
+    latestRequest?.id,
+    latestRequest?.status,
+    latestRequest?.requested_bank,
+    selectedMortgageBank,
+    effectiveUser,
+    defaultAllowedBank,
+    setSelectedMortgageBank,
+  ]);
 
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanBank = requestedBank.trim();
+    const cleanFile = requestedFile.trim();
+    if (!cleanBank) {
+      showCleanMessage('Please select the Bank you want to view.', 'warning');
+      return;
+    }
+    if (!cleanFile) {
+      showCleanMessage('Please specify the File reference, PRN, or borrower name you want to view.', 'warning');
+      return;
+    }
     setSubmittingRequest(true);
     try {
-      const res = await MortgageAccessService.submitViewAccessRequest(
-        effectiveUser,
-        requestReason
-      );
+      const res = await MortgageAccessService.submitViewAccessRequest(effectiveUser, {
+        requestedBank: cleanBank,
+        requestedBranchId: assignedBranchMeta.id,
+        requestedBranchName: assignedBranchMeta.name,
+        requestedFile: cleanFile,
+        reason: requestReason.trim(),
+      });
       if (res.success && res.data) {
         setLatestRequest(res.data);
         setRequestReason('');
@@ -167,7 +228,7 @@ export const MortgagesModule: React.FC = () => {
 
             {latestRequest && (
               <div
-                className={`p-4 rounded-xl border space-y-1.5 ${
+                className={`p-4 rounded-xl border space-y-2 ${
                   isPending
                     ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200'
                     : isRejected || isRevoked
@@ -200,6 +261,30 @@ export const MortgagesModule: React.FC = () => {
                     </span>
                   )}
                 </div>
+                {(latestRequest.requested_bank ||
+                  latestRequest.requested_branch_name ||
+                  latestRequest.requested_file) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[11px]">
+                    {latestRequest.requested_bank && (
+                      <div>
+                        <span className="opacity-75 block">Bank</span>
+                        <span className="font-semibold">{latestRequest.requested_bank}</span>
+                      </div>
+                    )}
+                    {latestRequest.requested_branch_name && (
+                      <div>
+                        <span className="opacity-75 block">Firm Branch</span>
+                        <span className="font-semibold">{latestRequest.requested_branch_name}</span>
+                      </div>
+                    )}
+                    {latestRequest.requested_file && (
+                      <div>
+                        <span className="opacity-75 block">File</span>
+                        <span className="font-semibold break-words">{latestRequest.requested_file}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {latestRequest.reason && (
                   <p className="text-[11px] opacity-90">
                     Your note: &ldquo;{latestRequest.reason}&rdquo;
@@ -214,7 +299,79 @@ export const MortgagesModule: React.FC = () => {
             )}
 
             {!isPending && (
-              <form onSubmit={handleSubmitRequest} className="space-y-3">
+              <form onSubmit={handleSubmitRequest} className="space-y-3.5">
+                <div>
+                  <label
+                    htmlFor="mortgage-access-bank"
+                    className="block font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1.5"
+                  >
+                    Bank <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <Landmark className="w-3.5 h-3.5 text-[#556B82] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <select
+                      id="mortgage-access-bank"
+                      required
+                      value={requestedBank}
+                      onChange={(e) => setRequestedBank(e.target.value)}
+                      className="w-full rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] pl-8 pr-3 py-2 text-xs text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    >
+                      <option value="">Select Bank...</option>
+                      {requestableBanks.map((bank) => (
+                        <option key={bank} value={bank}>
+                          {bank}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="mortgage-access-branch"
+                    className="block font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1.5"
+                  >
+                    Firm Branch <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <Building2 className="w-3.5 h-3.5 text-[#556B82] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="mortgage-access-branch"
+                      type="text"
+                      readOnly
+                      disabled
+                      aria-readonly="true"
+                      value={assignedBranchMeta.name}
+                      className="w-full rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-slate-100 dark:bg-[#14191F] pl-8 pr-8 py-2 text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] cursor-not-allowed opacity-90"
+                    />
+                    <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                  <p className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1">
+                    Locked to your assigned firm branch ({assignedBranchMeta.name}). Requests for other firm branches are not permitted.
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="mortgage-access-file"
+                    className="block font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1.5"
+                  >
+                    File <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <FileText className="w-3.5 h-3.5 text-[#556B82] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="mortgage-access-file"
+                      type="text"
+                      required
+                      value={requestedFile}
+                      onChange={(e) => setRequestedFile(e.target.value)}
+                      placeholder="Enter PRN, borrower name, or file reference..."
+                      className="w-full rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] pl-8 pr-3 py-2 text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label
                     htmlFor="mortgage-access-reason"
@@ -224,10 +381,10 @@ export const MortgagesModule: React.FC = () => {
                   </label>
                   <textarea
                     id="mortgage-access-reason"
-                    rows={3}
+                    rows={2}
                     value={requestReason}
                     onChange={(e) => setRequestReason(e.target.value)}
-                    placeholder="Briefly describe why you need view-only access to the Mortgages registers..."
+                    placeholder="Briefly describe why you need view access to this file..."
                     className="w-full rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] px-3 py-2 text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
                   />
                 </div>
@@ -243,7 +400,7 @@ export const MortgagesModule: React.FC = () => {
                   </button>
                   <button
                     type="submit"
-                    disabled={submittingRequest}
+                    disabled={submittingRequest || !requestedBank.trim() || !requestedFile.trim()}
                     className="px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                   >
                     {submittingRequest ? (

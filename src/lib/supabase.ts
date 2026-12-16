@@ -6223,10 +6223,77 @@ export function canUserModifyCase(u: any, caseItem: any): boolean {
 
 
 
+export function isBranchScopedMortgageViewer(u: any): boolean {
+  const effective = getEffectiveUser(u);
+  if (!effective) return false;
+  if (isStrictSuperAdmin(effective)) return false;
+  return !hasBuiltInMortgageViewAccess(effective);
+}
+
+export function doesMortgageRecordMatchAssignedBranch(
+  record: any,
+  u: any,
+  overrideBranchId?: string,
+  overrideBranchName?: string
+): boolean {
+  if (!record) return false;
+  const effective = getEffectiveUser(u);
+  const rawUserBranchId = String(
+    overrideBranchId ?? effective?.branchId ?? (effective as any)?.branch_id ?? ''
+  ).trim();
+  const rawUserBranchName = String(
+    overrideBranchName ??
+      effective?.branchName ??
+      (effective as any)?.branch_name ??
+      (effective as any)?.branch ??
+      ''
+  ).trim();
+  if (!rawUserBranchId && !rawUserBranchName && !effective) return false;
+
+  const targetMeta = resolveBranchMeta(rawUserBranchId, rawUserBranchName);
+  const targetKey = getCanonicalBranchMatchKey({
+    id: targetMeta.id,
+    name: targetMeta.name,
+  });
+
+  const recId = String(record?.branch_id || record?.branchId || '').trim();
+  const recFirmName = String(
+    record?.firm_branch_station ||
+      record?.firmBranchStation ||
+      record?.branch_name ||
+      record?.branchName ||
+      ''
+  ).trim();
+  const legacyCandidate =
+    !recId && !recFirmName
+      ? String(record?.branch || record?.client_branch_location || '').trim()
+      : '';
+  const hasLegacyFirmBranch = Boolean(legacyCandidate && isFirmBranchName(legacyCandidate));
+
+  if (!recId && !recFirmName && !hasLegacyFirmBranch) {
+    return false;
+  }
+
+  const recKey = getCanonicalBranchMatchKey({
+    id: recId,
+    name: recFirmName || (hasLegacyFirmBranch ? legacyCandidate : ''),
+  });
+  if (targetKey && recKey && targetKey === recKey) {
+    return true;
+  }
+
+  const normUser = normalizeComparableBranchName(targetMeta.name || targetMeta.id);
+  const normRec = normalizeComparableBranchName(
+    recFirmName || (hasLegacyFirmBranch ? legacyCandidate : '') || recId
+  );
+  return Boolean(normUser && normRec && normUser === normRec);
+}
+
 export function canUserModifyMortgage(u: any, record: any): boolean {
   const effective = getEffectiveUser(u);
   if (!effective || !record) return false;
   if (isStrictSuperAdmin(effective)) return true;
+  if (!hasBuiltInMortgageViewAccess(effective)) return false;
 
   const recordBank = String(record.bank_name || record.client_bank_name || '').toLowerCase().trim();
   const isFtbOrOpb =

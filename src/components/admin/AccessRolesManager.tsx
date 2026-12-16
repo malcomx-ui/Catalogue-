@@ -408,6 +408,9 @@ export const AccessRolesManager: React.FC = () => {
         String(req.user_email || '').toLowerCase().includes(q) ||
         String(req.user_role || '').toLowerCase().includes(q) ||
         String(req.branch_name || '').toLowerCase().includes(q) ||
+        String(req.requested_bank || '').toLowerCase().includes(q) ||
+        String(req.requested_branch_name || '').toLowerCase().includes(q) ||
+        String(req.requested_file || '').toLowerCase().includes(q) ||
         String(req.reason || '').toLowerCase().includes(q)
       );
     });
@@ -2070,11 +2073,14 @@ NOTIFY pgrst, 'reload schema';`;
                   className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-600"
                 >
                   <option value="">Select staff member without access...</option>
-                  {directGrantCandidates.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name || u.email} ({u.email})
-                    </option>
-                  ))}
+                  {directGrantCandidates.map((u) => {
+                    const userBranch = resolveBranchMeta(u.branchId || u.branch_id, u.branchName || u.branch_name || u.branch);
+                    return (
+                      <option key={u.id} value={u.id}>
+                        {u.name || u.email} ({u.email}) — {userBranch.name}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div className="md:col-span-4">
@@ -2146,7 +2152,7 @@ NOTIFY pgrst, 'reload schema';`;
                 type="text"
                 value={mortgageAccessSearch}
                 onChange={(e) => setMortgageAccessSearch(e.target.value)}
-                placeholder="Search staff name, email, branch..."
+                placeholder="Search staff name, email, bank, branch, file..."
                 className="w-full pl-8 pr-3 py-1.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-600"
               />
             </div>
@@ -2160,6 +2166,7 @@ NOTIFY pgrst, 'reload schema';`;
                   <tr className="divide-x divide-slate-200/60 dark:divide-slate-700/60">
                     <th className="py-3 px-4">Staff Member</th>
                     <th className="py-3 px-4">Role &amp; Branch</th>
+                    <th className="py-3 px-4">Requested Bank, Branch &amp; File</th>
                     <th className="py-3 px-4">Request Reason &amp; Date</th>
                     <th className="py-3 px-4">Status &amp; Reviewer</th>
                     <th className="py-3 px-4">Reviewer Note</th>
@@ -2169,7 +2176,7 @@ NOTIFY pgrst, 'reload schema';`;
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {loadingMortgageRequests && filteredMortgageRequests.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-slate-400 dark:text-slate-500">
+                      <td colSpan={7} className="py-10 text-center text-slate-400 dark:text-slate-500">
                         <div className="inline-flex items-center gap-2">
                           <Loader2 className="w-4 h-4 animate-spin" />
                           <span>Loading mortgage access requests...</span>
@@ -2178,7 +2185,7 @@ NOTIFY pgrst, 'reload schema';`;
                     </tr>
                   ) : filteredMortgageRequests.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-slate-400 dark:text-slate-500">
+                      <td colSpan={7} className="py-10 text-center text-slate-400 dark:text-slate-500">
                         {pendingMortgageAccessCount === 0 && mortgageRequests.length === 0
                           ? 'No mortgage view access requests submitted yet.'
                           : 'No mortgage access requests match your current filter.'}
@@ -2223,9 +2230,35 @@ NOTIFY pgrst, 'reload schema';`;
                               {req.branch_name || 'Firm Station'}
                             </div>
                           </td>
+                          <td className="py-3 px-4 min-w-[200px] space-y-1">
+                            <div>
+                              <span className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold block">
+                                Bank
+                              </span>
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {req.requested_bank || 'All Authorized Banks'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold block">
+                                Firm Branch
+                              </span>
+                              <span className="text-slate-700 dark:text-slate-300 font-medium">
+                                {req.requested_branch_name || req.branch_name || 'Assigned Branch'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold block">
+                                File
+                              </span>
+                              <span className="text-slate-800 dark:text-slate-200 font-mono text-[11px] break-words">
+                                {req.requested_file || '—'}
+                              </span>
+                            </div>
+                          </td>
                           <td className="py-3 px-4 max-w-xs">
                             <p className="text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
-                              {req.reason || 'Requesting view-only access to the Mortgages module.'}
+                              {req.reason || 'Requesting branch-scoped view-only access.'}
                             </p>
                             <div className="inline-flex items-center gap-1 text-[10px] text-slate-400 dark:text-slate-500 mt-1 tabular-nums">
                               <Clock className="w-3 h-3" />

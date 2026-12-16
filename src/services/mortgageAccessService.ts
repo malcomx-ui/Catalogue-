@@ -9,6 +9,8 @@ import {
   getEffectiveUser,
   hasBuiltInMortgageViewAccess,
   isStrictSuperAdmin,
+  resolveBranchMeta,
+  getCanonicalBranchMatchKey,
 } from '../lib/supabase';
 
 export const MORTGAGE_ACCESS_COLLECTION = 'mortgage_access_requests';
@@ -25,6 +27,10 @@ export interface MortgageAccessRequestRecord {
   user_role_title: string;
   branch_id: string;
   branch_name: string;
+  requested_bank: string;
+  requested_branch_id: string;
+  requested_branch_name: string;
+  requested_file: string;
   status: MortgageAccessStatus;
   reason: string;
   requested_at: string;
@@ -35,6 +41,14 @@ export interface MortgageAccessRequestRecord {
   review_notes?: string;
   created?: string;
   updated?: string;
+}
+
+export interface SubmitMortgageViewAccessPayload {
+  requestedBank: string;
+  requestedBranchId?: string;
+  requestedBranchName?: string;
+  requestedFile: string;
+  reason?: string;
 }
 
 const MEMORY_GRANT_TTL_MS = 30000;
@@ -67,6 +81,15 @@ export function normalizeMortgageAccessRequest(raw: any): MortgageAccessRequestR
       ? rawStatus
       : 'Pending';
 
+  const branchId = String(raw?.branch_id || raw?.branchId || '').trim();
+  const branchName = String(raw?.branch_name || raw?.branchName || '').trim();
+  const requestedBranchId = String(
+    raw?.requested_branch_id || raw?.requestedBranchId || branchId || ''
+  ).trim();
+  const requestedBranchName = String(
+    raw?.requested_branch_name || raw?.requestedBranchName || branchName || ''
+  ).trim();
+
   return {
     id: String(raw?.id || ''),
     user_id: String(raw?.user_id || raw?.userId || '').trim(),
@@ -74,8 +97,12 @@ export function normalizeMortgageAccessRequest(raw: any): MortgageAccessRequestR
     user_email: String(raw?.user_email || raw?.userEmail || '').trim().toLowerCase(),
     user_role: String(raw?.user_role || raw?.userRole || '').trim(),
     user_role_title: String(raw?.user_role_title || raw?.userRoleTitle || '').trim(),
-    branch_id: String(raw?.branch_id || raw?.branchId || '').trim(),
-    branch_name: String(raw?.branch_name || raw?.branchName || '').trim(),
+    branch_id: branchId,
+    branch_name: branchName,
+    requested_bank: String(raw?.requested_bank || raw?.requestedBank || '').trim(),
+    requested_branch_id: requestedBranchId,
+    requested_branch_name: requestedBranchName,
+    requested_file: String(raw?.requested_file || raw?.requestedFile || '').trim(),
     status,
     reason: String(raw?.reason || '').trim(),
     requested_at: String(raw?.requested_at || raw?.created || '').trim(),
@@ -191,7 +218,7 @@ export const MortgageAccessService = {
 
   async submitViewAccessRequest(
     userProfile?: any,
-    reason?: string
+    input?: SubmitMortgageViewAccessPayload | string
   ): Promise<{
     success: boolean;
     data?: MortgageAccessRequestRecord;
@@ -206,13 +233,59 @@ export const MortgageAccessService = {
       return { success: true, alreadyApproved: true };
     }
 
+    const payloadObj: SubmitMortgageViewAccessPayload =
+      typeof input === 'string'
+        ? { requestedBank: '', requestedFile: '', reason: input }
+        : input || { requestedBank: '', requestedFile: '', reason: '' };
+
+    const requestedBank = String(payloadObj.requestedBank || '').trim();
+    const requestedFile = String(payloadObj.requestedFile || '').trim();
+    const reason = String(payloadObj.reason || '').trim();
+
+    if (!requestedBank) {
+      return { success: false, error: 'Please select the Bank you want to view.' };
+    }
+    if (!requestedFile) {
+      return {
+        success: false,
+        error: 'Please enter the File reference, PRN, or borrower name you want to view.',
+      };
+    }
+
+    const assignedBranch = resolveBranchMeta(
+      effective?.branchId || (effective as any)?.branch_id,
+      effective?.branchName || (effective as any)?.branch_name || (effective as any)?.branch
+    );
+    const assignedKey = getCanonicalBranchMatchKey({
+      id: assignedBranch.id,
+      name: assignedBranch.name,
+    });
+    const suppliedBranchId = String(payloadObj.requestedBranchId || '').trim();
+    const suppliedBranchName = String(payloadObj.requestedBranchName || '').trim();
+    if (suppliedBranchId || suppliedBranchName) {
+      const suppliedKey = getCanonicalBranchMatchKey({
+        id: suppliedBranchId,
+        name: suppliedBranchName,
+      });
+      if (suppliedKey && assignedKey && suppliedKey !== assignedKey) {
+        return {
+          success: false,
+          error: `Branch restriction: You can only request view access for your assigned firm branch (${assignedBranch.name}).`,
+        };
+      }
+    }
+
     try {
       const headers = await buildAuthHeaders(effective);
       const res = await fetch('/api/mortgage-access-requests', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          reason: String(reason || '').trim(),
+          requested_bank: requestedBank,
+          requested_branch_id: assignedBranch.id,
+          requested_branch_name: assignedBranch.name,
+          requested_file: requestedFile,
+          reason,
         }),
       });
       const ct = res.headers.get('content-type') || '';
@@ -332,6 +405,8 @@ export const MortgageAccessService = {
       roleTitle?: string;
       branchId?: string;
       branchName?: string;
+      requestedBank?: string;
+      requestedFile?: string;
     },
     adminProfile?: any,
     notes?: string
@@ -344,6 +419,7 @@ export const MortgageAccessService = {
     if (!isStrictSuperAdmin(effective)) {
       return { success: false, error: 'Only the Super Admin can grant mortgage view access.' };
     }
+    const targetBranch = resolveBranchMeta(targetUser.branchId, targetUser.branchName);
     try {
       const headers = await buildAuthHeaders(effective);
       const res = await fetch('/api/mortgage-access-requests/grant', {
@@ -355,9 +431,13 @@ export const MortgageAccessService = {
           user_email: targetUser.email,
           user_role: targetUser.role || '',
           user_role_title: targetUser.roleTitle || '',
-          branch_id: targetUser.branchId || '',
-          branch_name: targetUser.branchName || '',
-          review_notes: String(notes || 'Granted view-only access by Super Admin').trim(),
+          branch_id: targetBranch.id,
+          branch_name: targetBranch.name,
+          requested_bank: String(targetUser.requestedBank || '').trim(),
+          requested_branch_id: targetBranch.id,
+          requested_branch_name: targetBranch.name,
+          requested_file: String(targetUser.requestedFile || '').trim(),
+          review_notes: String(notes || 'Granted branch-scoped view-only access by Super Admin').trim(),
         }),
       });
       const ct = res.headers.get('content-type') || '';

@@ -27,6 +27,8 @@ import {
   isAdminFinanceAssistant,
   canUserModifyMortgage,
   canUserImportMortgages,
+  isBranchScopedMortgageViewer,
+  resolveBranchMeta,
   resolveBranchId,
   isFirmBranchName,
 } from '../lib/supabase';
@@ -121,12 +123,20 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isStrictSuper = isStrictSuperAdmin(effectiveUser);
   const isGlobalAdmin = isUserAdmin(effectiveUser);
-  const activeBranchId = userPermissions?.canViewAllBranches
+  const isBranchScopedViewer = isBranchScopedMortgageViewer(effectiveUser);
+  const assignedBranchMeta = useMemo(
+    () => resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName),
+    [effectiveUser?.branchId, effectiveUser?.branchName]
+  );
+  const activeBranchId = isBranchScopedViewer
+    ? assignedBranchMeta.id
+    : userPermissions?.canViewAllBranches
     ? selectedBranchFilter || 'all'
     : effectiveUser?.branchId || 'all';
-  const activeBranchName =
-    branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
-  const canImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
+  const activeBranchName = isBranchScopedViewer
+    ? assignedBranchMeta.name
+    : branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
+  const canImportMortgages = !isBranchScopedViewer && canUserImportMortgages(effectiveUser, userPermissions);
   const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
   const isFinanceAssistant = isAdminFinanceAssistant(effectiveUser);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -168,7 +178,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
     if (!record?._isLightweightSummary || !record?.id) return record;
     setIsHydratingRecord(true);
     try {
-      const full = await MortgageService.fetchMortgageById(String(record.id), bankName);
+      const full = await MortgageService.fetchMortgageById(String(record.id), bankName, effectiveUser);
       if (full) {
         return { ...record, ...full, _isLightweightSummary: false };
       }
@@ -400,6 +410,18 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   };
 
   const branchOptions = useMemo(() => {
+    if (isBranchScopedViewer) {
+      const set = new Set<string>([assignedBranchMeta.name]);
+      mortgages.forEach((m) => {
+        const bankBr = String(
+          m.bank_branch_station || m.bank_branch || m.client_branch_location || m.branch || ''
+        ).trim();
+        if (bankBr && bankBr !== '-' && !isFirmBranchName(bankBr)) {
+          set.add(bankBr);
+        }
+      });
+      return Array.from(set).sort((a, b) => a.localeCompare(b));
+    }
     const canonical = [
       'Kampala Central (Head Office)',
       'Fort Portal Regional Office',
@@ -423,9 +445,10 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
       if (firmBr && firmBr !== '-') set.add(firmBr);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [mortgages, centenarySummary.branches, effectiveUser?.branchName]);
+  }, [mortgages, centenarySummary.branches, effectiveUser?.branchName, isBranchScopedViewer, assignedBranchMeta.name]);
 
   const canAddInActiveBranchView = useMemo(() => {
+    if (isBranchScopedViewer) return false;
     if (isGlobalAdmin) return true;
     if (!filters.branch || filters.branch === 'ALL') return true;
     if (!isFirmBranchName(filters.branch)) return true;
@@ -434,9 +457,11 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
       branch_name: filters.branch,
       branch: filters.branch,
     });
-  }, [isGlobalAdmin, filters.branch, effectiveUser]);
+  }, [isBranchScopedViewer, isGlobalAdmin, filters.branch, effectiveUser]);
 
-  const addDisabledTooltip = !canAddInActiveBranchView
+  const addDisabledTooltip = isBranchScopedViewer
+    ? 'View-Only Access: Granted access permits viewing records only.'
+    : !canAddInActiveBranchView
     ? `View-Only Mode: Creating records is disabled while viewing ${filters.branch}. Switch to ${effectiveUser?.branchName || currentUser?.branchName || 'your assigned branch'} or All Branches.`
     : 'Register a new mortgage file';
 

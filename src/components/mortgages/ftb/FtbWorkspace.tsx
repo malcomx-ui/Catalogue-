@@ -40,6 +40,8 @@ import {
   getEffectiveUser,
   isStrictSuperAdmin,
   canModifyFtbOrOpbMortgages,
+  isBranchScopedMortgageViewer,
+  resolveBranchMeta,
 } from '../../../lib/supabase';
 import { canViewTotalPortfolioValue } from '../../../utils/permissions';
 import { useApp } from '../../../context/AppContext';
@@ -85,20 +87,30 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isStrictSuper = isStrictSuperAdmin(effectiveUser);
   const canMutate = canModifyFtbOrOpbMortgages(effectiveUser);
+  const isBranchScopedViewer = isBranchScopedMortgageViewer(effectiveUser);
+  const assignedBranchMeta = useMemo(
+    () => resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName),
+    [effectiveUser?.branchId, effectiveUser?.branchName]
+  );
   const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
 
-  const activeBranchId = userPermissions?.canViewAllBranches
+  const activeBranchId = isBranchScopedViewer
+    ? assignedBranchMeta.id
+    : userPermissions?.canViewAllBranches
     ? selectedBranchFilter || 'all'
     : effectiveUser?.branchId || 'all';
-  const activeBranchName =
-    branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
+  const activeBranchName = isBranchScopedViewer
+    ? assignedBranchMeta.name
+    : branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
 
   const [records, setRecords] = useState<FtbMortgageRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [exporting, setExporting] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
-  const [filterMkOffice, setFilterMkOffice] = useState<string>('');
+  const [filterMkOffice, setFilterMkOffice] = useState<string>(() =>
+    isBranchScopedViewer ? assignedBranchMeta.name : ''
+  );
   const [filterBankBranch, setFilterBankBranch] = useState<string>('');
   const [filterMonth, setFilterMonth] = useState<string>('');
   const [filterYear, setFilterYear] = useState<string>('');
@@ -109,7 +121,9 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     extractAvailableMortgageYears([])
   );
   const [availableMkOffices, setAvailableMkOffices] = useState<string[]>(() =>
-    extractDistinctMkOffices([], [...(branches || []), ...DEFAULT_FIRM_BRANCHES])
+    isBranchScopedViewer
+      ? [assignedBranchMeta.name]
+      : extractDistinctMkOffices([], [...(branches || []), ...DEFAULT_FIRM_BRANCHES])
   );
   const [availableBankBranches, setAvailableBankBranches] = useState<string[]>([]);
   const [page, setPage] = useState<number>(1);
@@ -128,10 +142,15 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const [reportRecords, setReportRecords] = useState<FtbMortgageRecord[]>([]);
 
   useEffect(() => {
+    if (isBranchScopedViewer) {
+      setFilterMkOffice(assignedBranchMeta.name);
+      setAvailableMkOffices([assignedBranchMeta.name]);
+      return;
+    }
     setAvailableMkOffices((prev) =>
       extractDistinctMkOffices([], [...(branches || []), ...DEFAULT_FIRM_BRANCHES], prev)
     );
-  }, [branches]);
+  }, [branches, isBranchScopedViewer, assignedBranchMeta.name]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -158,7 +177,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const hasActiveFilters = Boolean(
     searchQuery.trim() ||
       debouncedSearch ||
-      filterMkOffice ||
+      (!isBranchScopedViewer && filterMkOffice) ||
       filterBankBranch ||
       filterMonth ||
       filterYear ||
@@ -170,7 +189,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const resetFilters = () => {
     setSearchQuery('');
     setDebouncedSearch('');
-    setFilterMkOffice('');
+    setFilterMkOffice(isBranchScopedViewer ? assignedBranchMeta.name : '');
     setFilterBankBranch('');
     setFilterMonth('');
     setFilterYear('');
@@ -188,7 +207,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           page,
           pageSize,
           search: debouncedSearch,
-          mkOffice: filterMkOffice || undefined,
+          mkOffice: (isBranchScopedViewer ? assignedBranchMeta.name : filterMkOffice) || undefined,
           bankBranch: filterBankBranch || undefined,
           month: filterMonth || undefined,
           year: filterYear || undefined,
@@ -205,7 +224,9 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         if (res.availableYears && res.availableYears.length > 0) {
           setAvailableYears(res.availableYears);
         }
-        if (res.availableMkOffices && res.availableMkOffices.length > 0) {
+        if (isBranchScopedViewer) {
+          setAvailableMkOffices([assignedBranchMeta.name]);
+        } else if (res.availableMkOffices && res.availableMkOffices.length > 0) {
           setAvailableMkOffices(
             extractDistinctMkOffices(
               [],
@@ -753,13 +774,23 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
 
           <select
             aria-label="Filter by MK Office"
-            title="Filter by MK Office"
-            value={filterMkOffice}
-            onChange={(e) => setFilterMkOffice(e.target.value)}
-            className="bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2.5 py-1.5 text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+            title={
+              isBranchScopedViewer
+                ? `Locked to your assigned branch (${assignedBranchMeta.name})`
+                : 'Filter by MK Office'
+            }
+            disabled={isBranchScopedViewer}
+            value={isBranchScopedViewer ? assignedBranchMeta.name : filterMkOffice}
+            onChange={(e) => {
+              if (isBranchScopedViewer) return;
+              setFilterMkOffice(e.target.value);
+            }}
+            className={`bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2.5 py-1.5 text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2] ${
+              isBranchScopedViewer ? 'opacity-75 cursor-not-allowed' : ''
+            }`}
           >
-            <option value="">All MK Offices</option>
-            {availableMkOffices.map((office) => (
+            {!isBranchScopedViewer && <option value="">All MK Offices</option>}
+            {(isBranchScopedViewer ? [assignedBranchMeta.name] : availableMkOffices).map((office) => (
               <option key={office} value={office}>
                 {office}
               </option>

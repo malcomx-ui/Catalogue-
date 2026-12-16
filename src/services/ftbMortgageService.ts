@@ -14,6 +14,8 @@ import {
   getEffectiveUser,
   canModifyFtbOrOpbMortgages,
   hasBuiltInMortgageViewAccess,
+  isBranchScopedMortgageViewer,
+  doesMortgageRecordMatchAssignedBranch,
   resolveBranchMeta,
 } from '../lib/supabase';
 import {
@@ -553,7 +555,13 @@ export const FtbMortgageService = {
   ): Promise<FtbMortgageRecord[]> {
     const effectiveUser = getEffectiveUser(userProfile);
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
-    const cacheKey = `ftb:mortgages:all:${activeUserKey}:${options?.branchId || 'all'}`;
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    const assignedBranch = resolveBranchMeta(
+      effectiveUser?.branchId || (effectiveUser as any)?.branch_id,
+      effectiveUser?.branchName || (effectiveUser as any)?.branch_name || (effectiveUser as any)?.branch
+    );
+    const effectiveBranchKey = isBranchScoped ? assignedBranch.id : options?.branchId || 'all';
+    const cacheKey = `ftb:mortgages:all:${activeUserKey}:${isBranchScoped}:${effectiveBranchKey}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -567,6 +575,9 @@ export const FtbMortgageService = {
           if (!raw) return;
           const norm = normalizeFtbRecord(raw);
           if (!norm.id) return;
+          if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(norm, effectiveUser)) {
+            return;
+          }
           const prev = byId.get(norm.id);
           byId.set(norm.id, prev ? normalizeFtbRecord({ ...prev, ...norm }) : norm);
         };
@@ -620,7 +631,7 @@ export const FtbMortgageService = {
         });
 
         const results = Array.from(byId.values());
-        if (results.length > 0) {
+        if (!isBranchScoped && results.length > 0) {
           writeLocalFtbMortgages(results);
         }
         return results;
@@ -659,6 +670,12 @@ export const FtbMortgageService = {
   }> {
     const effectiveUser = getEffectiveUser(userProfile);
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    const assignedBranch = resolveBranchMeta(
+      effectiveUser?.branchId || (effectiveUser as any)?.branch_id,
+      effectiveUser?.branchName || (effectiveUser as any)?.branch_name || (effectiveUser as any)?.branch
+    );
+    const effectiveBranchKey = isBranchScoped ? assignedBranch.id : options?.branchId || 'all';
     const safePage = Math.max(1, Math.floor(Number(options?.page) || 1));
     const safePageSize = Math.max(1, Math.min(100, Math.floor(Number(options?.pageSize) || 25)));
     const searchQ = String(options?.search || '').trim();
@@ -669,7 +686,7 @@ export const FtbMortgageService = {
         : '';
     const dateFromFilter = parseInstructionIsoDate(options?.dateFrom);
     const dateToFilter = parseInstructionIsoDate(options?.dateTo);
-    const mkOfficeFilter = String(options?.mkOffice || '').trim();
+    const mkOfficeFilter = isBranchScoped ? '' : String(options?.mkOffice || '').trim();
     const bankBranchFilter = String(options?.bankBranch || '').trim();
     const paymentStatusPrnFilter = String(options?.paymentStatusPrn || '').trim();
     const hasFilter = Boolean(
@@ -682,7 +699,7 @@ export const FtbMortgageService = {
         bankBranchFilter ||
         paymentStatusPrnFilter
     );
-    const cacheKey = `ftb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}:${paymentStatusPrnFilter.toLowerCase()}`;
+    const cacheKey = `ftb:mortgages:page:${activeUserKey}:${isBranchScoped}:${effectiveBranchKey}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}:${paymentStatusPrnFilter.toLowerCase()}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -736,7 +753,12 @@ export const FtbMortgageService = {
               const json = await res.json();
               if (json?.success && Array.isArray(json.data)) {
                 apiOk = true;
-                apiRows = json.data.map(normalizeFtbRecord);
+                apiRows = json.data
+                  .map(normalizeFtbRecord)
+                  .filter(
+                    (rec: FtbMortgageRecord) =>
+                      !isBranchScoped || doesMortgageRecordMatchAssignedBranch(rec, effectiveUser)
+                  );
                 apiTotal = Number(json.total ?? apiRows.length) || 0;
                 apiTotalLoan = Number(json.summary?.totalLoan ?? 0) || 0;
                 if (Array.isArray(json.summary?.availableYears)) {
@@ -745,9 +767,11 @@ export const FtbMortgageService = {
                     .filter((y: number) => Number.isFinite(y));
                 }
                 if (Array.isArray(json.summary?.availableMkOffices)) {
-                  apiAvailableMkOffices = json.summary.availableMkOffices
-                    .map((v: any) => String(v || '').trim())
-                    .filter(Boolean);
+                  apiAvailableMkOffices = isBranchScoped
+                    ? [assignedBranch.name]
+                    : json.summary.availableMkOffices
+                        .map((v: any) => String(v || '').trim())
+                        .filter(Boolean);
                 }
                 if (Array.isArray(json.summary?.availableBankBranches)) {
                   apiAvailableBankBranches = json.summary.availableBankBranches
@@ -765,7 +789,7 @@ export const FtbMortgageService = {
         let pbTotal = 0;
 
         const pbPromise =
-          !hasFilter && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)
+          !isBranchScoped && !hasFilter && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)
             ? safePbGetPage<any>(FTB_MORTGAGES_COLLECTION, safePage, safePageSize, {
                 sort: '-created',
                 skipCache: options?.forceRefresh,
@@ -784,10 +808,13 @@ export const FtbMortgageService = {
 
         await Promise.all([apiPromise, pbPromise]);
 
-        if (hasFilter && !apiOk) {
+        if ((hasFilter || isBranchScoped) && !apiOk) {
           const allRecords = await this.fetchFtbMortgages(userProfile, options);
           const qLower = searchQ.toLowerCase();
           const filtered = allRecords.filter((rec) => {
+            if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(rec, effectiveUser)) {
+              return false;
+            }
             if (
               !matchesMortgagePeriodFilters(rec, {
                 month: monthFilter,
@@ -835,7 +862,9 @@ export const FtbMortgageService = {
             pageSize: safePageSize,
             totalLoan,
             availableYears: extractAvailableMortgageYears(allRecords),
-            availableMkOffices: extractDistinctMkOffices(allRecords),
+            availableMkOffices: isBranchScoped
+              ? [assignedBranch.name]
+              : extractDistinctMkOffices(allRecords),
             availableBankBranches: extractDistinctBankBranches(allRecords),
           };
         }
@@ -845,7 +874,7 @@ export const FtbMortgageService = {
           apiRows.forEach((item) => {
             if (item.id) byId.set(item.id, item);
           });
-          if (!hasFilter && safePage === 1) {
+          if (!isBranchScoped && !hasFilter && safePage === 1) {
             pbItems.forEach((item) => {
               if (item.id && !byId.has(item.id)) byId.set(item.id, item);
             });
@@ -854,7 +883,7 @@ export const FtbMortgageService = {
           pbItems.forEach((item) => {
             if (item.id) byId.set(item.id, item);
           });
-          if (!hasFilter && safePage === 1) {
+          if (!isBranchScoped && !hasFilter && safePage === 1) {
             readLocalFtbMortgages().forEach((item) => {
               const norm = normalizeFtbRecord(item);
               if (norm.id && !byId.has(norm.id)) byId.set(norm.id, norm);
@@ -873,7 +902,9 @@ export const FtbMortgageService = {
               0
             );
         const fallbackOptionSeed =
-          !apiOk ? [...pageRows, ...readLocalFtbMortgages().map(normalizeFtbRecord)] : pageRows;
+          !apiOk && !isBranchScoped
+            ? [...pageRows, ...readLocalFtbMortgages().map(normalizeFtbRecord)]
+            : pageRows;
 
         return {
           data: pageRows,
@@ -882,7 +913,9 @@ export const FtbMortgageService = {
           pageSize: safePageSize,
           totalLoan,
           availableYears: apiAvailableYears || extractAvailableMortgageYears(fallbackOptionSeed),
-          availableMkOffices: apiAvailableMkOffices || extractDistinctMkOffices(fallbackOptionSeed),
+          availableMkOffices: isBranchScoped
+            ? [assignedBranch.name]
+            : apiAvailableMkOffices || extractDistinctMkOffices(fallbackOptionSeed),
           availableBankBranches:
             apiAvailableBankBranches || extractDistinctBankBranches(fallbackOptionSeed),
         };

@@ -14,6 +14,8 @@ import {
   canUserImportMortgages,
   isStrictSuperAdmin,
   hasBuiltInMortgageViewAccess,
+  isBranchScopedMortgageViewer,
+  resolveBranchMeta,
 } from '../lib/supabase';
 import {
   MortgageAccessService,
@@ -30,8 +32,11 @@ export const BankHubPage: React.FC<{
   const { currentUser, userPermissions, selectedBranchFilter, branches } = useApp();
   const effectiveUser = getEffectiveUser(currentUser);
   const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
+  const isBranchScopedViewer = isBranchScopedMortgageViewer(effectiveUser);
+  const assignedBranchMeta = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
   const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
-  const canBulkImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
+  const canBulkImportMortgages = !isBranchScopedViewer && canUserImportMortgages(effectiveUser, userPermissions);
+  const canCreateMortgage = !isBranchScopedViewer;
   const defaultBankForUser = getDefaultMortgageBankForUser(effectiveUser);
   const [banksSummary, setBanksSummary] = useState<BankSummary[]>(() =>
     DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b)).map((bank_name) => ({
@@ -82,10 +87,14 @@ export const BankHubPage: React.FC<{
     };
   }, [effectiveUser]);
 
-  const activeBranchId = userPermissions?.canViewAllBranches
+  const activeBranchId = isBranchScopedViewer
+    ? assignedBranchMeta.id
+    : userPermissions?.canViewAllBranches
     ? selectedBranchFilter
     : effectiveUser?.branchId || 'all';
-  const activeBranchName = branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
+  const activeBranchName = isBranchScopedViewer
+    ? assignedBranchMeta.name
+    : branches?.find((b) => b.id === activeBranchId)?.name || effectiveUser?.branchName;
 
   useEffect(() => {
     if (hasMortgageViewAccess) {
@@ -99,7 +108,15 @@ export const BankHubPage: React.FC<{
     if (!externalActionNonce || !hasMortgageViewAccess) return;
     if (externalAction === 'add') {
       setIsImportModalOpen(false);
-      setIsAddModalOpen(true);
+      if (canCreateMortgage) {
+        setIsAddModalOpen(true);
+      } else {
+        setIsAddModalOpen(false);
+        showCleanMessage(
+          'View-Only Access: Granted access permits viewing records only.',
+          'warning'
+        );
+      }
     } else if (externalAction === 'import') {
       if (canBulkImportMortgages) {
         setIsAddModalOpen(false);
@@ -115,7 +132,7 @@ export const BankHubPage: React.FC<{
       setIsAddModalOpen(false);
       setIsImportModalOpen(false);
     }
-  }, [externalAction, externalActionNonce, canBulkImportMortgages, hasMortgageViewAccess]);
+  }, [externalAction, externalActionNonce, canBulkImportMortgages, canCreateMortgage, hasMortgageViewAccess]);
 
   const fetchPortfolios = async (forceRefresh = false) => {
     if (!hasMortgageViewAccess) {
@@ -156,14 +173,16 @@ export const BankHubPage: React.FC<{
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setIsAddModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold transition cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 text-white" />
-            <span>Add New Mortgage</span>
-          </button>
+          {canCreateMortgage && (
+            <button
+              type="button"
+              onClick={() => setIsAddModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0070F2] hover:bg-[#0057D2] text-white rounded-md text-xs font-semibold transition cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 text-white" />
+              <span>Add New Mortgage</span>
+            </button>
+          )}
 
           {canBulkImportMortgages && (
             <>
@@ -303,7 +322,7 @@ export const BankHubPage: React.FC<{
         </div>
       )}
 
-      {isAddModalOpen && (
+      {canCreateMortgage && isAddModalOpen && (
         <AddMortgageModal
           bankName={defaultBankForUser}
           allowBankSelection
