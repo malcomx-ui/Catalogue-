@@ -3,7 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Suspense, lazy, useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import React, { Suspense, useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import {
+  lazyWithRetry,
+  isDynamicImportError,
+  clearChunkReloadGuard,
+} from './utils/lazyWithRetry';
 import { AppProvider, useApp } from './context/AppContext';
 import { DashboardLayout } from './components/DashboardLayout';
 import { StaffDashboard } from './components/StaffDashboard';
@@ -74,72 +79,117 @@ import { recordCurrentUserSession } from './services/sessionService';
 
 const INITIAL_APPROVAL_ITEMS: ApprovalWorkflowItem[] = [];
 
-const MyWorkspaceView = lazy(() =>
-  import('./components/legal-team/MyWorkspaceView').then((m) => ({ default: m.MyWorkspaceView }))
+const MyWorkspaceView = lazyWithRetry(
+  () => import('./components/legal-team/MyWorkspaceView').then((m) => ({ default: m.MyWorkspaceView })),
+  'MyWorkspaceView'
 );
-const ApprovalsQueueView = lazy(() =>
-  import('./components/ErpWorkspaceViews').then((m) => ({ default: m.ApprovalsQueueView }))
+const ApprovalsQueueView = lazyWithRetry(
+  () => import('./components/ErpWorkspaceViews').then((m) => ({ default: m.ApprovalsQueueView })),
+  'ApprovalsQueueView'
 );
-const TeamMessengerView = lazy(() =>
-  import('./components/ErpWorkspaceViews').then((m) => ({ default: m.TeamMessengerView }))
+const TeamMessengerView = lazyWithRetry(
+  () => import('./components/ErpWorkspaceViews').then((m) => ({ default: m.TeamMessengerView })),
+  'TeamMessengerView'
 );
-const AuditTrailSecurityView = lazy(() =>
-  import('./components/ErpWorkspaceViews').then((m) => ({ default: m.AuditTrailSecurityView }))
+const AuditTrailSecurityView = lazyWithRetry(
+  () => import('./components/ErpWorkspaceViews').then((m) => ({ default: m.AuditTrailSecurityView })),
+  'AuditTrailSecurityView'
 );
-const AnnouncementsHub = lazy(() => import('./components/AnnouncementsHub'));
-const CashRequisitionModule = lazy(() => import('./components/CashRequisitionModule'));
-const CaseList = lazy(() =>
-  import('./components/catalogue/CaseList').then((m) => ({ default: m.CaseList }))
+const AnnouncementsHub = lazyWithRetry(
+  () => import('./components/AnnouncementsHub'),
+  'AnnouncementsHub'
 );
-const CaseDetailModal = lazy(() =>
-  import('./components/catalogue/CaseDetailModal').then((m) => ({ default: m.CaseDetailModal }))
+const CashRequisitionModule = lazyWithRetry(
+  () => import('./components/CashRequisitionModule'),
+  'CashRequisitionModule'
 );
-const NewCaseModal = lazy(() =>
-  import('./components/catalogue/NewCaseModal').then((m) => ({ default: m.NewCaseModal }))
+const CaseList = lazyWithRetry(
+  () => import('./components/catalogue/CaseList').then((m) => ({ default: m.CaseList })),
+  'CaseList'
 );
-const ImportExcelModal = lazy(() => import('./components/catalogue/ImportExcelModal'));
-const PrintableCauseSheet = lazy(() =>
-  import('./components/reports/PrintableCauseSheet').then((m) => ({ default: m.PrintableCauseSheet }))
+const CaseDetailModal = lazyWithRetry(
+  () => import('./components/catalogue/CaseDetailModal').then((m) => ({ default: m.CaseDetailModal })),
+  'CaseDetailModal'
 );
-const CpanelMigrationModal = lazy(() =>
-  import('./components/common/CpanelMigrationModal').then((m) => ({
-    default: m.CpanelMigrationModal,
-  }))
+const NewCaseModal = lazyWithRetry(
+  () => import('./components/catalogue/NewCaseModal').then((m) => ({ default: m.NewCaseModal })),
+  'NewCaseModal'
 );
-const CauseListDiary = lazy(() =>
-  import('./components/causelist/CauseListDiary').then((m) => ({ default: m.CauseListDiary }))
+const ImportExcelModal = lazyWithRetry(
+  () => import('./components/catalogue/ImportExcelModal'),
+  'ImportExcelModal'
 );
-const BranchSyncHub = lazy(() =>
-  import('./components/synchub/BranchSyncHub').then((m) => ({ default: m.BranchSyncHub }))
+const PrintableCauseSheet = lazyWithRetry(
+  () => import('./components/reports/PrintableCauseSheet').then((m) => ({ default: m.PrintableCauseSheet })),
+  'PrintableCauseSheet'
 );
-const ConflictChecker = lazy(() =>
-  import('./components/conflicts/ConflictChecker').then((m) => ({ default: m.ConflictChecker }))
+const CpanelMigrationModal = lazyWithRetry(
+  () =>
+    import('./components/common/CpanelMigrationModal').then((m) => ({
+      default: m.CpanelMigrationModal,
+    })),
+  'CpanelMigrationModal'
 );
-const DocumentRepository = lazy(() =>
-  import('./components/documents/DocumentRepository').then((m) => ({
-    default: m.DocumentRepository,
-  }))
+const CauseListDiary = lazyWithRetry(
+  () => import('./components/causelist/CauseListDiary').then((m) => ({ default: m.CauseListDiary })),
+  'CauseListDiary'
 );
-const LitigationAnalytics = lazy(() => import('./components/analytics/LitigationAnalytics'));
-const AccessRolesManager = lazy(() =>
-  import('./components/admin/AccessRolesManager').then((m) => ({ default: m.AccessRolesManager }))
+const BranchSyncHub = lazyWithRetry(
+  () => import('./components/synchub/BranchSyncHub').then((m) => ({ default: m.BranchSyncHub })),
+  'BranchSyncHub'
 );
-const SystemSettingsManager = lazy(() =>
-  import('./components/admin/SystemSettingsManager').then((m) => ({
-    default: m.SystemSettingsManager,
-  }))
+const ConflictChecker = lazyWithRetry(
+  () => import('./components/conflicts/ConflictChecker').then((m) => ({ default: m.ConflictChecker })),
+  'ConflictChecker'
 );
-const DebtRecoveryPlaceholder = lazy(() =>
-  import('./components/modules/DebtRecoveryPlaceholder').then((m) => ({
-    default: m.DebtRecoveryPlaceholder,
-  }))
+const DocumentRepository = lazyWithRetry(
+  () =>
+    import('./components/documents/DocumentRepository').then((m) => ({
+      default: m.DocumentRepository,
+    })),
+  'DocumentRepository'
 );
-const MortgagesModule = lazy(() => import('./components/modules/MortgagesModule'));
-const ClientsDirectory = lazy(() => import('./components/litigation/ClientsDirectory'));
-const BranchesDirectory = lazy(() => import('./components/branches/BranchesDirectory'));
-const LegalTeamDashboard = lazy(() => import('./components/legal-team/LegalTeamDashboard'));
-const LockedHrModule = lazy(() =>
-  import('./components/LockedHrComponents').then((m) => ({ default: m.LockedHrModule }))
+const LitigationAnalytics = lazyWithRetry(
+  () => import('./components/analytics/LitigationAnalytics'),
+  'LitigationAnalytics'
+);
+const AccessRolesManager = lazyWithRetry(
+  () => import('./components/admin/AccessRolesManager').then((m) => ({ default: m.AccessRolesManager })),
+  'AccessRolesManager'
+);
+const SystemSettingsManager = lazyWithRetry(
+  () =>
+    import('./components/admin/SystemSettingsManager').then((m) => ({
+      default: m.SystemSettingsManager,
+    })),
+  'SystemSettingsManager'
+);
+const DebtRecoveryPlaceholder = lazyWithRetry(
+  () =>
+    import('./components/modules/DebtRecoveryPlaceholder').then((m) => ({
+      default: m.DebtRecoveryPlaceholder,
+    })),
+  'DebtRecoveryPlaceholder'
+);
+const MortgagesModule = lazyWithRetry(
+  () => import('./components/modules/MortgagesModule'),
+  'MortgagesModule'
+);
+const ClientsDirectory = lazyWithRetry(
+  () => import('./components/litigation/ClientsDirectory'),
+  'ClientsDirectory'
+);
+const BranchesDirectory = lazyWithRetry(
+  () => import('./components/branches/BranchesDirectory'),
+  'BranchesDirectory'
+);
+const LegalTeamDashboard = lazyWithRetry(
+  () => import('./components/legal-team/LegalTeamDashboard'),
+  'LegalTeamDashboard'
+);
+const LockedHrModule = lazyWithRetry(
+  () => import('./components/LockedHrComponents').then((m) => ({ default: m.LockedHrModule })),
+  'LockedHrModule'
 );
 
 interface ModuleErrorBoundaryProps {
@@ -151,6 +201,7 @@ interface ModuleErrorBoundaryProps {
 interface ModuleErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+  isChunkError: boolean;
 }
 
 class ModuleErrorBoundary extends React.Component<
@@ -159,28 +210,39 @@ class ModuleErrorBoundary extends React.Component<
 > {
   constructor(props: ModuleErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false, errorMessage: '', isChunkError: false };
   }
 
   static getDerivedStateFromError(error: unknown): ModuleErrorBoundaryState {
-    const message =
-      error instanceof Error
-        ? error.message
-        : typeof error === 'string'
-        ? error
-        : 'Unexpected module error.';
-    return { hasError: true, errorMessage: message };
+    const chunkErr = isDynamicImportError(error);
+    const message = chunkErr
+      ? 'A newer version of this module was published. Click Reload Module to fetch the latest version.'
+      : error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+      ? error
+      : 'Unexpected module error.';
+    return { hasError: true, errorMessage: message, isChunkError: chunkErr };
   }
 
   componentDidUpdate(prevProps: ModuleErrorBoundaryProps) {
     if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
-      this.setState({ hasError: false, errorMessage: '' });
+      this.setState({ hasError: false, errorMessage: '', isChunkError: false });
     }
   }
 
   componentDidCatch(error: unknown, errorInfo: React.ErrorInfo) {
     console.error('Module render error captured by ModuleErrorBoundary:', error, errorInfo);
   }
+
+  handleRetry = () => {
+    if (this.state.isChunkError && typeof window !== 'undefined') {
+      clearChunkReloadGuard();
+      window.location.reload();
+      return;
+    }
+    this.setState({ hasError: false, errorMessage: '', isChunkError: false });
+  };
 
   render() {
     if (this.state.hasError) {
@@ -195,10 +257,10 @@ class ModuleErrorBoundary extends React.Component<
           <div className="flex items-center justify-center gap-2 pt-2">
             <button
               type="button"
-              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              onClick={this.handleRetry}
               className="px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors cursor-pointer"
             >
-              Retry Module
+              {this.state.isChunkError ? 'Reload Module' : 'Retry Module'}
             </button>
             <button
               type="button"

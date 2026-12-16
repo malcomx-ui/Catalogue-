@@ -17226,9 +17226,31 @@ app.use('/api', (_req: Request, res: Response) => {
 async function start() {
   app.use(express.static(path.resolve(__dirname, 'public')));
   if (process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(__dirname, 'dist'))) {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+    app.use(
+      express.static(path.resolve(__dirname, 'dist'), {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (req: Request, res: Response) => {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      const cleanPath = (req.path || '').toLowerCase();
+      if (
+        cleanPath.startsWith('/assets/') ||
+        /\.(js|mjs|css|map|wasm|woff2?|ttf|eot)$/.test(cleanPath)
+      ) {
+        res.status(404).setHeader('Cache-Control', 'no-store').end();
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.resolve(__dirname, 'dist/index.html'));
     });
   } else {
