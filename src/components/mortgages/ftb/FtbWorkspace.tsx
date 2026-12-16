@@ -21,7 +21,7 @@ import {
   FtbMortgageRecord,
   FTB_MORTGAGES_COLLECTION,
   PRN_PAYMENT_STATUS_OPTIONS,
-  normalizePrnPaymentStatus,
+  extractRecordPrnStatus,
   splitFtbPrns,
 } from '../../../services/ftbMortgageService';
 import {
@@ -35,6 +35,7 @@ import {
   matchesMkOfficeFilter,
   matchesMortgagePeriodFilters,
   matchesPaymentStatusPrnFilter,
+  mergeDistinctBankBranches,
 } from '../../../utils/mortgagePeriod';
 import {
   getEffectiveUser,
@@ -125,7 +126,9 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       ? [assignedBranchMeta.name]
       : extractDistinctMkOffices([], [...(branches || []), ...DEFAULT_FIRM_BRANCHES])
   );
-  const [availableBankBranches, setAvailableBankBranches] = useState<string[]>([]);
+  const [availableBankBranches, setAvailableBankBranches] = useState<string[]>(() =>
+    FtbMortgageService.getKnownBankBranches()
+  );
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(25);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -369,7 +372,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         rec.branch_name,
         rec.property_description,
         rec.status,
-        rec.prn_status ?? rec.payment_status_prn,
+        extractRecordPrnStatus(rec),
         rec.month_sheet,
         rec.record_year,
         rec.comments,
@@ -473,7 +476,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
             formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
             String(rec.status || 'Active'),
-            normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn),
+            extractRecordPrnStatus(rec),
             period.month_sheet || String(rec.month_sheet || ''),
             period.record_year || rec.record_year || '',
             String(rec.comments || ''),
@@ -572,7 +575,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         Number(rec.vat_18 || 0),
         Number(rec.grand_total || 0),
         String(rec.status || 'Active'),
-        normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn),
+        extractRecordPrnStatus(rec),
         formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
         formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
         String(rec.comments || ''),
@@ -1028,7 +1031,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                       </td>
                       <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[130px] max-w-[160px]">
                         {(() => {
-                          const prnStatus = normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn);
+                          const prnStatus = extractRecordPrnStatus(rec);
                           if (!prnStatus) {
                             return <span className="text-[#556B82] dark:text-[#8A9DB2]">-</span>;
                           }
@@ -1133,6 +1136,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       {canMutate && isAddOpen && (
         <FtbMortgageFormModal
           key="ftb-add"
+          existingBankBranches={availableBankBranches}
           currentUser={currentUser}
           onClose={() => setIsAddOpen(false)}
           onSuccess={(savedRecord, meta) => {
@@ -1141,6 +1145,11 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                 const exists = prev.some((item) => String(item.id) === String(savedRecord.id));
                 return exists ? prev : [savedRecord, ...prev];
               });
+              if (savedRecord.bank_branch_station) {
+                setAvailableBankBranches((prev) =>
+                  mergeDistinctBankBranches(prev, [savedRecord.bank_branch_station])
+                );
+              }
             }
             if (meta && meta.cloudSaved === false && meta.cloudError) {
               setSyncNotice(meta.cloudError);
@@ -1161,6 +1170,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         <FtbMortgageFormModal
           key={`ftb-edit-${editingRecord.id}`}
           initialRecord={editingRecord}
+          existingBankBranches={availableBankBranches}
           currentUser={currentUser}
           onClose={() => setEditingRecord(null)}
           onSuccess={(updatedRecord, meta) => {
@@ -1172,6 +1182,11 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                     : item
                 )
               );
+              if (updatedRecord.bank_branch_station) {
+                setAvailableBankBranches((prev) =>
+                  mergeDistinctBankBranches(prev, [updatedRecord.bank_branch_station])
+                );
+              }
             }
             if (meta && meta.cloudSaved === false && meta.cloudError) {
               setSyncNotice(meta.cloudError);
@@ -1187,6 +1202,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       {canMutate && isImportOpen && (
         <FtbImportExcelModal
           initialFile={selectedImportFile}
+          existingBankBranches={availableBankBranches}
           currentUser={effectiveUser}
           userPermissions={userPermissions}
           onClose={() => {
@@ -1357,7 +1373,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                           {rec.status || 'Active'}
                         </td>
                         <td className="py-2 px-3 align-top whitespace-normal">
-                          {normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn) || '-'}
+                          {extractRecordPrnStatus(rec) || '-'}
                         </td>
                       </tr>
                     );

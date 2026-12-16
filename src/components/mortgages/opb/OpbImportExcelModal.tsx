@@ -22,7 +22,11 @@ import {
   splitOpbPrns,
 } from '../../../services/opbMortgageService';
 import { DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
-import { derivePeriodFromInstructionDate } from '../../../utils/mortgagePeriod';
+import {
+  derivePeriodFromInstructionDate,
+  canonicalizeBankBranch,
+  mergeDistinctBankBranches,
+} from '../../../utils/mortgagePeriod';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -34,6 +38,7 @@ export interface OpbImportExcelModalProps {
   defaultMonth?: string;
   defaultYear?: number;
   initialFile?: File | null;
+  existingBankBranches?: string[];
   currentUser?: any;
   userPermissions?: any;
   onClose: () => void;
@@ -149,8 +154,10 @@ function extractOpbRecordsFromSheets(
     assignedLawyerName: string;
     assignedLawyerId: string;
     splitSlashPrns: boolean;
+    knownBankBranches?: string[];
   }
 ): any[] {
+  const knownBranches = [...(options.knownBankBranches || [])];
   const selectedSheets =
     options.sheetSelection === 'ALL'
       ? sheets
@@ -317,7 +324,16 @@ function extractOpbRecordsFromSheets(
         ],
         ['bank branch', 'branch']
       );
-      const bankBranchStation = rawBankBranch ? String(rawBankBranch).trim() : '';
+      const rawBankBranchTrimmed = rawBankBranch ? String(rawBankBranch).trim() : '';
+      const bankBranchStation = rawBankBranchTrimmed
+        ? canonicalizeBankBranch(rawBankBranchTrimmed, knownBranches)
+        : '';
+      if (
+        bankBranchStation &&
+        !knownBranches.some((b) => b.toLowerCase() === bankBranchStation.toLowerCase())
+      ) {
+        knownBranches.push(bankBranchStation);
+      }
 
       const rawFirmBranch = getVal(
         [
@@ -444,6 +460,7 @@ function extractOpbRecordsFromSheets(
         [
           'PRN Status',
           'prn_status',
+          'PRN_Status',
           'Payment status PRN',
           'Payment Status PRN',
           'PRN Payment Status',
@@ -540,6 +557,7 @@ function extractOpbRecordsFromSheets(
 
 export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
   initialFile = null,
+  existingBankBranches = [],
   currentUser,
   userPermissions,
   onClose,
@@ -589,6 +607,11 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
   const assignedLawyerId =
     currentUser?.id && !String(currentUser.id).startsWith('user-') ? String(currentUser.id) : '';
 
+  const knownBankBranches = useMemo(
+    () => mergeDistinctBankBranches(existingBankBranches, OpbMortgageService.getKnownBankBranches()),
+    [existingBankBranches]
+  );
+
   const parsedRecords = useMemo(() => {
     if (sheets.length === 0) return [];
     const targetBranchName = canSelectAnyBranch ? firmBranchStation : assignedBranchMeta.name;
@@ -603,6 +626,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       assignedLawyerName,
       assignedLawyerId,
       splitSlashPrns,
+      knownBankBranches,
     });
   }, [
     sheets,
@@ -614,6 +638,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     assignedLawyerName,
     assignedLawyerId,
     splitSlashPrns,
+    knownBankBranches,
   ]);
 
   const splitPrnSummary = useMemo(() => {

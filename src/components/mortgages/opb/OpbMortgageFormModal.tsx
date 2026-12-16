@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   OpbMortgageService,
   OpbMortgageRecord,
@@ -8,6 +8,7 @@ import {
   PRN_PAYMENT_STATUS_OPTIONS,
   OpbPaymentStatus,
   PrnPaymentStatus,
+  extractRecordPrnStatus,
   normalizeOpbTypeOfMortgage,
   normalizeOpbPaymentStatus,
   normalizePrnPaymentStatus,
@@ -22,7 +23,11 @@ import {
   resolveBranchMeta,
 } from '../../../lib/supabase';
 import { showCleanMessage } from '../../../utils/notification';
-import { derivePeriodFromInstructionDate } from '../../../utils/mortgagePeriod';
+import {
+  canonicalizeBankBranch,
+  derivePeriodFromInstructionDate,
+  mergeDistinctBankBranches,
+} from '../../../utils/mortgagePeriod';
 import {
   DEFAULT_FIRM_BRANCHES,
   canUserAccessMortgageBank,
@@ -51,6 +56,7 @@ const AVAILABLE_LENDING_BANKS = [
 
 export interface OpbMortgageFormModalProps {
   initialRecord?: OpbMortgageRecord | any;
+  existingBankBranches?: string[];
   allowBankSelection?: boolean;
   onBankChange?: (bankName: string) => void;
   defaultMonth?: string;
@@ -61,6 +67,8 @@ export interface OpbMortgageFormModalProps {
     meta?: { cloudSaved?: boolean; cloudError?: string }
   ) => void;
 }
+
+const ADD_NEW_BANK_BRANCH_VALUE = '__add_new_bank_branch__';
 
 const cleanFloat = (val: string | number | undefined | null): number => {
   if (val === null || val === undefined || val === '') return 0.0;
@@ -81,6 +89,7 @@ const isPresetMortgageType = (val: string): boolean =>
 
 export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
   initialRecord,
+  existingBankBranches,
   allowBankSelection = false,
   onBankChange,
   currentUser,
@@ -164,9 +173,61 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       ),
     [dateOfReceipt, initialRecord?.month_sheet, initialRecord?.record_year]
   );
-  const [bankBranchStation, setBankBranchStation] = useState<string>(() =>
-    String(initialRecord?.bank_branch_station ?? '').trim()
+  const [savedBankBranches, setSavedBankBranches] = useState<string[]>(() =>
+    mergeDistinctBankBranches(
+      existingBankBranches,
+      OpbMortgageService.getKnownBankBranches(),
+      [initialRecord?.bank_branch_station]
+    )
   );
+  const [bankBranchStation, setBankBranchStation] = useState<string>(() =>
+    canonicalizeBankBranch(
+      initialRecord?.bank_branch_station ?? '',
+      mergeDistinctBankBranches(
+        existingBankBranches,
+        OpbMortgageService.getKnownBankBranches()
+      )
+    )
+  );
+  const [isAddingNewBankBranch, setIsAddingNewBankBranch] = useState<boolean>(() => {
+    const initialKnown = mergeDistinctBankBranches(
+      existingBankBranches,
+      OpbMortgageService.getKnownBankBranches(),
+      [initialRecord?.bank_branch_station]
+    );
+    return initialKnown.length === 0;
+  });
+
+  useEffect(() => {
+    if (existingBankBranches && existingBankBranches.length > 0) {
+      setSavedBankBranches((prev) =>
+        mergeDistinctBankBranches(prev, existingBankBranches, [initialRecord?.bank_branch_station])
+      );
+    }
+  }, [existingBankBranches, initialRecord?.bank_branch_station]);
+
+  useEffect(() => {
+    let active = true;
+    OpbMortgageService.fetchKnownBankBranches(effectiveUser)
+      .then((fetched) => {
+        if (!active || fetched.length === 0) return;
+        setSavedBankBranches((prev) => {
+          const merged = mergeDistinctBankBranches(prev, fetched, [
+            initialRecord?.bank_branch_station,
+          ]);
+          if (merged.length > 0) {
+            setBankBranchStation((cur) => (cur ? canonicalizeBankBranch(cur, merged) : cur));
+            setIsAddingNewBankBranch((cur) => (cur && !bankBranchStation ? false : cur));
+          }
+          return merged;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [effectiveUser]);
+
   const [firmBranchStation, setFirmBranchStation] = useState<string>(() => initialFirmBranch);
   const [prn, setPrn] = useState<string>(() => normalizeOpbPrnString(initialRecord?.prn ?? ''));
   const [borrowerName, setBorrowerName] = useState<string>(() =>
@@ -234,7 +295,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
     )
   );
   const [prnStatus, setPrnStatus] = useState<PrnPaymentStatus>(() =>
-    normalizePrnPaymentStatus(initialRecord?.prn_status ?? initialRecord?.payment_status_prn)
+    extractRecordPrnStatus(initialRecord)
   );
 
   // Section 4: Settlement Dates & Comments
@@ -341,7 +402,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       month_sheet: submitPeriod.month_sheet,
       date_of_instruction: effectiveInstructionDate,
       date_of_receipt: effectiveInstructionDate,
-      bank_branch_station: bankBranchStation.trim(),
+      bank_branch_station: canonicalizeBankBranch(bankBranchStation, savedBankBranches),
       firm_branch_station: effectiveFirmBranchName,
       branch_id: effectiveFirmMeta.id,
       branch_name: effectiveFirmBranchName,
@@ -536,16 +597,65 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Bank Branch Station
                   </label>
-                  <input
-                    type="text"
-                    name="bank_branch_station"
-                    placeholder="e.g. Opportunity Bank Kampala Road Branch"
-                    value={bankBranchStation}
-                    onChange={(e) => setBankBranchStation(e.target.value)}
-                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
+                  {savedBankBranches.length > 0 && (
+                    <select
+                      name="bank_branch_station_select"
+                      aria-label="Select Bank Branch Station"
+                      value={
+                        isAddingNewBankBranch
+                          ? ADD_NEW_BANK_BRANCH_VALUE
+                          : canonicalizeBankBranch(bankBranchStation, savedBankBranches)
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === ADD_NEW_BANK_BRANCH_VALUE) {
+                          setIsAddingNewBankBranch(true);
+                          setBankBranchStation('');
+                        } else {
+                          setIsAddingNewBankBranch(false);
+                          setBankBranchStation(val);
+                        }
+                      }}
+                      className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    >
+                      <option value="">-- Select Bank Branch --</option>
+                      {savedBankBranches.map((branchLabel) => (
+                        <option key={branchLabel} value={branchLabel}>
+                          {branchLabel}
+                        </option>
+                      ))}
+                      <option value={ADD_NEW_BANK_BRANCH_VALUE}>+ Add new Bank Branch...</option>
+                    </select>
+                  )}
+                  {(isAddingNewBankBranch || savedBankBranches.length === 0) && (
+                    <>
+                      <input
+                        type="text"
+                        name="bank_branch_station"
+                        list="opb-bank-branch-options"
+                        placeholder="e.g. Nansana, Kampala Road..."
+                        value={bankBranchStation}
+                        onChange={(e) => setBankBranchStation(e.target.value)}
+                        onBlur={() =>
+                          setBankBranchStation((cur) =>
+                            canonicalizeBankBranch(cur, savedBankBranches)
+                          )
+                        }
+                        className={`${
+                          savedBankBranches.length > 0 ? 'mt-2 ' : ''
+                        }w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none`}
+                      />
+                      <datalist id="opb-bank-branch-options">
+                        {savedBankBranches.map((branchLabel) => (
+                          <option key={branchLabel} value={branchLabel} />
+                        ))}
+                      </datalist>
+                    </>
+                  )}
                   <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
-                    Bank handling branch (editable)
+                    {savedBankBranches.length > 0
+                      ? 'Select a saved branch or add a new one (saved for future reuse)'
+                      : 'Entered branch will be saved for uniform filter reuse'}
                   </p>
                 </div>
 
@@ -722,8 +832,29 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                   )}
                 </div>
 
+                {/* prn_status */}
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
+                    PRN Status
+                  </label>
+                  <select
+                    name="prn_status"
+                    aria-label="PRN Status"
+                    value={prnStatus}
+                    onChange={(e) => setPrnStatus(normalizePrnPaymentStatus(e.target.value))}
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  >
+                    <option value="">-- Select / Unset --</option>
+                    {PRN_PAYMENT_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 {/* 5. property_description */}
-                <div className="sm:col-span-4">
+                <div className="sm:col-span-3">
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Property Description / Description
                   </label>
@@ -968,7 +1099,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-start pt-2 border-t border-slate-200 dark:border-slate-700">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start pt-2 border-t border-slate-200 dark:border-slate-700">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Amount Paid (UGX)
@@ -1001,25 +1132,6 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                     className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   >
                     {OPB_PAYMENT_STATUS_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
-                    PRN Status
-                  </label>
-                  <select
-                    name="prn_status"
-                    value={prnStatus}
-                    onChange={(e) => setPrnStatus(normalizePrnPaymentStatus(e.target.value))}
-                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  >
-                    <option value="">-- Select / Unset --</option>
-                    {PRN_PAYMENT_STATUS_OPTIONS.map((opt) => (
                       <option key={opt} value={opt}>
                         {opt}
                       </option>

@@ -26,20 +26,24 @@ import { showCleanMessage } from '../utils/notification';
 import {
   PRN_PAYMENT_STATUS_OPTIONS,
   PrnPaymentStatus,
+  canonicalizeBankBranch,
   derivePeriodFromInstructionDate,
   extractAvailableMortgageYears,
   extractDistinctBankBranches,
   extractDistinctMkOffices,
+  extractRecordPrnStatus,
   matchesBankBranchFilter,
   matchesMkOfficeFilter,
   matchesMortgagePeriodFilters,
   matchesPaymentStatusPrnFilter,
+  mergeDistinctBankBranches,
+  normalizeBankBranchLabel,
   normalizeCanonicalMonthName,
   normalizePrnPaymentStatus,
   parseInstructionIsoDate,
 } from '../utils/mortgagePeriod';
 
-export { PRN_PAYMENT_STATUS_OPTIONS, normalizePrnPaymentStatus };
+export { PRN_PAYMENT_STATUS_OPTIONS, normalizePrnPaymentStatus, extractRecordPrnStatus };
 export type { PrnPaymentStatus };
 
 async function ensureOpbViewAuthorized(effectiveUser: any): Promise<boolean> {
@@ -55,7 +59,30 @@ export const OPB_MORTGAGES_API_BASE = '/api/opb-mortgages';
 export const OPB_BANK_NAME = 'Opportunity Bank';
 
 const OPB_LOCAL_STORAGE_KEY = 'mk_opb_mortgages_cache_v1';
+const OPB_BANK_BRANCHES_STORAGE_KEY = 'mk_opb_bank_branches_v1';
 const missingOpbCollections = new Set<string>();
+
+function readSavedOpbBankBranches(): string[] {
+  try {
+    const raw = localStorage.getItem(OPB_BANK_BRANCHES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    const fromStorage = Array.isArray(parsed) ? parsed : [];
+    const fromRecords = readLocalOpbMortgages().map((r) => r?.bank_branch_station);
+    return mergeDistinctBankBranches(fromStorage, fromRecords);
+  } catch {
+    return [];
+  }
+}
+
+function rememberOpbBankBranches(candidates: Array<string | null | undefined>): string[] {
+  const merged = mergeDistinctBankBranches(readSavedOpbBankBranches(), candidates);
+  try {
+    localStorage.setItem(OPB_BANK_BRANCHES_STORAGE_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore storage quota
+  }
+  return merged;
+}
 
 export const OPB_TYPE_OF_MORTGAGE_OPTIONS = [
   'Fresh mortgage',
@@ -423,7 +450,9 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
     month_sheet: derivedPeriod.month_sheet,
     date_of_instruction: dateOfInstruction,
     date_of_receipt: dateOfReceipt,
-    bank_branch_station: String(raw?.bank_branch_station ?? meta.bank_branch_station ?? '').trim(),
+    bank_branch_station: normalizeBankBranchLabel(
+      raw?.bank_branch_station ?? meta.bank_branch_station
+    ),
     firm_branch_station: firmBranch,
     branch_id: String(raw?.branch_id ?? meta.branch_id ?? '').trim(),
     branch_name: String(raw?.branch_name ?? meta.branch_name ?? firmBranch).trim(),
@@ -448,10 +477,13 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
     status_of_payment: statusOfPayment,
     prn_status: normalizePrnPaymentStatus(
       raw?.prn_status ||
+        raw?.PRN_Status ||
         raw?.payment_status_prn ||
         meta.prn_status ||
+        meta.PRN_Status ||
         meta.payment_status_prn ||
         bsd.prn_status ||
+        bsd.PRN_Status ||
         bsd.payment_status_prn
     ),
     date_of_payment: dateOfPayment,
@@ -469,7 +501,13 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
 function buildOpbPbPayload(record: Record<string, any>): Record<string, any> {
   const norm = normalizeOpbRecord(record);
   const existingMeta = parseMetaObj(record?.metadata);
-  const { statutory_disbursements: _ignoredMetaStat, status: _ignoredMetaStatus, ...cleanMeta } = existingMeta;
+  const {
+    statutory_disbursements: _ignoredMetaStat,
+    status: _ignoredMetaStatus,
+    payment_status_prn: _ignoredLegacyPrnStatus,
+    PRN_Status: _ignoredCapPrnStatus,
+    ...cleanMeta
+  } = existingMeta;
 
   const structuredFields = {
     bank_name: OPB_BANK_NAME,
@@ -897,7 +935,7 @@ export const OpbMortgageService = {
               String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
               String(rec.property_description || '').toLowerCase().includes(qLower) ||
               String(rec.status_of_payment || '').toLowerCase().includes(qLower) ||
-              String(rec.prn_status ?? rec.payment_status_prn ?? '').toLowerCase().includes(qLower)
+              String(extractRecordPrnStatus(rec) || '').toLowerCase().includes(qLower)
             );
           });
           const totalLoan = filtered.reduce(
@@ -905,6 +943,7 @@ export const OpbMortgageService = {
             0
           );
           const from = (safePage - 1) * safePageSize;
+          const distinctBranches = rememberOpbBankBranches(extractDistinctBankBranches(allRecords));
           return {
             data: filtered.slice(from, from + safePageSize),
             count: filtered.length,
@@ -915,7 +954,7 @@ export const OpbMortgageService = {
             availableMkOffices: isBranchScoped
               ? [assignedBranch.name]
               : extractDistinctMkOffices(allRecords),
-            availableBankBranches: extractDistinctBankBranches(allRecords),
+            availableBankBranches: distinctBranches,
           };
         }
 
@@ -956,6 +995,10 @@ export const OpbMortgageService = {
             ? [...pageRows, ...readLocalOpbMortgages().map(normalizeOpbRecord)]
             : pageRows;
 
+        const mergedBankBranches = rememberOpbBankBranches(
+          apiAvailableBankBranches || extractDistinctBankBranches(fallbackOptionSeed)
+        );
+
         return {
           data: pageRows,
           count: totalCount,
@@ -966,13 +1009,33 @@ export const OpbMortgageService = {
           availableMkOffices: isBranchScoped
             ? [assignedBranch.name]
             : apiAvailableMkOffices || extractDistinctMkOffices(fallbackOptionSeed),
-          availableBankBranches:
-            apiAvailableBankBranches || extractDistinctBankBranches(fallbackOptionSeed),
+          availableBankBranches: mergedBankBranches,
         };
       },
       12000,
       options?.forceRefresh
     );
+  },
+
+  getKnownBankBranches(): string[] {
+    return readSavedOpbBankBranches();
+  },
+
+  async fetchKnownBankBranches(userProfile?: any): Promise<string[]> {
+    const cached = readSavedOpbBankBranches();
+    try {
+      const pageRes = await this.fetchOpbMortgagesPage(userProfile, {
+        page: 1,
+        pageSize: 25,
+      });
+      return rememberOpbBankBranches([
+        ...cached,
+        ...(pageRes.availableBankBranches || []),
+        ...pageRes.data.map((r) => r.bank_branch_station),
+      ]);
+    } catch {
+      return cached;
+    }
   },
 
   async fetchOpbSummary(
@@ -1076,10 +1139,16 @@ export const OpbMortgageService = {
       payload?.record_year
     );
 
+    const canonicalBankBranch = canonicalizeBankBranch(
+      payload?.bank_branch_station,
+      readSavedOpbBankBranches()
+    );
+
     const prepared: Record<string, any> = {
       ...payload,
       bank_name: OPB_BANK_NAME,
       client_bank_name: OPB_BANK_NAME,
+      bank_branch_station: canonicalBankBranch,
       prn: validation.prn,
       borrower_name: validation.borrower_name,
       type_of_mortgage: normalizeOpbTypeOfMortgage(payload?.type_of_mortgage),
@@ -1090,7 +1159,7 @@ export const OpbMortgageService = {
         grandTotal,
         payload?.date_of_payment
       ),
-      prn_status: normalizePrnPaymentStatus(payload?.prn_status ?? payload?.payment_status_prn),
+      prn_status: extractRecordPrnStatus(payload),
       branch_id: targetBranchMeta.id,
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
@@ -1160,6 +1229,9 @@ export const OpbMortgageService = {
     if (cloudSaved || localSaved) {
       const finalRec = savedRecord || serverBody;
       upsertLocalOpbMortgage(finalRec);
+      if (finalRec.bank_branch_station) {
+        rememberOpbBankBranches([finalRec.bank_branch_station]);
+      }
       invalidateOpbMortgageCache();
       return {
         success: true,
@@ -1198,14 +1270,29 @@ export const OpbMortgageService = {
     const cachedRecord =
       existingRecord || readLocalOpbMortgages().find((item) => String(item.id) === String(id));
 
+    const normalizedUpdates = { ...updates };
+    if ('bank_branch_station' in normalizedUpdates) {
+      normalizedUpdates.bank_branch_station = canonicalizeBankBranch(
+        normalizedUpdates.bank_branch_station,
+        readSavedOpbBankBranches()
+      );
+    }
+    if ('prn_status' in normalizedUpdates) {
+      normalizedUpdates.payment_status_prn = normalizedUpdates.prn_status;
+      normalizedUpdates.PRN_Status = normalizedUpdates.prn_status;
+    }
+
     const merged = normalizeOpbRecord({
       ...(cachedRecord || {}),
-      ...updates,
+      ...normalizedUpdates,
       id,
       bank_name: OPB_BANK_NAME,
       client_bank_name: OPB_BANK_NAME,
       updated_at: new Date().toISOString(),
     });
+    if (merged.bank_branch_station) {
+      rememberOpbBankBranches([merged.bank_branch_station]);
+    }
 
     const validation = validateOpbRequiredFields(merged);
     if (validation.errors.length > 0) {
@@ -1422,10 +1509,18 @@ export const OpbMortgageService = {
       );
       const amountPaid = toNum(raw.amount_paid);
       const grandTotal = toNum(raw.grand_total);
+      const canonicalRowBankBranch = canonicalizeBankBranch(
+        raw.bank_branch_station,
+        readSavedOpbBankBranches()
+      );
+      if (canonicalRowBankBranch) {
+        rememberOpbBankBranches([canonicalRowBankBranch]);
+      }
       const prepared = {
         ...raw,
         bank_name: OPB_BANK_NAME,
         client_bank_name: OPB_BANK_NAME,
+        bank_branch_station: canonicalRowBankBranch,
         prn: resolvedPrn,
         borrower_name: resolvedBorrower,
         type_of_mortgage: normalizeOpbTypeOfMortgage(raw.type_of_mortgage),
@@ -1436,7 +1531,7 @@ export const OpbMortgageService = {
           grandTotal,
           raw.date_of_payment
         ),
-        prn_status: normalizePrnPaymentStatus(raw.prn_status ?? raw.payment_status_prn),
+        prn_status: extractRecordPrnStatus(raw),
         date_of_instruction: resolvedDateInstruction,
         date_of_receipt: String(raw.date_of_receipt ?? resolvedDateInstruction).trim(),
         branch_id: String(raw.branch_id || userBranchMeta.id).trim(),

@@ -21,9 +21,9 @@ import {
   OpbMortgageRecord,
   OPB_MORTGAGES_COLLECTION,
   PRN_PAYMENT_STATUS_OPTIONS,
+  extractRecordPrnStatus,
   splitOpbPrns,
   normalizeOpbPaymentStatus,
-  normalizePrnPaymentStatus,
 } from '../../../services/opbMortgageService';
 import {
   CANONICAL_MONTHS,
@@ -36,6 +36,7 @@ import {
   matchesMkOfficeFilter,
   matchesMortgagePeriodFilters,
   matchesPaymentStatusPrnFilter,
+  mergeDistinctBankBranches,
 } from '../../../utils/mortgagePeriod';
 import {
   getEffectiveUser,
@@ -126,7 +127,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       ? [assignedBranchMeta.name]
       : extractDistinctMkOffices([], [...(branches || []), ...DEFAULT_FIRM_BRANCHES])
   );
-  const [availableBankBranches, setAvailableBankBranches] = useState<string[]>([]);
+  const [availableBankBranches, setAvailableBankBranches] = useState<string[]>(() =>
+    OpbMortgageService.getKnownBankBranches()
+  );
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(25);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -371,7 +374,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         rec.branch_name,
         rec.property_description,
         rec.status_of_payment,
-        rec.prn_status ?? rec.payment_status_prn,
+        extractRecordPrnStatus(rec),
         rec.month_sheet,
         rec.record_year,
         rec.comments,
@@ -484,7 +487,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
             Number(rec.grand_total || 0),
             Number(rec.amount_paid || 0),
             paymentStatus,
-            normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn),
+            extractRecordPrnStatus(rec),
             formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
             formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
             period.month_sheet || String(rec.month_sheet || ''),
@@ -598,7 +601,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         Number(rec.grand_total || 0),
         Number(rec.amount_paid || 0),
         paymentStatus,
-        normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn),
+        extractRecordPrnStatus(rec),
         formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
         formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
         String(rec.comments || ''),
@@ -1099,7 +1102,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                         </td>
                         <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[130px] max-w-[160px]">
                           {(() => {
-                            const prnStatus = normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn);
+                            const prnStatus = extractRecordPrnStatus(rec);
                             if (!prnStatus) {
                               return <span className="text-[#556B82] dark:text-[#8A9DB2]">-</span>;
                             }
@@ -1211,6 +1214,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       {canMutate && isAddOpen && (
         <OpbMortgageFormModal
           key="opb-add"
+          existingBankBranches={availableBankBranches}
           currentUser={currentUser}
           onClose={() => setIsAddOpen(false)}
           onSuccess={(savedRecord, meta) => {
@@ -1219,6 +1223,11 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                 const exists = prev.some((item) => String(item.id) === String(savedRecord.id));
                 return exists ? prev : [savedRecord, ...prev];
               });
+              if (savedRecord.bank_branch_station) {
+                setAvailableBankBranches((prev) =>
+                  mergeDistinctBankBranches(prev, [savedRecord.bank_branch_station])
+                );
+              }
             }
             if (meta && meta.cloudSaved === false && meta.cloudError) {
               setSyncNotice(meta.cloudError);
@@ -1239,6 +1248,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         <OpbMortgageFormModal
           key={`opb-edit-${editingRecord.id}`}
           initialRecord={editingRecord}
+          existingBankBranches={availableBankBranches}
           currentUser={currentUser}
           onClose={() => setEditingRecord(null)}
           onSuccess={(updatedRecord, meta) => {
@@ -1250,6 +1260,11 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     : item
                 )
               );
+              if (updatedRecord.bank_branch_station) {
+                setAvailableBankBranches((prev) =>
+                  mergeDistinctBankBranches(prev, [updatedRecord.bank_branch_station])
+                );
+              }
             }
             if (meta && meta.cloudSaved === false && meta.cloudError) {
               setSyncNotice(meta.cloudError);
@@ -1265,6 +1280,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       {canMutate && isImportOpen && (
         <OpbImportExcelModal
           initialFile={selectedImportFile}
+          existingBankBranches={availableBankBranches}
           currentUser={effectiveUser}
           userPermissions={userPermissions}
           onClose={() => {
@@ -1450,7 +1466,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                           {paymentStatus}
                         </td>
                         <td className="py-2 px-3 align-top whitespace-normal">
-                          {normalizePrnPaymentStatus(rec.prn_status ?? rec.payment_status_prn) || '-'}
+                          {extractRecordPrnStatus(rec) || '-'}
                         </td>
                       </tr>
                     );

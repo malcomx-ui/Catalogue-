@@ -26,20 +26,24 @@ import { showCleanMessage } from '../utils/notification';
 import {
   PRN_PAYMENT_STATUS_OPTIONS,
   PrnPaymentStatus,
+  canonicalizeBankBranch,
   derivePeriodFromInstructionDate,
   extractAvailableMortgageYears,
   extractDistinctBankBranches,
   extractDistinctMkOffices,
+  extractRecordPrnStatus,
   matchesBankBranchFilter,
   matchesMkOfficeFilter,
   matchesMortgagePeriodFilters,
   matchesPaymentStatusPrnFilter,
+  mergeDistinctBankBranches,
+  normalizeBankBranchLabel,
   normalizeCanonicalMonthName,
   normalizePrnPaymentStatus,
   parseInstructionIsoDate,
 } from '../utils/mortgagePeriod';
 
-export { PRN_PAYMENT_STATUS_OPTIONS, normalizePrnPaymentStatus };
+export { PRN_PAYMENT_STATUS_OPTIONS, normalizePrnPaymentStatus, extractRecordPrnStatus };
 export type { PrnPaymentStatus };
 
 async function ensureFtbViewAuthorized(effectiveUser: any): Promise<boolean> {
@@ -55,7 +59,30 @@ export const FTB_MORTGAGES_API_BASE = '/api/ftb-mortgages';
 export const FTB_BANK_NAME = 'Finance Trust';
 
 const FTB_LOCAL_STORAGE_KEY = 'mk_ftb_mortgages_cache_v1';
+const FTB_BANK_BRANCHES_STORAGE_KEY = 'mk_ftb_bank_branches_v1';
 const missingFtbCollections = new Set<string>();
+
+function readSavedFtbBankBranches(): string[] {
+  try {
+    const raw = localStorage.getItem(FTB_BANK_BRANCHES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    const fromStorage = Array.isArray(parsed) ? parsed : [];
+    const fromRecords = readLocalFtbMortgages().map((r) => r?.bank_branch_station);
+    return mergeDistinctBankBranches(fromStorage, fromRecords);
+  } catch {
+    return [];
+  }
+}
+
+function rememberFtbBankBranches(candidates: Array<string | null | undefined>): string[] {
+  const merged = mergeDistinctBankBranches(readSavedFtbBankBranches(), candidates);
+  try {
+    localStorage.setItem(FTB_BANK_BRANCHES_STORAGE_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore storage quota
+  }
+  return merged;
+}
 
 export const FTB_STATUS_OPTIONS = [
   { value: 'Active', label: 'Active' },
@@ -382,7 +409,9 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     month_sheet: derivedPeriod.month_sheet,
     date_of_instruction: dateOfInstruction,
     date_of_receipt: dateOfReceipt,
-    bank_branch_station: String(raw?.bank_branch_station ?? meta.bank_branch_station ?? '').trim(),
+    bank_branch_station: normalizeBankBranchLabel(
+      raw?.bank_branch_station ?? meta.bank_branch_station
+    ),
     firm_branch_station: firmBranch,
     branch_id: String(raw?.branch_id ?? meta.branch_id ?? '').trim(),
     branch_name: String(raw?.branch_name ?? meta.branch_name ?? firmBranch).trim(),
@@ -394,7 +423,12 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     loan_amount: toNum(raw?.loan_amount ?? meta.loan_amount),
     status: normalizeFtbStatus(raw?.status ?? meta.status, Boolean(dateOfReturn)),
     prn_status: normalizePrnPaymentStatus(
-      raw?.prn_status || raw?.payment_status_prn || meta.prn_status || meta.payment_status_prn
+      raw?.prn_status ||
+        raw?.PRN_Status ||
+        raw?.payment_status_prn ||
+        meta.prn_status ||
+        meta.PRN_Status ||
+        meta.payment_status_prn
     ),
     stamp_duty: stampDuty,
     extra_copies: extraCopies,
@@ -421,6 +455,11 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
 function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
   const norm = normalizeFtbRecord(record);
   const existingMeta = parseMetaObj(record?.metadata);
+  const {
+    payment_status_prn: _ignoredLegacyPrnStatus,
+    PRN_Status: _ignoredCapPrnStatus,
+    ...cleanMeta
+  } = existingMeta;
   const structuredFields = {
     bank_name: FTB_BANK_NAME,
     record_year: norm.record_year,
@@ -458,7 +497,7 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
   return {
     ...structuredFields,
     metadata: {
-      ...existingMeta,
+      ...cleanMeta,
       ...structuredFields,
     },
   };
@@ -844,7 +883,7 @@ export const FtbMortgageService = {
               String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
               String(rec.property_description || '').toLowerCase().includes(qLower) ||
               String(rec.status || '').toLowerCase().includes(qLower) ||
-              String(rec.prn_status ?? rec.payment_status_prn ?? '').toLowerCase().includes(qLower)
+              String(extractRecordPrnStatus(rec) || '').toLowerCase().includes(qLower)
             );
           });
           const totalLoan = filtered.reduce(
@@ -852,6 +891,7 @@ export const FtbMortgageService = {
             0
           );
           const from = (safePage - 1) * safePageSize;
+          const distinctBranches = rememberFtbBankBranches(extractDistinctBankBranches(allRecords));
           return {
             data: filtered.slice(from, from + safePageSize),
             count: filtered.length,
@@ -862,7 +902,7 @@ export const FtbMortgageService = {
             availableMkOffices: isBranchScoped
               ? [assignedBranch.name]
               : extractDistinctMkOffices(allRecords),
-            availableBankBranches: extractDistinctBankBranches(allRecords),
+            availableBankBranches: distinctBranches,
           };
         }
 
@@ -903,6 +943,10 @@ export const FtbMortgageService = {
             ? [...pageRows, ...readLocalFtbMortgages().map(normalizeFtbRecord)]
             : pageRows;
 
+        const mergedBankBranches = rememberFtbBankBranches(
+          apiAvailableBankBranches || extractDistinctBankBranches(fallbackOptionSeed)
+        );
+
         return {
           data: pageRows,
           count: totalCount,
@@ -913,13 +957,33 @@ export const FtbMortgageService = {
           availableMkOffices: isBranchScoped
             ? [assignedBranch.name]
             : apiAvailableMkOffices || extractDistinctMkOffices(fallbackOptionSeed),
-          availableBankBranches:
-            apiAvailableBankBranches || extractDistinctBankBranches(fallbackOptionSeed),
+          availableBankBranches: mergedBankBranches,
         };
       },
       12000,
       options?.forceRefresh
     );
+  },
+
+  getKnownBankBranches(): string[] {
+    return readSavedFtbBankBranches();
+  },
+
+  async fetchKnownBankBranches(userProfile?: any): Promise<string[]> {
+    const cached = readSavedFtbBankBranches();
+    try {
+      const pageRes = await this.fetchFtbMortgagesPage(userProfile, {
+        page: 1,
+        pageSize: 25,
+      });
+      return rememberFtbBankBranches([
+        ...cached,
+        ...(pageRes.availableBankBranches || []),
+        ...pageRes.data.map((r) => r.bank_branch_station),
+      ]);
+    } catch {
+      return cached;
+    }
   },
 
   async fetchFtbSummary(
@@ -1005,17 +1069,23 @@ export const FtbMortgageService = {
       payload?.record_year
     );
 
+    const canonicalBankBranch = canonicalizeBankBranch(
+      payload?.bank_branch_station,
+      readSavedFtbBankBranches()
+    );
+
     const prepared: Record<string, any> = {
       ...payload,
       bank_name: FTB_BANK_NAME,
       client_bank_name: FTB_BANK_NAME,
+      bank_branch_station: canonicalBankBranch,
       prn: validation.prn,
       borrower_name: validation.borrower_name,
       branch_id: targetBranchMeta.id,
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
       status: normalizeFtbStatus(payload?.status, Boolean(payload?.date_of_return)),
-      prn_status: normalizePrnPaymentStatus(payload?.prn_status ?? payload?.payment_status_prn),
+      prn_status: extractRecordPrnStatus(payload),
       month_sheet: derivedPeriod.month_sheet,
       record_year: derivedPeriod.record_year || new Date().getFullYear(),
       created_at: payload?.created_at || new Date().toISOString(),
@@ -1082,6 +1152,9 @@ export const FtbMortgageService = {
     if (cloudSaved || localSaved) {
       const finalRec = savedRecord || serverBody;
       upsertLocalFtbMortgage(finalRec);
+      if (finalRec.bank_branch_station) {
+        rememberFtbBankBranches([finalRec.bank_branch_station]);
+      }
       invalidateFtbMortgageCache();
       return {
         success: true,
@@ -1120,14 +1193,29 @@ export const FtbMortgageService = {
     const cachedRecord =
       existingRecord || readLocalFtbMortgages().find((item) => String(item.id) === String(id));
 
+    const normalizedUpdates = { ...updates };
+    if ('bank_branch_station' in normalizedUpdates) {
+      normalizedUpdates.bank_branch_station = canonicalizeBankBranch(
+        normalizedUpdates.bank_branch_station,
+        readSavedFtbBankBranches()
+      );
+    }
+    if ('prn_status' in normalizedUpdates) {
+      normalizedUpdates.payment_status_prn = normalizedUpdates.prn_status;
+      normalizedUpdates.PRN_Status = normalizedUpdates.prn_status;
+    }
+
     const merged = normalizeFtbRecord({
       ...(cachedRecord || {}),
-      ...updates,
+      ...normalizedUpdates,
       id,
       bank_name: FTB_BANK_NAME,
       client_bank_name: FTB_BANK_NAME,
       updated_at: new Date().toISOString(),
     });
+    if (merged.bank_branch_station) {
+      rememberFtbBankBranches([merged.bank_branch_station]);
+    }
 
     const validation = validateFtbRequiredFields(merged);
     if (validation.errors.length > 0) {
@@ -1342,10 +1430,18 @@ export const FtbMortgageService = {
         raw.month_sheet,
         raw.record_year
       );
+      const canonicalRowBankBranch = canonicalizeBankBranch(
+        raw.bank_branch_station,
+        readSavedFtbBankBranches()
+      );
+      if (canonicalRowBankBranch) {
+        rememberFtbBankBranches([canonicalRowBankBranch]);
+      }
       const prepared = {
         ...raw,
         bank_name: FTB_BANK_NAME,
         client_bank_name: FTB_BANK_NAME,
+        bank_branch_station: canonicalRowBankBranch,
         prn: resolvedPrn,
         borrower_name: resolvedBorrower,
         date_of_instruction: resolvedDateInstruction,
@@ -1354,7 +1450,7 @@ export const FtbMortgageService = {
         branch_name: resolvedBranchName,
         firm_branch_station: String(raw.firm_branch_station || resolvedBranchName).trim(),
         status: normalizeFtbStatus(raw.status, Boolean(raw.date_of_return)),
-        prn_status: normalizePrnPaymentStatus(raw.prn_status ?? raw.payment_status_prn),
+        prn_status: extractRecordPrnStatus(raw),
         month_sheet: derivedRowPeriod.month_sheet,
         record_year: derivedRowPeriod.record_year || new Date().getFullYear(),
       };

@@ -6132,6 +6132,71 @@ function normalizeServerPrnPaymentStatus(raw?: any): '' | 'Verified' | 'Unverifi
   return '';
 }
 
+function normalizeServerBankBranchLabel(raw: any): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function mergeServerBankBranches(
+  ...lists: Array<Array<string | undefined | null> | undefined>
+): string[] {
+  const byLower = new Map<string, string>();
+  const register = (raw: any) => {
+    const clean = normalizeServerBankBranchLabel(raw);
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    const prev = byLower.get(lower);
+    if (!prev || (prev === prev.toLowerCase() && clean !== clean.toLowerCase())) {
+      byLower.set(lower, clean);
+    }
+  };
+  lists.forEach((list) => {
+    if (Array.isArray(list)) list.forEach(register);
+  });
+  return Array.from(byLower.values()).sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: 'base' })
+  );
+}
+
+function canonicalizeServerBankBranch(raw: any, existingBranches: string[] = []): string {
+  const clean = normalizeServerBankBranchLabel(raw);
+  if (!clean) return '';
+  const targetLower = clean.toLowerCase();
+  for (const branch of existingBranches) {
+    const existingClean = normalizeServerBankBranchLabel(branch);
+    if (existingClean && existingClean.toLowerCase() === targetLower) {
+      return existingClean;
+    }
+  }
+  return clean;
+}
+
+function getPersistedServerBankBranches(db: any, bankKey: 'ftb' | 'opb'): string[] {
+  const stored = Array.isArray(db?.bank_branch_stations?.[bankKey])
+    ? db.bank_branch_stations[bankKey]
+    : [];
+  const collectionKey = bankKey === 'opb' ? 'opb_mortgages' : 'ftb_mortgages';
+  const fromRecords = Array.isArray(db?.[collectionKey])
+    ? db[collectionKey].map((rec: any) => rec?.bank_branch_station)
+    : [];
+  return mergeServerBankBranches(stored, fromRecords);
+}
+
+function rememberServerBankBranches(
+  db: any,
+  bankKey: 'ftb' | 'opb',
+  branches: Array<string | undefined | null>
+): string[] {
+  const current = getPersistedServerBankBranches(db, bankKey);
+  const next = mergeServerBankBranches(current, branches);
+  if (!db.bank_branch_stations || typeof db.bank_branch_stations !== 'object') {
+    db.bank_branch_stations = {};
+  }
+  db.bank_branch_stations[bankKey] = next;
+  return next;
+}
+
 function matchesServerPaymentStatusPrnFilter(
   rec: Record<string, any>,
   paymentStatusPrn?: string
@@ -6139,7 +6204,12 @@ function matchesServerPaymentStatusPrnFilter(
   const rawFilter = String(paymentStatusPrn ?? '').trim();
   if (!rawFilter || rawFilter.toLowerCase() === 'all') return true;
   const currentStatus = normalizeServerPrnPaymentStatus(
-    rec?.prn_status || rec?.payment_status_prn
+    rec?.prn_status ||
+      rec?.PRN_Status ||
+      rec?.payment_status_prn ||
+      rec?.metadata?.prn_status ||
+      rec?.metadata?.PRN_Status ||
+      rec?.metadata?.payment_status_prn
   );
   if (rawFilter.toLowerCase() === 'unset' || rawFilter.toLowerCase() === 'empty') {
     return !currentStatus;
@@ -6152,7 +6222,8 @@ function matchesServerPaymentStatusPrnFilter(
 function filterServerMortgageRecordsByPeriod(
   records: Array<Record<string, any>>,
   query: Record<string, any>,
-  systemBranches: Array<Record<string, any>> = []
+  systemBranches: Array<Record<string, any>> = [],
+  extraBankBranches: string[] = []
 ): {
   filtered: Array<Record<string, any>>;
   availableYears: number[];
@@ -6182,6 +6253,16 @@ function filterServerMortgageRecordsByPeriod(
   });
 
   const bankBranchByLower = new Map<string, string>();
+  const registerBankBranch = (raw: any) => {
+    const clean = normalizeServerBankBranchLabel(raw);
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    const prev = bankBranchByLower.get(lower);
+    if (!prev || (prev === prev.toLowerCase() && clean !== clean.toLowerCase())) {
+      bankBranchByLower.set(lower, clean);
+    }
+  };
+  extraBankBranches.forEach(registerBankBranch);
 
   records.forEach((rec) => {
     const p = deriveServerMortgagePeriod(
@@ -6198,16 +6279,7 @@ function filterServerMortgageRecordsByPeriod(
     if (String(recFirmName).trim() || String(recFirmId).trim()) {
       registerMkOffice(recFirmId, recFirmName);
     }
-    const rawBankBranch = String(rec?.bank_branch_station ?? '')
-      .trim()
-      .replace(/\s+/g, ' ');
-    if (rawBankBranch) {
-      const lower = rawBankBranch.toLowerCase();
-      const prev = bankBranchByLower.get(lower);
-      if (!prev || (prev === prev.toLowerCase() && rawBankBranch !== rawBankBranch.toLowerCase())) {
-        bankBranchByLower.set(lower, rawBankBranch);
-      }
-    }
+    registerBankBranch(rec?.bank_branch_station);
   });
 
   const targetYearRaw = query.record_year ?? query.year ?? '';
@@ -6225,6 +6297,7 @@ function filterServerMortgageRecordsByPeriod(
   const paymentStatusPrnFilter = String(
     query.prnStatus ??
       query.prn_status ??
+      query.PRN_Status ??
       query.paymentStatusPrn ??
       query.payment_status_prn ??
       ''
@@ -6353,7 +6426,12 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     loan_amount: toServerFtbNum(raw?.loan_amount ?? meta.loan_amount),
     status: normalizeServerFtbStatus(raw?.status ?? meta.status, Boolean(dateOfReturn)),
     prn_status: normalizeServerPrnPaymentStatus(
-      raw?.prn_status || raw?.payment_status_prn || meta.prn_status || meta.payment_status_prn
+      raw?.prn_status ||
+        raw?.PRN_Status ||
+        raw?.payment_status_prn ||
+        meta.prn_status ||
+        meta.PRN_Status ||
+        meta.payment_status_prn
     ),
     stamp_duty: stampDuty,
     extra_copies: extraCopies,
@@ -6380,7 +6458,11 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
 function buildServerFtbPbPayload(record: Record<string, any>): Record<string, any> {
   const norm = normalizeServerFtbRecord(record);
   const existingMeta = parseServerFtbMeta(record?.metadata);
-  const { payment_status_prn: _legacyPrnStatus, ...cleanMeta } = existingMeta;
+  const {
+    payment_status_prn: _legacyPrnStatus,
+    PRN_Status: _legacyUpperPrnStatus,
+    ...cleanMeta
+  } = existingMeta;
   const structuredFields = {
     bank_name: FTB_CANONICAL_BANK,
     record_year: norm.record_year,
@@ -6837,7 +6919,8 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
     } = filterServerMortgageRecordsByPeriod(
       branchScopedAll,
       effectiveQuery,
-      Array.isArray((db as any).branches) ? (db as any).branches : []
+      Array.isArray((db as any).branches) ? (db as any).branches : [],
+      isBranchScopedViewer ? [] : getPersistedServerBankBranches(db, 'ftb')
     );
     const availableMkOffices = isBranchScopedViewer
       ? [verified.branchName]
@@ -6855,7 +6938,7 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
           rec.branch_name,
           rec.property_description,
           rec.status,
-          rec.prn_status || rec.payment_status_prn,
+          rec.prn_status || rec.PRN_Status || rec.payment_status_prn,
           rec.month_sheet,
           rec.record_year,
         ].some((v) => String(v || '').toLowerCase().includes(q))
@@ -6948,8 +7031,14 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
       payload.month_sheet,
       payload.record_year
     );
+    const existingFtbBranches = getPersistedServerBankBranches(db, 'ftb');
+    const canonicalBankBranch = canonicalizeServerBankBranch(
+      payload.bank_branch_station,
+      existingFtbBranches
+    );
     let record = normalizeServerFtbRecord({
       ...payload,
+      bank_branch_station: canonicalBankBranch,
       id: payload.id || `ftb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       bank_name: FTB_CANONICAL_BANK,
       client_bank_name: FTB_CANONICAL_BANK,
@@ -6994,6 +7083,9 @@ app.post('/api/ftb-mortgages', async (req: Request, res: Response) => {
       currentList.unshift(record);
     }
     (db as any).ftb_mortgages = currentList;
+    if (record.bank_branch_station) {
+      rememberServerBankBranches(db, 'ftb', [record.bank_branch_station]);
+    }
     writeDatabase(db);
     lastPbFtbMortgagesSyncAt = Date.now();
 
@@ -7052,6 +7144,13 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
 
     if ('prn_status' in updates) {
       updates.payment_status_prn = updates.prn_status;
+      updates.PRN_Status = updates.prn_status;
+    }
+    if ('bank_branch_station' in updates) {
+      updates.bank_branch_station = canonicalizeServerBankBranch(
+        updates.bank_branch_station,
+        getPersistedServerBankBranches(db, 'ftb')
+      );
     }
     let updatedMerged = normalizeServerFtbRecord({
       ...existing,
@@ -7095,6 +7194,9 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
 
     currentList[index] = updatedMerged;
     (db as any).ftb_mortgages = currentList;
+    if (updatedMerged.bank_branch_station) {
+      rememberServerBankBranches(db, 'ftb', [updatedMerged.bank_branch_station]);
+    }
     writeDatabase(db);
     lastPbFtbMortgagesSyncAt = Date.now();
 
@@ -7221,6 +7323,7 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
       }
     }
 
+    const knownFtbBranches = getPersistedServerBankBranches(db, 'ftb');
     for (let idx = 0; idx < expandedIncoming.length; idx += 1) {
       const {
         _clientCloudSaved,
@@ -7247,6 +7350,16 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
       const resolvedBranchName = String(
         cleanSource.branch_name || cleanSource.firm_branch_station || branchMeta.name
       ).trim();
+      const canonicalBatchBankBranch = canonicalizeServerBankBranch(
+        cleanSource.bank_branch_station,
+        knownFtbBranches
+      );
+      if (
+        canonicalBatchBankBranch &&
+        !knownFtbBranches.some((b) => b.toLowerCase() === canonicalBatchBankBranch.toLowerCase())
+      ) {
+        knownFtbBranches.push(canonicalBatchBankBranch);
+      }
 
       if (!resolvedBorrower) {
         pbFailedCount += 1;
@@ -7274,6 +7387,7 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
 
       let rec = normalizeServerFtbRecord({
         ...cleanSource,
+        bank_branch_station: canonicalBatchBankBranch,
         id: cleanSource.id || `ftb-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
         bank_name: FTB_CANONICAL_BANK,
         client_bank_name: FTB_CANONICAL_BANK,
@@ -7334,6 +7448,11 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
     });
 
     (db as any).ftb_mortgages = [...newItems, ...merged];
+    rememberServerBankBranches(
+      db,
+      'ftb',
+      normalizedIncoming.map((item) => item?.bank_branch_station)
+    );
     writeDatabase(db);
     lastPbFtbMortgagesSyncAt = Date.now();
 
@@ -7625,10 +7744,13 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     status_of_payment: statusOfPayment,
     prn_status: normalizeServerPrnPaymentStatus(
       raw?.prn_status ||
+        raw?.PRN_Status ||
         raw?.payment_status_prn ||
         meta.prn_status ||
+        meta.PRN_Status ||
         meta.payment_status_prn ||
         bsd.prn_status ||
+        bsd.PRN_Status ||
         bsd.payment_status_prn
     ),
     date_of_payment: dateOfPayment,
@@ -7651,6 +7773,7 @@ function buildServerOpbPbPayload(record: Record<string, any>): Record<string, an
     statutory_disbursements: _ignoredMetaStat,
     status: _ignoredMetaStatus,
     payment_status_prn: _legacyPrnStatus,
+    PRN_Status: _legacyUpperPrnStatus,
     ...cleanMeta
   } = existingMeta;
 
@@ -8113,7 +8236,8 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
     } = filterServerMortgageRecordsByPeriod(
       branchScopedAll,
       effectiveQuery,
-      Array.isArray((db as any).branches) ? (db as any).branches : []
+      Array.isArray((db as any).branches) ? (db as any).branches : [],
+      isBranchScopedViewer ? [] : getPersistedServerBankBranches(db, 'opb')
     );
     const availableMkOffices = isBranchScopedViewer
       ? [verified.branchName]
@@ -8132,7 +8256,7 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
           rec.branch_name,
           rec.property_description,
           rec.status_of_payment,
-          rec.prn_status || rec.payment_status_prn,
+          rec.prn_status || rec.PRN_Status || rec.payment_status_prn,
           rec.month_sheet,
           rec.record_year,
         ].some((v) => String(v || '').toLowerCase().includes(q))
@@ -8225,8 +8349,14 @@ app.post('/api/opb-mortgages', async (req: Request, res: Response) => {
       payload.month_sheet,
       payload.record_year
     );
+    const existingOpbBranches = getPersistedServerBankBranches(db, 'opb');
+    const canonicalOpbBankBranch = canonicalizeServerBankBranch(
+      payload.bank_branch_station,
+      existingOpbBranches
+    );
     let record = normalizeServerOpbRecord({
       ...payload,
+      bank_branch_station: canonicalOpbBankBranch,
       id: payload.id || `opb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       bank_name: OPB_CANONICAL_BANK,
       client_bank_name: OPB_CANONICAL_BANK,
@@ -8271,6 +8401,9 @@ app.post('/api/opb-mortgages', async (req: Request, res: Response) => {
       currentList.unshift(record);
     }
     (db as any).opb_mortgages = currentList;
+    if (record.bank_branch_station) {
+      rememberServerBankBranches(db, 'opb', [record.bank_branch_station]);
+    }
     writeDatabase(db);
     lastPbOpbMortgagesSyncAt = Date.now();
 
@@ -8330,6 +8463,13 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
 
     if ('prn_status' in updates) {
       updates.payment_status_prn = updates.prn_status;
+      updates.PRN_Status = updates.prn_status;
+    }
+    if ('bank_branch_station' in updates) {
+      updates.bank_branch_station = canonicalizeServerBankBranch(
+        updates.bank_branch_station,
+        getPersistedServerBankBranches(db, 'opb')
+      );
     }
     const updatedMerged = normalizeServerOpbRecord({
       ...existing,
@@ -8371,6 +8511,9 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
     }
 
     (db as any).opb_mortgages = currentList;
+    if (currentList[index]?.bank_branch_station) {
+      rememberServerBankBranches(db, 'opb', [currentList[index].bank_branch_station]);
+    }
     writeDatabase(db);
     lastPbOpbMortgagesSyncAt = Date.now();
 
@@ -8497,6 +8640,7 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
       }
     }
 
+    const knownOpbBranches = getPersistedServerBankBranches(db, 'opb');
     for (let idx = 0; idx < expandedIncoming.length; idx += 1) {
       const {
         _clientCloudSaved,
@@ -8523,6 +8667,16 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
       const resolvedBranchName = String(
         cleanSource.branch_name || cleanSource.firm_branch_station || branchMeta.name
       ).trim();
+      const canonicalBatchOpbBranch = canonicalizeServerBankBranch(
+        cleanSource.bank_branch_station,
+        knownOpbBranches
+      );
+      if (
+        canonicalBatchOpbBranch &&
+        !knownOpbBranches.some((b) => b.toLowerCase() === canonicalBatchOpbBranch.toLowerCase())
+      ) {
+        knownOpbBranches.push(canonicalBatchOpbBranch);
+      }
 
       if (!resolvedBorrower) {
         pbFailedCount += 1;
@@ -8550,6 +8704,7 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
 
       let rec = normalizeServerOpbRecord({
         ...cleanSource,
+        bank_branch_station: canonicalBatchOpbBranch,
         id: cleanSource.id || `opb-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
         bank_name: OPB_CANONICAL_BANK,
         client_bank_name: OPB_CANONICAL_BANK,
@@ -8609,6 +8764,11 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
     });
 
     (db as any).opb_mortgages = [...newItems, ...merged];
+    rememberServerBankBranches(
+      db,
+      'opb',
+      normalizedIncoming.map((item) => item?.bank_branch_station)
+    );
     writeDatabase(db);
     lastPbOpbMortgagesSyncAt = Date.now();
 

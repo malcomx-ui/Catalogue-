@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   FtbMortgageService,
   FtbMortgageRecord,
@@ -6,6 +6,7 @@ import {
   FTB_STATUS_OPTIONS,
   PRN_PAYMENT_STATUS_OPTIONS,
   PrnPaymentStatus,
+  extractRecordPrnStatus,
   normalizeFtbStatus,
   normalizePrnPaymentStatus,
   normalizeFtbPrnString,
@@ -19,7 +20,11 @@ import {
   resolveBranchMeta,
 } from '../../../lib/supabase';
 import { showCleanMessage } from '../../../utils/notification';
-import { derivePeriodFromInstructionDate } from '../../../utils/mortgagePeriod';
+import {
+  canonicalizeBankBranch,
+  derivePeriodFromInstructionDate,
+  mergeDistinctBankBranches,
+} from '../../../utils/mortgagePeriod';
 import {
   DEFAULT_FIRM_BRANCHES,
   canUserAccessMortgageBank,
@@ -48,6 +53,7 @@ const AVAILABLE_LENDING_BANKS = [
 
 export interface FtbMortgageFormModalProps {
   initialRecord?: FtbMortgageRecord | any;
+  existingBankBranches?: string[];
   allowBankSelection?: boolean;
   onBankChange?: (bankName: string) => void;
   defaultMonth?: string;
@@ -58,6 +64,8 @@ export interface FtbMortgageFormModalProps {
     meta?: { cloudSaved?: boolean; cloudError?: string }
   ) => void;
 }
+
+const ADD_NEW_BANK_BRANCH_VALUE = '__add_new_bank_branch__';
 
 const cleanFloat = (val: string | number | undefined | null): number => {
   if (val === null || val === undefined || val === '') return 0.0;
@@ -75,6 +83,7 @@ const toNumericInputString = (val: any): string => {
 
 export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
   initialRecord,
+  existingBankBranches,
   allowBankSelection = false,
   onBankChange,
   currentUser,
@@ -158,9 +167,61 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
       ),
     [dateOfReceipt, initialRecord?.month_sheet, initialRecord?.record_year]
   );
-  const [bankBranchStation, setBankBranchStation] = useState<string>(() =>
-    String(initialRecord?.bank_branch_station ?? '').trim()
+  const [savedBankBranches, setSavedBankBranches] = useState<string[]>(() =>
+    mergeDistinctBankBranches(
+      existingBankBranches,
+      FtbMortgageService.getKnownBankBranches(),
+      [initialRecord?.bank_branch_station]
+    )
   );
+  const [bankBranchStation, setBankBranchStation] = useState<string>(() =>
+    canonicalizeBankBranch(
+      initialRecord?.bank_branch_station ?? '',
+      mergeDistinctBankBranches(
+        existingBankBranches,
+        FtbMortgageService.getKnownBankBranches()
+      )
+    )
+  );
+  const [isAddingNewBankBranch, setIsAddingNewBankBranch] = useState<boolean>(() => {
+    const initialKnown = mergeDistinctBankBranches(
+      existingBankBranches,
+      FtbMortgageService.getKnownBankBranches(),
+      [initialRecord?.bank_branch_station]
+    );
+    return initialKnown.length === 0;
+  });
+
+  useEffect(() => {
+    if (existingBankBranches && existingBankBranches.length > 0) {
+      setSavedBankBranches((prev) =>
+        mergeDistinctBankBranches(prev, existingBankBranches, [initialRecord?.bank_branch_station])
+      );
+    }
+  }, [existingBankBranches, initialRecord?.bank_branch_station]);
+
+  useEffect(() => {
+    let active = true;
+    FtbMortgageService.fetchKnownBankBranches(effectiveUser)
+      .then((fetched) => {
+        if (!active || fetched.length === 0) return;
+        setSavedBankBranches((prev) => {
+          const merged = mergeDistinctBankBranches(prev, fetched, [
+            initialRecord?.bank_branch_station,
+          ]);
+          if (merged.length > 0) {
+            setBankBranchStation((cur) => (cur ? canonicalizeBankBranch(cur, merged) : cur));
+            setIsAddingNewBankBranch((cur) => (cur && !bankBranchStation ? false : cur));
+          }
+          return merged;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [effectiveUser]);
+
   const [firmBranchStation, setFirmBranchStation] = useState<string>(() => initialFirmBranch);
   const [prn, setPrn] = useState<string>(() => normalizeFtbPrnString(initialRecord?.prn ?? ''));
   const [borrowerName, setBorrowerName] = useState<string>(() =>
@@ -176,7 +237,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
     normalizeFtbStatus(initialRecord?.status || 'Active', Boolean(initialRecord?.date_of_return))
   );
   const [prnStatus, setPrnStatus] = useState<PrnPaymentStatus>(() =>
-    normalizePrnPaymentStatus(initialRecord?.prn_status ?? initialRecord?.payment_status_prn)
+    extractRecordPrnStatus(initialRecord)
   );
 
   // Section 2: Statutory Fees & Registry Disbursements
@@ -311,7 +372,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
       month_sheet: submitPeriod.month_sheet,
       date_of_instruction: effectiveInstructionDate,
       date_of_receipt: effectiveInstructionDate,
-      bank_branch_station: bankBranchStation.trim(),
+      bank_branch_station: canonicalizeBankBranch(bankBranchStation, savedBankBranches),
       firm_branch_station: effectiveFirmBranchName,
       branch_id: effectiveFirmMeta.id,
       branch_name: effectiveFirmBranchName,
@@ -504,16 +565,65 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Bank Branch Station
                   </label>
-                  <input
-                    type="text"
-                    name="bank_branch_station"
-                    placeholder="e.g. Finance Trust Bank Ntinda Branch"
-                    value={bankBranchStation}
-                    onChange={(e) => setBankBranchStation(e.target.value)}
-                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  />
+                  {savedBankBranches.length > 0 && (
+                    <select
+                      name="bank_branch_station_select"
+                      aria-label="Select Bank Branch Station"
+                      value={
+                        isAddingNewBankBranch
+                          ? ADD_NEW_BANK_BRANCH_VALUE
+                          : canonicalizeBankBranch(bankBranchStation, savedBankBranches)
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === ADD_NEW_BANK_BRANCH_VALUE) {
+                          setIsAddingNewBankBranch(true);
+                          setBankBranchStation('');
+                        } else {
+                          setIsAddingNewBankBranch(false);
+                          setBankBranchStation(val);
+                        }
+                      }}
+                      className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    >
+                      <option value="">-- Select Bank Branch --</option>
+                      {savedBankBranches.map((branchLabel) => (
+                        <option key={branchLabel} value={branchLabel}>
+                          {branchLabel}
+                        </option>
+                      ))}
+                      <option value={ADD_NEW_BANK_BRANCH_VALUE}>+ Add new Bank Branch...</option>
+                    </select>
+                  )}
+                  {(isAddingNewBankBranch || savedBankBranches.length === 0) && (
+                    <>
+                      <input
+                        type="text"
+                        name="bank_branch_station"
+                        list="ftb-bank-branch-options"
+                        placeholder="e.g. Ntinda, Nansana..."
+                        value={bankBranchStation}
+                        onChange={(e) => setBankBranchStation(e.target.value)}
+                        onBlur={() =>
+                          setBankBranchStation((cur) =>
+                            canonicalizeBankBranch(cur, savedBankBranches)
+                          )
+                        }
+                        className={`${
+                          savedBankBranches.length > 0 ? 'mt-2 ' : ''
+                        }w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none`}
+                      />
+                      <datalist id="ftb-bank-branch-options">
+                        {savedBankBranches.map((branchLabel) => (
+                          <option key={branchLabel} value={branchLabel} />
+                        ))}
+                      </datalist>
+                    </>
+                  )}
                   <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
-                    Bank handling branch (editable)
+                    {savedBankBranches.length > 0
+                      ? 'Select a saved branch or add a new one (saved for future reuse)'
+                      : 'Entered branch will be saved for uniform filter reuse'}
                   </p>
                 </div>
 

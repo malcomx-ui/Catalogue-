@@ -358,26 +358,53 @@ export function matchesMkOfficeFilter(
   );
 }
 
-export function extractDistinctBankBranches(
-  records: Array<Record<string, any>>
+export function normalizeBankBranchLabel(raw?: any): string {
+  return normalizeWhitespace(raw);
+}
+
+export function mergeDistinctBankBranches(
+  ...lists: Array<Array<string | null | undefined> | undefined>
 ): string[] {
   const byLower = new Map<string, string>();
-
-  records.forEach((rec) => {
-    const raw = normalizeWhitespace(rec?.bank_branch_station);
-    if (!raw) return;
-    const key = raw.toLowerCase();
-    const existing = byLower.get(key);
-    if (!existing) {
-      byLower.set(key, raw);
-    } else if (existing === existing.toLowerCase() && raw !== raw.toLowerCase()) {
-      // Prefer mixed/capitalized display casing if present across records
-      byLower.set(key, raw);
-    }
+  lists.forEach((list) => {
+    if (!Array.isArray(list)) return;
+    list.forEach((item) => {
+      const clean = normalizeWhitespace(item);
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      const existing = byLower.get(key);
+      if (!existing) {
+        byLower.set(key, clean);
+      } else if (existing === existing.toLowerCase() && clean !== clean.toLowerCase()) {
+        byLower.set(key, clean);
+      }
+    });
   });
-
   return Array.from(byLower.values()).sort((a, b) =>
     a.localeCompare(b, undefined, { sensitivity: 'base' })
+  );
+}
+
+export function canonicalizeBankBranch(
+  raw?: any,
+  existingBranches: string[] = []
+): string {
+  const clean = normalizeWhitespace(raw);
+  if (!clean) return '';
+  const targetLower = clean.toLowerCase();
+  const matched = existingBranches.find(
+    (b) => normalizeWhitespace(b).toLowerCase() === targetLower
+  );
+  return matched ? normalizeWhitespace(matched) : clean;
+}
+
+export function extractDistinctBankBranches(
+  records: Array<Record<string, any>>,
+  extraBranches: string[] = []
+): string[] {
+  return mergeDistinctBankBranches(
+    extraBranches,
+    records.map((rec) => rec?.bank_branch_station)
   );
 }
 
@@ -416,13 +443,34 @@ export function normalizePrnPaymentStatus(raw?: any): PrnPaymentStatus {
   return '';
 }
 
+export function extractRecordPrnStatus(rec?: Record<string, any> | null): PrnPaymentStatus {
+  if (!rec || typeof rec !== 'object') return '';
+  const meta =
+    rec.metadata && typeof rec.metadata === 'object' ? rec.metadata : {};
+  const bsd =
+    rec.bank_specific_data && typeof rec.bank_specific_data === 'object'
+      ? rec.bank_specific_data
+      : {};
+  return normalizePrnPaymentStatus(
+    rec.prn_status ||
+      rec.PRN_Status ||
+      rec.payment_status_prn ||
+      meta.prn_status ||
+      meta.PRN_Status ||
+      meta.payment_status_prn ||
+      bsd.prn_status ||
+      bsd.PRN_Status ||
+      bsd.payment_status_prn
+  );
+}
+
 export function matchesPaymentStatusPrnFilter(
   rec: Record<string, any>,
   paymentStatusPrn?: string
 ): boolean {
   const rawFilter = String(paymentStatusPrn ?? '').trim();
   if (!rawFilter || rawFilter.toLowerCase() === 'all') return true;
-  const recStatus = normalizePrnPaymentStatus(rec?.prn_status || rec?.payment_status_prn);
+  const recStatus = extractRecordPrnStatus(rec);
   if (rawFilter.toLowerCase() === 'unset' || rawFilter.toLowerCase() === 'empty') {
     return !recStatus;
   }
