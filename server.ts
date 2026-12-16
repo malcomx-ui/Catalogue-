@@ -7343,6 +7343,8 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
     for (let idx = 0; idx < expandedIncoming.length; idx += 1) {
       const {
         _clientCloudSaved,
+        _importAction,
+        _filledFields,
         _rowIndex,
         _alreadySplitPrn,
         _splitSlashPrns,
@@ -7354,6 +7356,7 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
       } = expandedIncoming[idx] || {};
       const rowIndex = Number(_rowIndex || idx + 1);
       const alreadySavedToPb = Boolean(_clientCloudSaved) && isValidPbRecordIdServer(cleanSource.id);
+      const isUpdateAction = _importAction === 'update' && isValidPbRecordIdServer(cleanSource.id);
 
       const branchMeta = resolveCanonicalBranch(
         cleanSource.branch_id || cleanSource.branchId || actor.branchId,
@@ -7424,13 +7427,21 @@ app.post('/api/ftb-mortgages/batch', async (req: Request, res: Response) => {
       if (alreadySavedToPb) {
         pbSavedCount += 1;
       } else {
-        const pbRes = await pbWriteFtbWithFieldPruning(
-          'POST',
-          `/api/collections/${FTB_PB_COLLECTION}/records`,
-          bearerToken,
-          suToken,
-          buildServerFtbPbPayload(rec)
-        );
+        const pbRes = isUpdateAction
+          ? await pbWriteFtbWithFieldPruning(
+              'PATCH',
+              `/api/collections/${FTB_PB_COLLECTION}/records/${encodeURIComponent(rec.id)}`,
+              bearerToken,
+              suToken,
+              buildServerFtbPbPayload(rec)
+            )
+          : await pbWriteFtbWithFieldPruning(
+              'POST',
+              `/api/collections/${FTB_PB_COLLECTION}/records`,
+              bearerToken,
+              suToken,
+              buildServerFtbPbPayload(rec)
+            );
         if (pbRes.ok && pbRes.data?.id) {
           pbSavedCount += 1;
           rec = normalizeServerFtbRecord({ ...rec, ...pbRes.data, id: String(pbRes.data.id) });
@@ -8715,6 +8726,8 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
     for (let idx = 0; idx < expandedIncoming.length; idx += 1) {
       const {
         _clientCloudSaved,
+        _importAction,
+        _filledFields,
         _rowIndex,
         _alreadySplitPrn,
         _splitSlashPrns,
@@ -8726,6 +8739,7 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
       } = expandedIncoming[idx] || {};
       const rowIndex = Number(_rowIndex || idx + 1);
       const alreadySavedToPb = Boolean(_clientCloudSaved) && isValidPbRecordIdServer(cleanSource.id);
+      const isUpdateAction = _importAction === 'update' && isValidPbRecordIdServer(cleanSource.id);
 
       const branchMeta = resolveCanonicalBranch(
         cleanSource.branch_id || cleanSource.branchId || actor.branchId,
@@ -8795,13 +8809,21 @@ app.post('/api/opb-mortgages/batch', async (req: Request, res: Response) => {
       if (alreadySavedToPb) {
         pbSavedCount += 1;
       } else {
-        const pbRes = await pbWriteOpbWithFieldPruning(
-          'POST',
-          `/api/collections/${OPB_PB_COLLECTION}/records`,
-          bearerToken,
-          suToken,
-          buildServerOpbPbPayload(rec)
-        );
+        const pbRes = isUpdateAction
+          ? await pbWriteOpbWithFieldPruning(
+              'PATCH',
+              `/api/collections/${OPB_PB_COLLECTION}/records/${encodeURIComponent(rec.id)}`,
+              bearerToken,
+              suToken,
+              buildServerOpbPbPayload(rec)
+            )
+          : await pbWriteOpbWithFieldPruning(
+              'POST',
+              `/api/collections/${OPB_PB_COLLECTION}/records`,
+              bearerToken,
+              suToken,
+              buildServerOpbPbPayload(rec)
+            );
         if (pbRes.ok && pbRes.data?.id) {
           pbSavedCount += 1;
           rec = normalizeServerOpbRecord({ ...rec, ...pbRes.data, id: String(pbRes.data.id) });

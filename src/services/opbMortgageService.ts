@@ -47,6 +47,7 @@ import {
   createMortgageDuplicateIndex,
   findMortgageDuplicate,
   formatMortgageDuplicateMessage,
+  mergeMissingMortgageFields,
 } from '../utils/mortgageDuplicate';
 
 export { PRN_PAYMENT_STATUS_OPTIONS, normalizePrnPaymentStatus, extractRecordPrnStatus };
@@ -1535,6 +1536,9 @@ export const OpbMortgageService = {
   ): Promise<{
     success: boolean;
     count: number;
+    insertedCount?: number;
+    updatedCount?: number;
+    updatedRows?: Array<{ rowIndex: number; clientName: string; filledFields: string[] }>;
     totalAttempted?: number;
     skippedDuplicateCount?: number;
     skippedDuplicates?: Array<{ rowIndex: number; clientName: string; reason: string }>;
@@ -1586,15 +1590,19 @@ export const OpbMortgageService = {
     const userBranchMeta = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
     let existingRegisterRecords: OpbMortgageRecord[] = [];
     try {
-      existingRegisterRecords = await this.fetchOpbMortgages(effectiveUser);
+      existingRegisterRecords = await this.fetchOpbMortgages(effectiveUser, { forceRefresh: true });
     } catch {
       existingRegisterRecords = readLocalOpbMortgages().map(normalizeOpbRecord);
     }
     const duplicateIndex = createMortgageDuplicateIndex(existingRegisterRecords);
+    const handledRegisterIds = new Set<string>();
     const skippedDuplicates: Array<{ rowIndex: number; clientName: string; reason: string }> = [];
+    const updatedRows: Array<{ rowIndex: number; clientName: string; filledFields: string[] }> = [];
 
     const batchPayloads: any[] = [];
     let directSavedCount = 0;
+    let insertedAttempted = 0;
+    let updatedAttempted = 0;
     let firstError: string | undefined;
     const directFailed: Array<{ rowIndex: number; clientName: string; error: string }> = [];
 
@@ -1664,16 +1672,113 @@ export const OpbMortgageService = {
         });
         continue;
       }
+
       const dupMatch = duplicateIndex.findDuplicate(prepared);
       if (dupMatch) {
-        skippedDuplicates.push({
-          rowIndex,
-          clientName: resolvedBorrower || `Row ${rowIndex}`,
-          reason: dupMatch.reason,
+        if (dupMatch.source === 'upload') {
+          skippedDuplicates.push({
+            rowIndex,
+            clientName: resolvedBorrower || `Row ${rowIndex}`,
+            reason: dupMatch.reason,
+          });
+          continue;
+        }
+
+        // Matched an existing record in the register: fill ONLY missing/empty fields, never overwrite populated fields or delete
+        const existingRec = dupMatch.matchedRecord as OpbMortgageRecord;
+        const existingId = String(existingRec?.id || '').trim();
+        if (existingId && handledRegisterIds.has(existingId)) {
+          skippedDuplicates.push({
+            rowIndex,
+            clientName: resolvedBorrower || `Row ${rowIndex}`,
+            reason: `Duplicate row in uploaded spreadsheet targeting existing record (${existingRec.borrower_name || resolvedBorrower}).`,
+          });
+          continue;
+        }
+
+        const mergeRes = mergeMissingMortgageFields(existingRec, prepared, { bank: 'opb' });
+        if (!mergeRes.hasUpdates) {
+          if (existingId) handledRegisterIds.add(existingId);
+          skippedDuplicates.push({
+            rowIndex,
+            clientName: resolvedBorrower || `Row ${rowIndex}`,
+            reason: `${dupMatch.reason} No missing fields to fill.`,
+          });
+          continue;
+        }
+
+        if (existingId) handledRegisterIds.add(existingId);
+        const mergedRecord = normalizeOpbRecord({
+          ...mergeRes.mergedRecord,
+          id: existingId,
+          bank_name: OPB_BANK_NAME,
+          client_bank_name: OPB_BANK_NAME,
+          updated_at: new Date().toISOString(),
         });
+        if (mergedRecord.bank_branch_station) {
+          rememberOpbBankBranches([mergedRecord.bank_branch_station]);
+        }
+        duplicateIndex.add(mergedRecord, { source: 'upload', rowNumber: rowIndex });
+        updatedAttempted += 1;
+        updatedRows.push({
+          rowIndex,
+          clientName: mergedRecord.borrower_name || resolvedBorrower || `Row ${rowIndex}`,
+          filledFields: mergeRes.filledFieldLabels,
+        });
+
+        if (directCloudBlockedError) {
+          directFailed.push({
+            rowIndex,
+            clientName: mergedRecord.borrower_name || `Row ${rowIndex}`,
+            error: directCloudBlockedError,
+          });
+          batchPayloads.push({
+            ...mergedRecord,
+            _clientCloudSaved: false,
+            _importAction: 'update',
+            _filledFields: mergeRes.filledFieldLabels,
+            _rowIndex: rowIndex,
+          });
+          continue;
+        }
+
+        const pbRes = isValidPbId(existingId)
+          ? await safeOpbPbMutation('update', buildOpbPbPayload(mergedRecord), existingId)
+          : await safeOpbPbMutation('create', buildOpbPbPayload(mergedRecord));
+        if (pbRes.data?.id) {
+          directSavedCount += 1;
+          batchPayloads.push({
+            ...normalizeOpbRecord({ ...mergedRecord, ...pbRes.data }),
+            _clientCloudSaved: true,
+            _importAction: 'update',
+            _filledFields: mergeRes.filledFieldLabels,
+            _rowIndex: rowIndex,
+          });
+        } else {
+          const errMsg = pbRes.error?.message || 'Failed to update missing fields in opb_mortgages.';
+          if (!firstError) firstError = errMsg;
+          if (pbRes.error?.missingCollection || pbRes.error?.superuserRestricted) {
+            directCloudBlockedError = errMsg;
+          }
+          directFailed.push({
+            rowIndex,
+            clientName: mergedRecord.borrower_name || `Row ${rowIndex}`,
+            error: errMsg,
+          });
+          batchPayloads.push({
+            ...mergedRecord,
+            _clientCloudSaved: false,
+            _importAction: 'update',
+            _filledFields: mergeRes.filledFieldLabels,
+            _rowIndex: rowIndex,
+          });
+        }
         continue;
       }
+
+      // Genuinely new record -> insert
       duplicateIndex.add(prepared, { source: 'upload', rowNumber: rowIndex });
+      insertedAttempted += 1;
       if (directCloudBlockedError) {
         directFailed.push({
           rowIndex,
@@ -1683,6 +1788,7 @@ export const OpbMortgageService = {
         batchPayloads.push({
           ...prepared,
           _clientCloudSaved: false,
+          _importAction: 'create',
           _rowIndex: rowIndex,
         });
         continue;
@@ -1693,6 +1799,7 @@ export const OpbMortgageService = {
         batchPayloads.push({
           ...normalizeOpbRecord({ ...prepared, ...pbRes.data }),
           _clientCloudSaved: true,
+          _importAction: 'create',
           _rowIndex: rowIndex,
         });
       } else {
@@ -1709,6 +1816,7 @@ export const OpbMortgageService = {
         batchPayloads.push({
           ...prepared,
           _clientCloudSaved: false,
+          _importAction: 'create',
           _rowIndex: rowIndex,
         });
       }
@@ -1726,6 +1834,8 @@ export const OpbMortgageService = {
       .map(
         ({
           _clientCloudSaved,
+          _importAction,
+          _filledFields,
           _rowIndex,
           _alreadySplitPrn,
           _splitSlashPrns,
@@ -1756,6 +1866,8 @@ export const OpbMortgageService = {
             return {
               success: false,
               count: 0,
+              insertedCount: 0,
+              updatedCount: 0,
               totalAttempted: expandedRecords.length,
               error:
                 json?.error ||
@@ -1787,6 +1899,13 @@ export const OpbMortgageService = {
     const failedRows = serverOk
       ? [...clientValidationFailed, ...serverErrors]
       : directFailed;
+    const failedRowIndexes = new Set(failedRows.map((f) => f.rowIndex));
+    const effectiveUpdatedCount = batchPayloads.filter(
+      (bp) => bp._importAction === 'update' && (serverOk || bp._clientCloudSaved) && !failedRowIndexes.has(bp._rowIndex)
+    ).length;
+    const effectiveInsertedCount = batchPayloads.filter(
+      (bp) => bp._importAction !== 'update' && (serverOk || bp._clientCloudSaved) && !failedRowIndexes.has(bp._rowIndex)
+    ).length;
     const fullySaved =
       nonDuplicateAttempted > 0 &&
       totalCloudSaved >= nonDuplicateAttempted &&
@@ -1798,10 +1917,13 @@ export const OpbMortgageService = {
     invalidateOpbMortgageCache();
 
     if (nonDuplicateAttempted === 0 && skippedDuplicates.length > 0) {
-      const msg = `No new records imported: all ${skippedDuplicates.length} row(s) are duplicates of existing Opportunity Bank records.`;
+      const msg = `No changes needed: all ${skippedDuplicates.length} row(s) already exist in Opportunity Bank with no missing fields to fill (or are duplicates within the file).`;
       return {
         success: false,
         count: 0,
+        insertedCount: 0,
+        updatedCount: 0,
+        updatedRows: [],
         totalAttempted: expandedRecords.length,
         skippedDuplicateCount: skippedDuplicates.length,
         skippedDuplicates,
@@ -1818,6 +1940,9 @@ export const OpbMortgageService = {
       return {
         success: false,
         count: 0,
+        insertedCount: 0,
+        updatedCount: 0,
+        updatedRows: [],
         totalAttempted: expandedRecords.length,
         skippedDuplicateCount: skippedDuplicates.length,
         skippedDuplicates,
@@ -1833,6 +1958,9 @@ export const OpbMortgageService = {
     return {
       success: true,
       count: totalEffectiveSaved,
+      insertedCount: Math.min(insertedAttempted, effectiveInsertedCount || (totalEffectiveSaved - effectiveUpdatedCount)),
+      updatedCount: Math.min(updatedAttempted, effectiveUpdatedCount),
+      updatedRows,
       totalAttempted: expandedRecords.length,
       skippedDuplicateCount: skippedDuplicates.length,
       skippedDuplicates,

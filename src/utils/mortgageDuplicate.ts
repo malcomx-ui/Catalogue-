@@ -1,8 +1,12 @@
 /**
- * Shared duplicate detection utilities for Finance Trust Bank (FTB)
- * and Opportunity Bank (OPB) mortgage records across forms, services,
- * and bulk Excel/CSV imports.
+ * Shared duplicate detection and non-destructive missing-field merge utilities
+ * for Finance Trust Bank (FTB) and Opportunity Bank (OPB) mortgage records
+ * across forms, services, and bulk Excel/CSV imports.
  */
+import {
+  derivePeriodFromInstructionDate,
+  extractRecordPrnStatus,
+} from './mortgagePeriod';
 
 export type MortgageDuplicateMatchType =
   | 'prn'
@@ -357,4 +361,281 @@ export function formatMortgageDuplicateMessage(
     return `Duplicate Entry Blocked: A ${bankLabel} record for "${borrower}" on ${dateKey} with Loan Amount UGX ${loanAmt.toLocaleString()} already exists.`;
   }
   return `Duplicate Entry Blocked: A ${bankLabel} record for "${borrower}" on ${dateKey} with the same property description already exists.`;
+}
+
+export interface MortgageMissingFieldMergeResult {
+  mergedRecord: Record<string, any>;
+  filledFields: string[];
+  filledFieldLabels: string[];
+  hasUpdates: boolean;
+}
+
+const isBlankStr = (val: any): boolean => String(val ?? '').trim() === '';
+
+const parseMergeNumber = (val: any): number => {
+  if (val === null || val === undefined || val === '') return 0;
+  const num =
+    typeof val === 'number'
+      ? val
+      : parseFloat(String(val).replace(/ugx/gi, '').replace(/,/g, '').trim());
+  return Number.isFinite(num) ? num : 0;
+};
+
+/**
+ * Non-destructively merges an incoming spreadsheet row into an existing mortgage record.
+ * - NEVER deletes or clears any existing data.
+ * - ONLY fills fields that are currently empty / missing / unset (or <= 0 for monetary amounts) on `existing`.
+ * - NEVER overwrites already-populated fields with blank cells or different values.
+ */
+export function mergeMissingMortgageFields(
+  existing: Record<string, any>,
+  incoming: Record<string, any>,
+  options: { bank: 'ftb' | 'opb' }
+): MortgageMissingFieldMergeResult {
+  const merged: Record<string, any> = {
+    ...existing,
+    metadata:
+      existing?.metadata && typeof existing.metadata === 'object'
+        ? { ...existing.metadata }
+        : undefined,
+  };
+  const filledFields: string[] = [];
+  const filledFieldLabels: string[] = [];
+
+  const markFilled = (field: string, label: string) => {
+    if (!filledFields.includes(field)) {
+      filledFields.push(field);
+      filledFieldLabels.push(label);
+    }
+  };
+
+  const fillText = (field: string, label: string, existingVal: any, incomingVal: any) => {
+    if (isBlankStr(existingVal) && !isBlankStr(incomingVal)) {
+      merged[field] = String(incomingVal).trim();
+      markFilled(field, label);
+    }
+  };
+
+  const fillNumber = (field: string, label: string) => {
+    const existingNum = parseMergeNumber(existing?.[field]);
+    const incomingNum = parseMergeNumber(incoming?.[field]);
+    if (existingNum <= 0 && incomingNum > 0) {
+      merged[field] = incomingNum;
+      markFilled(field, label);
+    }
+  };
+
+  // 1. PRN (only if existing PRN is blank/empty)
+  if (
+    extractNormalizedPrnTokens(existing?.prn).length === 0 &&
+    extractNormalizedPrnTokens(incoming?.prn).length > 0
+  ) {
+    merged.prn = String(incoming.prn).trim();
+    markFilled('prn', 'PRN');
+  }
+
+  // 2. PRN Status (only if existing prn_status / PRN_Status / payment_status_prn is blank)
+  const existingPrnStatus = extractRecordPrnStatus(existing);
+  const incomingPrnStatus = extractRecordPrnStatus(incoming);
+  if (!existingPrnStatus && incomingPrnStatus) {
+    merged.prn_status = incomingPrnStatus;
+    merged.PRN_Status = incomingPrnStatus;
+    merged.payment_status_prn = incomingPrnStatus;
+    markFilled('prn_status', 'PRN Status');
+  }
+
+  // 3. Instruction / Receipt Date & derived Month/Year (only if missing on existing)
+  const existingInstr = String(
+    existing?.date_of_instruction ?? existing?.date_of_receipt ?? ''
+  ).trim();
+  const incomingInstr = String(
+    incoming?.date_of_instruction ?? incoming?.date_of_receipt ?? ''
+  ).trim();
+  if (!existingInstr && incomingInstr) {
+    merged.date_of_instruction = incomingInstr;
+    if (isBlankStr(existing?.date_of_receipt)) {
+      merged.date_of_receipt = incomingInstr;
+    }
+    const derived = derivePeriodFromInstructionDate(
+      incomingInstr,
+      incomingInstr,
+      existing?.month_sheet,
+      existing?.record_year
+    );
+    if (isBlankStr(existing?.month_sheet) && derived.month_sheet) {
+      merged.month_sheet = derived.month_sheet;
+    }
+    if (parseMergeNumber(existing?.record_year) <= 0 && derived.record_year) {
+      merged.record_year = derived.record_year;
+    }
+    markFilled('date_of_instruction', 'Date of Instruction');
+  } else if (isBlankStr(existing?.date_of_receipt) && !isBlankStr(incoming?.date_of_receipt)) {
+    merged.date_of_receipt = String(incoming.date_of_receipt).trim();
+    markFilled('date_of_receipt', 'Date of Receipt');
+  }
+
+  // 4. Branches & Property Description
+  fillText(
+    'bank_branch_station',
+    'Bank Branch',
+    existing?.bank_branch_station,
+    incoming?.bank_branch_station
+  );
+
+  if (isBlankStr(existing?.firm_branch_station) && isBlankStr(existing?.branch_name)) {
+    const incomingFirmBranch = String(
+      incoming?.firm_branch_station ?? incoming?.branch_name ?? ''
+    ).trim();
+    if (incomingFirmBranch) {
+      merged.firm_branch_station = incomingFirmBranch;
+      merged.branch_name = incomingFirmBranch;
+      if (isBlankStr(existing?.branch_id) && !isBlankStr(incoming?.branch_id)) {
+        merged.branch_id = String(incoming.branch_id).trim();
+      }
+      markFilled('firm_branch_station', 'MK Firm Branch');
+    }
+  }
+
+  fillText(
+    'property_description',
+    'Property Description',
+    existing?.property_description,
+    incoming?.property_description
+  );
+
+  // 5. OPB-specific Type of Mortgage
+  if (options.bank === 'opb') {
+    fillText(
+      'type_of_mortgage',
+      'Type of Mortgage',
+      existing?.type_of_mortgage,
+      incoming?.type_of_mortgage
+    );
+  }
+
+  // 6. Monetary fields (only fill when existing is missing / 0 and incoming > 0)
+  fillNumber('loan_amount', 'Loan Amount');
+  fillNumber('stamp_duty', 'Stamp Duty');
+  fillNumber('extra_copies', 'Extra Copies');
+  fillNumber('registration_fee', 'Registration Fee');
+  fillNumber('other_fees', 'Other Fees');
+  fillNumber('bank_charges', 'Bank Charges');
+  fillNumber('transport', 'Transport');
+
+  if (parseMergeNumber(existing?.total_disbursements) <= 0) {
+    const incomingDisb = parseMergeNumber(incoming?.total_disbursements);
+    const computedMergedDisb =
+      parseMergeNumber(merged.stamp_duty) +
+      parseMergeNumber(merged.extra_copies) +
+      parseMergeNumber(merged.registration_fee) +
+      parseMergeNumber(merged.other_fees) +
+      parseMergeNumber(merged.bank_charges) +
+      parseMergeNumber(merged.transport);
+    const nextDisb = incomingDisb > 0 ? incomingDisb : computedMergedDisb;
+    if (nextDisb > 0) {
+      merged.total_disbursements = nextDisb;
+      markFilled('total_disbursements', 'Total Disbursements');
+    }
+  }
+
+  fillNumber('legal_fees', 'Legal Fees');
+
+  if (parseMergeNumber(existing?.vat_18) <= 0) {
+    const incomingVat = parseMergeNumber(incoming?.vat_18);
+    const derivedVat =
+      incomingVat > 0
+        ? incomingVat
+        : parseMergeNumber(existing?.legal_fees) <= 0 && parseMergeNumber(merged.legal_fees) > 0
+          ? Math.round(parseMergeNumber(merged.legal_fees) * 0.18)
+          : 0;
+    if (derivedVat > 0) {
+      merged.vat_18 = derivedVat;
+      markFilled('vat_18', 'VAT 18%');
+    }
+  }
+
+  if (parseMergeNumber(existing?.grand_total) <= 0) {
+    const incomingGrand = parseMergeNumber(incoming?.grand_total);
+    const computedGrand =
+      parseMergeNumber(merged.total_disbursements) +
+      parseMergeNumber(merged.legal_fees) +
+      parseMergeNumber(merged.vat_18);
+    const nextGrand = incomingGrand > 0 ? incomingGrand : computedGrand;
+    if (nextGrand > 0) {
+      merged.grand_total = nextGrand;
+      markFilled('grand_total', 'Grand Total');
+    }
+  }
+
+  // Amount Paid is independent of fee / Grand Total calculations
+  fillNumber('amount_paid', 'Amount Paid');
+
+  // 7. Payment & Return Dates
+  fillText('date_of_payment', 'Date of Payment', existing?.date_of_payment, incoming?.date_of_payment);
+  fillText('date_of_return', 'Date of Return', existing?.date_of_return, incoming?.date_of_return);
+
+  // 8. Comments / Remarks (only fill if existing comments/remarks are blank)
+  const existingComments = String(
+    existing?.comments ||
+      existing?.remarks ||
+      existing?.comments_remarks ||
+      existing?.notes ||
+      existing?.metadata?.comments ||
+      ''
+  ).trim();
+  const incomingComments = String(
+    incoming?.comments ||
+      incoming?.remarks ||
+      incoming?.comments_remarks ||
+      incoming?.notes ||
+      ''
+  ).trim();
+  if (!existingComments && incomingComments) {
+    merged.comments = incomingComments;
+    markFilled('comments', 'Comments / Remarks');
+  }
+
+  // 9. Status fields
+  if (options.bank === 'ftb') {
+    if (isBlankStr(existing?.status) && !isBlankStr(incoming?.status)) {
+      merged.status = String(incoming.status).trim();
+      markFilled('status', 'Status');
+    }
+  } else {
+    const existingPayStatus = String(existing?.status_of_payment ?? '').trim();
+    const incomingPayStatus = String(incoming?.status_of_payment ?? '').trim();
+    if (!existingPayStatus && incomingPayStatus) {
+      merged.status_of_payment = incomingPayStatus;
+      markFilled('status_of_payment', 'Status of Payment');
+    } else if (
+      existingPayStatus.toLowerCase() === 'unpaid' &&
+      parseMergeNumber(existing?.amount_paid) <= 0 &&
+      isBlankStr(existing?.date_of_payment)
+    ) {
+      const hasNewPaymentEvidence =
+        incomingPayStatus === 'Paid' ||
+        incomingPayStatus === 'Partially Paid' ||
+        parseMergeNumber(merged.amount_paid) > 0 ||
+        !isBlankStr(merged.date_of_payment);
+      if (hasNewPaymentEvidence) {
+        const nextPayStatus =
+          incomingPayStatus === 'Paid' || incomingPayStatus === 'Partially Paid'
+            ? incomingPayStatus
+            : parseMergeNumber(merged.grand_total) > 0 &&
+                parseMergeNumber(merged.amount_paid) > 0 &&
+                parseMergeNumber(merged.amount_paid) < parseMergeNumber(merged.grand_total)
+              ? 'Partially Paid'
+              : 'Paid';
+        merged.status_of_payment = nextPayStatus;
+        markFilled('status_of_payment', 'Status of Payment');
+      }
+    }
+  }
+
+  return {
+    mergedRecord: merged,
+    filledFields,
+    filledFieldLabels,
+    hasUpdates: filledFields.length > 0,
+  };
 }
