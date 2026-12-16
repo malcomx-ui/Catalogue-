@@ -1016,9 +1016,6 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
                       PRN Status
                     </th>
-                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
-                      Comments / Remarks
-                    </th>
                     {canMutate && (
                       <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap">
                         Actions
@@ -1091,6 +1088,11 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                               {rec.property_description}
                             </div>
                           )}
+                          {rec.comments && (
+                            <div className="text-[11px] text-blue-600 dark:text-blue-400 mt-1 italic leading-snug whitespace-normal break-words">
+                              Note: {rec.comments}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
                           {formatUgx(rec.loan_amount)}
@@ -1130,9 +1132,6 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                               </span>
                             );
                           })()}
-                        </td>
-                        <td className="py-3 px-4 text-left align-top text-[#556B82] dark:text-[#8A9DB2] whitespace-pre-wrap break-words min-w-[150px] max-w-[240px]">
-                          {rec.comments || '-'}
                         </td>
                         {canMutate && (
                           <td
@@ -1805,7 +1804,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                         <td className="py-2 px-3 align-top whitespace-normal">
                           {extractRecordPrnStatus(rec) || '-'}
                         </td>
-                        <td className="py-2 px-3 align-top whitespace-pre-wrap break-words max-w-[200px]">
+                        <td className="py-2 px-3 align-top whitespace-pre-wrap break-words max-w-[200px] italic text-blue-600 dark:text-blue-400">
                           {rec.comments || '-'}
                         </td>
                       </tr>

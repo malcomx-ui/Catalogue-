@@ -1035,7 +1035,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                           </div>
                         )}
                         {rec.comments && (
-                          <div className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-1 italic leading-snug whitespace-normal break-words">
+                          <div className="text-[11px] text-blue-600 dark:text-blue-400 mt-1 italic leading-snug whitespace-normal break-words">
                             Note: {rec.comments}
                           </div>
                         )}
@@ -1693,6 +1693,11 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                           {rec.property_description && (
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
                               {rec.property_description}
+                            </div>
+                          )}
+                          {rec.comments && (
+                            <div className="text-[10px] text-blue-600 dark:text-blue-400 mt-0.5 italic leading-snug whitespace-normal break-words">
+                              Note: {rec.comments}
                             </div>
                           )}
                         </td>
