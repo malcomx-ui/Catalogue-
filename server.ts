@@ -3171,6 +3171,15 @@ function isServerFtbOrOpbBank(bank?: string | null): boolean {
   );
 }
 
+function canServerActorAccessMortgageBank(
+  actorLike: { isSuperAdmin?: boolean; isEstherJean?: boolean } | null | undefined,
+  bank?: string | null
+): boolean {
+  if (actorLike?.isSuperAdmin) return true;
+  if (actorLike?.isEstherJean) return isServerFtbOrOpbBank(bank);
+  return !isSuperAdminOnlyBank(bank);
+}
+
 const SERVER_ESTHER_JEAN_IDS = new Set(['qqojh8jpybxuvuc']);
 const SERVER_ESTHER_JEAN_EMAILS = new Set([
   'esthernahereza@mkadvocates.ug',
@@ -4470,12 +4479,26 @@ app.get('/api/mortgages', async (req: Request, res: Response) => {
       });
     }
 
-    if (!isVerifiedSuperAdmin) {
-      records = records.filter(
-        (m) => !isSuperAdminOnlyBank(m?.client_bank_name || m?.bank_name)
+    const verifiedMortgageViewer = bearerToken ? await resolveVerifiedServerActor(req, db) : null;
+    const requestActor = resolveRequestActor(req, db);
+    const effectiveIsSuperAdmin = Boolean(
+      isVerifiedSuperAdmin || verifiedMortgageViewer?.isSuperAdmin || (!bearerToken && requestActor.isSuperAdmin)
+    );
+    const effectiveIsEstherJean = Boolean(
+      !effectiveIsSuperAdmin &&
+        (verifiedMortgageViewer?.isEstherJean ||
+          (verifiedPbActor && isServerEstherJeanUser(verifiedPbActor)) ||
+          requestActor.isEstherJean)
+    );
+
+    if (!effectiveIsSuperAdmin) {
+      records = records.filter((m) =>
+        canServerActorAccessMortgageBank(
+          { isSuperAdmin: false, isEstherJean: effectiveIsEstherJean },
+          m?.client_bank_name || m?.bank_name
+        )
       );
     }
-    const verifiedMortgageViewer = bearerToken ? await resolveVerifiedServerActor(req, db) : null;
     const canViewFtbOpbInGeneric = verifiedMortgageViewer
       ? (await hasServerApprovedMortgageViewAccess(verifiedMortgageViewer)).hasViewAccess
       : false;
@@ -4684,6 +4707,15 @@ function resolveRequestActor(req: Request, db: typeof DEFAULT_DATABASE) {
       tokenPayload?.user_metadata?.canImportMortgages
   );
 
+  const isEstherJean = Boolean(
+    !roleMeta.isSuperAdmin &&
+      isServerEstherJeanUser({
+        ...(matchedDbUser || {}),
+        id: hdrId || matchedDbUser?.id || '',
+        email: actorEmail,
+        name: actorName,
+      })
+  );
   return {
     hasActor,
     id: hdrId || matchedDbUser?.id || '',
@@ -4693,6 +4725,7 @@ function resolveRequestActor(req: Request, db: typeof DEFAULT_DATABASE) {
     role: roleMeta.role,
     roleTitle: roleMeta.roleTitle || matchedDbUser?.roleTitle || '',
     isSuperAdmin: roleMeta.isSuperAdmin,
+    isEstherJean,
     canImportMortgages,
     hasMatchedDbUser: Boolean(matchedDbUser),
     branchId: branchMeta.id,
@@ -4761,11 +4794,12 @@ app.post('/api/mortgages', async (req: Request, res: Response) => {
         });
       }
     }
-    if (actor.hasActor && !actor.isSuperAdmin && isSuperAdminOnlyBank(targetBank)) {
+    if (actor.hasActor && !canServerActorAccessMortgageBank(actor, targetBank)) {
       return res.status(403).json({
         success: false,
-        error:
-          'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.',
+        error: actor.isEstherJean
+          ? 'Restricted: Your account is authorized only for Finance Trust Bank and Opportunity Bank.'
+          : 'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.',
       });
     }
     const isCentenary = String(targetBank).trim().toLowerCase() === 'centenary bank';
@@ -4954,14 +4988,15 @@ app.put('/api/mortgages/:id', async (req: Request, res: Response) => {
     }
     if (
       actor.hasActor &&
-      !actor.isSuperAdmin &&
-      (isSuperAdminOnlyBank(existing?.client_bank_name || existing?.bank_name) ||
-        isSuperAdminOnlyBank(updates.client_bank_name || updates.bank_name))
+      (!canServerActorAccessMortgageBank(actor, existing?.client_bank_name || existing?.bank_name) ||
+        (Boolean(updates.client_bank_name || updates.bank_name) &&
+          !canServerActorAccessMortgageBank(actor, updates.client_bank_name || updates.bank_name)))
     ) {
       return res.status(403).json({
         success: false,
-        error:
-          'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.',
+        error: actor.isEstherJean
+          ? 'Restricted: Your account is authorized only for Finance Trust Bank and Opportunity Bank.'
+          : 'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.',
       });
     }
     if (!canActorModifyMortgage(actor, existing)) {
@@ -5073,13 +5108,13 @@ app.delete('/api/mortgages/:id', async (req: Request, res: Response) => {
     if (
       target &&
       actor.hasActor &&
-      !actor.isSuperAdmin &&
-      isSuperAdminOnlyBank(target?.client_bank_name || target?.bank_name)
+      !canServerActorAccessMortgageBank(actor, target?.client_bank_name || target?.bank_name)
     ) {
       return res.status(403).json({
         success: false,
-        error:
-          'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.',
+        error: actor.isEstherJean
+          ? 'Restricted: Your account is authorized only for Finance Trust Bank and Opportunity Bank.'
+          : 'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.',
       });
     }
     if (target && !canActorModifyMortgage(actor, target)) {
@@ -5193,14 +5228,14 @@ app.post('/api/mortgages/batch', async (req: Request, res: Response) => {
       }
     }
     if (
-      !actor.isSuperAdmin &&
-      (isSuperAdminOnlyBank(bank_name) ||
-        records.some((r: any) => isSuperAdminOnlyBank(r?.bank_name || r?.client_bank_name)))
+      !canServerActorAccessMortgageBank(actor, bank_name) ||
+      records.some((r: any) => !canServerActorAccessMortgageBank(actor, r?.bank_name || r?.client_bank_name))
     ) {
       return res.status(403).json({
         success: false,
-        error:
-          'Restricted: Bulk importing into I&M Bank, Bank of Baroda, or KCB is currently limited to Super Admin users.',
+        error: actor.isEstherJean
+          ? 'Restricted: Your account is authorized only for Finance Trust Bank and Opportunity Bank.'
+          : 'Restricted: Bulk importing into I&M Bank, Bank of Baroda, or KCB is currently limited to Super Admin users.',
       });
     }
 

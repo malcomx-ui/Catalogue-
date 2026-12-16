@@ -91,6 +91,10 @@ import {
   getEffectiveUser,
   ensureAuthUserProfileBranch,
 } from '../lib/supabase';
+import {
+  canUserAccessMortgageBank,
+  getDefaultMortgageBankForUser,
+} from '../components/mortgages/banks/bankConfigs';
 import { showCleanMessage } from '../utils/notification';
 
 
@@ -732,6 +736,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     initialRoute.mortgageAction !== 'workspace' ? 1 : 0
   );
   const [selectedMortgageBank, setSelectedMortgageBankState] = useState<string>('Centenary Bank');
+
+  useEffect(() => {
+    const effective = getEffectiveUser(currentUser);
+    if (!canUserAccessMortgageBank(effective, selectedMortgageBank)) {
+      setSelectedMortgageBankState(getDefaultMortgageBankForUser(effective));
+    }
+  }, [currentUser, selectedMortgageBank]);
   const [staffDiaryEntries, setStaffDiaryEntries] = useState<StaffDiaryEntry[]>(() => {
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY_STAFF_DIARY);
@@ -838,12 +849,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const setSelectedMortgageBank = (bank: string) => {
-    setSelectedMortgageBankState(String(bank || '').trim() || 'Centenary Bank');
+    const effective = getEffectiveUser(currentUser);
+    const clean = String(bank || '').trim();
+    const resolved =
+      clean && canUserAccessMortgageBank(effective, clean)
+        ? clean
+        : getDefaultMortgageBankForUser(effective);
+    setSelectedMortgageBankState(resolved);
   };
 
   const openMortgageBank = (bank: string, action: MortgageViewAction = 'workspace') => {
-    const cleanBank = String(bank || '').trim() || 'Centenary Bank';
-    setSelectedMortgageBankState(cleanBank);
+    const effective = getEffectiveUser(currentUser);
+    const cleanBank = String(bank || '').trim();
+    const resolvedBank =
+      cleanBank && canUserAccessMortgageBank(effective, cleanBank)
+        ? cleanBank
+        : getDefaultMortgageBankForUser(effective);
+    setSelectedMortgageBankState(resolvedBank);
     navigateToRoute('mortgages', { mortgageAction: action });
   };
 

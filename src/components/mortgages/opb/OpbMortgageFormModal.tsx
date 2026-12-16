@@ -25,7 +25,7 @@ import { showCleanMessage } from '../../../utils/notification';
 import { derivePeriodFromInstructionDate } from '../../../utils/mortgagePeriod';
 import {
   DEFAULT_FIRM_BRANCHES,
-  isSuperAdminOnlyBank,
+  canUserAccessMortgageBank,
 } from '../banks/bankConfigs';
 import {
   Building2,
@@ -93,8 +93,8 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
   const isGlobalAdmin = isUserAdmin(effectiveUser);
 
   const visibleBanks = useMemo(
-    () => AVAILABLE_LENDING_BANKS.filter((b) => isStrictSuper || !isSuperAdminOnlyBank(b)),
-    [isStrictSuper]
+    () => AVAILABLE_LENDING_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b)),
+    [effectiveUser]
   );
 
   const assignedBranchMeta = useMemo(

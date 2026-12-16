@@ -15,7 +15,7 @@ import {
 import { showCleanMessage } from '../../../utils/notification';
 import { FtbMortgageService } from '../../../services/ftbMortgageService';
 import { OpbMortgageService } from '../../../services/opbMortgageService';
-import { isSuperAdminOnlyBank, isFinanceTrustBank, isOpportunityBank } from './bankConfigs';
+import { canUserAccessMortgageBank, isFinanceTrustBank, isOpportunityBank } from './bankConfigs';
 import {
   getBankFormSchema,
   BankFormFieldDefinition,
@@ -65,8 +65,8 @@ export const BlankBankMortgageForm: React.FC<BlankBankMortgageFormProps> = ({
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isStrictSuper = isStrictSuperAdmin(effectiveUser);
   const visibleBanks = useMemo(
-    () => DEFAULT_BANKS.filter((b) => isStrictSuper || !isSuperAdminOnlyBank(b)),
-    [isStrictSuper]
+    () => DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b)),
+    [effectiveUser]
   );
   const assignedBranchMeta = useMemo(
     () =>
@@ -103,7 +103,7 @@ export const BlankBankMortgageForm: React.FC<BlankBankMortgageFormProps> = ({
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  if (!isStrictSuper && isSuperAdminOnlyBank(bankName)) {
+  if (!canUserAccessMortgageBank(effectiveUser, bankName)) {
     return (
       <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
         <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 max-w-md w-full p-8 text-center space-y-4">
@@ -113,7 +113,7 @@ export const BlankBankMortgageForm: React.FC<BlankBankMortgageFormProps> = ({
           <div className="space-y-1.5">
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">Access Restricted</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {bankName} files are currently restricted to Super Admin users.
+              {bankName} files are not enabled for your account.
             </p>
           </div>
           <button

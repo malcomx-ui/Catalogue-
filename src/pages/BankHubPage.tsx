@@ -3,7 +3,11 @@ import { FileSpreadsheet, AlertTriangle, X, Plus } from 'lucide-react';
 import { MortgageService, BankSummary, DEFAULT_BANKS, MONTHS } from '../services/mortgageService';
 import { ImportMortgagesModal } from '../components/ImportMortgagesModal';
 import { AddMortgageModal } from '../components/AddMortgageModal';
-import { hasIndependentModule, isSuperAdminOnlyBank } from '../components/mortgages/banks/bankConfigs';
+import {
+  hasIndependentModule,
+  canUserAccessMortgageBank,
+  getDefaultMortgageBankForUser,
+} from '../components/mortgages/banks/bankConfigs';
 import { useApp, MortgageViewAction } from '../context/AppContext';
 import {
   getEffectiveUser,
@@ -28,8 +32,9 @@ export const BankHubPage: React.FC<{
   const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
   const canViewPortfolioValue = canViewTotalPortfolioValue(effectiveUser);
   const canBulkImportMortgages = canUserImportMortgages(effectiveUser, userPermissions);
+  const defaultBankForUser = getDefaultMortgageBankForUser(effectiveUser);
   const [banksSummary, setBanksSummary] = useState<BankSummary[]>(() =>
-    DEFAULT_BANKS.filter((b) => canSeeRestrictedBanks || !isSuperAdminOnlyBank(b)).map((bank_name) => ({
+    DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b)).map((bank_name) => ({
       bank_name,
       file_count: 0,
       total_loan: 0,
@@ -126,7 +131,7 @@ export const BankHubPage: React.FC<{
       });
       if (result.summaries && result.summaries.length > 0) {
         setBanksSummary(
-          result.summaries.filter((b) => canSeeRestrictedBanks || !isSuperAdminOnlyBank(b.bank_name))
+          result.summaries.filter((b) => canUserAccessMortgageBank(effectiveUser, b.bank_name))
         );
       }
     } catch (err: any) {
@@ -248,14 +253,14 @@ export const BankHubPage: React.FC<{
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
           {banksSummary
-            .filter((b) => canSeeRestrictedBanks || !isSuperAdminOnlyBank(b.bank_name))
+            .filter((b) => canUserAccessMortgageBank(effectiveUser, b.bank_name))
             .map((b) => {
             const hasDedicated = hasIndependentModule(b.bank_name);
             return (
               <div
                 key={b.bank_name}
                 onClick={() => {
-                  if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(b.bank_name)) return;
+                  if (!canUserAccessMortgageBank(effectiveUser, b.bank_name)) return;
                   onSelectBank(b.bank_name);
                 }}
                 className="bg-white dark:bg-slate-900 p-6 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 hover:border-blue-500 dark:hover:border-blue-500 hover:shadow-md transition-all cursor-pointer flex flex-col justify-between space-y-4 group"
@@ -300,7 +305,7 @@ export const BankHubPage: React.FC<{
 
       {isAddModalOpen && (
         <AddMortgageModal
-          bankName="Centenary Bank"
+          bankName={defaultBankForUser}
           allowBankSelection
           defaultMonth={selectedMonth}
           currentUser={currentUser}
@@ -318,7 +323,7 @@ export const BankHubPage: React.FC<{
 
       {canBulkImportMortgages && isImportModalOpen && (
         <ImportMortgagesModal
-          defaultBank="Centenary Bank"
+          defaultBank={defaultBankForUser}
           defaultMonth={selectedMonth}
           defaultYear={selectedYear}
           initialFile={selectedImportFile}

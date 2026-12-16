@@ -16,7 +16,8 @@ import {
 } from '../../services/mortgageAccessService';
 import { showCleanMessage } from '../../utils/notification';
 import {
-  isSuperAdminOnlyBank,
+  canUserAccessMortgageBank,
+  getDefaultMortgageBankForUser,
   isFinanceTrustBank,
   isOpportunityBank,
 } from '../mortgages/banks/bankConfigs';
@@ -84,16 +85,19 @@ export const MortgagesModule: React.FC = () => {
     return () => window.removeEventListener(MORTGAGE_ACCESS_UPDATED_EVENT, onUpdated);
   }, [checkAccess]);
 
+  const defaultAllowedBank = useMemo(
+    () => getDefaultMortgageBankForUser(effectiveUser),
+    [effectiveUser]
+  );
+
   useEffect(() => {
     if (
       hasViewAccess &&
-      selectedMortgageBank &&
-      isSuperAdminOnlyBank(selectedMortgageBank) &&
-      !canSeeRestrictedBanks
+      (!selectedMortgageBank || !canUserAccessMortgageBank(effectiveUser, selectedMortgageBank))
     ) {
-      setSelectedMortgageBank('Centenary Bank');
+      setSelectedMortgageBank(defaultAllowedBank);
     }
-  }, [hasViewAccess, selectedMortgageBank, canSeeRestrictedBanks, setSelectedMortgageBank]);
+  }, [hasViewAccess, selectedMortgageBank, effectiveUser, defaultAllowedBank, setSelectedMortgageBank]);
 
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,7 +111,7 @@ export const MortgagesModule: React.FC = () => {
         setLatestRequest(res.data);
         setRequestReason('');
         showCleanMessage(
-          'Your view access request has been sent to the Super Admin for review.',
+          'Your view access request has been submitted for authorization review.',
           'success'
         );
       } else {
@@ -145,10 +149,10 @@ export const MortgagesModule: React.FC = () => {
             </div>
             <div>
               <h1 className="text-base font-bold text-white tracking-tight">
-                Mortgages Module Access Restricted
+                Restricted Access — Data Safeguard Active
               </h1>
               <p className="text-xs text-[#B5C4D4] mt-0.5">
-                Super Admin view-access approval is required before viewing mortgage registers.
+                Confidential mortgage register access requires account authorization.
               </p>
             </div>
           </div>
@@ -157,9 +161,7 @@ export const MortgagesModule: React.FC = () => {
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 text-[#556B82] dark:text-[#B5C4D4] leading-relaxed flex items-start gap-2.5">
               <ShieldAlert className="w-4 h-4 text-[#0070F2] shrink-0 mt-0.5" />
               <span>
-                No mortgage records or bank registers are visible to your account until a Super Admin grants you{' '}
-                <strong className="text-[#1D2D3E] dark:text-white">view-only access</strong> inside{' '}
-                <strong className="text-[#1D2D3E] dark:text-white">Access Roles &amp; Security</strong>.
+                As a security measure to protect confidential records and system data, no mortgage registers or client files are visible until view access is authorized for your account.
               </span>
             </div>
 
@@ -184,7 +186,7 @@ export const MortgagesModule: React.FC = () => {
                     )}
                     <span>
                       {isPending
-                        ? 'Request Status: Pending Super Admin Approval'
+                        ? 'Request Status: Pending Authorization Review'
                         : isRejected
                         ? 'Request Status: Declined'
                         : isRevoked
@@ -264,7 +266,7 @@ export const MortgagesModule: React.FC = () => {
             {isPending && (
               <div className="flex items-center justify-between gap-3 pt-1">
                 <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
-                  The Super Admin will review your request in Access Roles &amp; Security.
+                  Your view access request is awaiting authorization review.
                 </span>
                 <button
                   type="button"
@@ -284,9 +286,10 @@ export const MortgagesModule: React.FC = () => {
   }
 
   const effectiveBank =
-    selectedMortgageBank && (!isSuperAdminOnlyBank(selectedMortgageBank) || canSeeRestrictedBanks)
+    selectedMortgageBank &&
+    (canSeeRestrictedBanks || canUserAccessMortgageBank(effectiveUser, selectedMortgageBank))
       ? selectedMortgageBank
-      : 'Centenary Bank';
+      : defaultAllowedBank;
 
   const handleBack = () => {
     setActiveTab('dashboard');

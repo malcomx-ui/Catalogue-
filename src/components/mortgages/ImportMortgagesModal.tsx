@@ -31,7 +31,8 @@ import {
   resolveBranchMeta,
 } from '../../lib/supabase';
 import {
-  isSuperAdminOnlyBank,
+  canUserAccessMortgageBank,
+  getDefaultMortgageBankForUser,
   isFinanceTrustBank,
   isOpportunityBank,
 } from './banks/bankConfigs';
@@ -102,8 +103,12 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
     return Array.from(map.values());
   }, [assignedBranchMeta]);
 
+  const defaultAllowedBank = useMemo(
+    () => getDefaultMortgageBankForUser(effectiveUser),
+    [effectiveUser]
+  );
   const [selectedBank, setSelectedBank] = useState<string>(() =>
-    !isStrictSuper && isSuperAdminOnlyBank(defaultBank) ? 'Centenary Bank' : defaultBank
+    canUserAccessMortgageBank(effectiveUser, defaultBank) ? defaultBank : defaultAllowedBank
   );
   const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth);
   const [recordYear, setRecordYear] = useState<number>(
@@ -136,8 +141,8 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
     if (defaultBank && !list.includes(defaultBank)) {
       list.unshift(defaultBank);
     }
-    return list.filter((b) => isStrictSuper || !isSuperAdminOnlyBank(b));
-  }, [defaultBank, isStrictSuper]);
+    return list.filter((b) => canUserAccessMortgageBank(effectiveUser, b));
+  }, [defaultBank, effectiveUser]);
 
   // Live parsed records whenever bank, month, year, firm branch, or sheet changes
   const parsedRecords = useMemo(() => {

@@ -32,7 +32,7 @@ import {
   IM_TITLE_TYPES,
   IM_STATUSES,
   DedicatedBankFormProps,
-  isSuperAdminOnlyBank,
+  canUserAccessMortgageBank,
 } from './bankConfigs';
 
 const normalizeMonthValue = (raw?: string) => {
@@ -68,8 +68,8 @@ export const IMBankMortgageForm: React.FC<DedicatedBankFormProps> = ({
   const isStrictSuper = isStrictSuperAdmin(effectiveUser);
   const isGlobalAdmin = isUserAdmin(effectiveUser);
   const visibleBanks = useMemo(
-    () => DEFAULT_BANKS.filter((b) => isStrictSuper || !isSuperAdminOnlyBank(b)),
-    [isStrictSuper]
+    () => DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b)),
+    [effectiveUser]
   );
   const canModifyRecord = useMemo(
     () => (isEdit ? canUserModifyMortgage(effectiveUser, initialRecord) : true),

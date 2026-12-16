@@ -1,4 +1,5 @@
 import { hasBankFormFields } from './bankFormSchemas';
+import { isStrictSuperAdmin, isEstherJeanUser } from '../../../utils/permissions';
 
 export const MONTHS = [
   'January',
@@ -80,6 +81,27 @@ export const isSuperAdminOnlyBank = (bank?: string | null): boolean => {
     clean === 'kcb' ||
     clean.startsWith('kcb ')
   );
+};
+
+export const isEstherJeanAllowedBank = (bank?: string | null): boolean =>
+  isFinanceTrustBank(bank) || isOpportunityBank(bank);
+
+export const canUserAccessMortgageBank = (
+  userProfile: any,
+  bank?: string | null
+): boolean => {
+  if (isStrictSuperAdmin(userProfile)) return true;
+  if (isEstherJeanUser(userProfile)) {
+    return isEstherJeanAllowedBank(bank);
+  }
+  return !isSuperAdminOnlyBank(bank);
+};
+
+export const getDefaultMortgageBankForUser = (userProfile: any): string => {
+  if (!isStrictSuperAdmin(userProfile) && isEstherJeanUser(userProfile)) {
+    return 'Finance Trust';
+  }
+  return 'Centenary Bank';
 };
 
 export const IM_SECURITY_TYPES = [

@@ -760,9 +760,13 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     return effectiveUser?.branchName || 'Kampala Central (Head Office)';
   }, [branchOptions, selectedBranchFilter, effectiveUser?.branchName]);
 
+  const displayedMortgageBank = visibleMortgageBanks.includes(selectedMortgageBank)
+    ? selectedMortgageBank
+    : visibleMortgageBanks[0] || selectedMortgageBank;
+
   const activeViewTitle =
-    activeTab === 'mortgages' && selectedMortgageBank && hasMortgageViewAccess
-      ? `Mortgages · ${selectedMortgageBank}`
+    activeTab === 'mortgages' && displayedMortgageBank && hasMortgageViewAccess
+      ? `Mortgages · ${displayedMortgageBank}`
       : VIEW_TITLES[activeTab] || 'Firm Workspace';
 
   // Flat, always-visible SchoolPay-styled navigation (no collapsible sub-menus)

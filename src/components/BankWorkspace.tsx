@@ -38,7 +38,7 @@ import { RowActionMenu } from './common/RowActionMenu';
 import {
   isCentenaryBank,
   hasIndependentModule,
-  isSuperAdminOnlyBank,
+  canUserAccessMortgageBank,
   isIMBank,
   isBarodaBank,
   isKCBBank,
@@ -137,7 +137,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const isCentenary = isCentenaryBank(bankName);
   const isDedicatedBank = hasIndependentModule(bankName);
-  const isRestrictedBankForUser = isSuperAdminOnlyBank(bankName) && !isStrictSuper;
+  const isRestrictedBankForUser = !canUserAccessMortgageBank(effectiveUser, bankName);
 
   // Server-side lightweight pagination state for active bank register
   const [page, setPage] = useState<number>(1);
@@ -653,10 +653,10 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
           </div>
           <div className="space-y-1.5">
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Portfolio Module Under Construction
+              Bank Portfolio Access Restricted
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Access to {bankName} is currently restricted to Super Admin users while its dedicated workflows and reporting modules are being finalized.
+              Access to {bankName} is not enabled for your account.
             </p>
           </div>
           <button

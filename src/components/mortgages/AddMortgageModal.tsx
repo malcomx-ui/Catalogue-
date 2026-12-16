@@ -22,7 +22,8 @@ import {
   Loader2,
 } from 'lucide-react';
 import {
-  isSuperAdminOnlyBank,
+  canUserAccessMortgageBank,
+  getDefaultMortgageBankForUser,
   isCentenaryBank,
   isFinanceTrustBank,
   isOpportunityBank,
@@ -82,9 +83,13 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isStrictSuper = isStrictSuperAdmin(effectiveUser);
   const isGlobalAdmin = isUserAdmin(effectiveUser);
+  const defaultAllowedBank = useMemo(
+    () => getDefaultMortgageBankForUser(effectiveUser),
+    [effectiveUser]
+  );
   const visibleBanks = useMemo(
-    () => DEFAULT_BANKS.filter((b) => isStrictSuper || !isSuperAdminOnlyBank(b)),
-    [isStrictSuper]
+    () => DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b)),
+    [effectiveUser]
   );
   const assignedBranchMeta = useMemo(
     () =>
@@ -108,10 +113,11 @@ export const AddMortgageModal: React.FC<AddMortgageModalProps> = ({
   }, [assignedBranchLabel, assignedBranchMeta.id]);
 
   const [selectedBank, setSelectedBank] = useState<string>(() =>
-    !isStrictSuper && isSuperAdminOnlyBank(bankName) ? 'Centenary Bank' : bankName
+    canUserAccessMortgageBank(effectiveUser, bankName) ? bankName : defaultAllowedBank
   );
-  const effectiveSelectedBank =
-    !isStrictSuper && isSuperAdminOnlyBank(selectedBank) ? 'Centenary Bank' : selectedBank;
+  const effectiveSelectedBank = canUserAccessMortgageBank(effectiveUser, selectedBank)
+    ? selectedBank
+    : defaultAllowedBank;
 
   // Reporting Period (defaults to selected month if provided, else current year and current month)
   const [recordYear, setRecordYear] = useState<number>(() => new Date().getFullYear());

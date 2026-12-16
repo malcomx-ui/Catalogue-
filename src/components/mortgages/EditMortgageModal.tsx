@@ -11,7 +11,7 @@ import {
 import { showCleanMessage } from '../../utils/notification';
 import { X, FileText, ArrowRightLeft, Calculator, Loader2, Lock } from 'lucide-react';
 import {
-  isSuperAdminOnlyBank,
+  canUserAccessMortgageBank,
   isCentenaryBank,
   isFinanceTrustBank,
   isOpportunityBank,
@@ -408,13 +408,13 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
 
   const visibleBanks = useMemo(
     () =>
-      Array.from(new Set([...DEFAULT_BANKS, bankNameField].filter(Boolean))).filter(
-        (b) => isStrictSuper || !isSuperAdminOnlyBank(b)
+      Array.from(new Set([...DEFAULT_BANKS, bankNameField].filter(Boolean))).filter((b) =>
+        canUserAccessMortgageBank(effectiveUser, b)
       ),
-    [isStrictSuper, bankNameField]
+    [effectiveUser, bankNameField]
   );
 
-  if (!isStrictSuper && isSuperAdminOnlyBank(bankNameField)) {
+  if (!canUserAccessMortgageBank(effectiveUser, bankNameField)) {
     return (
       <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
         <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800 max-w-md w-full p-8 text-center space-y-4">
@@ -424,7 +424,7 @@ export const EditMortgageModal: React.FC<EditMortgageModalProps> = ({
           <div className="space-y-1.5">
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">Access Restricted</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {bankNameField} files are currently restricted to Super Admin users while the module is under development.
+              {bankNameField} files are not enabled for your account.
             </p>
           </div>
           <button

@@ -19,9 +19,11 @@ import {
   canUserModifyMortgage,
   canUserImportMortgages,
   hasBuiltInMortgageViewAccess,
+  isEstherJeanUser,
   resolveBranchMeta,
 } from '../lib/supabase';
 import {
+  canUserAccessMortgageBank,
   isSuperAdminOnlyBank,
   isFinanceTrustBank,
   isOpportunityBank,
@@ -111,8 +113,8 @@ export const DEFAULT_BANKS = [
 ];
 
 export const getVisibleBanksForUser = (userProfile?: any): string[] => {
-  const canSeeRestricted = isStrictSuperAdmin(getEffectiveUser(userProfile));
-  return canSeeRestricted ? DEFAULT_BANKS : DEFAULT_BANKS.filter((b) => !isSuperAdminOnlyBank(b));
+  const effectiveUser = getEffectiveUser(userProfile);
+  return DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b));
 };
 
 export const isCentenaryBankName = (bank?: string | null): boolean =>
@@ -1549,13 +1551,13 @@ export const MortgageService = {
       }
 
       if (
-        !isStrictSuper &&
-        (isSuperAdminOnlyBank(bankName) ||
-          (Array.isArray(records) &&
-            records.some((r) => isSuperAdminOnlyBank(r?.bank_name || r?.client_bank_name))))
+        !canUserAccessMortgageBank(effectiveUser, bankName) ||
+        (Array.isArray(records) &&
+          records.some((r) => !canUserAccessMortgageBank(effectiveUser, r?.bank_name || r?.client_bank_name)))
       ) {
-        const msg =
-          'Restricted: Importing mortgages for I&M Bank, Bank of Baroda, or KCB is currently limited to Super Admin users.';
+        const msg = isEstherJeanUser(effectiveUser) && !isStrictSuper
+          ? 'Restricted: Your account is authorized only for Finance Trust Bank and Opportunity Bank.'
+          : 'Restricted: Importing mortgages for I&M Bank, Bank of Baroda, or KCB is currently limited to Super Admin users.';
         showCleanMessage(msg, 'warning');
         return { success: false, count: 0, error: msg };
       }
@@ -1883,9 +1885,11 @@ export const MortgageService = {
         showCleanMessage(msg, 'warning');
         return { success: false, count: 0, error: msg };
       }
-      if (!isStrictSuperAdmin(effectiveUser) && isSuperAdminOnlyBank(bankName)) {
+      if (!canUserAccessMortgageBank(effectiveUser, bankName)) {
         const msg =
-          'Restricted: Importing mortgages for I&M Bank, Bank of Baroda, or KCB is currently limited to Super Admin users.';
+          isEstherJeanUser(effectiveUser) && !isStrictSuperAdmin(effectiveUser)
+            ? 'Restricted: Your account is authorized only for Finance Trust Bank and Opportunity Bank.'
+            : 'Restricted: Importing mortgages for I&M Bank, Bank of Baroda, or KCB is currently limited to Super Admin users.';
         showCleanMessage(msg, 'warning');
         return { success: false, count: 0, error: msg };
       }
@@ -1921,12 +1925,12 @@ export const MortgageService = {
     hasCloudTable: boolean;
     errorNotice?: string;
   }> {
-    const canSeeRestrictedBanks = isStrictSuperAdmin(getEffectiveUser(userProfile));
-    const visibleBanks = canSeeRestrictedBanks
-      ? DEFAULT_BANKS
-      : DEFAULT_BANKS.filter((b) => !isSuperAdminOnlyBank(b));
+    const effectiveUser = getEffectiveUser(userProfile);
+    const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
+    const isEstherRestricted = !canSeeRestrictedBanks && isEstherJeanUser(effectiveUser);
+    const visibleBanks = DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b));
     const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
-    const cacheKey = `mortgage:summaries:${year}:${canSeeRestrictedBanks}:${branchFilter || 'all'}`;
+    const cacheKey = `mortgage:summaries:${year}:${canSeeRestrictedBanks}:${isEstherRestricted}:${branchFilter || 'all'}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -1940,91 +1944,93 @@ export const MortgageService = {
         const errorNotice: string | undefined = undefined;
         const seenIds = new Set<string>();
 
-        // 1. Query PocketBase `mortgage_cases` using valid live schema fields (including metadata & facility_amount)
-        try {
-          if (!missingPbMortgageCollections.has('mortgage_cases')) {
-            let mcRes = await safePbGetFullList<any>('mortgage_cases', {
-              sort: '-created',
-              pageSize: 150,
-              fields: 'id,bank_name,client_bank_name,facility_amount,branch_id,branch_name,bank_branch,branch,instruction_date,created,metadata',
-              ...(branchFilter ? { filter: branchFilter } : {}),
-              skipCache: options?.forceRefresh,
-            });
-            if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
-            if (
-              branchFilter &&
-              !mcRes.missingCollection &&
-              (!Array.isArray(mcRes.data) || mcRes.data.length === 0)
-            ) {
-              const unfilteredRes = await safePbGetFullList<any>('mortgage_cases', {
+        if (!isEstherRestricted) {
+          // 1. Query PocketBase `mortgage_cases` using valid live schema fields (including metadata & facility_amount)
+          try {
+            if (!missingPbMortgageCollections.has('mortgage_cases')) {
+              let mcRes = await safePbGetFullList<any>('mortgage_cases', {
                 sort: '-created',
                 pageSize: 150,
                 fields: 'id,bank_name,client_bank_name,facility_amount,branch_id,branch_name,bank_branch,branch,instruction_date,created,metadata',
+                ...(branchFilter ? { filter: branchFilter } : {}),
                 skipCache: options?.forceRefresh,
               });
-              if (Array.isArray(unfilteredRes.data) && unfilteredRes.data.length > 0) {
-                mcRes = unfilteredRes;
+              if (mcRes.missingCollection) missingPbMortgageCollections.add('mortgage_cases');
+              if (
+                branchFilter &&
+                !mcRes.missingCollection &&
+                (!Array.isArray(mcRes.data) || mcRes.data.length === 0)
+              ) {
+                const unfilteredRes = await safePbGetFullList<any>('mortgage_cases', {
+                  sort: '-created',
+                  pageSize: 150,
+                  fields: 'id,bank_name,client_bank_name,facility_amount,branch_id,branch_name,bank_branch,branch,instruction_date,created,metadata',
+                  skipCache: options?.forceRefresh,
+                });
+                if (Array.isArray(unfilteredRes.data) && unfilteredRes.data.length > 0) {
+                  mcRes = unfilteredRes;
+                }
+              }
+              if (Array.isArray(mcRes.data) && mcRes.data.length > 0) {
+                mcRes.data.forEach((rawItem) => {
+                  const item = normalizeMortgageRecord(rawItem);
+                  if (item.record_year && Number(item.record_year) !== year) return;
+                  const bank = item.bank_name || item.client_bank_name || 'Centenary Bank';
+                  if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
+                  if (!canUserAccessMortgageBank(effectiveUser, bank)) return;
+                  if (item.id && seenIds.has(String(item.id))) return;
+                  if (item.id) seenIds.add(String(item.id));
+                  if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
+                  grouped[bank].count += 1;
+                  grouped[bank].totalLoan += Number(item.loan_amount || 0);
+                });
               }
             }
-            if (Array.isArray(mcRes.data) && mcRes.data.length > 0) {
-              mcRes.data.forEach((rawItem) => {
-                const item = normalizeMortgageRecord(rawItem);
-                if (item.record_year && Number(item.record_year) !== year) return;
-                const bank = item.bank_name || item.client_bank_name || 'Centenary Bank';
-                if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
-                if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
-                if (item.id && seenIds.has(String(item.id))) return;
-                if (item.id) seenIds.add(String(item.id));
-                if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
-                grouped[bank].count += 1;
-                grouped[bank].totalLoan += Number(item.loan_amount || 0);
-              });
-            }
+          } catch (e: any) {
+            console.info('[MortgageService] Central database summary notice:', e?.message);
           }
-        } catch (e: any) {
-          console.info('[MortgageService] Central database summary notice:', e?.message);
-        }
 
-        // 2. Merge central backend API (/api/mortgages) deduplicating by id
-        try {
-          const authHeaders = await buildMortgageAuthHeaders(userProfile);
-          const syncQuery = options?.forceRefresh ? '&sync=1' : '';
-          const res = await fetch(`/api/mortgages?record_year=${year}${syncQuery}`, { headers: authHeaders });
-          const contentType = res.headers.get('content-type') || '';
-          if (res.ok && contentType.includes('application/json')) {
-            const json = await res.json();
-            if (json.data && Array.isArray(json.data)) {
-              json.data.forEach((rawItem: any) => {
-                const item = normalizeMortgageRecord(rawItem);
-                if (item.record_year && Number(item.record_year) !== year) return;
-                const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
-                if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
-                if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
-                if (item.id && seenIds.has(String(item.id))) return;
-                if (item.id) seenIds.add(String(item.id));
-                if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
-                grouped[bank].count += 1;
-                grouped[bank].totalLoan += Number(item.loan_amount || 0);
-              });
+          // 2. Merge central backend API (/api/mortgages) deduplicating by id
+          try {
+            const authHeaders = await buildMortgageAuthHeaders(userProfile);
+            const syncQuery = options?.forceRefresh ? '&sync=1' : '';
+            const res = await fetch(`/api/mortgages?record_year=${year}${syncQuery}`, { headers: authHeaders });
+            const contentType = res.headers.get('content-type') || '';
+            if (res.ok && contentType.includes('application/json')) {
+              const json = await res.json();
+              if (json.data && Array.isArray(json.data)) {
+                json.data.forEach((rawItem: any) => {
+                  const item = normalizeMortgageRecord(rawItem);
+                  if (item.record_year && Number(item.record_year) !== year) return;
+                  const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
+                  if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
+                  if (!canUserAccessMortgageBank(effectiveUser, bank)) return;
+                  if (item.id && seenIds.has(String(item.id))) return;
+                  if (item.id) seenIds.add(String(item.id));
+                  if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
+                  grouped[bank].count += 1;
+                  grouped[bank].totalLoan += Number(item.loan_amount || 0);
+                });
+              }
             }
+          } catch {
+            // Optional local backend unavailable in static deployments
           }
-        } catch {
-          // Optional local backend unavailable in static deployments
-        }
 
-        // 3. Also merge browser localStorage mirror deduplicating by id
-        readLocalMortgages().forEach((rawItem: any) => {
-          const item = normalizeMortgageRecord(rawItem);
-          if (item.record_year && Number(item.record_year) !== year) return;
-          const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
-          if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
-          if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
-          if (item.id && seenIds.has(String(item.id))) return;
-          if (item.id) seenIds.add(String(item.id));
-          if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
-          grouped[bank].count += 1;
-          grouped[bank].totalLoan += Number(item.loan_amount || 0);
-        });
+          // 3. Also merge browser localStorage mirror deduplicating by id
+          readLocalMortgages().forEach((rawItem: any) => {
+            const item = normalizeMortgageRecord(rawItem);
+            if (item.record_year && Number(item.record_year) !== year) return;
+            const bank = item.client_bank_name || item.bank_name || 'Centenary Bank';
+            if (isFinanceTrustBank(bank) || isOpportunityBank(bank)) return;
+            if (!canUserAccessMortgageBank(effectiveUser, bank)) return;
+            if (item.id && seenIds.has(String(item.id))) return;
+            if (item.id) seenIds.add(String(item.id));
+            if (!grouped[bank]) grouped[bank] = { count: 0, totalLoan: 0 };
+            grouped[bank].count += 1;
+            grouped[bank].totalLoan += Number(item.loan_amount || 0);
+          });
+        }
 
         // 4. Populate Finance Trust Bank exclusively from its independent `ftb_mortgages` collection
         try {
@@ -2069,7 +2075,9 @@ export const MortgageService = {
    */
   getCachedMortgagesSnapshot(userProfile?: any): any[] {
     const effectiveUser = getEffectiveUser(userProfile);
-    const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
+    if (!isStrictSuperAdmin(effectiveUser) && isEstherJeanUser(effectiveUser)) {
+      return [];
+    }
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
@@ -2082,7 +2090,7 @@ export const MortgageService = {
           ) {
             return parsed.items.filter((row: any) => {
               const bank = row?.client_bank_name || row?.bank_name || '';
-              return canSeeRestrictedBanks || !isSuperAdminOnlyBank(bank);
+              return canUserAccessMortgageBank(effectiveUser, bank);
             });
           }
         }
@@ -2092,7 +2100,7 @@ export const MortgageService = {
     }
     return readLocalMortgages().filter((row: any) => {
       const bank = row?.client_bank_name || row?.bank_name || '';
-      return canSeeRestrictedBanks || !isSuperAdminOnlyBank(bank);
+      return canUserAccessMortgageBank(effectiveUser, bank);
     });
   },
 
@@ -2102,9 +2110,13 @@ export const MortgageService = {
   ): Promise<any[]> {
     const effectiveUser = getEffectiveUser(userProfile);
     const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
+    const isEstherRestricted = !canSeeRestrictedBanks && isEstherJeanUser(effectiveUser);
+    if (isEstherRestricted) {
+      return [];
+    }
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
     const branchFilter = buildMortgageBranchFilter(options?.branchId, options?.branchName);
-    const cacheKey = `mortgage:all:${activeUserKey}:${canSeeRestrictedBanks}:${branchFilter || 'all'}`;
+    const cacheKey = `mortgage:all:${activeUserKey}:${canSeeRestrictedBanks}:${isEstherRestricted}:${branchFilter || 'all'}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -2115,7 +2127,7 @@ export const MortgageService = {
         const mergeRecord = (normalized: any, preferNewerLocal = false) => {
           const recBank = normalized.client_bank_name || normalized.bank_name || '';
           if (isFinanceTrustBank(recBank) || isOpportunityBank(recBank)) return;
-          if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(recBank)) return;
+          if (!canUserAccessMortgageBank(effectiveUser, recBank)) return;
           const id = String(normalized.id);
           const existingIdx = indexById.get(id);
           if (existingIdx === undefined) {
@@ -2162,7 +2174,7 @@ export const MortgageService = {
           if (Array.isArray(mcRes.data) && mcRes.data.length > 0) {
             mcRes.data.forEach((row) => {
               const bank = row.bank_name || row.client_bank_name || 'Centenary Bank';
-              if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bank)) return;
+              if (!canUserAccessMortgageBank(effectiveUser, bank)) return;
               mergeRecord(normalizeMortgageRecord(row, bank), false);
             });
           }
@@ -2244,8 +2256,7 @@ export const MortgageService = {
     }
 
     const effectiveUser = getEffectiveUser(userProfile);
-    const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
-    if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bankName)) {
+    if (!canUserAccessMortgageBank(effectiveUser, bankName)) {
       return [];
     }
 
@@ -2416,6 +2427,10 @@ export const MortgageService = {
     records: any[];
     source: 'mortgage_cases' | 'centenary_mortgage_cases' | 'local';
   }> {
+    const effectiveUser = getEffectiveUser(options?.userProfile);
+    if (options?.userProfile && !canUserAccessMortgageBank(effectiveUser, 'Centenary Bank')) {
+      return { records: [], source: 'local' };
+    }
     const searchQ = (filters?.search || '').trim().toLowerCase();
     const monthQ = (filters?.month || '').trim().toLowerCase();
     const branchQ = (filters?.branch || '').trim().toLowerCase();
@@ -2607,8 +2622,7 @@ export const MortgageService = {
     };
 
     const effectiveUser = getEffectiveUser(options?.userProfile);
-    const canSeeRestrictedBanks = isStrictSuperAdmin(effectiveUser);
-    if (!canSeeRestrictedBanks && isSuperAdminOnlyBank(bankName)) {
+    if (!canUserAccessMortgageBank(effectiveUser, bankName)) {
       return {
         data: [],
         count: 0,
@@ -3041,9 +3055,11 @@ export const MortgageService = {
       return await OpbMortgageService.insertOpbMortgage(payload, effectiveUser);
     }
 
-    if (!isStrictSuper && isSuperAdminOnlyBank(targetBankName)) {
+    if (!canUserAccessMortgageBank(effectiveUser, targetBankName)) {
       const msg =
-        'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.';
+        isEstherJeanUser(effectiveUser) && !isStrictSuper
+          ? 'Restricted: Your account is authorized only for Finance Trust Bank and Opportunity Bank.'
+          : 'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.';
       showCleanMessage(msg, 'warning');
       return { success: false, error: msg };
     }
@@ -3231,11 +3247,13 @@ export const MortgageService = {
       return await OpbMortgageService.updateOpbMortgage(id, updates, effectiveUser, cachedRecord);
     }
     if (
-      !isStrictSuperAdmin(effectiveUser) &&
-      (isSuperAdminOnlyBank(existingBankName) || isSuperAdminOnlyBank(requestedBankName))
+      !canUserAccessMortgageBank(effectiveUser, existingBankName) ||
+      (requestedBankName && !canUserAccessMortgageBank(effectiveUser, requestedBankName))
     ) {
       const msg =
-        'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.';
+        isEstherJeanUser(effectiveUser) && !isStrictSuperAdmin(effectiveUser)
+          ? 'Restricted: Your account is authorized only for Finance Trust Bank and Opportunity Bank.'
+          : 'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.';
       showCleanMessage(msg, 'warning');
       return { success: false, error: msg };
     }
@@ -3401,12 +3419,11 @@ export const MortgageService = {
     if (isOpportunityBank(targetRecord?.bank_name || targetRecord?.client_bank_name)) {
       return await OpbMortgageService.deleteOpbMortgage(id, effectiveUser, targetRecord);
     }
-    if (
-      !isStrictSuperAdmin(effectiveUser) &&
-      isSuperAdminOnlyBank(targetRecord?.bank_name || targetRecord?.client_bank_name)
-    ) {
+    if (!canUserAccessMortgageBank(effectiveUser, targetRecord?.bank_name || targetRecord?.client_bank_name)) {
       showCleanMessage(
-        'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.',
+        isEstherJeanUser(effectiveUser) && !isStrictSuperAdmin(effectiveUser)
+          ? 'Restricted: Your account is authorized only for Finance Trust Bank and Opportunity Bank.'
+          : 'Restricted: This lending institution (I&M Bank, Bank of Baroda, KCB) is currently limited to Super Admin access.',
         'warning'
       );
       return false;
