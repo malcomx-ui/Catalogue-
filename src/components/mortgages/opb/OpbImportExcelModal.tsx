@@ -17,6 +17,7 @@ import {
   OPB_MORTGAGES_COLLECTION,
   normalizeOpbTypeOfMortgage,
   normalizeOpbPaymentStatus,
+  normalizePrnPaymentStatus,
   validateOpbRequiredFields,
   splitOpbPrns,
 } from '../../../services/opbMortgageService';
@@ -384,8 +385,8 @@ function extractOpbRecordsFromSheets(
       const transport = cleanFloat(getVal(['Transport', 'transport', 'Logistics'], ['transport']));
 
       const rawTotalDisb = getVal(
-        ['Total Disbursements', '13. Total Disbursements', 'total_disbursements', 'Total Disb', 'Disbursements'],
-        ['disbursement']
+        ['Total Disbursements', '13. Total Disbursements', 'total_disbursements', 'Total Disb'],
+        ['total disbursement', 'total_disbursement']
       );
       const computedDisb = stampDuty + extraCopies + registrationFee + otherFees + bankCharges + transport;
       const totalDisbursements = rawTotalDisb !== null ? cleanFloat(rawTotalDisb) : computedDisb;
@@ -422,16 +423,35 @@ function extractOpbRecordsFromSheets(
       );
       const comments = rawComments ? String(rawComments).trim() : '';
 
-      const rawStatusOfPayment = getVal(
+      let rawStatusOfPayment = getVal(
         ['Status of Payment', 'status_of_payment', 'Payment Status', 'payment_status', 'Status', 'status'],
-        ['status of payment', 'payment status']
+        ['status of payment']
       );
+      if (rawStatusOfPayment === null) {
+        const payStatIdx = headers.findIndex((h) => h && h.includes('payment status') && !h.includes('prn'));
+        if (payStatIdx !== -1 && row[payStatIdx] !== undefined && row[payStatIdx] !== null && String(row[payStatIdx]).trim() !== '') {
+          rawStatusOfPayment = row[payStatIdx];
+        }
+      }
       const statusOfPayment = normalizeOpbPaymentStatus(
         rawStatusOfPayment,
         amountPaid,
         grandTotal,
         dateOfPayment
       );
+
+      const rawPaymentStatusPrn = getVal(
+        [
+          'Payment status PRN',
+          'Payment Status PRN',
+          'PRN Payment Status',
+          'Payment Status (PRN)',
+          'PRN Status',
+          'payment_status_prn',
+        ],
+        ['payment status prn', 'prn payment status', 'prn status']
+      );
+      const paymentStatusPrn = normalizePrnPaymentStatus(rawPaymentStatusPrn);
 
       const rawYear = getVal(['Record Year', 'record_year', 'Year'], []);
       const rawMonth = getVal(['Month Sheet', 'month_sheet', 'Month'], []);
@@ -479,6 +499,7 @@ function extractOpbRecordsFromSheets(
         grand_total: grandTotal,
         amount_paid: amountPaid,
         status_of_payment: statusOfPayment,
+        payment_status_prn: paymentStatusPrn,
         date_of_payment: dateOfPayment,
         date_of_return: dateOfReturn,
         comments,
@@ -941,7 +962,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                   {fileName || 'Click to choose or drag & drop an OPB .xlsx, .xls, or .csv file'}
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 text-center">
-                  Maps Date of Instruction, PRN *, Borrower Name *, Bank Branch, Property Description, Loan Amount, Type of mortgage, Disbursements, Legal Fees, 18% VAT, Grand Total, Amount Paid, Status of Payment, Dates &amp; Comments
+                  Maps Date of Instruction, PRN *, Borrower Name *, Bank Branch, Property Description, Loan Amount, Type of mortgage, Disbursements, Legal Fees, 18% VAT, Grand Total, Amount Paid, Status of Payment, Payment status PRN, Dates &amp; Comments
                 </span>
                 <input
                   type="file"
@@ -1057,6 +1078,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Grand Total</th>
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Amount Paid</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">Status of Payment</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">Payment status PRN</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Comments</th>
                         </tr>
                       </thead>
@@ -1153,6 +1175,9 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[140px]">
                                 {rec.status_of_payment || 'Unpaid'}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[135px]">
+                                {rec.payment_status_prn || '-'}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top text-slate-600 dark:text-slate-400 whitespace-normal break-words max-w-[220px]">
                                 {rec.comments || '-'}

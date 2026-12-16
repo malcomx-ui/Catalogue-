@@ -20,8 +20,10 @@ import {
   OpbMortgageService,
   OpbMortgageRecord,
   OPB_MORTGAGES_COLLECTION,
+  PRN_PAYMENT_STATUS_OPTIONS,
   splitOpbPrns,
   normalizeOpbPaymentStatus,
+  normalizePrnPaymentStatus,
 } from '../../../services/opbMortgageService';
 import {
   CANONICAL_MONTHS,
@@ -33,6 +35,7 @@ import {
   matchesBankBranchFilter,
   matchesMkOfficeFilter,
   matchesMortgagePeriodFilters,
+  matchesPaymentStatusPrnFilter,
 } from '../../../utils/mortgagePeriod';
 import {
   getEffectiveUser,
@@ -100,6 +103,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
   const [filterBankBranch, setFilterBankBranch] = useState<string>('');
   const [filterMonth, setFilterMonth] = useState<string>('');
   const [filterYear, setFilterYear] = useState<string>('');
+  const [filterPaymentStatusPrn, setFilterPaymentStatusPrn] = useState<string>('');
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
   const [availableYears, setAvailableYears] = useState<number[]>(() =>
@@ -145,6 +149,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
     filterBankBranch,
     filterMonth,
     filterYear,
+    filterPaymentStatusPrn,
     dateFrom,
     dateTo,
     pageSize,
@@ -158,6 +163,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       filterBankBranch ||
       filterMonth ||
       filterYear ||
+      filterPaymentStatusPrn ||
       dateFrom ||
       dateTo
   );
@@ -169,6 +175,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
     setFilterBankBranch('');
     setFilterMonth('');
     setFilterYear('');
+    setFilterPaymentStatusPrn('');
     setDateFrom('');
     setDateTo('');
     setPage(1);
@@ -186,6 +193,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
           bankBranch: filterBankBranch || undefined,
           month: filterMonth || undefined,
           year: filterYear || undefined,
+          paymentStatusPrn: filterPaymentStatusPrn || undefined,
           dateFrom: dateFrom || undefined,
           dateTo: dateTo || undefined,
           branchId: activeBranchId,
@@ -229,6 +237,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       filterBankBranch,
       filterMonth,
       filterYear,
+      filterPaymentStatusPrn,
       dateFrom,
       dateTo,
       activeBranchId,
@@ -328,6 +337,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       if (filterBankBranch && !matchesBankBranchFilter(rec, filterBankBranch)) {
         return false;
       }
+      if (filterPaymentStatusPrn && !matchesPaymentStatusPrnFilter(rec, filterPaymentStatusPrn)) {
+        return false;
+      }
       if (!needle) return true;
       const haystack = [
         rec.prn,
@@ -338,6 +350,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         rec.branch_name,
         rec.property_description,
         rec.status_of_payment,
+        rec.payment_status_prn,
         rec.month_sheet,
         rec.record_year,
         rec.comments,
@@ -356,6 +369,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
     filterBankBranch,
     filterMonth,
     filterYear,
+    filterPaymentStatusPrn,
     dateFrom,
     dateTo,
   ]);
@@ -409,6 +423,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         'Grand Total',
         'Amount Paid',
         'Status of Payment',
+        'Payment status PRN',
         'Date of Payment',
         'Date of Return',
         'Month Sheet',
@@ -448,6 +463,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
             Number(rec.grand_total || 0),
             Number(rec.amount_paid || 0),
             paymentStatus,
+            normalizePrnPaymentStatus(rec.payment_status_prn),
             formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
             formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
             period.month_sheet || String(rec.month_sheet || ''),
@@ -489,6 +505,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         { wch: 16 }, // Grand Total
         { wch: 16 }, // Amount Paid
         { wch: 18 }, // Status of Payment
+        { wch: 20 }, // Payment status PRN
         { wch: 16 }, // Date of Payment
         { wch: 16 }, // Date of Return
         { wch: 14 }, // Month Sheet
@@ -530,6 +547,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
       'Grand Total (UGX)',
       'Amount Paid (UGX)',
       'Status of Payment',
+      'Payment status PRN',
       'Date of Payment',
       'Date of Return',
       'Comments',
@@ -559,6 +577,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
         Number(rec.grand_total || 0),
         Number(rec.amount_paid || 0),
         paymentStatus,
+        normalizePrnPaymentStatus(rec.payment_status_prn),
         formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
         formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
         String(rec.comments || ''),
@@ -836,6 +855,21 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
             ))}
           </select>
 
+          <select
+            aria-label="Filter by Payment status PRN"
+            title="Filter by Payment status PRN"
+            value={filterPaymentStatusPrn}
+            onChange={(e) => setFilterPaymentStatusPrn(e.target.value)}
+            className="bg-[#F5F6F7] dark:bg-[#171C22] border border-[#D9DFE6] dark:border-[#2E3742] rounded-md px-2.5 py-1.5 text-xs font-medium text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:border-[#0070F2]"
+          >
+            <option value="">All PRN Payment Statuses</option>
+            {PRN_PAYMENT_STATUS_OPTIONS.map((opt) => (
+              <option key={opt} value={opt}>
+                {opt}
+              </option>
+            ))}
+          </select>
+
           <div className="flex items-center gap-1.5 text-xs">
             <span className="text-[11px] font-medium text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap">
               Dates:
@@ -941,6 +975,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
                       Status of Payment
                     </th>
+                    <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                      Payment status PRN
+                    </th>
                     {canMutate && (
                       <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap">
                         Actions
@@ -1028,6 +1065,25 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                           className={`py-3 px-4 text-left align-top whitespace-normal break-words min-w-[120px] max-w-[160px] ${statusColorClass}`}
                         >
                           {paymentStatus}
+                        </td>
+                        <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[130px] max-w-[160px]">
+                          {(() => {
+                            const prnStatus = normalizePrnPaymentStatus(rec.payment_status_prn);
+                            if (!prnStatus) {
+                              return <span className="text-[#556B82] dark:text-[#8A9DB2]">-</span>;
+                            }
+                            return (
+                              <span
+                                className={
+                                  prnStatus === 'Verified'
+                                    ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                    : 'text-amber-700 dark:text-amber-400 font-semibold'
+                                }
+                              >
+                                {prnStatus}
+                              </span>
+                            );
+                          })()}
                         </td>
                         {canMutate && (
                           <td className="py-3 px-4 text-right align-top whitespace-nowrap">
@@ -1219,6 +1275,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                   dateTo,
                   mkOffice: filterMkOffice,
                   bankBranch: filterBankBranch,
+                  paymentStatusPrn: filterPaymentStatusPrn,
                   search: debouncedSearch || searchQuery.trim(),
                 })}
                 {!filterMkOffice && activeBranchId !== 'all' && activeBranchName
@@ -1312,6 +1369,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                     <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Grand Total</th>
                     <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Amount Paid</th>
                     <th className="py-2.5 px-3 font-semibold text-left">Status of Payment</th>
+                    <th className="py-2.5 px-3 font-semibold text-left">Payment status PRN</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
@@ -1359,6 +1417,9 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                         </td>
                         <td className="py-2 px-3 align-top whitespace-normal">
                           {paymentStatus}
+                        </td>
+                        <td className="py-2 px-3 align-top whitespace-normal">
+                          {normalizePrnPaymentStatus(rec.payment_status_prn) || '-'}
                         </td>
                       </tr>
                     );

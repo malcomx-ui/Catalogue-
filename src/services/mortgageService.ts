@@ -675,7 +675,7 @@ const extractRecordsFromWorkbook = (
       const transport = cleanFloat(getVal(['Transport', 'transport', 'Logistics'], ['transport']));
       const linkageFees = cleanFloat(getVal(['Linkage Fees', 'Linkage', 'linkage_fees'], ['linkage']));
 
-      const rawTotalDisb = getVal(['Total Disbursements', 'total_disbursements', 'Total Disb', 'Disbursements'], ['disbursement']);
+      const rawTotalDisb = getVal(['Total Disbursements', 'total_disbursements', 'Total Disb'], ['total disbursement', 'total_disbursement']);
       const computedDisb = stampDuty + extraCopies + registration + other + bankCharges + transport + linkageFees;
       const totalDisbursements = rawTotalDisb !== null ? cleanFloat(rawTotalDisb) : computedDisb;
 

@@ -5738,6 +5738,44 @@ function matchesServerBankBranchFilter(rec: Record<string, any>, bankBranch?: st
   return Boolean(recBranch && recBranch === target);
 }
 
+const SERVER_PRN_PAYMENT_STATUS_VALUES = ['Verified', 'Unverified'] as const;
+
+function normalizeServerPrnPaymentStatus(raw?: any): '' | 'Verified' | 'Unverified' {
+  const clean = String(raw ?? '').trim().toLowerCase();
+  if (!clean) return '';
+  if (
+    clean === 'unverified' ||
+    clean === 'not verified' ||
+    clean === 'un-verified' ||
+    clean.includes('unverif')
+  ) {
+    return 'Unverified';
+  }
+  if (
+    clean === 'verified' ||
+    clean === 'verif' ||
+    clean === 'yes' ||
+    clean === 'confirmed'
+  ) {
+    return 'Verified';
+  }
+  return '';
+}
+
+function matchesServerPaymentStatusPrnFilter(
+  rec: Record<string, any>,
+  paymentStatusPrn?: string
+): boolean {
+  const rawFilter = String(paymentStatusPrn ?? '').trim();
+  if (!rawFilter || rawFilter.toLowerCase() === 'all') return true;
+  if (rawFilter.toLowerCase() === 'unset' || rawFilter.toLowerCase() === 'empty') {
+    return !normalizeServerPrnPaymentStatus(rec?.payment_status_prn);
+  }
+  const target = normalizeServerPrnPaymentStatus(rawFilter);
+  if (!target) return true;
+  return normalizeServerPrnPaymentStatus(rec?.payment_status_prn) === target;
+}
+
 function filterServerMortgageRecordsByPeriod(
   records: Array<Record<string, any>>,
   query: Record<string, any>,
@@ -5811,6 +5849,9 @@ function filterServerMortgageRecordsByPeriod(
   const bankBranchFilter = String(
     query.bankBranch ?? query.bank_branch_station ?? ''
   ).trim();
+  const paymentStatusPrnFilter = String(
+    query.paymentStatusPrn ?? query.payment_status_prn ?? ''
+  ).trim();
 
   const filtered = records.filter((rec) => {
     const p = deriveServerMortgagePeriod(
@@ -5836,6 +5877,12 @@ function filterServerMortgageRecordsByPeriod(
       return false;
     }
     if (bankBranchFilter && !matchesServerBankBranchFilter(rec, bankBranchFilter)) {
+      return false;
+    }
+    if (
+      paymentStatusPrnFilter &&
+      !matchesServerPaymentStatusPrnFilter(rec, paymentStatusPrnFilter)
+    ) {
       return false;
     }
     return true;
@@ -5928,6 +5975,9 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     ).trim(),
     loan_amount: toServerFtbNum(raw?.loan_amount ?? meta.loan_amount),
     status: normalizeServerFtbStatus(raw?.status ?? meta.status, Boolean(dateOfReturn)),
+    payment_status_prn: normalizeServerPrnPaymentStatus(
+      raw?.payment_status_prn ?? meta.payment_status_prn
+    ),
     stamp_duty: stampDuty,
     extra_copies: extraCopies,
     registration_fee: registrationFee,
@@ -5968,6 +6018,7 @@ function buildServerFtbPbPayload(record: Record<string, any>): Record<string, an
     property_description: norm.property_description,
     loan_amount: norm.loan_amount,
     status: norm.status,
+    payment_status_prn: norm.payment_status_prn || '',
     stamp_duty: norm.stamp_duty,
     extra_copies: norm.extra_copies,
     registration_fee: norm.registration_fee,
@@ -6062,6 +6113,13 @@ const FTB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
     required: true,
     maxSelect: 1,
     values: [...FTB_VALID_STATUSES],
+  },
+  {
+    name: 'payment_status_prn',
+    type: 'select',
+    required: false,
+    maxSelect: 1,
+    values: [...SERVER_PRN_PAYMENT_STATUS_VALUES],
   },
   { name: 'stamp_duty', type: 'number', required: false },
   { name: 'extra_copies', type: 'number', required: false },
@@ -6392,6 +6450,7 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
           rec.branch_name,
           rec.property_description,
           rec.status,
+          rec.payment_status_prn,
           rec.month_sheet,
           rec.record_year,
         ].some((v) => String(v || '').toLowerCase().includes(q))
@@ -7164,6 +7223,9 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     grand_total: grandTotal,
     amount_paid: amountPaid,
     status_of_payment: statusOfPayment,
+    payment_status_prn: normalizeServerPrnPaymentStatus(
+      raw?.payment_status_prn ?? meta.payment_status_prn ?? bsd.payment_status_prn
+    ),
     date_of_payment: dateOfPayment,
     date_of_return: dateOfReturn,
     comments: String(raw?.comments ?? meta.comments ?? '').trim(),
@@ -7209,6 +7271,7 @@ function buildServerOpbPbPayload(record: Record<string, any>): Record<string, an
     grand_total: norm.grand_total,
     amount_paid: norm.amount_paid,
     status_of_payment: norm.status_of_payment,
+    payment_status_prn: norm.payment_status_prn || '',
     date_of_payment: norm.date_of_payment,
     date_of_return: norm.date_of_return,
     comments: norm.comments,
@@ -7305,6 +7368,13 @@ const OPB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
     required: false,
     maxSelect: 1,
     values: [...OPB_PAYMENT_STATUS_VALUES],
+  },
+  {
+    name: 'payment_status_prn',
+    type: 'select',
+    required: false,
+    maxSelect: 1,
+    values: [...SERVER_PRN_PAYMENT_STATUS_VALUES],
   },
   { name: 'date_of_payment', type: 'text', required: false },
   { name: 'date_of_return', type: 'text', required: false },
@@ -7625,6 +7695,7 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
           rec.branch_name,
           rec.property_description,
           rec.status_of_payment,
+          rec.payment_status_prn,
           rec.month_sheet,
           rec.record_year,
         ].some((v) => String(v || '').toLowerCase().includes(q))

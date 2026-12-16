@@ -22,6 +22,8 @@ import {
 } from './mortgageAccessService';
 import { showCleanMessage } from '../utils/notification';
 import {
+  PRN_PAYMENT_STATUS_OPTIONS,
+  PrnPaymentStatus,
   derivePeriodFromInstructionDate,
   extractAvailableMortgageYears,
   extractDistinctBankBranches,
@@ -29,9 +31,14 @@ import {
   matchesBankBranchFilter,
   matchesMkOfficeFilter,
   matchesMortgagePeriodFilters,
+  matchesPaymentStatusPrnFilter,
   normalizeCanonicalMonthName,
+  normalizePrnPaymentStatus,
   parseInstructionIsoDate,
 } from '../utils/mortgagePeriod';
+
+export { PRN_PAYMENT_STATUS_OPTIONS, normalizePrnPaymentStatus };
+export type { PrnPaymentStatus };
 
 async function ensureOpbViewAuthorized(effectiveUser: any): Promise<boolean> {
   if (!effectiveUser) return false;
@@ -221,6 +228,7 @@ export interface OpbMortgageRecord {
   grand_total: number;
   amount_paid: number;
   status_of_payment: OpbPaymentStatus;
+  payment_status_prn?: PrnPaymentStatus;
   date_of_payment: string;
   date_of_return: string;
   comments: string;
@@ -439,6 +447,9 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
     grand_total: grandTotal,
     amount_paid: amountPaid,
     status_of_payment: statusOfPayment,
+    payment_status_prn: normalizePrnPaymentStatus(
+      raw?.payment_status_prn ?? meta.payment_status_prn ?? bsd.payment_status_prn
+    ),
     date_of_payment: dateOfPayment,
     date_of_return: dateOfReturn,
     comments: String(raw?.comments ?? meta.comments ?? '').trim(),
@@ -483,6 +494,7 @@ function buildOpbPbPayload(record: Record<string, any>): Record<string, any> {
     grand_total: norm.grand_total,
     amount_paid: norm.amount_paid,
     status_of_payment: norm.status_of_payment,
+    payment_status_prn: norm.payment_status_prn || '',
     date_of_payment: norm.date_of_payment,
     date_of_return: norm.date_of_return,
     comments: norm.comments,
@@ -677,6 +689,7 @@ export const OpbMortgageService = {
       dateTo?: string;
       mkOffice?: string;
       bankBranch?: string;
+      paymentStatusPrn?: string;
       branchId?: string;
       branchName?: string;
       forceRefresh?: boolean;
@@ -705,6 +718,7 @@ export const OpbMortgageService = {
     const dateToFilter = parseInstructionIsoDate(options?.dateTo);
     const mkOfficeFilter = String(options?.mkOffice || '').trim();
     const bankBranchFilter = String(options?.bankBranch || '').trim();
+    const paymentStatusPrnFilter = String(options?.paymentStatusPrn || '').trim();
     const hasFilter = Boolean(
       searchQ ||
         monthFilter ||
@@ -712,9 +726,10 @@ export const OpbMortgageService = {
         dateFromFilter ||
         dateToFilter ||
         mkOfficeFilter ||
-        bankBranchFilter
+        bankBranchFilter ||
+        paymentStatusPrnFilter
     );
-    const cacheKey = `opb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}`;
+    const cacheKey = `opb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}:${paymentStatusPrnFilter.toLowerCase()}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -759,6 +774,7 @@ export const OpbMortgageService = {
             if (dateToFilter) params.set('dateTo', dateToFilter);
             if (mkOfficeFilter) params.set('mkOffice', mkOfficeFilter);
             if (bankBranchFilter) params.set('bankBranch', bankBranchFilter);
+            if (paymentStatusPrnFilter) params.set('paymentStatusPrn', paymentStatusPrnFilter);
             const res = await fetch(`${OPB_MORTGAGES_API_BASE}?${params.toString()}`, {
               headers: authHeaders,
             });
@@ -835,6 +851,12 @@ export const OpbMortgageService = {
             if (bankBranchFilter && !matchesBankBranchFilter(rec, bankBranchFilter)) {
               return false;
             }
+            if (
+              paymentStatusPrnFilter &&
+              !matchesPaymentStatusPrnFilter(rec, paymentStatusPrnFilter)
+            ) {
+              return false;
+            }
             if (!qLower) return true;
             const normalizedPrns = splitOpbPrns(rec.prn).join(' ').toLowerCase();
             return (
@@ -845,7 +867,8 @@ export const OpbMortgageService = {
               String(rec.bank_branch_station || '').toLowerCase().includes(qLower) ||
               String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
               String(rec.property_description || '').toLowerCase().includes(qLower) ||
-              String(rec.status_of_payment || '').toLowerCase().includes(qLower)
+              String(rec.status_of_payment || '').toLowerCase().includes(qLower) ||
+              String(rec.payment_status_prn || '').toLowerCase().includes(qLower)
             );
           });
           const totalLoan = filtered.reduce(
@@ -1032,6 +1055,7 @@ export const OpbMortgageService = {
         grandTotal,
         payload?.date_of_payment
       ),
+      payment_status_prn: normalizePrnPaymentStatus(payload?.payment_status_prn),
       branch_id: targetBranchMeta.id,
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
@@ -1377,6 +1401,7 @@ export const OpbMortgageService = {
           grandTotal,
           raw.date_of_payment
         ),
+        payment_status_prn: normalizePrnPaymentStatus(raw.payment_status_prn),
         date_of_instruction: resolvedDateInstruction,
         date_of_receipt: String(raw.date_of_receipt ?? resolvedDateInstruction).trim(),
         branch_id: String(raw.branch_id || userBranchMeta.id).trim(),

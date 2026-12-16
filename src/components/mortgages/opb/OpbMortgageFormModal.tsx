@@ -5,9 +5,12 @@ import {
   OPB_BANK_NAME,
   OPB_TYPE_OF_MORTGAGE_OPTIONS,
   OPB_PAYMENT_STATUS_OPTIONS,
+  PRN_PAYMENT_STATUS_OPTIONS,
   OpbPaymentStatus,
+  PrnPaymentStatus,
   normalizeOpbTypeOfMortgage,
   normalizeOpbPaymentStatus,
+  normalizePrnPaymentStatus,
   normalizeOpbPrnString,
   splitOpbPrns,
 } from '../../../services/opbMortgageService';
@@ -230,6 +233,9 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       initialRecord?.date_of_payment
     )
   );
+  const [paymentStatusPrn, setPaymentStatusPrn] = useState<PrnPaymentStatus>(() =>
+    normalizePrnPaymentStatus(initialRecord?.payment_status_prn)
+  );
 
   // Section 4: Settlement Dates & Comments
   const [dateOfPayment, setDateOfPayment] = useState<string>(() =>
@@ -359,6 +365,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       grand_total: effectiveGrandTotal,
       amount_paid: resolvedAmountPaid,
       status_of_payment: normalizedPaymentStatus,
+      payment_status_prn: paymentStatusPrn,
       date_of_payment: dateOfPayment || '',
       date_of_return: dateOfReturn || '',
       comments: comments.trim(),
@@ -965,7 +972,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start pt-2 border-t border-slate-200 dark:border-slate-700">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-start pt-2 border-t border-slate-200 dark:border-slate-700">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Amount Paid (UGX)
@@ -998,6 +1005,25 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                     className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   >
                     {OPB_PAYMENT_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
+                    Payment status PRN
+                  </label>
+                  <select
+                    name="payment_status_prn"
+                    value={paymentStatusPrn}
+                    onChange={(e) => setPaymentStatusPrn(normalizePrnPaymentStatus(e.target.value))}
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  >
+                    <option value="">-- Select / Unset --</option>
+                    {PRN_PAYMENT_STATUS_OPTIONS.map((opt) => (
                       <option key={opt} value={opt}>
                         {opt}
                       </option>

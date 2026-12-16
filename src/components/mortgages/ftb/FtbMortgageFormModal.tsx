@@ -4,7 +4,10 @@ import {
   FtbMortgageRecord,
   FTB_BANK_NAME,
   FTB_STATUS_OPTIONS,
+  PRN_PAYMENT_STATUS_OPTIONS,
+  PrnPaymentStatus,
   normalizeFtbStatus,
+  normalizePrnPaymentStatus,
   normalizeFtbPrnString,
   splitFtbPrns,
 } from '../../../services/ftbMortgageService';
@@ -172,6 +175,9 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
   const [status, setStatus] = useState<string>(() =>
     normalizeFtbStatus(initialRecord?.status || 'Active', Boolean(initialRecord?.date_of_return))
   );
+  const [paymentStatusPrn, setPaymentStatusPrn] = useState<PrnPaymentStatus>(() =>
+    normalizePrnPaymentStatus(initialRecord?.payment_status_prn)
+  );
 
   // Section 2: Statutory Fees & Registry Disbursements
   const [stampDuty, setStampDuty] = useState<string>(() =>
@@ -317,6 +323,7 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
       property_description: propertyDescription.trim(),
       loan_amount: cleanFloat(loanAmount),
       status: normalizedStatus,
+      payment_status_prn: paymentStatusPrn,
       stamp_duty: cleanFloat(stampDuty),
       extra_copies: cleanFloat(extraCopies),
       registration_fee: cleanFloat(registrationFee),
@@ -665,8 +672,28 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                   </select>
                 </div>
 
+                {/* payment_status_prn */}
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
+                    Payment status PRN
+                  </label>
+                  <select
+                    name="payment_status_prn"
+                    value={paymentStatusPrn}
+                    onChange={(e) => setPaymentStatusPrn(normalizePrnPaymentStatus(e.target.value))}
+                    className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  >
+                    <option value="">-- Select / Unset --</option>
+                    {PRN_PAYMENT_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 {/* 5. property_description */}
-                <div className="sm:col-span-4">
+                <div className="sm:col-span-3">
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 leading-snug">
                     Property Description / Description
                   </label>

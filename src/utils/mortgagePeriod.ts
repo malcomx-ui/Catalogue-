@@ -391,6 +391,45 @@ export function matchesBankBranchFilter(
   return Boolean(recBranch && recBranch === target);
 }
 
+export const PRN_PAYMENT_STATUS_OPTIONS = ['Verified', 'Unverified'] as const;
+export type PrnPaymentStatus = '' | (typeof PRN_PAYMENT_STATUS_OPTIONS)[number];
+
+export function normalizePrnPaymentStatus(raw?: any): PrnPaymentStatus {
+  const clean = String(raw ?? '').trim().toLowerCase();
+  if (!clean) return '';
+  if (
+    clean === 'unverified' ||
+    clean === 'not verified' ||
+    clean === 'un-verified' ||
+    clean.includes('unverif')
+  ) {
+    return 'Unverified';
+  }
+  if (
+    clean === 'verified' ||
+    clean === 'verif' ||
+    clean === 'yes' ||
+    clean === 'confirmed'
+  ) {
+    return 'Verified';
+  }
+  return '';
+}
+
+export function matchesPaymentStatusPrnFilter(
+  rec: Record<string, any>,
+  paymentStatusPrn?: string
+): boolean {
+  const rawFilter = String(paymentStatusPrn ?? '').trim();
+  if (!rawFilter || rawFilter.toLowerCase() === 'all') return true;
+  if (rawFilter.toLowerCase() === 'unset' || rawFilter.toLowerCase() === 'empty') {
+    return !normalizePrnPaymentStatus(rec?.payment_status_prn);
+  }
+  const target = normalizePrnPaymentStatus(rawFilter);
+  if (!target) return true;
+  return normalizePrnPaymentStatus(rec?.payment_status_prn) === target;
+}
+
 export function formatActivePeriodSummary(filters: {
   month?: string;
   year?: string | number;
@@ -398,11 +437,13 @@ export function formatActivePeriodSummary(filters: {
   dateTo?: string;
   mkOffice?: string;
   bankBranch?: string;
+  paymentStatusPrn?: string;
   search?: string;
 }): string {
   const parts: string[] = [];
   if (filters.mkOffice) parts.push(`MK Office: ${filters.mkOffice}`);
   if (filters.bankBranch) parts.push(`Bank Branch: ${filters.bankBranch}`);
+  if (filters.paymentStatusPrn) parts.push(`Payment status PRN: ${filters.paymentStatusPrn}`);
   if (filters.month) parts.push(`Month: ${filters.month}`);
   if (filters.year) parts.push(`Year: ${filters.year}`);
   if (filters.dateFrom && filters.dateTo) {

@@ -22,6 +22,8 @@ import {
 } from './mortgageAccessService';
 import { showCleanMessage } from '../utils/notification';
 import {
+  PRN_PAYMENT_STATUS_OPTIONS,
+  PrnPaymentStatus,
   derivePeriodFromInstructionDate,
   extractAvailableMortgageYears,
   extractDistinctBankBranches,
@@ -29,9 +31,14 @@ import {
   matchesBankBranchFilter,
   matchesMkOfficeFilter,
   matchesMortgagePeriodFilters,
+  matchesPaymentStatusPrnFilter,
   normalizeCanonicalMonthName,
+  normalizePrnPaymentStatus,
   parseInstructionIsoDate,
 } from '../utils/mortgagePeriod';
+
+export { PRN_PAYMENT_STATUS_OPTIONS, normalizePrnPaymentStatus };
+export type { PrnPaymentStatus };
 
 async function ensureFtbViewAuthorized(effectiveUser: any): Promise<boolean> {
   if (!effectiveUser) return false;
@@ -192,6 +199,7 @@ export interface FtbMortgageRecord {
   property_description: string;
   loan_amount: number;
   status: string;
+  payment_status_prn?: PrnPaymentStatus;
   stamp_duty: number;
   extra_copies: number;
   registration_fee: number;
@@ -386,6 +394,9 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     ).trim(),
     loan_amount: toNum(raw?.loan_amount ?? meta.loan_amount),
     status: normalizeFtbStatus(raw?.status ?? meta.status, Boolean(dateOfReturn)),
+    payment_status_prn: normalizePrnPaymentStatus(
+      raw?.payment_status_prn ?? meta.payment_status_prn
+    ),
     stamp_duty: stampDuty,
     extra_copies: extraCopies,
     registration_fee: registrationFee,
@@ -426,6 +437,7 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
     property_description: norm.property_description,
     loan_amount: norm.loan_amount,
     status: norm.status,
+    payment_status_prn: norm.payment_status_prn || '',
     stamp_duty: norm.stamp_duty,
     extra_copies: norm.extra_copies,
     registration_fee: norm.registration_fee,
@@ -630,6 +642,7 @@ export const FtbMortgageService = {
       dateTo?: string;
       mkOffice?: string;
       bankBranch?: string;
+      paymentStatusPrn?: string;
       branchId?: string;
       branchName?: string;
       forceRefresh?: boolean;
@@ -658,6 +671,7 @@ export const FtbMortgageService = {
     const dateToFilter = parseInstructionIsoDate(options?.dateTo);
     const mkOfficeFilter = String(options?.mkOffice || '').trim();
     const bankBranchFilter = String(options?.bankBranch || '').trim();
+    const paymentStatusPrnFilter = String(options?.paymentStatusPrn || '').trim();
     const hasFilter = Boolean(
       searchQ ||
         monthFilter ||
@@ -665,9 +679,10 @@ export const FtbMortgageService = {
         dateFromFilter ||
         dateToFilter ||
         mkOfficeFilter ||
-        bankBranchFilter
+        bankBranchFilter ||
+        paymentStatusPrnFilter
     );
-    const cacheKey = `ftb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}`;
+    const cacheKey = `ftb:mortgages:page:${activeUserKey}:${options?.branchId || 'all'}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}:${paymentStatusPrnFilter.toLowerCase()}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -712,6 +727,7 @@ export const FtbMortgageService = {
             if (dateToFilter) params.set('dateTo', dateToFilter);
             if (mkOfficeFilter) params.set('mkOffice', mkOfficeFilter);
             if (bankBranchFilter) params.set('bankBranch', bankBranchFilter);
+            if (paymentStatusPrnFilter) params.set('paymentStatusPrn', paymentStatusPrnFilter);
             const res = await fetch(`${FTB_MORTGAGES_API_BASE}?${params.toString()}`, {
               headers: authHeaders,
             });
@@ -788,6 +804,12 @@ export const FtbMortgageService = {
             if (bankBranchFilter && !matchesBankBranchFilter(rec, bankBranchFilter)) {
               return false;
             }
+            if (
+              paymentStatusPrnFilter &&
+              !matchesPaymentStatusPrnFilter(rec, paymentStatusPrnFilter)
+            ) {
+              return false;
+            }
             if (!qLower) return true;
             const normalizedPrns = splitFtbPrns(rec.prn).join(' ').toLowerCase();
             return (
@@ -797,7 +819,8 @@ export const FtbMortgageService = {
               String(rec.bank_branch_station || '').toLowerCase().includes(qLower) ||
               String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
               String(rec.property_description || '').toLowerCase().includes(qLower) ||
-              String(rec.status || '').toLowerCase().includes(qLower)
+              String(rec.status || '').toLowerCase().includes(qLower) ||
+              String(rec.payment_status_prn || '').toLowerCase().includes(qLower)
             );
           });
           const totalLoan = filtered.reduce(
@@ -962,6 +985,7 @@ export const FtbMortgageService = {
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
       status: normalizeFtbStatus(payload?.status, Boolean(payload?.date_of_return)),
+      payment_status_prn: normalizePrnPaymentStatus(payload?.payment_status_prn),
       month_sheet: derivedPeriod.month_sheet,
       record_year: derivedPeriod.record_year || new Date().getFullYear(),
       created_at: payload?.created_at || new Date().toISOString(),
@@ -1300,6 +1324,7 @@ export const FtbMortgageService = {
         branch_name: resolvedBranchName,
         firm_branch_station: String(raw.firm_branch_station || resolvedBranchName).trim(),
         status: normalizeFtbStatus(raw.status, Boolean(raw.date_of_return)),
+        payment_status_prn: normalizePrnPaymentStatus(raw.payment_status_prn),
         month_sheet: derivedRowPeriod.month_sheet,
         record_year: derivedRowPeriod.record_year || new Date().getFullYear(),
       };

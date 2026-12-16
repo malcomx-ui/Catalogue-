@@ -16,6 +16,7 @@ import {
   FTB_BANK_NAME,
   FTB_MORTGAGES_COLLECTION,
   normalizeFtbStatus,
+  normalizePrnPaymentStatus,
   validateFtbRequiredFields,
   splitFtbPrns,
 } from '../../../services/ftbMortgageService';
@@ -369,8 +370,8 @@ function extractFtbRecordsFromSheets(
       const transport = cleanFloat(getVal(['Transport', 'transport', 'Logistics'], ['transport']));
 
       const rawTotalDisb = getVal(
-        ['Total Disbursements', '13. Total Disbursements', 'total_disbursements', 'Total Disb', 'Disbursements'],
-        ['disbursement']
+        ['Total Disbursements', '13. Total Disbursements', 'total_disbursements', 'Total Disb'],
+        ['total disbursement', 'total_disbursement']
       );
       const computedDisb = stampDuty + extraCopies + registrationFee + otherFees + bankCharges + transport;
       const totalDisbursements = rawTotalDisb !== null ? cleanFloat(rawTotalDisb) : computedDisb;
@@ -389,7 +390,10 @@ function extractFtbRecordsFromSheets(
       const grandTotal = rawGrandTotal !== null ? cleanFloat(rawGrandTotal) : computedGrand;
 
       const dateOfPayment = parseExcelDate(
-        getVal(['Date of Payment', '17. Date of Payment', 'date_of_payment', 'Payment Date', 'Date Paid'], ['payment'])
+        getVal(
+          ['Date of Payment', '17. Date of Payment', 'date_of_payment', 'Payment Date', 'Date Paid'],
+          ['date of payment', 'payment date', 'date paid']
+        )
       );
       const dateOfReturn = parseExcelDate(
         getVal(['Date of Return', '18. Date of Return', 'date_of_return', 'Return Date', 'Date Returned'], ['return'])
@@ -397,8 +401,24 @@ function extractFtbRecordsFromSheets(
       const rawComments = getVal(['Comments', '19. Comments', 'comments', 'Comment', 'Remarks', 'Notes'], ['comment', 'remark', 'note']);
       const comments = rawComments ? String(rawComments).trim() : '';
 
-      const rawStatus = getVal(['File Status', 'Status', 'status', 'Registration Status', 'Mortgage Status'], ['status']);
+      const rawStatus = getVal(
+        ['File Status', 'Status', 'status', 'Registration Status', 'Mortgage Status'],
+        ['file status', 'registration status', 'mortgage status']
+      );
       const status = normalizeFtbStatus(rawStatus, Boolean(dateOfReturn));
+
+      const rawPaymentStatusPrn = getVal(
+        [
+          'Payment status PRN',
+          'Payment Status PRN',
+          'PRN Payment Status',
+          'Payment Status (PRN)',
+          'PRN Status',
+          'payment_status_prn',
+        ],
+        ['payment status prn', 'prn payment status', 'prn status']
+      );
+      const paymentStatusPrn = normalizePrnPaymentStatus(rawPaymentStatusPrn);
 
       const rawYear = getVal(['Record Year', 'record_year', 'Year'], []);
       const rawMonth = getVal(['Month Sheet', 'month_sheet', 'Month'], []);
@@ -434,6 +454,7 @@ function extractFtbRecordsFromSheets(
         property_description: propertyDescription,
         loan_amount: loanAmount,
         status,
+        payment_status_prn: paymentStatusPrn,
         stamp_duty: stampDuty,
         extra_copies: extraCopies,
         registration_fee: registrationFee,
@@ -906,7 +927,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                   {fileName || 'Click to choose or drag & drop an FTB .xlsx, .xls, or .csv file'}
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 text-center">
-                  Maps Date of Instruction, PRN *, Borrower Name *, Bank Branch, Property Description, Loan Amount, Disbursements, Legal Fees, 18% VAT, Grand Total, Dates &amp; Comments
+                  Maps Date of Instruction, PRN *, Borrower Name *, Bank Branch, Property Description, Loan Amount, Disbursements, Legal Fees, 18% VAT, Grand Total, Payment status PRN, Dates &amp; Comments
                 </span>
                 <input
                   type="file"
@@ -1012,6 +1033,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Client / Borrower Name *</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[135px]">PRN *</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[100px]">Status</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">Payment status PRN</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">Bank Branch</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">MK Firm Branch</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[180px]">Property Description</th>
@@ -1086,6 +1108,9 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[130px]">
                                 {rec.status}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[135px]">
+                                {rec.payment_status_prn || '-'}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top whitespace-normal break-words max-w-[160px]">
                                 {rec.bank_branch_station || '-'}
