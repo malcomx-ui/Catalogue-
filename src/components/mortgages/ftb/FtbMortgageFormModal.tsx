@@ -25,6 +25,7 @@ import {
   derivePeriodFromInstructionDate,
   mergeDistinctBankBranches,
 } from '../../../utils/mortgagePeriod';
+import { formatMortgageDuplicateMessage } from '../../../utils/mortgageDuplicate';
 import {
   DEFAULT_FIRM_BRANCHES,
   canUserAccessMortgageBank,
@@ -432,6 +433,23 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
     };
 
     try {
+      const duplicateMatch = await FtbMortgageService.checkFtbDuplicate(
+        payload,
+        effectiveUser,
+        isEditMode ? initialRecord.id : null
+      );
+      if (duplicateMatch) {
+        const dupMsg = formatMortgageDuplicateMessage(duplicateMatch, 'Finance Trust Bank (FTB)');
+        setFieldErrors(
+          duplicateMatch.matchType === 'prn'
+            ? { prn: 'This PRN already exists in Finance Trust Bank.' }
+            : { borrower_name: 'A matching record for this borrower and date already exists.' }
+        );
+        setErrorMessage(dupMsg);
+        showCleanMessage(dupMsg, 'warning');
+        return;
+      }
+
       const res = isEditMode
         ? await FtbMortgageService.updateFtbMortgage(
             initialRecord.id,
@@ -442,6 +460,13 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
         : await FtbMortgageService.insertFtbMortgage(payload, effectiveUser);
 
       if (!res.success) {
+        if (res.isDuplicate && res.duplicateMatch) {
+          setFieldErrors(
+            res.duplicateMatch.matchType === 'prn'
+              ? { prn: 'This PRN already exists in Finance Trust Bank.' }
+              : { borrower_name: 'A matching record for this borrower and date already exists.' }
+          );
+        }
         setErrorMessage(res.error || 'Failed to save Finance Trust mortgage record.');
         return;
       }

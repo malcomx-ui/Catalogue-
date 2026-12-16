@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   OpbMortgageService,
+  OpbMortgageRecord,
   OPB_BANK_NAME,
   OPB_MORTGAGES_COLLECTION,
   normalizeOpbTypeOfMortgage,
@@ -21,6 +22,10 @@ import {
   validateOpbRequiredFields,
   splitOpbPrns,
 } from '../../../services/opbMortgageService';
+import {
+  createMortgageDuplicateIndex,
+  MortgageDuplicateMatch,
+} from '../../../utils/mortgageDuplicate';
 import { DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
 import {
   derivePeriodFromInstructionDate,
@@ -661,7 +666,30 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [existingRecords, setExistingRecords] = useState<OpbMortgageRecord[]>([]);
+  const [loadingExistingRecords, setLoadingExistingRecords] = useState<boolean>(false);
   const loadedInitialFileRef = useRef<File | null>(null);
+
+  useEffect(() => {
+    if (!canImportMortgages) return;
+    let cancelled = false;
+    setLoadingExistingRecords(true);
+    OpbMortgageService.fetchOpbMortgages(effectiveUser)
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) {
+          setExistingRecords(rows);
+        }
+      })
+      .catch((err) => {
+        console.warn('[OpbImportExcelModal] Unable to preload existing OPB records for duplicate check:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingExistingRecords(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canImportMortgages, effectiveUser]);
 
   const assignedLawyerName = String(currentUser?.name || effectiveUser?.name || '').trim();
   const assignedLawyerId =
@@ -713,9 +741,12 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     return { sourceRowsWithSlash, totalExpandedRecords };
   }, [parsedRecords]);
 
-  const { validRecords, invalidRecords } = useMemo(() => {
+  const { validRecords, invalidRecords, duplicateRecords } = useMemo(() => {
     const valid: any[] = [];
     const invalid: Array<{ record: any; rowNum: number; missing: string[] }> = [];
+    const duplicates: Array<{ record: any; rowNum: number; match: MortgageDuplicateMatch }> = [];
+    const dupIndex = createMortgageDuplicateIndex(existingRecords);
+
     parsedRecords.forEach((rec, idx) => {
       const rowNum = Number(rec?._sourceRowNumber || idx + 1);
       const check = validateOpbRequiredFields(rec);
@@ -723,27 +754,54 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
         const missing: string[] = [];
         if (check.fieldErrors.borrower_name) missing.push('Borrower Name');
         invalid.push({ record: rec, rowNum, missing });
-      } else {
-        valid.push(rec);
+        return;
       }
+
+      const duplicateMatch = dupIndex.findDuplicate(rec);
+      if (duplicateMatch) {
+        duplicates.push({ record: rec, rowNum, match: duplicateMatch });
+        return;
+      }
+
+      valid.push(rec);
+      dupIndex.add(rec, { source: 'upload', rowNumber: rowNum });
     });
-    return { validRecords: valid, invalidRecords: invalid };
-  }, [parsedRecords]);
+
+    return { validRecords: valid, invalidRecords: invalid, duplicateRecords: duplicates };
+  }, [parsedRecords, existingRecords]);
+
+  const duplicateBreakdown = useMemo(() => {
+    let inRegister = 0;
+    let inFile = 0;
+    duplicateRecords.forEach((item) => {
+      if (item.match.source === 'register') inRegister += 1;
+      else inFile += 1;
+    });
+    return { inRegister, inFile };
+  }, [duplicateRecords]);
 
   const previewRows = useMemo(() => {
-    const invalidPreview = invalidRecords.slice(0, 4).map((item) => ({
+    const invalidPreview = invalidRecords.slice(0, 3).map((item) => ({
       rec: item.record,
       rowNum: item.rowNum,
       missing: item.missing,
+      duplicateMatch: null as MortgageDuplicateMatch | null,
     }));
-    const remainingSlots = Math.max(0, 8 - invalidPreview.length);
+    const duplicatePreview = duplicateRecords.slice(0, 3).map((item) => ({
+      rec: item.record,
+      rowNum: item.rowNum,
+      missing: [] as string[],
+      duplicateMatch: item.match as MortgageDuplicateMatch | null,
+    }));
+    const remainingSlots = Math.max(0, 8 - invalidPreview.length - duplicatePreview.length);
     const validPreview = validRecords.slice(0, remainingSlots).map((rec, idx) => ({
       rec,
       rowNum: Number(rec?._sourceRowNumber || idx + 1),
       missing: [] as string[],
+      duplicateMatch: null as MortgageDuplicateMatch | null,
     }));
-    return [...invalidPreview, ...validPreview];
-  }, [validRecords, invalidRecords]);
+    return [...invalidPreview, ...duplicatePreview, ...validPreview];
+  }, [validRecords, invalidRecords, duplicateRecords]);
 
   const handleFileLoad = useCallback(
     async (file: File) => {
@@ -830,10 +888,25 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       return;
     }
 
+    if (loadingExistingRecords) {
+      setErrorMsg('Still checking existing Opportunity Bank records for duplicates. Please wait a moment and try again.');
+      return;
+    }
+
     if (validRecords.length === 0) {
-      setErrorMsg(
-        `Cannot import: all ${invalidRecords.length} detected row(s) are missing a required Borrower Name. Please update that column and re-upload.`
-      );
+      if (duplicateRecords.length > 0 && invalidRecords.length === 0) {
+        setErrorMsg(
+          `All ${duplicateRecords.length} detected row(s) are duplicates of existing Opportunity Bank records or duplicated in the file and cannot be imported again.`
+        );
+      } else if (duplicateRecords.length > 0 && invalidRecords.length > 0) {
+        setErrorMsg(
+          `Cannot import: ${duplicateRecords.length} row(s) are duplicates and ${invalidRecords.length} row(s) are missing a required Borrower Name. No new valid records remain to import.`
+        );
+      } else {
+        setErrorMsg(
+          `Cannot import: all ${invalidRecords.length} detected row(s) are missing a required Borrower Name. Please update that column and re-upload.`
+        );
+      }
       return;
     }
 
@@ -849,10 +922,13 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
         currentUser,
         userPermissions
       );
+      const totalSkippedDupes = duplicateRecords.length + Number(result.skippedDuplicateCount || 0);
+      const skippedDupesNote =
+        totalSkippedDupes > 0 ? ` (${totalSkippedDupes} duplicate row(s) skipped)` : '';
 
       if (result.success && result.cloudSaved && !result.failedCount) {
         setSuccessMsg(
-          `Successfully imported and synced ${result.count} Opportunity Bank record(s) to ${OPB_MORTGAGES_COLLECTION} (periods derived from Date of Instruction).`
+          `Successfully imported and synced ${result.count} Opportunity Bank record(s) to ${OPB_MORTGAGES_COLLECTION}${skippedDupesNote}.`
         );
         setTimeout(() => {
           onSuccess({
@@ -872,7 +948,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
           result.failedCount && result.failedCount > 0
             ? `Saved ${result.count} of ${result.totalAttempted || validRecords.length} record(s), with ${result.failedCount} sync issue(s).${failedSample ? ` ${failedSample}` : ''}`
             : result.cloudError || 'Records saved to the firm register; central sync notice reported.';
-        setSuccessMsg(`Saved ${result.count} Opportunity Bank record(s).`);
+        setSuccessMsg(`Saved ${result.count} Opportunity Bank record(s)${skippedDupesNote}.`);
         setErrorMsg(warningText);
         onSuccess({
           count: result.count,
@@ -1066,6 +1142,9 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                   <div>
                     <span className="font-bold text-slate-800 dark:text-slate-100 block tabular-nums">
                       OPB Preview ({validRecords.length} valid
+                      {duplicateRecords.length > 0
+                        ? `, ${duplicateRecords.length} duplicate${duplicateRecords.length === 1 ? '' : 's'} skipped`
+                        : ''}
                       {invalidRecords.length > 0 ? `, ${invalidRecords.length} incomplete` : ''} of{' '}
                       {parsedRecords.length} rows)
                     </span>
@@ -1123,6 +1202,31 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                   </div>
                 )}
 
+                {duplicateRecords.length > 0 && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">
+                        {duplicateRecords.length} duplicate row(s) detected and will be skipped automatically
+                        {duplicateBreakdown.inRegister > 0 && duplicateBreakdown.inFile > 0
+                          ? ` (${duplicateBreakdown.inRegister} already in register, ${duplicateBreakdown.inFile} duplicated within file)`
+                          : duplicateBreakdown.inRegister > 0
+                            ? ` (already exist in ${OPB_MORTGAGES_COLLECTION})`
+                            : ' (duplicated within this spreadsheet)'}
+                        .
+                      </div>
+                      <div className="text-[11px] opacity-90">
+                        Skipped rows (e.g.{' '}
+                        {duplicateRecords
+                          .slice(0, 3)
+                          .map((item) => `Row ${item.rowNum}: ${item.match.shortLabel}`)
+                          .join('; ')}
+                        {duplicateRecords.length > 3 ? ` + ${duplicateRecords.length - 3} more` : ''}) are highlighted in amber below. Existing records remain intact.
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {invalidRecords.length > 0 && (
                   <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5">
                     <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
@@ -1168,8 +1272,9 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
-                        {previewRows.map(({ rec, rowNum, missing }, i) => {
+                        {previewRows.map(({ rec, rowNum, missing, duplicateMatch }, i) => {
                           const isInvalidRow = missing.length > 0;
+                          const isDuplicateRow = Boolean(duplicateMatch);
                           const missingName = !String(rec.borrower_name || '').trim();
                           const prnParts = splitOpbPrns(rec.prn);
                           const missingPrn = prnParts.length === 0;
@@ -1183,7 +1288,9 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                               className={`divide-x divide-slate-100/70 dark:divide-slate-800/70 ${
                                 isInvalidRow
                                   ? 'bg-rose-50/70 dark:bg-rose-950/30'
-                                  : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
+                                  : isDuplicateRow
+                                    ? 'bg-amber-50/70 dark:bg-amber-950/30'
+                                    : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
                               }`}
                             >
                               <td className="py-2.5 px-3 text-right align-top font-mono tabular-nums text-slate-500 whitespace-nowrap">
@@ -1204,10 +1311,20 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                                 className={`py-2.5 px-3.5 text-left align-top font-semibold whitespace-normal break-words max-w-[220px] ${
                                   missingName
                                     ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40'
-                                    : 'text-slate-900 dark:text-slate-100'
+                                    : isDuplicateRow
+                                      ? 'text-amber-900 dark:text-amber-200'
+                                      : 'text-slate-900 dark:text-slate-100'
                                 }`}
                               >
                                 {missingName ? 'Missing Borrower Name' : rec.borrower_name}
+                                {duplicateMatch && (
+                                  <span
+                                    title={duplicateMatch.reason}
+                                    className="block mt-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                  >
+                                    {duplicateMatch.shortLabel}
+                                  </span>
+                                )}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[180px]">
                                 {missingPrn ? (
@@ -1292,18 +1409,20 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={importing || validRecords.length === 0}
+                disabled={importing || loadingExistingRecords || validRecords.length === 0}
                 className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold shadow-xs disabled:opacity-50 transition flex items-center gap-1.5"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>
                   {importing
                     ? 'Importing OPB Records...'
-                    : validRecords.length > 0
-                      ? invalidRecords.length > 0
-                        ? `Import ${validRecords.length} Valid OPB Records (${invalidRecords.length} Skipped)`
-                        : `Import ${validRecords.length} OPB Records`
-                      : 'Import Excel Data'}
+                    : loadingExistingRecords && sheets.length > 0
+                      ? 'Checking Existing Records...'
+                      : validRecords.length > 0
+                        ? invalidRecords.length + duplicateRecords.length > 0
+                          ? `Import ${validRecords.length} Valid OPB Records (${invalidRecords.length + duplicateRecords.length} Skipped)`
+                          : `Import ${validRecords.length} OPB Records`
+                        : 'Import Excel Data'}
                 </span>
               </button>
             </div>

@@ -42,6 +42,12 @@ import {
   normalizePrnPaymentStatus,
   parseInstructionIsoDate,
 } from '../utils/mortgagePeriod';
+import {
+  MortgageDuplicateMatch,
+  createMortgageDuplicateIndex,
+  findMortgageDuplicate,
+  formatMortgageDuplicateMessage,
+} from '../utils/mortgageDuplicate';
 
 export { PRN_PAYMENT_STATUS_OPTIONS, normalizePrnPaymentStatus, extractRecordPrnStatus };
 export type { PrnPaymentStatus };
@@ -1044,6 +1050,21 @@ export const FtbMortgageService = {
     return local ? normalizeFtbRecord(local) : null;
   },
 
+  async checkFtbDuplicate(
+    candidate: Record<string, any>,
+    userProfile?: any,
+    excludeId?: string | null
+  ): Promise<MortgageDuplicateMatch | null> {
+    const effectiveUser = getEffectiveUser(userProfile);
+    let existing: FtbMortgageRecord[] = [];
+    try {
+      existing = await this.fetchFtbMortgages(effectiveUser);
+    } catch {
+      existing = readLocalFtbMortgages().map(normalizeFtbRecord);
+    }
+    return findMortgageDuplicate(candidate, existing, excludeId);
+  },
+
   async insertFtbMortgage(
     payload: Record<string, any>,
     userProfile?: any
@@ -1051,6 +1072,8 @@ export const FtbMortgageService = {
     success: boolean;
     data?: FtbMortgageRecord;
     error?: string;
+    isDuplicate?: boolean;
+    duplicateMatch?: MortgageDuplicateMatch;
     cloudSaved?: boolean;
     localSaved?: boolean;
     cloudError?: string;
@@ -1107,6 +1130,17 @@ export const FtbMortgageService = {
       created_at: payload?.created_at || new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
+
+    const duplicateMatch = await this.checkFtbDuplicate(prepared, effectiveUser, null);
+    if (duplicateMatch) {
+      const msg = formatMortgageDuplicateMessage(duplicateMatch, 'Finance Trust Bank (FTB)');
+      return {
+        success: false,
+        isDuplicate: true,
+        duplicateMatch,
+        error: msg,
+      };
+    }
 
     let savedRecord: FtbMortgageRecord | null = null;
     let cloudSaved = false;
@@ -1196,6 +1230,8 @@ export const FtbMortgageService = {
     success: boolean;
     data?: FtbMortgageRecord;
     error?: string;
+    isDuplicate?: boolean;
+    duplicateMatch?: MortgageDuplicateMatch;
     cloudSaved?: boolean;
     cloudError?: string;
   }> {
@@ -1236,6 +1272,17 @@ export const FtbMortgageService = {
     const validation = validateFtbRequiredFields(merged);
     if (validation.errors.length > 0) {
       return { success: false, error: validation.errors.join(' ') };
+    }
+
+    const duplicateMatch = await this.checkFtbDuplicate(merged, effectiveUser, id);
+    if (duplicateMatch) {
+      const msg = formatMortgageDuplicateMessage(duplicateMatch, 'Finance Trust Bank (FTB)');
+      return {
+        success: false,
+        isDuplicate: true,
+        duplicateMatch,
+        error: msg,
+      };
     }
 
     let updatedRecord: FtbMortgageRecord | null = null;
@@ -1373,6 +1420,8 @@ export const FtbMortgageService = {
     success: boolean;
     count: number;
     totalAttempted?: number;
+    skippedDuplicateCount?: number;
+    skippedDuplicates?: Array<{ rowIndex: number; clientName: string; reason: string }>;
     error?: string;
     cloudSaved?: boolean;
     cloudSavedCount?: number;
@@ -1419,6 +1468,15 @@ export const FtbMortgageService = {
     }
 
     const userBranchMeta = resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName);
+    let existingRegisterRecords: FtbMortgageRecord[] = [];
+    try {
+      existingRegisterRecords = await this.fetchFtbMortgages(effectiveUser);
+    } catch {
+      existingRegisterRecords = readLocalFtbMortgages().map(normalizeFtbRecord);
+    }
+    const duplicateIndex = createMortgageDuplicateIndex(existingRegisterRecords);
+    const skippedDuplicates: Array<{ rowIndex: number; clientName: string; reason: string }> = [];
+
     const batchPayloads: any[] = [];
     let directSavedCount = 0;
     let firstError: string | undefined;
@@ -1481,6 +1539,16 @@ export const FtbMortgageService = {
         });
         continue;
       }
+      const dupMatch = duplicateIndex.findDuplicate(prepared);
+      if (dupMatch) {
+        skippedDuplicates.push({
+          rowIndex,
+          clientName: resolvedBorrower || `Row ${rowIndex}`,
+          reason: dupMatch.reason,
+        });
+        continue;
+      }
+      duplicateIndex.add(prepared, { source: 'upload', rowNumber: rowIndex });
       if (directCloudBlockedError) {
         directFailed.push({
           rowIndex,
@@ -1588,17 +1656,37 @@ export const FtbMortgageService = {
       }
     }
 
+    const nonDuplicateAttempted = Math.max(0, expandedRecords.length - skippedDuplicates.length);
     const totalCloudSaved = Math.max(directSavedCount, serverSavedCount);
     const totalEffectiveSaved = totalCloudSaved > 0 ? totalCloudSaved : serverOk ? persistedRecords.length : 0;
     const failedRows = serverOk
       ? [...clientValidationFailed, ...serverErrors]
       : directFailed;
-    const fullySaved = totalCloudSaved >= expandedRecords.length && failedRows.length === 0;
+    const fullySaved =
+      nonDuplicateAttempted > 0 &&
+      totalCloudSaved >= nonDuplicateAttempted &&
+      failedRows.length === 0;
 
     if (persistedRecords.length > 0) {
       upsertLocalFtbBatch(persistedRecords);
     }
     invalidateFtbMortgageCache();
+
+    if (nonDuplicateAttempted === 0 && skippedDuplicates.length > 0) {
+      const msg = `No new records imported: all ${skippedDuplicates.length} row(s) are duplicates of existing Finance Trust Bank records.`;
+      return {
+        success: false,
+        count: 0,
+        totalAttempted: expandedRecords.length,
+        skippedDuplicateCount: skippedDuplicates.length,
+        skippedDuplicates,
+        cloudSaved: false,
+        cloudSavedCount: 0,
+        failedCount: 0,
+        failedRows: [],
+        error: msg,
+      };
+    }
 
     if (totalEffectiveSaved === 0) {
       const msg = firstError || 'Failed to save Finance Trust records to ftb_mortgages.';
@@ -1606,9 +1694,11 @@ export const FtbMortgageService = {
         success: false,
         count: 0,
         totalAttempted: expandedRecords.length,
+        skippedDuplicateCount: skippedDuplicates.length,
+        skippedDuplicates,
         cloudSaved: false,
         cloudSavedCount: 0,
-        failedCount: failedRows.length || expandedRecords.length,
+        failedCount: failedRows.length || nonDuplicateAttempted,
         failedRows,
         cloudError: msg,
         error: msg,
@@ -1619,6 +1709,8 @@ export const FtbMortgageService = {
       success: true,
       count: totalEffectiveSaved,
       totalAttempted: expandedRecords.length,
+      skippedDuplicateCount: skippedDuplicates.length,
+      skippedDuplicates,
       cloudSaved: fullySaved,
       cloudSavedCount: totalCloudSaved,
       failedCount: failedRows.length,

@@ -28,6 +28,7 @@ import {
   derivePeriodFromInstructionDate,
   mergeDistinctBankBranches,
 } from '../../../utils/mortgagePeriod';
+import { formatMortgageDuplicateMessage } from '../../../utils/mortgageDuplicate';
 import {
   DEFAULT_FIRM_BRANCHES,
   canUserAccessMortgageBank,
@@ -468,6 +469,23 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
     };
 
     try {
+      const duplicateMatch = await OpbMortgageService.checkOpbDuplicate(
+        payload,
+        effectiveUser,
+        isEditMode ? initialRecord.id : null
+      );
+      if (duplicateMatch) {
+        const dupMsg = formatMortgageDuplicateMessage(duplicateMatch, 'Opportunity Bank (OPB)');
+        setFieldErrors(
+          duplicateMatch.matchType === 'prn'
+            ? { prn: 'This PRN already exists in Opportunity Bank.' }
+            : { borrower_name: 'A matching record for this borrower and date already exists.' }
+        );
+        setErrorMessage(dupMsg);
+        showCleanMessage(dupMsg, 'warning');
+        return;
+      }
+
       const res = isEditMode
         ? await OpbMortgageService.updateOpbMortgage(
             initialRecord.id,
@@ -478,6 +496,13 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
         : await OpbMortgageService.insertOpbMortgage(payload, effectiveUser);
 
       if (!res.success) {
+        if (res.isDuplicate && res.duplicateMatch) {
+          setFieldErrors(
+            res.duplicateMatch.matchType === 'prn'
+              ? { prn: 'This PRN already exists in Opportunity Bank.' }
+              : { borrower_name: 'A matching record for this borrower and date already exists.' }
+          );
+        }
         setErrorMessage(res.error || 'Failed to save Opportunity Bank mortgage record.');
         return;
       }
