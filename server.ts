@@ -6361,9 +6361,22 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
   const bankCharges = toServerFtbNum(raw?.bank_charges ?? meta.bank_charges);
   const transport = toServerFtbNum(raw?.transport ?? meta.transport);
   const computedDisb = stampDuty + extraCopies + registrationFee + otherFees + bankCharges + transport;
+  const hasRawTotalDisb =
+    raw?.total_disbursements !== undefined &&
+    raw?.total_disbursements !== null &&
+    raw?.total_disbursements !== '';
+  const hasMetaTotalDisb =
+    meta.total_disbursements !== undefined &&
+    meta.total_disbursements !== null &&
+    meta.total_disbursements !== '';
+  const explicitTotalDisb = hasRawTotalDisb
+    ? toServerFtbNum(raw.total_disbursements)
+    : hasMetaTotalDisb
+      ? toServerFtbNum(meta.total_disbursements)
+      : null;
   const totalDisbursements =
-    raw?.total_disbursements !== undefined || meta.total_disbursements !== undefined
-      ? toServerFtbNum(raw?.total_disbursements ?? meta.total_disbursements)
+    explicitTotalDisb !== null && (explicitTotalDisb > 0 || computedDisb === 0)
+      ? explicitTotalDisb
       : computedDisb;
   const legalFees = toServerFtbNum(raw?.legal_fees ?? meta.legal_fees);
   const vat18 =
@@ -7649,9 +7662,22 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
   const bankCharges = toServerOpbNum(raw?.bank_charges ?? meta.bank_charges);
   const transport = toServerOpbNum(raw?.transport ?? meta.transport);
   const computedDisb = stampDuty + extraCopies + registrationFee + otherFees + bankCharges + transport;
+  const hasRawTotalDisb =
+    raw?.total_disbursements !== undefined &&
+    raw?.total_disbursements !== null &&
+    raw?.total_disbursements !== '';
+  const hasMetaTotalDisb =
+    meta.total_disbursements !== undefined &&
+    meta.total_disbursements !== null &&
+    meta.total_disbursements !== '';
+  const explicitTotalDisb = hasRawTotalDisb
+    ? toServerOpbNum(raw.total_disbursements)
+    : hasMetaTotalDisb
+      ? toServerOpbNum(meta.total_disbursements)
+      : null;
   const totalDisbursements =
-    raw?.total_disbursements !== undefined || meta.total_disbursements !== undefined
-      ? toServerOpbNum(raw?.total_disbursements ?? meta.total_disbursements)
+    explicitTotalDisb !== null && (explicitTotalDisb > 0 || computedDisb === 0)
+      ? explicitTotalDisb
       : computedDisb;
   const legalFees = toServerOpbNum(raw?.legal_fees ?? meta.legal_fees);
   const vat18 =

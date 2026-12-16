@@ -400,12 +400,55 @@ function extractOpbRecordsFromSheets(
       );
       const transport = cleanFloat(getVal(['Transport', 'transport', 'Logistics'], ['transport']));
 
-      const rawTotalDisb = getVal(
-        ['Total Disbursements', '13. Total Disbursements', 'total_disbursements', 'Total Disb'],
-        ['total disbursement', 'total_disbursement']
+      let rawTotalDisb = getVal(
+        [
+          'Total Disbursements',
+          'Total Disbursements (UGX)',
+          'Total Disbursement',
+          'Total Disbursement (UGX)',
+          '13. Total Disbursements',
+          '13. Total Disbursements (UGX)',
+          'total_disbursements',
+          'total_disbursement',
+          'Total Disb',
+          'Total Disb.',
+          'Total Disb (UGX)',
+          'Disbursements Total',
+          'Disbursements',
+          'Disbursements (UGX)',
+          'Disbursement',
+          'Disbursement (UGX)',
+          'Statutory Disbursements',
+          'Registry Disbursements',
+        ],
+        ['total disbursement', 'total_disbursement', 'total disb']
       );
+      if (rawTotalDisb === null) {
+        const disbIdx = headers.findIndex((h) => {
+          if (!h || h.includes('other')) return false;
+          const spaced = h.replace(/_/g, ' ');
+          return (
+            spaced.includes('disbursement') ||
+            spaced === 'disb' ||
+            spaced === 'disb.' ||
+            spaced.startsWith('disb ')
+          );
+        });
+        if (
+          disbIdx !== -1 &&
+          row[disbIdx] !== undefined &&
+          row[disbIdx] !== null &&
+          String(row[disbIdx]).trim() !== ''
+        ) {
+          rawTotalDisb = row[disbIdx];
+        }
+      }
       const computedDisb = stampDuty + extraCopies + registrationFee + otherFees + bankCharges + transport;
-      const totalDisbursements = rawTotalDisb !== null ? cleanFloat(rawTotalDisb) : computedDisb;
+      const importedTotalDisb = rawTotalDisb !== null ? cleanFloat(rawTotalDisb) : null;
+      const totalDisbursements =
+        importedTotalDisb !== null && (importedTotalDisb > 0 || computedDisb === 0)
+          ? importedTotalDisb
+          : computedDisb;
 
       const legalFees = cleanFloat(
         getVal(['Legal Fees', '14. Legal Fees', '14. Legal Fees (UGX)', 'Legal Fee', 'legal_fees'], ['legal fee'])
@@ -421,7 +464,11 @@ function extractOpbRecordsFromSheets(
         ['grand total']
       );
       const computedGrand = totalDisbursements + legalFees + vat18;
-      const grandTotal = rawGrandTotal !== null ? cleanFloat(rawGrandTotal) : computedGrand;
+      const importedGrandTotal = rawGrandTotal !== null ? cleanFloat(rawGrandTotal) : null;
+      const grandTotal =
+        importedGrandTotal !== null && (importedGrandTotal > 0 || computedGrand === 0)
+          ? importedGrandTotal
+          : computedGrand;
 
       const amountPaid = cleanFloat(
         getVal(['Amount Paid', 'Amount Paid (UGX)', 'amount_paid', 'Paid Amount', 'Amount Settled'], ['amount paid'])
@@ -1000,7 +1047,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                   {fileName || 'Click to choose or drag & drop an OPB .xlsx, .xls, or .csv file'}
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 text-center">
-                  Maps Date of Instruction, PRN, Borrower Name *, Bank Branch, Property Description, Loan Amount, Type of mortgage, Disbursements, Legal Fees, 18% VAT, Grand Total, Amount Paid, Status of Payment, PRN Status, Dates &amp; Comments / Remarks
+                  Maps Date of Instruction, PRN, Borrower Name *, Bank Branch, Property Description, Loan Amount, Type of mortgage, Total Disbursements (with or without itemized breakdown), Legal Fees, 18% VAT, Grand Total, Amount Paid, Status of Payment, PRN Status, Dates &amp; Comments / Remarks
                 </span>
                 <input
                   type="file"
@@ -1110,7 +1157,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[180px]">Property Description</th>
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Loan Amount</th>
                           <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[145px]">Type of mortgage</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Disbursements</th>
+                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Total Disbursements</th>
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Legal Fees</th>
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">VAT 18%</th>
                           <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Grand Total</th>

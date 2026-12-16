@@ -376,9 +376,22 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
   const bankCharges = toNum(raw?.bank_charges ?? meta.bank_charges);
   const transport = toNum(raw?.transport ?? meta.transport);
   const computedDisb = stampDuty + extraCopies + registrationFee + otherFees + bankCharges + transport;
+  const hasRawTotalDisb =
+    raw?.total_disbursements !== undefined &&
+    raw?.total_disbursements !== null &&
+    raw?.total_disbursements !== '';
+  const hasMetaTotalDisb =
+    meta.total_disbursements !== undefined &&
+    meta.total_disbursements !== null &&
+    meta.total_disbursements !== '';
+  const explicitTotalDisb = hasRawTotalDisb
+    ? toNum(raw.total_disbursements)
+    : hasMetaTotalDisb
+      ? toNum(meta.total_disbursements)
+      : null;
   const totalDisbursements =
-    raw?.total_disbursements !== undefined || meta.total_disbursements !== undefined
-      ? toNum(raw?.total_disbursements ?? meta.total_disbursements)
+    explicitTotalDisb !== null && (explicitTotalDisb > 0 || computedDisb === 0)
+      ? explicitTotalDisb
       : computedDisb;
   const legalFees = toNum(raw?.legal_fees ?? meta.legal_fees);
   const vat18 =

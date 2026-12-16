@@ -269,7 +269,18 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
   const [manualDisbursements, setManualDisbursements] = useState<string>(() =>
     toNumericInputString(initialRecord?.total_disbursements)
   );
-  const [autoCalcDisbursements, setAutoCalcDisbursements] = useState<boolean>(true);
+  const [autoCalcDisbursements, setAutoCalcDisbursements] = useState<boolean>(() => {
+    if (!initialRecord?.id) return true;
+    const storedTotal = cleanFloat(initialRecord?.total_disbursements);
+    const itemizedSum =
+      cleanFloat(initialRecord?.stamp_duty) +
+      cleanFloat(initialRecord?.extra_copies) +
+      cleanFloat(initialRecord?.registration_fee) +
+      cleanFloat(initialRecord?.other_fees) +
+      cleanFloat(initialRecord?.bank_charges) +
+      cleanFloat(initialRecord?.transport);
+    return !(storedTotal > 0 && Math.abs(storedTotal - itemizedSum) > 0.001);
+  });
 
   // Section 3: Legal Fees, VAT 18%, Grand Total, Amount Paid & Status of Payment
   const [legalFees, setLegalFees] = useState<string>(() =>
@@ -278,11 +289,24 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
   const [manualVat, setManualVat] = useState<string>(() =>
     toNumericInputString(initialRecord?.vat_18)
   );
-  const [autoCalcVat, setAutoCalcVat] = useState<boolean>(true);
+  const [autoCalcVat, setAutoCalcVat] = useState<boolean>(() => {
+    if (!initialRecord?.id) return true;
+    const storedVat = cleanFloat(initialRecord?.vat_18);
+    const expectedVat = Math.round(cleanFloat(initialRecord?.legal_fees) * 0.18);
+    return !(storedVat > 0 && Math.abs(storedVat - expectedVat) > 0.001);
+  });
   const [manualGrandTotal, setManualGrandTotal] = useState<string>(() =>
     toNumericInputString(initialRecord?.grand_total)
   );
-  const [autoCalcGrandTotal, setAutoCalcGrandTotal] = useState<boolean>(true);
+  const [autoCalcGrandTotal, setAutoCalcGrandTotal] = useState<boolean>(() => {
+    if (!initialRecord?.id) return true;
+    const storedGrand = cleanFloat(initialRecord?.grand_total);
+    const expectedGrand =
+      cleanFloat(initialRecord?.total_disbursements) +
+      cleanFloat(initialRecord?.legal_fees) +
+      cleanFloat(initialRecord?.vat_18);
+    return !(storedGrand > 0 && Math.abs(storedGrand - expectedGrand) > 0.001);
+  });
   const [amountPaid, setAmountPaid] = useState<string>(() =>
     toNumericInputString(initialRecord?.amount_paid)
   );
@@ -889,7 +913,13 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                   <input
                     type="checkbox"
                     checked={autoCalcDisbursements}
-                    onChange={(e) => setAutoCalcDisbursements(e.target.checked)}
+                    onChange={(e) => {
+                      const nextChecked = e.target.checked;
+                      if (!nextChecked && !manualDisbursements && calculatedDisbursements > 0) {
+                        setManualDisbursements(String(calculatedDisbursements));
+                      }
+                      setAutoCalcDisbursements(nextChecked);
+                    }}
                     className="rounded text-blue-600 focus:ring-blue-500"
                   />
                   <span>Auto-Sum Disbursements</span>
@@ -994,29 +1024,52 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between">
-                <span className="font-semibold text-slate-700 dark:text-slate-300">
-                  13. Total Disbursements:
-                </span>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    name="total_disbursements"
-                    min="0"
-                    step="any"
-                    disabled={autoCalcDisbursements}
-                    value={autoCalcDisbursements ? calculatedDisbursements : manualDisbursements}
-                    onChange={(e) => setManualDisbursements(e.target.value)}
-                    className={`w-36 text-right border rounded-lg px-3 py-1 font-mono tabular-nums font-bold ${
-                      autoCalcDisbursements
-                        ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-300'
-                        : 'bg-white dark:bg-slate-900 border-blue-400 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500'
-                    }`}
-                  />
-                  <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">
-                    UGX
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                    13. Total Disbursements:
                   </span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      name="total_disbursements"
+                      min="0"
+                      step="any"
+                      disabled={autoCalcDisbursements}
+                      value={autoCalcDisbursements ? calculatedDisbursements : manualDisbursements}
+                      onChange={(e) => setManualDisbursements(e.target.value)}
+                      className={`w-36 text-right border rounded-lg px-3 py-1 font-mono tabular-nums font-bold ${
+                        autoCalcDisbursements
+                          ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-300'
+                          : 'bg-white dark:bg-slate-900 border-blue-400 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500'
+                      }`}
+                    />
+                    <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">
+                      UGX
+                    </span>
+                  </div>
                 </div>
+                {!autoCalcDisbursements && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-400">
+                    <span>
+                      {calculatedDisbursements === 0 && cleanFloat(manualDisbursements) > 0
+                        ? 'Imported Total Disbursements preserved. Enter breakdown items above and enable Auto-Sum when ready.'
+                        : `Itemized breakdown sum: UGX ${calculatedDisbursements.toLocaleString()}`}
+                    </span>
+                    {calculatedDisbursements > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManualDisbursements(String(calculatedDisbursements));
+                          setAutoCalcDisbursements(true);
+                        }}
+                        className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 hover:bg-amber-200 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 font-semibold transition"
+                      >
+                        Apply Breakdown Sum
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
