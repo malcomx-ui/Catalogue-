@@ -20,7 +20,7 @@ import {
 } from '../lib/supabase';
 import {
   MortgageAccessService,
-  hasCachedMortgageViewAccess,
+  hasEffectiveMortgageBankAccess,
 } from './mortgageAccessService';
 import { showCleanMessage } from '../utils/notification';
 import {
@@ -45,9 +45,9 @@ export type { PrnPaymentStatus };
 async function ensureFtbViewAuthorized(effectiveUser: any): Promise<boolean> {
   if (!effectiveUser) return false;
   if (hasBuiltInMortgageViewAccess(effectiveUser)) return true;
-  if (hasCachedMortgageViewAccess(effectiveUser)) return true;
+  if (hasEffectiveMortgageBankAccess(effectiveUser, 'Finance Trust')) return true;
   const status = await MortgageAccessService.checkMyAccess(effectiveUser);
-  return Boolean(status.hasViewAccess);
+  return Boolean(status.hasViewAccess && status.approvedBanks.includes('Finance Trust'));
 }
 
 export const FTB_MORTGAGES_COLLECTION = 'ftb_mortgages';

@@ -14,8 +14,10 @@ import {
   MortgageAccessService,
   MortgageAccessRequestRecord,
   MORTGAGE_ACCESS_UPDATED_EVENT,
+  resolveEffectiveApprovedBanks,
+  canonicalizeMortgageBankName,
+  GrantableMortgageBank,
 } from '../../services/mortgageAccessService';
-import { DEFAULT_BANKS } from '../../services/mortgageService';
 import { showCleanMessage } from '../../utils/notification';
 import {
   canUserAccessMortgageBank,
@@ -44,13 +46,10 @@ export const MortgagesModule: React.FC = () => {
       ),
     [effectiveUser]
   );
-  const requestableBanks = useMemo(
-    () => DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b)),
-    [effectiveUser]
-  );
 
   const [checkingAccess, setCheckingAccess] = useState<boolean>(() => !hasBuiltInAccess);
   const [hasViewAccess, setHasViewAccess] = useState<boolean>(() => hasBuiltInAccess);
+  const [grantedBanks, setGrantedBanks] = useState<GrantableMortgageBank[]>([]);
   const [latestRequest, setLatestRequest] = useState<MortgageAccessRequestRecord | null>(null);
   const [requestedBank, setRequestedBank] = useState<string>('');
   const [requestedFile, setRequestedFile] = useState<string>('');
@@ -63,6 +62,7 @@ export const MortgagesModule: React.FC = () => {
     async (forceRefresh = false) => {
       if (hasBuiltInMortgageViewAccess(effectiveUser)) {
         setHasViewAccess(true);
+        setGrantedBanks([]);
         setCheckingAccess(false);
         return;
       }
@@ -73,9 +73,14 @@ export const MortgagesModule: React.FC = () => {
       }
       try {
         const res = await MortgageAccessService.checkMyAccess(effectiveUser, forceRefresh);
-        setHasViewAccess(res.hasViewAccess);
+        const resolvedBanks = res.hasViewAccess
+          ? res.approvedBanks || resolveEffectiveApprovedBanks(res.latestRequest)
+          : [];
+        setGrantedBanks(resolvedBanks);
+        setHasViewAccess(Boolean(res.hasViewAccess && resolvedBanks.length > 0));
         setLatestRequest(res.latestRequest || null);
       } catch {
+        setGrantedBanks([]);
         setHasViewAccess(false);
       } finally {
         setCheckingAccess(false);
@@ -87,6 +92,7 @@ export const MortgagesModule: React.FC = () => {
 
   useEffect(() => {
     setHasViewAccess(hasBuiltInAccess);
+    setGrantedBanks([]);
     setCheckingAccess(!hasBuiltInAccess);
     appliedGrantedBankRef.current = '';
     if (!hasBuiltInAccess) {
@@ -96,14 +102,12 @@ export const MortgagesModule: React.FC = () => {
 
   useEffect(() => {
     if (latestRequest?.requested_bank && !requestedBank) {
-      if (requestableBanks.includes(latestRequest.requested_bank)) {
-        setRequestedBank(latestRequest.requested_bank);
-      }
+      setRequestedBank(latestRequest.requested_bank);
     }
     if (latestRequest?.requested_file && !requestedFile) {
       setRequestedFile(latestRequest.requested_file);
     }
-  }, [latestRequest?.id, latestRequest?.requested_bank, latestRequest?.requested_file, requestableBanks]);
+  }, [latestRequest?.id, latestRequest?.requested_bank, latestRequest?.requested_file]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -114,22 +118,39 @@ export const MortgagesModule: React.FC = () => {
     return () => window.removeEventListener(MORTGAGE_ACCESS_UPDATED_EVENT, onUpdated);
   }, [checkAccess]);
 
-  const defaultAllowedBank = useMemo(
-    () => getDefaultMortgageBankForUser(effectiveUser),
-    [effectiveUser]
+  const defaultAllowedBank = useMemo(() => {
+    if (!hasBuiltInAccess && grantedBanks.length > 0) {
+      return grantedBanks[0];
+    }
+    return getDefaultMortgageBankForUser(effectiveUser);
+  }, [effectiveUser, hasBuiltInAccess, grantedBanks]);
+
+  const isSelectedBankAllowedForViewer = useCallback(
+    (bank?: string | null): boolean => {
+      if (!bank) return false;
+      if (canSeeRestrictedBanks) return true;
+      if (hasBuiltInAccess) {
+        return canUserAccessMortgageBank(effectiveUser, bank);
+      }
+      const canonical = canonicalizeMortgageBankName(bank);
+      return Boolean(canonical && grantedBanks.includes(canonical));
+    },
+    [canSeeRestrictedBanks, hasBuiltInAccess, effectiveUser, grantedBanks]
   );
 
   useEffect(() => {
     if (!hasViewAccess) return;
-    if (
-      !hasBuiltInAccess &&
-      latestRequest?.status === 'Approved' &&
-      latestRequest?.requested_bank &&
-      appliedGrantedBankRef.current !== latestRequest.id &&
-      canUserAccessMortgageBank(effectiveUser, latestRequest.requested_bank)
-    ) {
-      appliedGrantedBankRef.current = latestRequest.id;
-      setSelectedMortgageBank(latestRequest.requested_bank);
+    if (!hasBuiltInAccess && grantedBanks.length > 0) {
+      const selectedCanonical = canonicalizeMortgageBankName(selectedMortgageBank);
+      const grantKey = `${latestRequest?.id || ''}:${grantedBanks.join(',')}`;
+      if (!selectedCanonical || !grantedBanks.includes(selectedCanonical)) {
+        appliedGrantedBankRef.current = grantKey;
+        setSelectedMortgageBank(grantedBanks[0]);
+        return;
+      }
+      if (appliedGrantedBankRef.current !== grantKey) {
+        appliedGrantedBankRef.current = grantKey;
+      }
       return;
     }
     if (!selectedMortgageBank || !canUserAccessMortgageBank(effectiveUser, selectedMortgageBank)) {
@@ -138,9 +159,8 @@ export const MortgagesModule: React.FC = () => {
   }, [
     hasViewAccess,
     hasBuiltInAccess,
+    grantedBanks,
     latestRequest?.id,
-    latestRequest?.status,
-    latestRequest?.requested_bank,
     selectedMortgageBank,
     effectiveUser,
     defaultAllowedBank,
@@ -152,11 +172,7 @@ export const MortgagesModule: React.FC = () => {
     const cleanBank = requestedBank.trim();
     const cleanFile = requestedFile.trim();
     if (!cleanBank) {
-      showCleanMessage('Please select the Bank you want to view.', 'warning');
-      return;
-    }
-    if (!cleanFile) {
-      showCleanMessage('Please specify the File reference, PRN, or borrower name you want to view.', 'warning');
+      showCleanMessage('Please enter the Bank you want to view.', 'warning');
       return;
     }
     setSubmittingRequest(true);
@@ -268,7 +284,7 @@ export const MortgagesModule: React.FC = () => {
                     {latestRequest.requested_bank && (
                       <div>
                         <span className="opacity-75 block">Bank</span>
-                        <span className="font-semibold">{latestRequest.requested_bank}</span>
+                        <span className="font-semibold break-words">{latestRequest.requested_bank}</span>
                       </div>
                     )}
                     {latestRequest.requested_branch_name && (
@@ -309,20 +325,15 @@ export const MortgagesModule: React.FC = () => {
                   </label>
                   <div className="relative">
                     <Landmark className="w-3.5 h-3.5 text-[#556B82] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <select
+                    <input
                       id="mortgage-access-bank"
+                      type="text"
                       required
                       value={requestedBank}
                       onChange={(e) => setRequestedBank(e.target.value)}
-                      className="w-full rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] pl-8 pr-3 py-2 text-xs text-[#1D2D3E] dark:text-[#EAECEE] focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                    >
-                      <option value="">Select Bank...</option>
-                      {requestableBanks.map((bank) => (
-                        <option key={bank} value={bank}>
-                          {bank}
-                        </option>
-                      ))}
-                    </select>
+                      placeholder="Enter bank name (e.g., Opportunity Bank, Finance Trust Bank)..."
+                      className="w-full rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] pl-8 pr-3 py-2 text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    />
                   </div>
                 </div>
 
@@ -356,17 +367,16 @@ export const MortgagesModule: React.FC = () => {
                     htmlFor="mortgage-access-file"
                     className="block font-semibold text-[#1D2D3E] dark:text-[#EAECEE] mb-1.5"
                   >
-                    File <span className="text-rose-500">*</span>
+                    File (Optional)
                   </label>
                   <div className="relative">
                     <FileText className="w-3.5 h-3.5 text-[#556B82] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       id="mortgage-access-file"
                       type="text"
-                      required
                       value={requestedFile}
                       onChange={(e) => setRequestedFile(e.target.value)}
-                      placeholder="Enter PRN, borrower name, or file reference..."
+                      placeholder="Enter PRN, borrower name, or file reference (optional)..."
                       className="w-full rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] pl-8 pr-3 py-2 text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
                     />
                   </div>
@@ -384,7 +394,7 @@ export const MortgagesModule: React.FC = () => {
                     rows={2}
                     value={requestReason}
                     onChange={(e) => setRequestReason(e.target.value)}
-                    placeholder="Briefly describe why you need view access to this file..."
+                    placeholder="Briefly describe why you need view access..."
                     className="w-full rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] px-3 py-2 text-xs text-[#1D2D3E] dark:text-[#EAECEE] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
                   />
                 </div>
@@ -400,7 +410,7 @@ export const MortgagesModule: React.FC = () => {
                   </button>
                   <button
                     type="submit"
-                    disabled={submittingRequest || !requestedBank.trim() || !requestedFile.trim()}
+                    disabled={submittingRequest || !requestedBank.trim()}
                     className="px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                   >
                     {submittingRequest ? (
@@ -443,8 +453,7 @@ export const MortgagesModule: React.FC = () => {
   }
 
   const effectiveBank =
-    selectedMortgageBank &&
-    (canSeeRestrictedBanks || canUserAccessMortgageBank(effectiveUser, selectedMortgageBank))
+    selectedMortgageBank && isSelectedBankAllowedForViewer(selectedMortgageBank)
       ? selectedMortgageBank
       : defaultAllowedBank;
 

@@ -5,7 +5,6 @@ import { ImportMortgagesModal } from '../components/ImportMortgagesModal';
 import { AddMortgageModal } from '../components/AddMortgageModal';
 import {
   hasIndependentModule,
-  canUserAccessMortgageBank,
   getDefaultMortgageBankForUser,
 } from '../components/mortgages/banks/bankConfigs';
 import { useApp, MortgageViewAction } from '../context/AppContext';
@@ -20,6 +19,7 @@ import {
 import {
   MortgageAccessService,
   MORTGAGE_ACCESS_UPDATED_EVENT,
+  hasEffectiveMortgageBankAccess,
 } from '../services/mortgageAccessService';
 import { canViewTotalPortfolioValue } from '../utils/permissions';
 import { showCleanMessage } from '../utils/notification';
@@ -39,7 +39,7 @@ export const BankHubPage: React.FC<{
   const canCreateMortgage = !isBranchScopedViewer;
   const defaultBankForUser = getDefaultMortgageBankForUser(effectiveUser);
   const [banksSummary, setBanksSummary] = useState<BankSummary[]>(() =>
-    DEFAULT_BANKS.filter((b) => canUserAccessMortgageBank(effectiveUser, b)).map((bank_name) => ({
+    DEFAULT_BANKS.filter((b) => hasEffectiveMortgageBankAccess(effectiveUser, b)).map((bank_name) => ({
       bank_name,
       file_count: 0,
       total_loan: 0,
@@ -57,23 +57,34 @@ export const BankHubPage: React.FC<{
   const [hasMortgageViewAccess, setHasMortgageViewAccess] = useState<boolean>(() =>
     hasBuiltInMortgageViewAccess(effectiveUser)
   );
+  const [grantedBanksKey, setGrantedBanksKey] = useState<string>('');
 
   useEffect(() => {
     let active = true;
     const builtIn = hasBuiltInMortgageViewAccess(effectiveUser);
     setHasMortgageViewAccess(builtIn);
+    if (builtIn) setGrantedBanksKey('built-in');
     if (!builtIn && effectiveUser) {
       void MortgageAccessService.checkMyAccess(effectiveUser).then((res) => {
-        if (active) setHasMortgageViewAccess(res.hasViewAccess);
+        if (active) {
+          setHasMortgageViewAccess(res.hasViewAccess);
+          setGrantedBanksKey((res.approvedBanks || []).join(','));
+        }
       });
     }
     const onUpdated = () => {
       if (hasBuiltInMortgageViewAccess(effectiveUser)) {
-        if (active) setHasMortgageViewAccess(true);
+        if (active) {
+          setHasMortgageViewAccess(true);
+          setGrantedBanksKey('built-in');
+        }
         return;
       }
       void MortgageAccessService.checkMyAccess(effectiveUser, true).then((res) => {
-        if (active) setHasMortgageViewAccess(res.hasViewAccess);
+        if (active) {
+          setHasMortgageViewAccess(res.hasViewAccess);
+          setGrantedBanksKey((res.approvedBanks || []).join(','));
+        }
       });
     };
     if (typeof window !== 'undefined') {
@@ -102,7 +113,7 @@ export const BankHubPage: React.FC<{
     } else {
       setLoading(false);
     }
-  }, [hasMortgageViewAccess, selectedYear, effectiveUser?.id, effectiveUser?.roleId, canSeeRestrictedBanks, activeBranchId]);
+  }, [hasMortgageViewAccess, grantedBanksKey, selectedYear, effectiveUser?.id, effectiveUser?.roleId, canSeeRestrictedBanks, activeBranchId]);
 
   useEffect(() => {
     if (!externalActionNonce || !hasMortgageViewAccess) return;
@@ -148,8 +159,10 @@ export const BankHubPage: React.FC<{
       });
       if (result.summaries && result.summaries.length > 0) {
         setBanksSummary(
-          result.summaries.filter((b) => canUserAccessMortgageBank(effectiveUser, b.bank_name))
+          result.summaries.filter((b) => hasEffectiveMortgageBankAccess(effectiveUser, b.bank_name))
         );
+      } else {
+        setBanksSummary([]);
       }
     } catch (err: any) {
       console.warn('[BankHubPage] Notice loading bank summaries:', err?.message || err);
@@ -272,14 +285,14 @@ export const BankHubPage: React.FC<{
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
           {banksSummary
-            .filter((b) => canUserAccessMortgageBank(effectiveUser, b.bank_name))
+            .filter((b) => hasEffectiveMortgageBankAccess(effectiveUser, b.bank_name))
             .map((b) => {
             const hasDedicated = hasIndependentModule(b.bank_name);
             return (
               <div
                 key={b.bank_name}
                 onClick={() => {
-                  if (!canUserAccessMortgageBank(effectiveUser, b.bank_name)) return;
+                  if (!hasEffectiveMortgageBankAccess(effectiveUser, b.bank_name)) return;
                   onSelectBank(b.bank_name);
                 }}
                 className="bg-white dark:bg-slate-900 p-6 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 hover:border-blue-500 dark:hover:border-blue-500 hover:shadow-md transition-all cursor-pointer flex flex-col justify-between space-y-4 group"

@@ -3390,6 +3390,7 @@ const MORTGAGE_ACCESS_PB_FIELDS = [
   { name: 'requested_branch_id', type: 'text', required: false },
   { name: 'requested_branch_name', type: 'text', required: false },
   { name: 'requested_file', type: 'text', required: false },
+  { name: 'approved_banks', type: 'json', required: false },
   {
     name: 'status',
     type: 'select',
@@ -3405,6 +3406,135 @@ const MORTGAGE_ACCESS_PB_FIELDS = [
   { name: 'reviewed_at', type: 'text', required: false },
   { name: 'review_notes', type: 'text', required: false },
 ];
+
+const SERVER_GRANTABLE_MORTGAGE_BANKS = [
+  'Centenary Bank',
+  'Finance Trust',
+  'Rushere SACCO',
+  'Opportunity Bank',
+  'I&M Bank',
+  'Bank of Baroda',
+  'KCB',
+] as const;
+
+const SERVER_LEGACY_DEFAULT_GRANT_BANKS = [
+  'Centenary Bank',
+  'Finance Trust',
+  'Rushere SACCO',
+  'Opportunity Bank',
+] as const;
+
+function canonicalizeServerMortgageBank(raw?: any): string | null {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === 'centenary' || clean === 'centenary bank' || clean.includes('centenary')) {
+    return 'Centenary Bank';
+  }
+  if (
+    clean === 'finance trust' ||
+    clean === 'finance trust bank' ||
+    clean === 'ftb' ||
+    clean === 'finance trust bank (ftb)' ||
+    clean.includes('finance trust')
+  ) {
+    return 'Finance Trust';
+  }
+  if (clean === 'rushere' || clean === 'rushere sacco' || clean.includes('rushere')) {
+    return 'Rushere SACCO';
+  }
+  if (
+    clean === 'opportunity' ||
+    clean === 'opportunity bank' ||
+    clean === 'opb' ||
+    clean === 'opportunity bank (opb)' ||
+    clean === 'opportunity bank uganda' ||
+    clean.includes('opportunity')
+  ) {
+    return 'Opportunity Bank';
+  }
+  if (
+    clean === 'i&m' ||
+    clean === 'i&m bank' ||
+    clean === 'i & m' ||
+    clean === 'i & m bank' ||
+    clean === 'im bank' ||
+    clean.includes('i&m') ||
+    clean.includes('i & m')
+  ) {
+    return 'I&M Bank';
+  }
+  if (clean === 'baroda' || clean === 'bank of baroda' || clean.includes('baroda')) {
+    return 'Bank of Baroda';
+  }
+  if (clean === 'kcb' || clean === 'kcb bank' || clean === 'kcb bank uganda' || clean.startsWith('kcb ')) {
+    return 'KCB';
+  }
+  return null;
+}
+
+function normalizeServerApprovedBanks(raw: any): string[] {
+  let items: string[] = [];
+  if (Array.isArray(raw)) {
+    items = raw.map((x) => String(x || '').trim()).filter(Boolean);
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed) {
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            items = parsed.map((x) => String(x || '').trim()).filter(Boolean);
+          }
+        } catch {
+          items = trimmed.split(/[,;|]+/).map((s) => s.trim()).filter(Boolean);
+        }
+      } else {
+        items = trimmed.split(/[,;|]+/).map((s) => s.trim()).filter(Boolean);
+      }
+    }
+  }
+  const seen = new Set<string>();
+  for (const item of items) {
+    const canonical = canonicalizeServerMortgageBank(item);
+    if (canonical) seen.add(canonical);
+  }
+  return SERVER_GRANTABLE_MORTGAGE_BANKS.filter((b) => seen.has(b));
+}
+
+function inferServerSuggestedBanks(rawText?: any): string[] {
+  const clean = String(rawText || '').trim().toLowerCase();
+  if (!clean) return [];
+  const matches = new Set<string>();
+  if (clean.includes('centenary') || /\bcent\b/.test(clean)) matches.add('Centenary Bank');
+  if (clean.includes('finance trust') || /\bftb\b/.test(clean)) matches.add('Finance Trust');
+  if (clean.includes('rushere')) matches.add('Rushere SACCO');
+  if (clean.includes('opportunity') || /\bopb\b/.test(clean)) matches.add('Opportunity Bank');
+  if (clean.includes('i&m') || clean.includes('i & m') || /\bim bank\b/.test(clean)) matches.add('I&M Bank');
+  if (clean.includes('baroda')) matches.add('Bank of Baroda');
+  if (/\bkcb\b/.test(clean)) matches.add('KCB');
+  return SERVER_GRANTABLE_MORTGAGE_BANKS.filter((b) => matches.has(b));
+}
+
+function resolveServerEffectiveApprovedBanks(record: any): string[] {
+  if (!record || String(record.status || '').trim() !== 'Approved') return [];
+  const explicit = normalizeServerApprovedBanks(record.approved_banks ?? record.approvedBanks);
+  if (explicit.length > 0) return explicit;
+  const inferred = inferServerSuggestedBanks(record.requested_bank ?? record.requestedBank);
+  if (inferred.length > 0) return inferred;
+  return [...SERVER_LEGACY_DEFAULT_GRANT_BANKS];
+}
+
+function doesServerGrantAllowBank(
+  accessInfo: { hasViewAccess: boolean; builtIn: boolean; request: any | null },
+  bankName?: any
+): boolean {
+  if (!accessInfo.hasViewAccess) return false;
+  if (accessInfo.builtIn) return true;
+  const canonical = canonicalizeServerMortgageBank(bankName);
+  if (!canonical) return false;
+  const allowed = resolveServerEffectiveApprovedBanks(accessInfo.request);
+  return allowed.includes(canonical);
+}
 
 const MORTGAGE_ACCESS_PB_RULES = {
   listRule:
@@ -3423,6 +3553,7 @@ function normalizeServerMortgageAccessRecord(raw: any): Record<string, any> {
     : 'Pending') as 'Pending' | 'Approved' | 'Rejected' | 'Revoked';
   const branchId = String(raw?.branch_id || raw?.branchId || '').trim();
   const branchName = String(raw?.branch_name || raw?.branchName || '').trim();
+  const approvedBanks = normalizeServerApprovedBanks(raw?.approved_banks ?? raw?.approvedBanks);
   return {
     id: String(raw?.id || '').trim(),
     user_id: String(raw?.user_id || raw?.userId || '').trim(),
@@ -3438,6 +3569,7 @@ function normalizeServerMortgageAccessRecord(raw: any): Record<string, any> {
       raw?.requested_branch_name || raw?.requestedBranchName || branchName || ''
     ).trim(),
     requested_file: String(raw?.requested_file || raw?.requestedFile || '').trim(),
+    approved_banks: approvedBanks,
     status,
     reason: String(raw?.reason || '').trim(),
     requested_at: String(raw?.requested_at || raw?.requestedAt || raw?.created || '').trim(),
@@ -3764,19 +3896,7 @@ app.post('/api/mortgage-access-requests', async (req: Request, res: Response) =>
     if (!requestedBank) {
       return res.status(400).json({
         success: false,
-        error: 'Please select the Bank you want to view.',
-      });
-    }
-    if (!canServerActorAccessMortgageBank(actor, requestedBank)) {
-      return res.status(403).json({
-        success: false,
-        error: 'Access to the selected lending institution is restricted for your account.',
-      });
-    }
-    if (!requestedFile) {
-      return res.status(400).json({
-        success: false,
-        error: 'Please specify the File reference, PRN, or borrower name you want to view.',
+        error: 'Please enter the Bank you want to view.',
       });
     }
 
@@ -3876,6 +3996,7 @@ app.post('/api/mortgage-access-requests', async (req: Request, res: Response) =>
       requested_branch_id: actor.branchId,
       requested_branch_name: actor.branchName,
       requested_file: requestedFile,
+      approved_banks: [] as string[],
       status: 'Pending',
       reason,
       requested_at: nowIso,
@@ -3954,8 +4075,28 @@ app.patch('/api/mortgage-access-requests/:id', async (req: Request, res: Respons
     }
 
     const nowIso = new Date().toISOString();
+    const hasExplicitBanks =
+      req.body?.approved_banks !== undefined || req.body?.approvedBanks !== undefined;
+    let nextApprovedBanks = normalizeServerApprovedBanks(existing.approved_banks);
+    if (requestedStatus === 'Approved') {
+      nextApprovedBanks = hasExplicitBanks
+        ? normalizeServerApprovedBanks(req.body?.approved_banks ?? req.body?.approvedBanks)
+        : resolveServerEffectiveApprovedBanks({ ...existing, status: 'Approved' });
+      if (nextApprovedBanks.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'Please select at least one Bank to grant view access to before approving.',
+        });
+      }
+    } else if (hasExplicitBanks) {
+      nextApprovedBanks = normalizeServerApprovedBanks(
+        req.body?.approved_banks ?? req.body?.approvedBanks
+      );
+    }
+
     const updatedRecord = normalizeServerMortgageAccessRecord({
       ...existing,
+      approved_banks: nextApprovedBanks,
       status: requestedStatus,
       reviewed_by_id: actor.id,
       reviewed_by_name: actor.name,
@@ -3966,12 +4107,14 @@ app.patch('/api/mortgage-access-requests/:id', async (req: Request, res: Respons
 
     const suToken = await getPbSuperuserToken();
     if (suToken && isValidPbRecordIdServer(existing.id)) {
+      await bootstrapMortgageAccessRequestsCollection(suToken).catch(() => null);
       await pbRequest(
         `/api/collections/${MORTGAGE_ACCESS_COLLECTION}/records/${encodeURIComponent(existing.id)}`,
         {
           method: 'PATCH',
           token: suToken,
           body: {
+            approved_banks: nextApprovedBanks,
             status: requestedStatus,
             reviewed_by_id: actor.id,
             reviewed_by_name: actor.name,
@@ -4002,7 +4145,7 @@ app.patch('/api/mortgage-access-requests/:id', async (req: Request, res: Respons
       data: updatedRecord,
       message:
         requestedStatus === 'Approved'
-          ? `View-only Mortgages access granted to ${updatedRecord.user_name || updatedRecord.user_email}.`
+          ? `View-only Mortgages access granted to ${updatedRecord.user_name || updatedRecord.user_email} for ${nextApprovedBanks.join(', ')}.`
           : `Request marked as ${requestedStatus}.`,
     });
   } catch (err: any) {
@@ -4034,6 +4177,16 @@ app.post('/api/mortgage-access-requests/grant', async (req: Request, res: Respon
       return res.status(400).json({ success: false, error: 'Target user ID or email is required.' });
     }
 
+    const approvedBanks = normalizeServerApprovedBanks(
+      req.body?.approved_banks ?? req.body?.approvedBanks ?? req.body?.requested_bank ?? req.body?.requestedBank
+    );
+    if (approvedBanks.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please select at least one Bank to grant view access to.',
+      });
+    }
+
     const nowIso = new Date().toISOString();
     const reviewNotes = String(req.body?.review_notes || 'Granted view-only access by Super Admin.').trim();
     const list = await syncServerMortgageAccessRequestsFromPb(true);
@@ -4043,6 +4196,8 @@ app.post('/api/mortgage-access-requests/grant', async (req: Request, res: Respon
     if (existing) {
       const updated = normalizeServerMortgageAccessRecord({
         ...existing,
+        requested_bank: String(req.body?.requested_bank || existing.requested_bank || approvedBanks.join(', ')).trim(),
+        approved_banks: approvedBanks,
         status: 'Approved',
         reviewed_by_id: actor.id,
         reviewed_by_name: actor.name,
@@ -4051,12 +4206,15 @@ app.post('/api/mortgage-access-requests/grant', async (req: Request, res: Respon
         review_notes: reviewNotes,
       });
       if (suToken && isValidPbRecordIdServer(existing.id)) {
+        await bootstrapMortgageAccessRequestsCollection(suToken).catch(() => null);
         await pbRequest(
           `/api/collections/${MORTGAGE_ACCESS_COLLECTION}/records/${encodeURIComponent(existing.id)}`,
           {
             method: 'PATCH',
             token: suToken,
             body: {
+              requested_bank: updated.requested_bank,
+              approved_banks: approvedBanks,
               status: 'Approved',
               reviewed_by_id: actor.id,
               reviewed_by_name: actor.name,
@@ -4091,10 +4249,11 @@ app.post('/api/mortgage-access-requests/grant', async (req: Request, res: Respon
       user_role_title: String(req.body?.user_role_title || '').trim(),
       branch_id: targetBranch.id,
       branch_name: targetBranch.name,
-      requested_bank: String(req.body?.requested_bank || '').trim(),
+      requested_bank: String(req.body?.requested_bank || approvedBanks.join(', ')).trim(),
       requested_branch_id: targetBranch.id,
       requested_branch_name: targetBranch.name,
       requested_file: String(req.body?.requested_file || '').trim(),
+      approved_banks: approvedBanks,
       status: 'Approved',
       reason: 'Direct view-only access grant by Super Admin',
       requested_at: nowIso,
@@ -4597,14 +4756,6 @@ app.get('/api/mortgages', async (req: Request, res: Response) => {
           requestActor.isEstherJean)
     );
 
-    if (!effectiveIsSuperAdmin) {
-      records = records.filter((m) =>
-        canServerActorAccessMortgageBank(
-          { isSuperAdmin: false, isEstherJean: effectiveIsEstherJean },
-          m?.client_bank_name || m?.bank_name
-        )
-      );
-    }
     const accessInfo = verifiedMortgageViewer
       ? await hasServerApprovedMortgageViewAccess(verifiedMortgageViewer)
       : { hasViewAccess: false, builtIn: false, request: null };
@@ -4617,18 +4768,28 @@ app.get('/api/mortgages', async (req: Request, res: Response) => {
       if (!accessInfo.hasViewAccess) {
         records = [];
       } else {
-        records = records.filter((m) =>
-          doesServerRecordMatchBranch(
-            m,
-            verifiedMortgageViewer!.branchId,
-            verifiedMortgageViewer!.branchName
-          )
+        records = records.filter(
+          (m) =>
+            doesServerRecordMatchBranch(
+              m,
+              verifiedMortgageViewer!.branchId,
+              verifiedMortgageViewer!.branchName
+            ) &&
+            doesServerGrantAllowBank(accessInfo, m?.client_bank_name || m?.bank_name)
         );
       }
-    } else if (!accessInfo.hasViewAccess && !effectiveIsSuperAdmin) {
-      records = records.filter(
-        (m) => !isServerFtbOrOpbBank(m?.client_bank_name || m?.bank_name)
+    } else if (!effectiveIsSuperAdmin) {
+      records = records.filter((m) =>
+        canServerActorAccessMortgageBank(
+          { isSuperAdmin: false, isEstherJean: effectiveIsEstherJean },
+          m?.client_bank_name || m?.bank_name
+        )
       );
+      if (!accessInfo.hasViewAccess) {
+        records = records.filter(
+          (m) => !isServerFtbOrOpbBank(m?.client_bank_name || m?.bank_name)
+        );
+      }
     }
 
     const { record_year, client_bank_name, search, month, branch, status, department, lawyerId, branch_id } = req.query;
@@ -6611,6 +6772,13 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
       });
     }
     const isBranchScopedViewer = Boolean(!verified.isSuperAdmin && !accessCheck.builtIn);
+    if (isBranchScopedViewer && !doesServerGrantAllowBank(accessCheck, 'Finance Trust')) {
+      return res.status(403).json({
+        success: false,
+        data: [],
+        error: 'Access Restricted: Your account is not authorized to view Finance Trust Bank records.',
+      });
+    }
 
     const bearerToken = verified.bearerToken;
     const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';
@@ -7872,6 +8040,13 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
       });
     }
     const isBranchScopedViewer = Boolean(!verified.isSuperAdmin && !accessCheck.builtIn);
+    if (isBranchScopedViewer && !doesServerGrantAllowBank(accessCheck, 'Opportunity Bank')) {
+      return res.status(403).json({
+        success: false,
+        data: [],
+        error: 'Access Restricted: Your account is not authorized to view Opportunity Bank records.',
+      });
+    }
 
     const bearerToken = verified.bearerToken;
     const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';

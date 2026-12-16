@@ -360,29 +360,44 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
   const mobileDrawerOpen = isMobileMenuOpen;
   const setMobileDrawerOpen = setIsMobileMenuOpen;
-  const visibleMortgageBanks = useMemo(
-    () => getVisibleBanksForUser(effectiveUser),
-    [effectiveUser]
-  );
   const [hasMortgageViewAccess, setHasMortgageViewAccess] = useState<boolean>(() =>
     hasBuiltInMortgageViewAccess(effectiveUser)
   );
+  const [grantedMortgageBanks, setGrantedMortgageBanks] = useState<string[]>([]);
+  const visibleMortgageBanks = useMemo(() => {
+    if (hasBuiltInMortgageViewAccess(effectiveUser)) {
+      return getVisibleBanksForUser(effectiveUser);
+    }
+    return grantedMortgageBanks;
+  }, [effectiveUser, grantedMortgageBanks]);
   useEffect(() => {
     let active = true;
     const builtIn = hasBuiltInMortgageViewAccess(effectiveUser);
     setHasMortgageViewAccess(builtIn);
+    if (builtIn) {
+      setGrantedMortgageBanks([]);
+    }
     if (!builtIn && effectiveUser) {
       void MortgageAccessService.checkMyAccess(effectiveUser).then((res) => {
-        if (active) setHasMortgageViewAccess(res.hasViewAccess);
+        if (active) {
+          setHasMortgageViewAccess(res.hasViewAccess);
+          setGrantedMortgageBanks(res.hasViewAccess ? res.approvedBanks || [] : []);
+        }
       });
     }
     const onUpdated = () => {
       if (hasBuiltInMortgageViewAccess(effectiveUser)) {
-        if (active) setHasMortgageViewAccess(true);
+        if (active) {
+          setHasMortgageViewAccess(true);
+          setGrantedMortgageBanks([]);
+        }
         return;
       }
       void MortgageAccessService.checkMyAccess(effectiveUser, true).then((res) => {
-        if (active) setHasMortgageViewAccess(res.hasViewAccess);
+        if (active) {
+          setHasMortgageViewAccess(res.hasViewAccess);
+          setGrantedMortgageBanks(res.hasViewAccess ? res.approvedBanks || [] : []);
+        }
       });
     };
     if (typeof window !== 'undefined') {

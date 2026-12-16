@@ -40,11 +40,11 @@ import { RowActionMenu } from './common/RowActionMenu';
 import {
   isCentenaryBank,
   hasIndependentModule,
-  canUserAccessMortgageBank,
   isIMBank,
   isBarodaBank,
   isKCBBank,
 } from './mortgages/banks/bankConfigs';
+import { hasEffectiveMortgageBankAccess } from '../services/mortgageAccessService';
 import { IMBankReportModule } from './mortgages/banks/IMBankReportModule';
 import { BarodaReportModule } from './mortgages/banks/BarodaReportModule';
 import { KCBReportModule } from './mortgages/banks/KCBReportModule';
@@ -147,7 +147,7 @@ export const BankWorkspace: React.FC<BankWorkspaceProps> = ({
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const isCentenary = isCentenaryBank(bankName);
   const isDedicatedBank = hasIndependentModule(bankName);
-  const isRestrictedBankForUser = !canUserAccessMortgageBank(effectiveUser, bankName);
+  const isRestrictedBankForUser = !hasEffectiveMortgageBankAccess(effectiveUser, bankName);
 
   // Server-side lightweight pagination state for active bank register
   const [page, setPage] = useState<number>(1);

@@ -14,6 +14,10 @@ import {
   MortgageAccessService,
   MortgageAccessRequestRecord,
   MORTGAGE_ACCESS_UPDATED_EVENT,
+  GRANTABLE_MORTGAGE_BANKS,
+  inferSuggestedBanksFromText,
+  resolveEffectiveApprovedBanks,
+  normalizeApprovedBanks,
 } from '../../services/mortgageAccessService';
 import { pb, pocketbaseUrl } from '../../lib/pocketbase';
 import {
@@ -103,8 +107,10 @@ export const AccessRolesManager: React.FC = () => {
   const [mortgageAccessFilter, setMortgageAccessFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected' | 'Revoked'>('ALL');
   const [mortgageAccessSearch, setMortgageAccessSearch] = useState('');
   const [reviewNoteById, setReviewNoteById] = useState<Record<string, string>>({});
+  const [approvedBanksById, setApprovedBanksById] = useState<Record<string, string[]>>({});
   const [reviewingRequestId, setReviewingRequestId] = useState<string | null>(null);
   const [directGrantUserId, setDirectGrantUserId] = useState<string>('');
+  const [directGrantBanks, setDirectGrantBanks] = useState<string[]>([]);
   const [directGrantNote, setDirectGrantNote] = useState<string>('');
   const [grantingDirectAccess, setGrantingDirectAccess] = useState(false);
   const [rlsCheckState, setRlsCheckState] = useState<{
@@ -411,6 +417,7 @@ export const AccessRolesManager: React.FC = () => {
         String(req.requested_bank || '').toLowerCase().includes(q) ||
         String(req.requested_branch_name || '').toLowerCase().includes(q) ||
         String(req.requested_file || '').toLowerCase().includes(q) ||
+        (Array.isArray(req.approved_banks) ? req.approved_banks.join(' ') : '').toLowerCase().includes(q) ||
         String(req.reason || '').toLowerCase().includes(q)
       );
     });
@@ -501,29 +508,77 @@ export const AccessRolesManager: React.FC = () => {
     }, 5500);
   };
 
+  const getSelectedBanksForRequest = (req: MortgageAccessRequestRecord): string[] => {
+    if (Object.prototype.hasOwnProperty.call(approvedBanksById, req.id)) {
+      return approvedBanksById[req.id];
+    }
+    if (Array.isArray(req.approved_banks) && req.approved_banks.length > 0) {
+      return normalizeApprovedBanks(req.approved_banks);
+    }
+    if (req.status === 'Approved') {
+      return resolveEffectiveApprovedBanks(req);
+    }
+    return inferSuggestedBanksFromText(req.requested_bank);
+  };
+
+  const toggleBankForRequest = (req: MortgageAccessRequestRecord, bank: string) => {
+    const current = getSelectedBanksForRequest(req);
+    const next = current.includes(bank)
+      ? current.filter((b) => b !== bank)
+      : [...current, bank];
+    setApprovedBanksById((prev) => ({ ...prev, [req.id]: normalizeApprovedBanks(next) }));
+  };
+
+  const toggleDirectGrantBank = (bank: string) => {
+    setDirectGrantBanks((prev) =>
+      normalizeApprovedBanks(
+        prev.includes(bank) ? prev.filter((b) => b !== bank) : [...prev, bank]
+      )
+    );
+  };
+
   const handleReviewMortgageAccess = async (
     req: MortgageAccessRequestRecord,
     decision: 'Approved' | 'Rejected' | 'Revoked'
   ) => {
     if (reviewingRequestId) return;
+    const selectedBanks = decision === 'Approved' ? getSelectedBanksForRequest(req) : undefined;
+    if (decision === 'Approved' && (!selectedBanks || selectedBanks.length === 0)) {
+      showToast(
+        'warning',
+        'Select at least one Bank to grant view access to before approving.'
+      );
+      return;
+    }
     setReviewingRequestId(req.id);
     try {
-      const note = (reviewNoteById[req.id] || '').trim();
+      const note = (reviewNoteById[req.id] ?? req.review_notes ?? '').trim();
       const res = await MortgageAccessService.reviewRequest(
         req.id,
         decision,
         getEffectiveUser(currentUser),
-        note
+        note,
+        selectedBanks
       );
       if (res.success) {
+        const branchLabel = req.requested_branch_name || req.branch_name || 'assigned branch';
         const verb =
           decision === 'Approved'
-            ? 'granted view-only Mortgage access'
+            ? `granted view-only access to ${(selectedBanks || []).join(', ')} (${branchLabel})`
             : decision === 'Rejected'
             ? 'request declined'
             : 'Mortgage view access revoked';
         showToast('success', `${req.user_name || req.user_email}: ${verb}.`);
-        setReviewNoteById((prev) => ({ ...prev, [req.id]: '' }));
+        setReviewNoteById((prev) => {
+          const next = { ...prev };
+          delete next[req.id];
+          return next;
+        });
+        setApprovedBanksById((prev) => {
+          const next = { ...prev };
+          delete next[req.id];
+          return next;
+        });
         await loadMortgageAccessRequests(true);
       } else {
         showToast('error', res.error || 'Could not update Mortgage view access request.');
@@ -541,6 +596,10 @@ export const AccessRolesManager: React.FC = () => {
       showToast('warning', 'Select a staff member to grant view-only Mortgages access.');
       return;
     }
+    if (directGrantBanks.length === 0) {
+      showToast('warning', 'Select at least one Bank to grant view-only access to.');
+      return;
+    }
     setGrantingDirectAccess(true);
     try {
       const branchMeta = resolveBranchMeta(target.branchId || target.branch_id, target.branchName || target.branch_name || target.branch);
@@ -553,16 +612,20 @@ export const AccessRolesManager: React.FC = () => {
           roleTitle: target.roleTitle || getUserRoleLabel(target.role, target.roleTitle),
           branchId: branchMeta?.id || target.branchId || '',
           branchName: branchMeta?.name || target.branchName || '',
+          requestedBank: directGrantBanks.join(', '),
+          approvedBanks: directGrantBanks,
         },
         getEffectiveUser(currentUser),
-        directGrantNote.trim()
+        directGrantNote.trim(),
+        directGrantBanks
       );
       if (res.success) {
         showToast(
           'success',
-          `${target.name || target.email} granted view-only access to the Mortgages module.`
+          `${target.name || target.email} granted view-only access to ${directGrantBanks.join(', ')} (${branchMeta?.name || 'assigned branch'}).`
         );
         setDirectGrantUserId('');
+        setDirectGrantBanks([]);
         setDirectGrantNote('');
         await loadMortgageAccessRequests(true);
       } else {
@@ -2062,52 +2125,102 @@ NOTIFY pgrst, 'reload schema';`;
                 Directly Grant View-Only Mortgage Access
               </h3>
             </div>
-            <form onSubmit={handleDirectGrantMortgageViewAccess} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-5">
-                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                  Staff Member
-                </label>
-                <select
-                  value={directGrantUserId}
-                  onChange={(e) => setDirectGrantUserId(e.target.value)}
-                  className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-600"
-                >
-                  <option value="">Select staff member without access...</option>
-                  {directGrantCandidates.map((u) => {
-                    const userBranch = resolveBranchMeta(u.branchId || u.branch_id, u.branchName || u.branch_name || u.branch);
+            <form onSubmit={handleDirectGrantMortgageViewAccess} className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-5">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    Staff Member
+                  </label>
+                  <select
+                    value={directGrantUserId}
+                    onChange={(e) => setDirectGrantUserId(e.target.value)}
+                    className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-600"
+                  >
+                    <option value="">Select staff member without access...</option>
+                    {directGrantCandidates.map((u) => {
+                      const userBranch = resolveBranchMeta(u.branchId || u.branch_id, u.branchName || u.branch_name || u.branch);
+                      return (
+                        <option key={u.id} value={u.id}>
+                          {u.name || u.email} ({u.email}) — {userBranch.name}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+                <div className="md:col-span-4">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    Approval Note (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={directGrantNote}
+                    onChange={(e) => setDirectGrantNote(e.target.value)}
+                    placeholder="e.g., View-only access for audit verification"
+                    className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-600"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={!directGrantUserId || directGrantBanks.length === 0 || grantingDirectAccess}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors"
+                  >
+                    {grantingDirectAccess ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                    <span>Grant View Access</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    Select Bank(s) to Grant View Access ({directGrantBanks.length} selected — scoped to staff member&apos;s assigned branch)
+                  </span>
+                  <div className="inline-flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setDirectGrantBanks([...GRANTABLE_MORTGAGE_BANKS])}
+                      className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-slate-300 dark:text-slate-700">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setDirectGrantBanks([])}
+                      className="text-slate-500 dark:text-slate-400 hover:underline font-medium"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {GRANTABLE_MORTGAGE_BANKS.map((bank) => {
+                    const checked = directGrantBanks.includes(bank);
                     return (
-                      <option key={u.id} value={u.id}>
-                        {u.name || u.email} ({u.email}) — {userBranch.name}
-                      </option>
+                      <label
+                        key={bank}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors select-none ${
+                          checked
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
+                            : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleDirectGrantBank(bank)}
+                          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 w-3.5 h-3.5"
+                        />
+                        <span>{bank}</span>
+                      </label>
                     );
                   })}
-                </select>
-              </div>
-              <div className="md:col-span-4">
-                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                  Approval Note (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={directGrantNote}
-                  onChange={(e) => setDirectGrantNote(e.target.value)}
-                  placeholder="e.g., View-only access for audit verification"
-                  className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-600"
-                />
-              </div>
-              <div className="md:col-span-3">
-                <button
-                  type="submit"
-                  disabled={!directGrantUserId || grantingDirectAccess}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors"
-                >
-                  {grantingDirectAccess ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Eye className="w-3.5 h-3.5" />
-                  )}
-                  <span>Grant View Access</span>
-                </button>
+                </div>
               </div>
             </form>
           </div>
@@ -2165,8 +2278,8 @@ NOTIFY pgrst, 'reload schema';`;
                 <thead className="bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold uppercase text-[10px] tracking-wider">
                   <tr className="divide-x divide-slate-200/60 dark:divide-slate-700/60">
                     <th className="py-3 px-4">Staff Member</th>
-                    <th className="py-3 px-4">Role &amp; Branch</th>
                     <th className="py-3 px-4">Requested Bank, Branch &amp; File</th>
+                    <th className="py-3 px-4">Authorized Bank(s) to Grant</th>
                     <th className="py-3 px-4">Request Reason &amp; Date</th>
                     <th className="py-3 px-4">Status &amp; Reviewer</th>
                     <th className="py-3 px-4">Reviewer Note</th>
@@ -2194,6 +2307,13 @@ NOTIFY pgrst, 'reload schema';`;
                   ) : (
                     filteredMortgageRequests.map((req) => {
                       const isProcessing = reviewingRequestId === req.id;
+                      const selectedBanks = getSelectedBanksForRequest(req);
+                      const persistedApprovedBanks =
+                        req.status === 'Approved' ? resolveEffectiveApprovedBanks(req) : [];
+                      const banksModifiedOnApproved =
+                        req.status === 'Approved' &&
+                        (selectedBanks.length !== persistedApprovedBanks.length ||
+                          selectedBanks.some((b) => !persistedApprovedBanks.includes(b as any)));
                       const statusTone =
                         req.status === 'Approved'
                           ? 'emerald'
@@ -2214,34 +2334,32 @@ NOTIFY pgrst, 'reload schema';`;
                           key={req.id}
                           className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors divide-x divide-slate-100/70 dark:divide-slate-800/70 align-top"
                         >
-                          <td className="py-3 px-4">
+                          <td className="py-3 px-4 min-w-[170px]">
                             <div className="font-semibold text-slate-900 dark:text-slate-100">
                               {req.user_name || 'Staff Member'}
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 break-all">
                               {req.user_email}
                             </div>
-                          </td>
-                          <td className="py-3 px-4">
-                            <div className="text-slate-800 dark:text-slate-200 font-medium">
+                            <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 font-medium">
                               {req.user_role_title || req.user_role || 'Staff'}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
                               {req.branch_name || 'Firm Station'}
                             </div>
                           </td>
-                          <td className="py-3 px-4 min-w-[200px] space-y-1">
+                          <td className="py-3 px-4 min-w-[190px] space-y-1.5">
                             <div>
                               <span className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold block">
-                                Bank
+                                Requested Bank (Typed)
                               </span>
-                              <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                {req.requested_bank || 'All Authorized Banks'}
+                              <span className="font-semibold text-slate-900 dark:text-slate-100 break-words">
+                                {req.requested_bank || 'Not specified'}
                               </span>
                             </div>
                             <div>
                               <span className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold block">
-                                Firm Branch
+                                Firm Branch (Locked)
                               </span>
                               <span className="text-slate-700 dark:text-slate-300 font-medium">
                                 {req.requested_branch_name || req.branch_name || 'Assigned Branch'}
@@ -2249,12 +2367,43 @@ NOTIFY pgrst, 'reload schema';`;
                             </div>
                             <div>
                               <span className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold block">
-                                File
+                                File (Optional)
                               </span>
                               <span className="text-slate-800 dark:text-slate-200 font-mono text-[11px] break-words">
-                                {req.requested_file || '—'}
+                                {req.requested_file || 'Not specified'}
                               </span>
                             </div>
+                          </td>
+                          <td className="py-3 px-4 min-w-[240px]">
+                            <div className="flex flex-wrap gap-1">
+                              {GRANTABLE_MORTGAGE_BANKS.map((bank) => {
+                                const isChecked = selectedBanks.includes(bank);
+                                return (
+                                  <label
+                                    key={bank}
+                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-medium cursor-pointer transition-colors select-none ${
+                                      isChecked
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
+                                        : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      disabled={isProcessing}
+                                      onChange={() => toggleBankForRequest(req, bank)}
+                                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 w-3 h-3"
+                                    />
+                                    <span>{bank}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                            {selectedBanks.length === 0 && (
+                              <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-1.5 font-medium">
+                                Select at least one bank to authorize view access.
+                              </p>
+                            )}
                           </td>
                           <td className="py-3 px-4 max-w-xs">
                             <p className="text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
@@ -2284,7 +2433,7 @@ NOTIFY pgrst, 'reload schema';`;
                               </div>
                             ) : null}
                           </td>
-                          <td className="py-3 px-4 min-w-[180px]">
+                          <td className="py-3 px-4 min-w-[165px]">
                             <input
                               type="text"
                               value={reviewNoteById[req.id] ?? req.review_notes ?? ''}
@@ -2300,7 +2449,7 @@ NOTIFY pgrst, 'reload schema';`;
                               {req.status !== 'Approved' && (
                                 <button
                                   type="button"
-                                  disabled={isProcessing}
+                                  disabled={isProcessing || selectedBanks.length === 0}
                                   onClick={() => void handleReviewMortgageAccess(req, 'Approved')}
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-semibold transition-colors"
                                 >
@@ -2310,6 +2459,21 @@ NOTIFY pgrst, 'reload schema';`;
                                     <CheckCircle2 className="w-3 h-3" />
                                   )}
                                   <span>Approve View</span>
+                                </button>
+                              )}
+                              {req.status === 'Approved' && banksModifiedOnApproved && (
+                                <button
+                                  type="button"
+                                  disabled={isProcessing || selectedBanks.length === 0}
+                                  onClick={() => void handleReviewMortgageAccess(req, 'Approved')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-[11px] font-semibold transition-colors"
+                                >
+                                  {isProcessing ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3 h-3" />
+                                  )}
+                                  <span>Save Banks</span>
                                 </button>
                               )}
                               {req.status === 'Pending' && (

@@ -20,7 +20,7 @@ import {
 } from '../lib/supabase';
 import {
   MortgageAccessService,
-  hasCachedMortgageViewAccess,
+  hasEffectiveMortgageBankAccess,
 } from './mortgageAccessService';
 import { showCleanMessage } from '../utils/notification';
 import {
@@ -45,9 +45,9 @@ export type { PrnPaymentStatus };
 async function ensureOpbViewAuthorized(effectiveUser: any): Promise<boolean> {
   if (!effectiveUser) return false;
   if (hasBuiltInMortgageViewAccess(effectiveUser)) return true;
-  if (hasCachedMortgageViewAccess(effectiveUser)) return true;
+  if (hasEffectiveMortgageBankAccess(effectiveUser, 'Opportunity Bank')) return true;
   const status = await MortgageAccessService.checkMyAccess(effectiveUser);
-  return Boolean(status.hasViewAccess);
+  return Boolean(status.hasViewAccess && status.approvedBanks.includes('Opportunity Bank'));
 }
 
 export const OPB_MORTGAGES_COLLECTION = 'opb_mortgages';
