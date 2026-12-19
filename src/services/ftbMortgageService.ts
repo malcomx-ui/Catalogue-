@@ -644,6 +644,18 @@ export const FTB_LIST_FIELDS =
 export const FTB_SUMMARY_FIELDS =
   'id,loan_amount,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,prn_status,created,updated';
 
+export const FTB_PREVIEW_MINIMAL_FIELDS =
+  'id,borrower_name,property_description,prn,prn_status,updated';
+
+export interface FtbPreviewMinimalRecord {
+  id: string;
+  borrower_name: string;
+  property_description: string;
+  prn: string;
+  prn_status: PrnPaymentStatus;
+  updated: string;
+}
+
 const FTB_DUPLICATE_FIELDS = 'id,borrower_name,property_description,prn,prn_status';
 
 const FTB_SWR_SESSION_KEY = 'mk_ftb_swr_pages_v1';
@@ -1199,6 +1211,178 @@ export const FtbMortgageService = {
       20000,
       options?.forceRefresh
     );
+  },
+
+  /**
+   * Live, narrow PocketBase lookup for Excel import preview diffing.
+   * Always bypasses cache and fetches only minimal identity/status fields
+   * (id, borrower_name, property_description, prn, prn_status, updated)
+   * so comparing against 10,000+ records stays fast and authoritative.
+   */
+  async fetchFtbPreviewLookup(userProfile?: any): Promise<FtbPreviewMinimalRecord[]> {
+    const effectiveUser = getEffectiveUser(userProfile);
+    if (!(await ensureFtbViewAuthorized(effectiveUser))) {
+      return [];
+    }
+
+    missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
+    clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
+
+    const projectMinimal = (rawItems: any[]): FtbPreviewMinimalRecord[] => {
+      const seen = new Set<string>();
+      const out: FtbPreviewMinimalRecord[] = [];
+      for (const raw of rawItems) {
+        if (!raw) continue;
+        const id = String(raw.id || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const prn = normalizeFtbPrnString(raw.prn ?? '');
+        out.push({
+          id,
+          borrower_name: String(raw.borrower_name ?? raw.client_name ?? '').trim(),
+          property_description: String(raw.property_description ?? '').trim(),
+          prn,
+          prn_status: resolveEffectivePrnStatus(
+            prn,
+            raw.prn_status || raw.PRN_Status || raw.payment_status_prn
+          ),
+          updated: String(raw.updated || raw.updated_at || ''),
+        });
+      }
+      return out;
+    };
+
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    const canReadPbDirectly =
+      !isBranchScoped &&
+      hasBuiltInMortgageViewAccess(effectiveUser) &&
+      Boolean(pb.authStore.isValid && pb.authStore.token);
+
+    if (canReadPbDirectly) {
+      try {
+        const pbRes = await safePbGetFullList<any>(FTB_MORTGAGES_COLLECTION, {
+          fields: FTB_PREVIEW_MINIMAL_FIELDS,
+          pageSize: 500,
+          maxPages: 100,
+          skipCache: true,
+          cacheTtlMs: 0,
+        });
+        if (pbRes.missingCollection) {
+          missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
+        } else if (!pbRes.error && Array.isArray(pbRes.data)) {
+          return projectMinimal(pbRes.data);
+        }
+      } catch {
+        // Fall through to authoritative server endpoint
+      }
+    }
+
+    try {
+      const authHeaders = await buildFtbAuthHeaders(effectiveUser);
+      const res = await fetch(`${FTB_MORTGAGES_API_BASE}?sync=1&includeMetadata=0`, {
+        headers: authHeaders,
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const json = await res.json();
+        if (Array.isArray(json?.data) && json?.pbSynced !== false) {
+          return projectMinimal(json.data);
+        }
+      }
+    } catch {
+      // Server unavailable
+    }
+
+    return [];
+  },
+
+  /**
+   * Hydrates structured fields (excluding heavy metadata blobs) ONLY for the
+   * specific PocketBase record IDs matched during import preview diffing so
+   * missing-field merge previews remain 100% accurate without downloading
+   * unrelated rows from large collections.
+   */
+  async fetchFtbRecordsByIds(
+    ids: string[],
+    userProfile?: any
+  ): Promise<Map<string, FtbMortgageRecord>> {
+    const result = new Map<string, FtbMortgageRecord>();
+    const uniqueIds = Array.from(
+      new Set((ids || []).map((id) => String(id || '').trim()).filter(Boolean))
+    );
+    if (uniqueIds.length === 0) return result;
+
+    const effectiveUser = getEffectiveUser(userProfile);
+    if (!(await ensureFtbViewAuthorized(effectiveUser))) {
+      return result;
+    }
+
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    const canReadPbDirectly =
+      !isBranchScoped &&
+      hasBuiltInMortgageViewAccess(effectiveUser) &&
+      Boolean(pb.authStore.isValid && pb.authStore.token);
+
+    if (canReadPbDirectly && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
+      try {
+        const chunkSize = 40;
+        const chunks: string[][] = [];
+        for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+          chunks.push(uniqueIds.slice(i, i + chunkSize));
+        }
+
+        const concurrency = 4;
+        for (let c = 0; c < chunks.length; c += concurrency) {
+          const wave = chunks.slice(c, c + concurrency);
+          const pages = await Promise.all(
+            wave.map((batch) =>
+              safePbGetPage<any>(FTB_MORTGAGES_COLLECTION, 1, batch.length + 5, {
+                filter: batch.map((id) => `id="${escapePbFilterValue(id)}"`).join(' || '),
+                fields: FTB_LIST_FIELDS,
+                skipCache: true,
+                cacheTtlMs: 0,
+                strictFilter: true,
+              })
+            )
+          );
+          for (const pageRes of pages) {
+            if (!pageRes.error && Array.isArray(pageRes.items)) {
+              for (const raw of pageRes.items) {
+                const norm = normalizeFtbRecord(raw);
+                if (norm.id) result.set(norm.id, norm);
+              }
+            }
+          }
+        }
+        return result;
+      } catch {
+        // Fall through to server fallback
+      }
+    }
+
+    try {
+      const wanted = new Set(uniqueIds);
+      const authHeaders = await buildFtbAuthHeaders(effectiveUser);
+      const res = await fetch(`${FTB_MORTGAGES_API_BASE}?sync=1&includeMetadata=0`, {
+        headers: authHeaders,
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const json = await res.json();
+        if (Array.isArray(json?.data) && json?.pbSynced !== false) {
+          for (const raw of json.data) {
+            const id = String(raw?.id || '').trim();
+            if (!id || !wanted.has(id)) continue;
+            const norm = normalizeFtbRecord(raw);
+            if (norm.id) result.set(norm.id, norm);
+          }
+        }
+      }
+    } catch {
+      // Server unavailable
+    }
+
+    return result;
   },
 
   async fetchFtbMortgagesPage(

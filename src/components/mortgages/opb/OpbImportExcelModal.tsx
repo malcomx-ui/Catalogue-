@@ -10,10 +10,12 @@ import {
   Calendar,
   Loader2,
   Lock,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   OpbMortgageService,
-  OpbMortgageRecord,
+  OpbPreviewMinimalRecord,
   OPB_BANK_NAME,
   OPB_MORTGAGES_COLLECTION,
   invalidateOpbMortgageCache,
@@ -31,6 +33,12 @@ import {
   MortgageDuplicateMatch,
   resolveEffectivePrnStatus,
 } from '../../../utils/mortgageDuplicate';
+import {
+  IDLE_IMPORT_SCAN_PROGRESS,
+  ImportPreviewTab,
+  ImportScanProgress,
+  yieldToMain,
+} from '../../../utils/importPreviewHelpers';
 import { DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
 import {
   derivePeriodFromInstructionDate,
@@ -831,13 +839,63 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [existingRecords, setExistingRecords] = useState<OpbMortgageRecord[]>([]);
+  const [existingRecords, setExistingRecords] = useState<OpbPreviewMinimalRecord[]>([]);
   const [loadingExistingRecords, setLoadingExistingRecords] = useState<boolean>(canImportMortgages);
   const [liveRecordsReady, setLiveRecordsReady] = useState<boolean>(false);
   const [parseVersion, setParseVersion] = useState<number>(0);
+  const [scanProgress, setScanProgress] = useState<ImportScanProgress>(IDLE_IMPORT_SCAN_PROGRESS);
+  const [diffReady, setDiffReady] = useState<boolean>(false);
+  const [previewTab, setPreviewTab] = useState<ImportPreviewTab>('all');
+  const [previewPage, setPreviewPage] = useState<number>(1);
+  const [previewPageSize, setPreviewPageSize] = useState<number>(25);
+
+  type OpbClassifiedRow = {
+    rec: any;
+    rowNum: number;
+    category: 'new' | 'update' | 'duplicate' | 'invalid';
+    missing: string[];
+    updateFilledLabels: string[] | null;
+    duplicateInfo: { shortLabel: string; reason: string } | null;
+    isBlankPrnUnverified: boolean;
+    effectivePrnStatus: 'Verified' | 'Unverified';
+  };
+
+  const [diffResult, setDiffResult] = useState<{
+    parsedRecords: any[];
+    newRecords: any[];
+    updateRecords: Array<{
+      record: any;
+      rowNum: number;
+      existingId: string;
+      filledFieldLabels: string[];
+      match: MortgageDuplicateMatch;
+    }>;
+    invalidRecords: Array<{ record: any; rowNum: number; missing: string[] }>;
+    duplicateRecords: Array<{
+      record: any;
+      rowNum: number;
+      match: MortgageDuplicateMatch;
+      shortLabel: string;
+      reason: string;
+    }>;
+    actionableRecords: any[];
+    classifiedRows: OpbClassifiedRow[];
+    blankPrnCount: number;
+  }>({
+    parsedRecords: [],
+    newRecords: [],
+    updateRecords: [],
+    invalidRecords: [],
+    duplicateRecords: [],
+    actionableRecords: [],
+    classifiedRows: [],
+    blankPrnCount: 0,
+  });
+
   const loadedInitialFileRef = useRef<File | null>(null);
   const liveFetchSeqRef = useRef<number>(0);
   const fileLoadSeqRef = useRef<number>(0);
+  const diffSeqRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -847,7 +905,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     };
   }, []);
 
-  const loadLiveExistingRecords = useCallback(async (): Promise<OpbMortgageRecord[]> => {
+  const loadLiveExistingRecords = useCallback(async (): Promise<OpbPreviewMinimalRecord[]> => {
     if (!canImportMortgages) {
       if (isMountedRef.current) {
         setExistingRecords([]);
@@ -864,10 +922,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     }
     invalidateOpbMortgageCache();
     try {
-      const liveRows = await OpbMortgageService.fetchOpbMortgages(effectiveUser, {
-        forceRefresh: true,
-        includeMetadata: false,
-      });
+      const liveRows = await OpbMortgageService.fetchOpbPreviewLookup(effectiveUser);
       const verifiedRows = Array.isArray(liveRows) ? liveRows : [];
       if (isMountedRef.current && seq === liveFetchSeqRef.current) {
         setExistingRecords(verifiedRows);
@@ -901,22 +956,371 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     [existingBankBranches]
   );
 
-  const parsedRecords = useMemo(() => {
-    if (sheets.length === 0) return [];
-    const targetBranchName = canSelectAnyBranch ? firmBranchStation : assignedBranchMeta.name;
-    const targetBranchMeta = resolveBranchMeta(
-      canSelectAnyBranch ? undefined : assignedBranchMeta.id,
-      targetBranchName
-    );
-    return extractOpbRecordsFromSheets(sheets, {
-      sheetSelection,
-      firmBranchStation: targetBranchName || targetBranchMeta.name,
-      branchId: targetBranchMeta.id,
-      assignedLawyerName,
-      assignedLawyerId,
-      splitSlashPrns,
-      knownBankBranches,
-    });
+  // Pre-index live minimal PocketBase records once in a Map/Set for O(1) lookups
+  const existingRegisterIndex = useMemo(
+    () => createMortgageDuplicateIndex(existingRecords),
+    [existingRecords]
+  );
+
+  // Non-blocking chunked parsing & live PocketBase diffing
+  useEffect(() => {
+    if (sheets.length === 0) {
+      setDiffResult({
+        parsedRecords: [],
+        newRecords: [],
+        updateRecords: [],
+        invalidRecords: [],
+        duplicateRecords: [],
+        actionableRecords: [],
+        classifiedRows: [],
+        blankPrnCount: 0,
+      });
+      setDiffReady(false);
+      return;
+    }
+
+    if (loadingExistingRecords || !liveRecordsReady) {
+      setDiffReady(false);
+      setScanProgress({
+        active: true,
+        percent: 45,
+        stage: 'Scanning & comparing against PocketBase...',
+        detail: `Fetching live ${OPB_MORTGAGES_COLLECTION} register keys...`,
+      });
+      return;
+    }
+
+    const seq = ++diffSeqRef.current;
+    let cancelled = false;
+
+    const runChunkedParseAndDiff = async () => {
+      setDiffReady(false);
+      setScanProgress({
+        active: true,
+        percent: 54,
+        stage: 'Scanning & comparing against PocketBase...',
+        detail: 'Extracting rows from spreadsheet...',
+      });
+      await yieldToMain();
+      if (cancelled || !isMountedRef.current || seq !== diffSeqRef.current) return;
+
+      const targetBranchName = canSelectAnyBranch ? firmBranchStation : assignedBranchMeta.name;
+      const targetBranchMeta = resolveBranchMeta(
+        canSelectAnyBranch ? undefined : assignedBranchMeta.id,
+        targetBranchName
+      );
+      const selectedSheets =
+        sheetSelection === 'ALL'
+          ? sheets
+          : sheets.filter((s) => s.sheetName === sheetSelection);
+
+      const allParsed: any[] = [];
+      for (let sIdx = 0; sIdx < selectedSheets.length; sIdx += 1) {
+        const sheet = selectedSheets[sIdx];
+        const sheetRecords = extractOpbRecordsFromSheets([sheet], {
+          sheetSelection: sheet.sheetName,
+          firmBranchStation: targetBranchName || targetBranchMeta.name,
+          branchId: targetBranchMeta.id,
+          assignedLawyerName,
+          assignedLawyerId,
+          splitSlashPrns,
+          knownBankBranches,
+        });
+        for (let r = 0; r < sheetRecords.length; r += 1) {
+          allParsed.push(sheetRecords[r]);
+        }
+        if (selectedSheets.length > 1) {
+          const pct = 54 + Math.round(((sIdx + 1) / selectedSheets.length) * 14);
+          setScanProgress({
+            active: true,
+            percent: pct,
+            stage: 'Scanning & comparing against PocketBase...',
+            detail: `Parsed sheet ${sIdx + 1} of ${selectedSheets.length} (${allParsed.length.toLocaleString()} rows)...`,
+          });
+          await yieldToMain();
+          if (cancelled || !isMountedRef.current || seq !== diffSeqRef.current) return;
+        }
+      }
+
+      if (allParsed.length === 0) {
+        if (cancelled || !isMountedRef.current || seq !== diffSeqRef.current) return;
+        setDiffResult({
+          parsedRecords: [],
+          newRecords: [],
+          updateRecords: [],
+          invalidRecords: [],
+          duplicateRecords: [],
+          actionableRecords: [],
+          classifiedRows: [],
+          blankPrnCount: 0,
+        });
+        setDiffReady(true);
+        setScanProgress(IDLE_IMPORT_SCAN_PROGRESS);
+        setPreviewPage(1);
+        return;
+      }
+
+      // Stage 1: O(1) Map probe against minimal PocketBase keys to find matched IDs (chunked)
+      const matchedRegisterIds = new Set<string>();
+      const CHUNK_SIZE = 250;
+      for (let i = 0; i < allParsed.length; i += CHUNK_SIZE) {
+        const end = Math.min(allParsed.length, i + CHUNK_SIZE);
+        for (let j = i; j < end; j += 1) {
+          const rec = allParsed[j];
+          const check = validateOpbRequiredFields(rec);
+          if (check.errors.length > 0) continue;
+          const regMatch = existingRegisterIndex.findDuplicate(rec);
+          const id = String(regMatch?.matchedRecord?.id || '').trim();
+          if (id) matchedRegisterIds.add(id);
+        }
+        const pct = 68 + Math.round((end / allParsed.length) * 12);
+        setScanProgress({
+          active: true,
+          percent: pct,
+          stage: 'Scanning & comparing against PocketBase...',
+          detail: `Comparing row ${end.toLocaleString()} of ${allParsed.length.toLocaleString()} against ${existingRecords.length.toLocaleString()} live register records...`,
+        });
+        await yieldToMain();
+        if (cancelled || !isMountedRef.current || seq !== diffSeqRef.current) return;
+      }
+
+      // Stage 2: Hydrate structured columns ONLY for matched PocketBase IDs (0 requests if 0 matches)
+      let hydratedMatchedById = new Map<string, any>();
+      if (matchedRegisterIds.size > 0) {
+        setScanProgress({
+          active: true,
+          percent: 82,
+          stage: 'Scanning & comparing against PocketBase...',
+          detail: `Checking missing fields on ${matchedRegisterIds.size.toLocaleString()} matching PocketBase record(s)...`,
+        });
+        await yieldToMain();
+        if (cancelled || !isMountedRef.current || seq !== diffSeqRef.current) return;
+
+        hydratedMatchedById = await OpbMortgageService.fetchOpbRecordsByIds(
+          Array.from(matchedRegisterIds),
+          effectiveUser
+        );
+        if (cancelled || !isMountedRef.current || seq !== diffSeqRef.current) return;
+      }
+
+      // Stage 3: Chunked full classification (New / Updates / Duplicates / Incomplete / Blank PRN -> Unverified)
+      const fresh: any[] = [];
+      const updates: Array<{
+        record: any;
+        rowNum: number;
+        existingId: string;
+        filledFieldLabels: string[];
+        match: MortgageDuplicateMatch;
+      }> = [];
+      const invalid: Array<{ record: any; rowNum: number; missing: string[] }> = [];
+      const duplicates: Array<{
+        record: any;
+        rowNum: number;
+        match: MortgageDuplicateMatch;
+        shortLabel: string;
+        reason: string;
+      }> = [];
+      const actionable: any[] = [];
+      const classifiedRows: OpbClassifiedRow[] = [];
+      let blankPrnCount = 0;
+
+      const uploadIndex = createMortgageDuplicateIndex([]);
+      const handledRegisterIds = new Set<string>();
+      const isMultiSheetSelection = sheetSelection === 'ALL' && sheets.length > 1;
+
+      for (let i = 0; i < allParsed.length; i += CHUNK_SIZE) {
+        const end = Math.min(allParsed.length, i + CHUNK_SIZE);
+        for (let idx = i; idx < end; idx += 1) {
+          const rec = allParsed[idx];
+          const rowNum = Number(rec?._sourceRowNumber || idx + 1);
+          const sheetTag = isMultiSheetSelection
+            ? String(rec?.source_sheet || '').trim() || undefined
+            : undefined;
+          const prnParts = splitOpbPrns(rec.prn);
+          const isBlankPrnUnverified = prnParts.length === 0;
+          const effectivePrnStatus = resolveEffectivePrnStatus(
+            rec.prn,
+            rec.prn_status || rec.payment_status_prn
+          );
+
+          const check = validateOpbRequiredFields(rec);
+          if (check.errors.length > 0) {
+            const missing: string[] = [];
+            if (check.fieldErrors.borrower_name) missing.push('Borrower Name');
+            invalid.push({ record: rec, rowNum, missing });
+            if (isBlankPrnUnverified) blankPrnCount += 1;
+            classifiedRows.push({
+              rec,
+              rowNum,
+              category: 'invalid',
+              missing,
+              updateFilledLabels: null,
+              duplicateInfo: null,
+              isBlankPrnUnverified,
+              effectivePrnStatus,
+            });
+            continue;
+          }
+
+          const duplicateMatch =
+            existingRegisterIndex.findDuplicate(rec) || uploadIndex.findDuplicate(rec);
+          if (duplicateMatch) {
+            if (duplicateMatch.source === 'upload') {
+              duplicates.push({
+                record: rec,
+                rowNum,
+                match: duplicateMatch,
+                shortLabel: duplicateMatch.shortLabel,
+                reason: duplicateMatch.reason,
+              });
+              if (isBlankPrnUnverified) blankPrnCount += 1;
+              classifiedRows.push({
+                rec,
+                rowNum,
+                category: 'duplicate',
+                missing: [],
+                updateFilledLabels: null,
+                duplicateInfo: {
+                  shortLabel: duplicateMatch.shortLabel,
+                  reason: duplicateMatch.reason,
+                },
+                isBlankPrnUnverified,
+                effectivePrnStatus,
+              });
+              continue;
+            }
+
+            const minimalExisting = duplicateMatch.matchedRecord;
+            const existingId = String(minimalExisting?.id || '').trim();
+            const existingRec =
+              (existingId && hydratedMatchedById.get(existingId)) || minimalExisting;
+
+            if (existingId && handledRegisterIds.has(existingId)) {
+              const dupShort = 'Duplicate in file (already matched)';
+              const dupReason = `Another row in this spreadsheet already matched ${existingRec?.borrower_name || rec.borrower_name}.`;
+              duplicates.push({
+                record: rec,
+                rowNum,
+                match: duplicateMatch,
+                shortLabel: dupShort,
+                reason: dupReason,
+              });
+              if (isBlankPrnUnverified) blankPrnCount += 1;
+              classifiedRows.push({
+                rec,
+                rowNum,
+                category: 'duplicate',
+                missing: [],
+                updateFilledLabels: null,
+                duplicateInfo: { shortLabel: dupShort, reason: dupReason },
+                isBlankPrnUnverified,
+                effectivePrnStatus,
+              });
+              continue;
+            }
+
+            const mergeRes = mergeMissingMortgageFields(existingRec, rec, { bank: 'opb' });
+            if (mergeRes.hasUpdates) {
+              if (existingId) handledRegisterIds.add(existingId);
+              updates.push({
+                record: rec,
+                rowNum,
+                existingId,
+                filledFieldLabels: mergeRes.filledFieldLabels,
+                match: duplicateMatch,
+              });
+              actionable.push(rec);
+              uploadIndex.add(mergeRes.mergedRecord, {
+                source: 'upload',
+                rowNumber: rowNum,
+                sheetName: sheetTag,
+              });
+              if (isBlankPrnUnverified) blankPrnCount += 1;
+              classifiedRows.push({
+                rec,
+                rowNum,
+                category: 'update',
+                missing: [],
+                updateFilledLabels: mergeRes.filledFieldLabels,
+                duplicateInfo: null,
+                isBlankPrnUnverified,
+                effectivePrnStatus,
+              });
+              continue;
+            }
+
+            if (existingId) handledRegisterIds.add(existingId);
+            const skipShort = 'Already up to date (skipped)';
+            const skipReason = `${duplicateMatch.reason} No missing fields to fill.`;
+            duplicates.push({
+              record: rec,
+              rowNum,
+              match: duplicateMatch,
+              shortLabel: skipShort,
+              reason: skipReason,
+            });
+            if (isBlankPrnUnverified) blankPrnCount += 1;
+            classifiedRows.push({
+              rec,
+              rowNum,
+              category: 'duplicate',
+              missing: [],
+              updateFilledLabels: null,
+              duplicateInfo: { shortLabel: skipShort, reason: skipReason },
+              isBlankPrnUnverified,
+              effectivePrnStatus,
+            });
+            continue;
+          }
+
+          fresh.push(rec);
+          actionable.push(rec);
+          uploadIndex.add(rec, { source: 'upload', rowNumber: rowNum, sheetName: sheetTag });
+          if (isBlankPrnUnverified) blankPrnCount += 1;
+          classifiedRows.push({
+            rec,
+            rowNum,
+            category: 'new',
+            missing: [],
+            updateFilledLabels: null,
+            duplicateInfo: null,
+            isBlankPrnUnverified,
+            effectivePrnStatus,
+          });
+        }
+
+        const pct = 85 + Math.round((end / allParsed.length) * 14);
+        setScanProgress({
+          active: true,
+          percent: pct,
+          stage: 'Scanning & comparing against PocketBase...',
+          detail: `Classified ${end.toLocaleString()} of ${allParsed.length.toLocaleString()} rows...`,
+        });
+        await yieldToMain();
+        if (cancelled || !isMountedRef.current || seq !== diffSeqRef.current) return;
+      }
+
+      if (cancelled || !isMountedRef.current || seq !== diffSeqRef.current) return;
+      setDiffResult({
+        parsedRecords: allParsed,
+        newRecords: fresh,
+        updateRecords: updates,
+        invalidRecords: invalid,
+        duplicateRecords: duplicates,
+        actionableRecords: actionable,
+        classifiedRows,
+        blankPrnCount,
+      });
+      setDiffReady(true);
+      setScanProgress(IDLE_IMPORT_SCAN_PROGRESS);
+      setPreviewPage(1);
+    };
+
+    void runChunkedParseAndDiff();
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     sheets,
     parseVersion,
@@ -929,7 +1333,23 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     assignedLawyerId,
     splitSlashPrns,
     knownBankBranches,
+    existingRegisterIndex,
+    existingRecords.length,
+    liveRecordsReady,
+    loadingExistingRecords,
+    effectiveUser,
   ]);
+
+  const {
+    parsedRecords,
+    newRecords,
+    updateRecords,
+    invalidRecords,
+    duplicateRecords,
+    actionableRecords,
+    classifiedRows,
+    blankPrnCount,
+  } = diffResult;
 
   const splitPrnSummary = useMemo(() => {
     let sourceRowsWithSlash = 0;
@@ -942,135 +1362,6 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     });
     return { sourceRowsWithSlash, totalExpandedRecords };
   }, [parsedRecords]);
-
-  // Pre-index live PocketBase records once in a Map/Set so sheet/option changes never re-scan O(n) register rows
-  const existingRegisterIndex = useMemo(
-    () => createMortgageDuplicateIndex(existingRecords),
-    [existingRecords]
-  );
-
-  const { newRecords, updateRecords, invalidRecords, duplicateRecords, actionableRecords } = useMemo(() => {
-    const fresh: any[] = [];
-    const updates: Array<{
-      record: any;
-      rowNum: number;
-      existingId: string;
-      filledFieldLabels: string[];
-      match: MortgageDuplicateMatch;
-    }> = [];
-    const invalid: Array<{ record: any; rowNum: number; missing: string[] }> = [];
-    const duplicates: Array<{
-      record: any;
-      rowNum: number;
-      match: MortgageDuplicateMatch;
-      shortLabel: string;
-      reason: string;
-    }> = [];
-    const actionable: any[] = [];
-
-    if (!liveRecordsReady || loadingExistingRecords) {
-      return {
-        newRecords: fresh,
-        updateRecords: updates,
-        invalidRecords: invalid,
-        duplicateRecords: duplicates,
-        actionableRecords: actionable,
-      };
-    }
-
-    const uploadIndex = createMortgageDuplicateIndex([]);
-    const handledRegisterIds = new Set<string>();
-    const isMultiSheetSelection = sheetSelection === 'ALL' && sheets.length > 1;
-
-    parsedRecords.forEach((rec, idx) => {
-      const rowNum = Number(rec?._sourceRowNumber || idx + 1);
-      const sheetTag = isMultiSheetSelection ? String(rec?.source_sheet || '').trim() || undefined : undefined;
-      const check = validateOpbRequiredFields(rec);
-      if (check.errors.length > 0) {
-        const missing: string[] = [];
-        if (check.fieldErrors.borrower_name) missing.push('Borrower Name');
-        invalid.push({ record: rec, rowNum, missing });
-        return;
-      }
-
-      const duplicateMatch =
-        existingRegisterIndex.findDuplicate(rec) || uploadIndex.findDuplicate(rec);
-      if (duplicateMatch) {
-        if (duplicateMatch.source === 'upload') {
-          duplicates.push({
-            record: rec,
-            rowNum,
-            match: duplicateMatch,
-            shortLabel: duplicateMatch.shortLabel,
-            reason: duplicateMatch.reason,
-          });
-          return;
-        }
-
-        const existingRec = duplicateMatch.matchedRecord;
-        const existingId = String(existingRec?.id || '').trim();
-        if (existingId && handledRegisterIds.has(existingId)) {
-          duplicates.push({
-            record: rec,
-            rowNum,
-            match: duplicateMatch,
-            shortLabel: 'Duplicate in file (already matched)',
-            reason: `Another row in this spreadsheet already matched ${existingRec?.borrower_name || rec.borrower_name}.`,
-          });
-          return;
-        }
-
-        const mergeRes = mergeMissingMortgageFields(existingRec, rec, { bank: 'opb' });
-        if (mergeRes.hasUpdates) {
-          if (existingId) handledRegisterIds.add(existingId);
-          updates.push({
-            record: rec,
-            rowNum,
-            existingId,
-            filledFieldLabels: mergeRes.filledFieldLabels,
-            match: duplicateMatch,
-          });
-          actionable.push(rec);
-          uploadIndex.add(mergeRes.mergedRecord, {
-            source: 'upload',
-            rowNumber: rowNum,
-            sheetName: sheetTag,
-          });
-          return;
-        }
-
-        if (existingId) handledRegisterIds.add(existingId);
-        duplicates.push({
-          record: rec,
-          rowNum,
-          match: duplicateMatch,
-          shortLabel: 'Already up to date (skipped)',
-          reason: `${duplicateMatch.reason} No missing fields to fill.`,
-        });
-        return;
-      }
-
-      fresh.push(rec);
-      actionable.push(rec);
-      uploadIndex.add(rec, { source: 'upload', rowNumber: rowNum, sheetName: sheetTag });
-    });
-
-    return {
-      newRecords: fresh,
-      updateRecords: updates,
-      invalidRecords: invalid,
-      duplicateRecords: duplicates,
-      actionableRecords: actionable,
-    };
-  }, [
-    parsedRecords,
-    existingRegisterIndex,
-    liveRecordsReady,
-    loadingExistingRecords,
-    parseVersion,
-    sheetSelection,
-    sheets.length,
-  ]);
 
   const duplicateBreakdown = useMemo(() => {
     let inRegister = 0;
@@ -1085,44 +1376,36 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     return { inRegister, inFile };
   }, [duplicateRecords]);
 
-  const previewRows = useMemo(() => {
-    const invalidPreview = invalidRecords.slice(0, 2).map((item) => ({
-      rec: item.record,
-      rowNum: item.rowNum,
-      missing: item.missing,
-      updateFilledLabels: null as string[] | null,
-      duplicateInfo: null as { shortLabel: string; reason: string } | null,
-    }));
-    const updatePreview = updateRecords.slice(0, 3).map((item) => ({
-      rec: item.record,
-      rowNum: item.rowNum,
-      missing: [] as string[],
-      updateFilledLabels: item.filledFieldLabels as string[] | null,
-      duplicateInfo: null as { shortLabel: string; reason: string } | null,
-    }));
-    const duplicatePreview = duplicateRecords.slice(0, 2).map((item) => ({
-      rec: item.record,
-      rowNum: item.rowNum,
-      missing: [] as string[],
-      updateFilledLabels: null as string[] | null,
-      duplicateInfo: { shortLabel: item.shortLabel, reason: item.reason } as {
-        shortLabel: string;
-        reason: string;
-      } | null,
-    }));
-    const remainingSlots = Math.max(
-      0,
-      8 - invalidPreview.length - updatePreview.length - duplicatePreview.length
-    );
-    const newPreview = newRecords.slice(0, remainingSlots).map((rec, idx) => ({
-      rec,
-      rowNum: Number(rec?._sourceRowNumber || idx + 1),
-      missing: [] as string[],
-      updateFilledLabels: null as string[] | null,
-      duplicateInfo: null as { shortLabel: string; reason: string } | null,
-    }));
-    return [...invalidPreview, ...updatePreview, ...duplicatePreview, ...newPreview];
-  }, [newRecords, updateRecords, invalidRecords, duplicateRecords]);
+  const filteredPreviewRows = useMemo(() => {
+    switch (previewTab) {
+      case 'new':
+        return classifiedRows.filter((row) => row.category === 'new');
+      case 'updates':
+        return classifiedRows.filter((row) => row.category === 'update');
+      case 'skipped':
+        return classifiedRows.filter(
+          (row) => row.category === 'duplicate' || row.category === 'invalid'
+        );
+      case 'blank_prn':
+        return classifiedRows.filter((row) => row.isBlankPrnUnverified);
+      case 'all':
+      default:
+        return classifiedRows;
+    }
+  }, [classifiedRows, previewTab]);
+
+  const totalPreviewPages = Math.max(1, Math.ceil(filteredPreviewRows.length / previewPageSize));
+  const safePreviewPage = Math.min(previewPage, totalPreviewPages);
+
+  const paginatedPreviewRows = useMemo(() => {
+    const start = (safePreviewPage - 1) * previewPageSize;
+    return filteredPreviewRows.slice(start, start + previewPageSize);
+  }, [filteredPreviewRows, safePreviewPage, previewPageSize]);
+
+  const handleSelectPreviewTab = (tab: ImportPreviewTab) => {
+    setPreviewTab(tab);
+    setPreviewPage(1);
+  };
 
   const handleFileLoad = useCallback(
     async (file: File) => {
@@ -1133,24 +1416,61 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       setSheets([]);
       setSheetSelection('ALL');
       setFileName(file.name);
+      setPreviewTab('all');
+      setPreviewPage(1);
+      setDiffReady(false);
+      setScanProgress({
+        active: true,
+        percent: 8,
+        stage: 'Scanning & comparing against PocketBase...',
+        detail: `Reading ${file.name} & fetching live ${OPB_MORTGAGES_COLLECTION} keys...`,
+      });
+
+      // Yield immediately so React paints the progress bar before binary decoding
+      await yieldToMain();
+      if (!isMountedRef.current || loadSeq !== fileLoadSeqRef.current) return;
 
       try {
         const [buffer] = await Promise.all([file.arrayBuffer(), loadLiveExistingRecords()]);
         if (!isMountedRef.current || loadSeq !== fileLoadSeqRef.current) return;
 
+        setScanProgress({
+          active: true,
+          percent: 30,
+          stage: 'Scanning & comparing against PocketBase...',
+          detail: 'Decoding Excel workbook sheets...',
+        });
+        await yieldToMain();
+        if (!isMountedRef.current || loadSeq !== fileLoadSeqRef.current) return;
+
         const isCsv = file.name.toLowerCase().endsWith('.csv');
         const workbook = XLSX.read(buffer, { type: 'array', cellDates: false, raw: isCsv });
-        const extractedSheets: OpbSheetData[] = (workbook.SheetNames || []).map((name) => {
+        const sheetNames = workbook.SheetNames || [];
+        const extractedSheets: OpbSheetData[] = [];
+
+        for (let i = 0; i < sheetNames.length; i += 1) {
+          const name = sheetNames[i];
           const ws = workbook.Sheets[name];
           const extracted = ws
             ? extractExactSheetRows(ws)
             : { rows: [], startRowNumber: 1 };
-          return {
+          extractedSheets.push({
             sheetName: name,
             rows: extracted.rows,
             startRowNumber: extracted.startRowNumber,
-          };
-        });
+          });
+          if (sheetNames.length > 1) {
+            const pct = 32 + Math.round(((i + 1) / sheetNames.length) * 18);
+            setScanProgress({
+              active: true,
+              percent: pct,
+              stage: 'Scanning & comparing against PocketBase...',
+              detail: `Loaded sheet ${i + 1} of ${sheetNames.length} (${name})...`,
+            });
+            await yieldToMain();
+            if (!isMountedRef.current || loadSeq !== fileLoadSeqRef.current) return;
+          }
+        }
 
         if (extractedSheets.length === 0) {
           throw new Error('The selected workbook does not contain any readable sheets.');
@@ -1169,6 +1489,8 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
         if (!isMountedRef.current || loadSeq !== fileLoadSeqRef.current) return;
         setSheets([]);
         setParseVersion((v) => v + 1);
+        setDiffReady(false);
+        setScanProgress(IDLE_IMPORT_SCAN_PROGRESS);
         setErrorMsg(
           err?.message ||
             'Could not read spreadsheet. Please upload a valid .xlsx, .xls, or .csv file.'
@@ -1224,8 +1546,8 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       return;
     }
 
-    if (loadingExistingRecords || !liveRecordsReady) {
-      setErrorMsg('Still syncing live Opportunity Bank records from the database. Please wait a moment and try again.');
+    if (scanProgress.active || loadingExistingRecords || !liveRecordsReady || !diffReady) {
+      setErrorMsg('Still scanning spreadsheet & comparing against live Opportunity Bank records in PocketBase. Please wait a moment and try again.');
       return;
     }
 
@@ -1483,25 +1805,41 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
               </label>
             </div>
 
-            {/* 3. Sheet Selector & Live Preview */}
+            {/* Immediate Non-Blocking Scanning & Diff Progress Banner */}
+            {scanProgress.active && (
+              <div className="bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-semibold">
+                    <Loader2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin shrink-0" />
+                    <span>{scanProgress.stage || 'Scanning & comparing against PocketBase...'}</span>
+                  </div>
+                  <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                    {Math.min(100, Math.max(0, Math.round(scanProgress.percent)))}%
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-emerald-100 dark:bg-emerald-950 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-600 dark:bg-emerald-400 rounded-full transition-all duration-150"
+                    style={{ width: `${Math.min(100, Math.max(4, Math.round(scanProgress.percent)))}%` }}
+                  />
+                </div>
+                {scanProgress.detail && (
+                  <p className="text-[11px] text-emerald-800/90 dark:text-emerald-300/90 tabular-nums">
+                    {scanProgress.detail}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* 3. Sheet Selector, Pre-Import Summary & Paginated Live Preview */}
             {sheets.length > 0 && (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 space-y-3 shadow-2xs">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 space-y-3.5 shadow-2xs">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <span className="font-bold text-slate-800 dark:text-slate-100 block tabular-nums">
-                      {loadingExistingRecords || !liveRecordsReady
-                        ? `OPB Preview (${parsedRecords.length} rows — checking live ${OPB_MORTGAGES_COLLECTION} records...)`
-                        : `OPB Preview (${newRecords.length} new${
-                            updateRecords.length > 0
-                              ? `, ${updateRecords.length} fill missing fields`
-                              : ''
-                          }${
-                            duplicateRecords.length > 0
-                              ? `, ${duplicateRecords.length} unchanged/duplicate skipped`
-                              : ''
-                          }${
-                            invalidRecords.length > 0 ? `, ${invalidRecords.length} incomplete` : ''
-                          } of ${parsedRecords.length} rows)`}
+                      {scanProgress.active || loadingExistingRecords || !liveRecordsReady || !diffReady
+                        ? `OPB Preview — Scanning & comparing against ${OPB_MORTGAGES_COLLECTION}...`
+                        : `OPB Pre-Import Summary (${parsedRecords.length.toLocaleString()} row${parsedRecords.length === 1 ? '' : 's'} scanned against ${existingRecords.length.toLocaleString()} live register record${existingRecords.length === 1 ? '' : 's'})`}
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
                       Collection:{' '}
@@ -1518,7 +1856,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                         type="checkbox"
                         checked={splitSlashPrns}
                         onChange={(e) => setSplitSlashPrns(e.target.checked)}
-                        disabled={importing}
+                        disabled={importing || scanProgress.active}
                         className="rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-500"
                       />
                       <span>Split &quot;/&quot; PRNs into separate records</span>
@@ -1532,7 +1870,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                         <select
                           value={sheetSelection}
                           onChange={(e) => setSheetSelection(e.target.value)}
-                          disabled={importing}
+                          disabled={importing || scanProgress.active}
                           className="bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                         >
                           <option value="ALL">All Sheets ({sheets.length})</option>
@@ -1547,267 +1885,422 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                   </div>
                 </div>
 
-                {splitSlashPrns && splitPrnSummary.sourceRowsWithSlash > 0 && (
-                  <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200 text-[11px] flex items-center gap-2 tabular-nums">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span>
-                      Separated {splitPrnSummary.sourceRowsWithSlash} slash-delimited PRN row(s) into{' '}
-                      <strong>{splitPrnSummary.totalExpandedRecords}</strong> individual PRN records with exact string formatting.
-                    </span>
-                  </div>
-                )}
+                {diffReady && !scanProgress.active && parsedRecords.length > 0 && (
+                  <>
+                    {/* Clear Pre-Import Summary Filter Tabs */}
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectPreviewTab('all')}
+                        className={`text-left px-3 py-2 rounded-xl border transition ${
+                          previewTab === 'all'
+                            ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100 shadow-xs'
+                            : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="text-[10px] font-semibold uppercase tracking-wide opacity-80">All Rows</div>
+                        <div className="text-sm font-bold font-mono tabular-nums mt-0.5">
+                          {classifiedRows.length.toLocaleString()}
+                        </div>
+                      </button>
 
-                {updateRecords.length > 0 && (
-                  <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-blue-900 dark:text-blue-200 text-xs flex items-start gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <div className="font-semibold">
-                        {updateRecords.length} matching existing record(s) will have missing fields filled only — existing values are preserved and no records are deleted or overwritten with blanks.
-                      </div>
-                      <div className="text-[11px] opacity-90">
-                        Updates (e.g.{' '}
-                        {updateRecords
-                          .slice(0, 3)
-                          .map((item) => `Row ${item.rowNum}: fills ${item.filledFieldLabels.slice(0, 3).join(', ')}${item.filledFieldLabels.length > 3 ? ` +${item.filledFieldLabels.length - 3}` : ''}`)
-                          .join('; ')}
-                        {updateRecords.length > 3 ? ` + ${updateRecords.length - 3} more` : ''}) are highlighted in blue below.
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectPreviewTab('new')}
+                        className={`text-left px-3 py-2 rounded-xl border transition ${
+                          previewTab === 'new'
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                            : 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50'
+                        }`}
+                      >
+                        <div className="text-[10px] font-semibold uppercase tracking-wide opacity-85">New Entries</div>
+                        <div className="text-sm font-bold font-mono tabular-nums mt-0.5">
+                          {newRecords.length.toLocaleString()}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSelectPreviewTab('updates')}
+                        className={`text-left px-3 py-2 rounded-xl border transition ${
+                          previewTab === 'updates'
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : 'bg-blue-50/70 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800/60 hover:bg-blue-100/70 dark:hover:bg-blue-950/50'
+                        }`}
+                      >
+                        <div className="text-[10px] font-semibold uppercase tracking-wide opacity-85">Updates (Missing)</div>
+                        <div className="text-sm font-bold font-mono tabular-nums mt-0.5">
+                          {updateRecords.length.toLocaleString()}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSelectPreviewTab('skipped')}
+                        className={`text-left px-3 py-2 rounded-xl border transition ${
+                          previewTab === 'skipped'
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                            : 'bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60 hover:bg-amber-100/70 dark:hover:bg-amber-950/50'
+                        }`}
+                      >
+                        <div className="text-[10px] font-semibold uppercase tracking-wide opacity-85">Duplicates / Skipped</div>
+                        <div className="text-sm font-bold font-mono tabular-nums mt-0.5">
+                          {(duplicateRecords.length + invalidRecords.length).toLocaleString()}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSelectPreviewTab('blank_prn')}
+                        className={`text-left px-3 py-2 rounded-xl border transition col-span-2 sm:col-span-1 ${
+                          previewTab === 'blank_prn'
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                            : 'bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/50'
+                        }`}
+                      >
+                        <div className="text-[10px] font-semibold uppercase tracking-wide opacity-85">Blank PRN → Unverified</div>
+                        <div className="text-sm font-bold font-mono tabular-nums mt-0.5">
+                          {blankPrnCount.toLocaleString()}
+                        </div>
+                      </button>
                     </div>
-                  </div>
-                )}
 
-                {duplicateRecords.length > 0 && (
-                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <div className="font-semibold">
-                        {duplicateRecords.length} unchanged or duplicate row(s) will be skipped automatically
-                        {duplicateBreakdown.inRegister > 0 && duplicateBreakdown.inFile > 0
-                          ? ` (${duplicateBreakdown.inRegister} already up to date in register, ${duplicateBreakdown.inFile} duplicated within file)`
-                          : duplicateBreakdown.inRegister > 0
-                            ? ` (already exist in ${OPB_MORTGAGES_COLLECTION} with no missing fields to fill)`
-                            : ' (duplicated within this spreadsheet)'}
-                        .
-                      </div>
-                      <div className="text-[11px] opacity-90">
-                        Skipped rows (e.g.{' '}
-                        {duplicateRecords
-                          .slice(0, 3)
-                          .map((item) => `Row ${item.rowNum}: ${item.shortLabel}`)
-                          .join('; ')}
-                        {duplicateRecords.length > 3 ? ` + ${duplicateRecords.length - 3} more` : ''}) are highlighted in amber below. Existing records remain intact.
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {invalidRecords.length > 0 && (
-                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <div className="font-semibold">
-                        {invalidRecords.length} row(s) are missing required Borrower Name.
-                      </div>
-                      <div className="text-[11px] opacity-90">
-                        Skipped rows (e.g. Row{' '}
-                        {invalidRecords
-                          .slice(0, 4)
-                          .map((item) => `${item.rowNum} [${item.missing.join(', ')}]`)
-                          .join('; ')}
-                        {invalidRecords.length > 4 ? ` + ${invalidRecords.length - 4} more` : ''}) are highlighted below.
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {(loadingExistingRecords || !liveRecordsReady) && parsedRecords.length > 0 && (
-                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs flex items-center gap-2.5">
-                    <Loader2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin shrink-0" />
-                    <span>
-                      Checking live records in <strong className="font-mono">{OPB_MORTGAGES_COLLECTION}</strong> before classifying new, matching, and duplicate rows...
-                    </span>
-                  </div>
-                )}
-
-                {parsedRecords.length > 0 && liveRecordsReady && !loadingExistingRecords ? (
-                  <div className="w-full max-w-full overflow-x-auto overscroll-x-contain border border-slate-200/80 dark:border-slate-800 rounded-2xl">
-                    <table className="w-full min-w-max text-left text-[11px] border-collapse">
-                      <thead className="bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-slate-800">
-                        <tr className="divide-x divide-slate-200/60 dark:divide-slate-800">
-                          <th className="py-2.5 px-3 font-semibold text-right align-top tabular-nums whitespace-nowrap">Row</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Date of Instruction</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Period (Auto)</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Client / Borrower Name *</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[135px]">PRN</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">Bank Branch</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">MK Firm Branch</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[180px]">Property Description</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Loan Amount</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[145px]">Type of mortgage</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Total Disbursements</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Legal Fees</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">VAT 18%</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Grand Total</th>
-                          <th className="py-2.5 px-3.5 font-bold text-right align-top tabular-nums whitespace-nowrap text-emerald-800 dark:text-emerald-300">Amount Paid</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">Status of Payment</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">PRN Status</th>
-                          <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Comments / Remarks</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
-                        {previewRows.map(({ rec, rowNum, missing, updateFilledLabels, duplicateInfo }, i) => {
-                          const isInvalidRow = missing.length > 0;
-                          const isUpdateRow = Boolean(updateFilledLabels && updateFilledLabels.length > 0);
-                          const isDuplicateRow = Boolean(duplicateInfo);
-                          const missingName = !String(rec.borrower_name || '').trim();
-                          const prnParts = splitOpbPrns(rec.prn);
-                          const missingPrn = prnParts.length === 0;
-                          const rawInstr = String(rec.date_of_instruction || '').trim();
-                          const formattedInstr = /^\d{4}-\d{2}-\d{2}/.test(rawInstr)
-                            ? rawInstr.slice(0, 10)
-                            : rawInstr;
-                          return (
-                            <tr
-                              key={`${rowNum}-${rec._splitPart || 1}-${i}`}
-                              className={`divide-x divide-slate-100/70 dark:divide-slate-800/70 ${
-                                isInvalidRow
-                                  ? 'bg-rose-50/70 dark:bg-rose-950/30'
-                                  : isUpdateRow
-                                    ? 'bg-blue-50/70 dark:bg-blue-950/30'
-                                    : isDuplicateRow
-                                      ? 'bg-amber-50/70 dark:bg-amber-950/30'
-                                      : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
-                              }`}
-                            >
-                              <td className="py-2.5 px-3 text-right align-top font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                                {rowNum}
-                                {(rec._splitTotal || 1) > 1 && (
-                                  <span className="block text-[10px] text-emerald-700 dark:text-emerald-400">
-                                    ({rec._splitPart}/{rec._splitTotal})
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[130px]">
-                                {formattedInstr || '-'}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums text-blue-700 dark:text-blue-300 whitespace-nowrap">
-                                {[rec.month_sheet, rec.record_year].filter(Boolean).join(' ') || '-'}
-                              </td>
-                              <td
-                                className={`py-2.5 px-3.5 text-left align-top font-semibold whitespace-normal break-words max-w-[220px] ${
-                                  missingName
-                                    ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40'
-                                    : isUpdateRow
-                                      ? 'text-blue-900 dark:text-blue-200'
-                                      : isDuplicateRow
-                                        ? 'text-amber-900 dark:text-amber-200'
-                                        : 'text-slate-900 dark:text-slate-100'
-                                }`}
-                              >
-                                {missingName ? 'Missing Borrower Name' : rec.borrower_name}
-                                {isUpdateRow && updateFilledLabels && (
-                                  <span
-                                    title={`Will fill missing fields only: ${updateFilledLabels.join(', ')}`}
-                                    className="block mt-0.5 text-[10px] font-medium text-blue-700 dark:text-blue-300"
-                                  >
-                                    Fills missing: {updateFilledLabels.slice(0, 3).join(', ')}
-                                    {updateFilledLabels.length > 3 ? ` +${updateFilledLabels.length - 3}` : ''}
-                                  </span>
-                                )}
-                                {duplicateInfo && (
-                                  <span
-                                    title={duplicateInfo.reason}
-                                    className="block mt-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
-                                  >
-                                    {duplicateInfo.shortLabel}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[180px]">
-                                {missingPrn ? (
-                                  '-'
-                                ) : (
-                                  <div className="flex flex-col items-start gap-0.5">
-                                    {prnParts.map((part, pIdx) => (
-                                      <span key={`${rowNum}-p-${pIdx}`} className="break-words leading-snug">
-                                        {part}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-left align-top whitespace-normal break-words max-w-[160px]">
-                                {rec.bank_branch_station || '-'}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-left align-top text-slate-500 dark:text-slate-400 whitespace-normal break-words max-w-[160px]">
-                                {rec.firm_branch_station || firmBranchStation}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-left align-top text-slate-600 dark:text-slate-300 whitespace-normal break-words max-w-[240px]">
-                                {rec.property_description || '-'}
-                              </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
-                                UGX {Number(rec.loan_amount || 0).toLocaleString()}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-left align-top whitespace-normal break-words max-w-[170px]">
-                                {rec.type_of_mortgage || '-'}
-                              </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
-                                UGX {Number(rec.total_disbursements || 0).toLocaleString()}
-                              </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
-                                UGX {Number(rec.legal_fees || 0).toLocaleString()}
-                              </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
-                                UGX {Number(rec.vat_18 || 0).toLocaleString()}
-                              </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
-                                UGX {Number(rec.grand_total || 0).toLocaleString()}
-                              </td>
-                              <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                                UGX {Number(rec.amount_paid || 0).toLocaleString()}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[140px]">
-                                {rec.status_of_payment || 'Unpaid'}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-left align-top font-semibold whitespace-normal break-words max-w-[135px]">
-                                {(() => {
-                                  const previewPrnStatus = resolveEffectivePrnStatus(
-                                    rec.prn,
-                                    rec.prn_status || rec.payment_status_prn
-                                  );
-                                  return (
-                                    <span
-                                      className={
-                                        previewPrnStatus === 'Verified'
-                                          ? 'text-emerald-700 dark:text-emerald-400'
-                                          : 'text-amber-700 dark:text-amber-400'
-                                      }
-                                    >
-                                      {previewPrnStatus}
-                                    </span>
-                                  );
-                                })()}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-left align-top text-slate-600 dark:text-slate-400 whitespace-normal break-words max-w-[220px]">
-                                {rec.comments || '-'}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                    {parsedRecords.length > previewRows.length && (
-                      <div className="bg-slate-50 dark:bg-slate-800/60 px-3 py-1.5 text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-200/80 dark:border-slate-800 tabular-nums">
-                        + {parsedRecords.length - previewRows.length} more rows detected ({newRecords.length} new
-                        {updateRecords.length > 0 ? `, ${updateRecords.length} fill missing fields` : ''} ready to apply)
+                    {splitSlashPrns && splitPrnSummary.sourceRowsWithSlash > 0 && (
+                      <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200 text-[11px] flex items-center gap-2 tabular-nums">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>
+                          Separated {splitPrnSummary.sourceRowsWithSlash} slash-delimited PRN row(s) into{' '}
+                          <strong>{splitPrnSummary.totalExpandedRecords}</strong> individual PRN records with exact string formatting.
+                        </span>
                       </div>
                     )}
-                  </div>
-                ) : parsedRecords.length === 0 ? (
+
+                    {updateRecords.length > 0 && (
+                      <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-blue-900 dark:text-blue-200 text-xs flex items-start gap-2.5">
+                        <CheckCircle2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5">
+                          <div className="font-semibold">
+                            {updateRecords.length} matching existing record(s) will have missing fields filled only — existing values are preserved and no records are deleted or overwritten with blanks.
+                          </div>
+                          <div className="text-[11px] opacity-90">
+                            Updates (e.g.{' '}
+                            {updateRecords
+                              .slice(0, 3)
+                              .map((item) => `Row ${item.rowNum}: fills ${item.filledFieldLabels.slice(0, 3).join(', ')}${item.filledFieldLabels.length > 3 ? ` +${item.filledFieldLabels.length - 3}` : ''}`)
+                              .join('; ')}
+                            {updateRecords.length > 3 ? ` + ${updateRecords.length - 3} more` : ''}) are highlighted in blue below.
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {duplicateRecords.length > 0 && (
+                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
+                        <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5">
+                          <div className="font-semibold">
+                            {duplicateRecords.length} unchanged or duplicate row(s) will be skipped automatically
+                            {duplicateBreakdown.inRegister > 0 && duplicateBreakdown.inFile > 0
+                              ? ` (${duplicateBreakdown.inRegister} already up to date in register, ${duplicateBreakdown.inFile} duplicated within file)`
+                              : duplicateBreakdown.inRegister > 0
+                                ? ` (already exist in ${OPB_MORTGAGES_COLLECTION} with no missing fields to fill)`
+                                : ' (duplicated within this spreadsheet)'}
+                            .
+                          </div>
+                          <div className="text-[11px] opacity-90">
+                            Skipped rows (e.g.{' '}
+                            {duplicateRecords
+                              .slice(0, 3)
+                              .map((item) => `Row ${item.rowNum}: ${item.shortLabel}`)
+                              .join('; ')}
+                            {duplicateRecords.length > 3 ? ` + ${duplicateRecords.length - 3} more` : ''}) are highlighted in amber below. Existing records remain intact.
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {invalidRecords.length > 0 && (
+                      <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5">
+                        <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5">
+                          <div className="font-semibold">
+                            {invalidRecords.length} row(s) are missing required Borrower Name.
+                          </div>
+                          <div className="text-[11px] opacity-90">
+                            Skipped rows (e.g. Row{' '}
+                            {invalidRecords
+                              .slice(0, 4)
+                              .map((item) => `${item.rowNum} [${item.missing.join(', ')}]`)
+                              .join('; ')}
+                            {invalidRecords.length > 4 ? ` + ${invalidRecords.length - 4} more` : ''}) are highlighted below.
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Paginated Preview Table */}
+                    <div className="w-full max-w-full overflow-x-auto overscroll-x-contain border border-slate-200/80 dark:border-slate-800 rounded-2xl">
+                      {paginatedPreviewRows.length === 0 ? (
+                        <div className="p-6 text-center text-slate-500 dark:text-slate-400 text-xs">
+                          No rows match this filter tab.
+                        </div>
+                      ) : (
+                        <table className="w-full min-w-max text-left text-[11px] border-collapse">
+                          <thead className="bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-slate-800">
+                            <tr className="divide-x divide-slate-200/60 dark:divide-slate-800">
+                              <th className="py-2.5 px-3 font-semibold text-right align-top tabular-nums whitespace-nowrap">Row</th>
+                              <th className="py-2.5 px-3 font-semibold text-left align-top whitespace-nowrap">Action</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Date of Instruction</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[110px]">Period (Auto)</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Client / Borrower Name *</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[135px]">PRN</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">Bank Branch</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[130px]">MK Firm Branch</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[180px]">Property Description</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Loan Amount</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[145px]">Type of mortgage</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Total Disbursements</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Legal Fees</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">VAT 18%</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-right align-top tabular-nums whitespace-nowrap">Grand Total</th>
+                              <th className="py-2.5 px-3.5 font-bold text-right align-top tabular-nums whitespace-nowrap text-emerald-800 dark:text-emerald-300">Amount Paid</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">Status of Payment</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[125px]">PRN Status</th>
+                              <th className="py-2.5 px-3.5 font-semibold text-left align-top whitespace-normal min-w-[160px]">Comments / Remarks</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
+                            {paginatedPreviewRows.map(
+                              (
+                                {
+                                  rec,
+                                  rowNum,
+                                  category,
+                                  missing,
+                                  updateFilledLabels,
+                                  duplicateInfo,
+                                  isBlankPrnUnverified,
+                                  effectivePrnStatus,
+                                },
+                                i
+                              ) => {
+                                const isInvalidRow = category === 'invalid' || missing.length > 0;
+                                const isUpdateRow = category === 'update';
+                                const isDuplicateRow = category === 'duplicate';
+                                const missingName = !String(rec.borrower_name || '').trim();
+                                const prnParts = splitOpbPrns(rec.prn);
+                                const rawInstr = String(rec.date_of_instruction || '').trim();
+                                const formattedInstr = /^\d{4}-\d{2}-\d{2}/.test(rawInstr)
+                                  ? rawInstr.slice(0, 10)
+                                  : rawInstr;
+                                return (
+                                  <tr
+                                    key={`${rowNum}-${rec._splitPart || 1}-${i}`}
+                                    className={`divide-x divide-slate-100/70 dark:divide-slate-800/70 ${
+                                      isInvalidRow
+                                        ? 'bg-rose-50/70 dark:bg-rose-950/30'
+                                        : isUpdateRow
+                                          ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                                          : isDuplicateRow
+                                            ? 'bg-amber-50/70 dark:bg-amber-950/30'
+                                            : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
+                                    }`}
+                                  >
+                                    <td className="py-2.5 px-3 text-right align-top font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                                      {rowNum}
+                                      {(rec._splitTotal || 1) > 1 && (
+                                        <span className="block text-[10px] text-emerald-700 dark:text-emerald-400">
+                                          ({rec._splitPart}/{rec._splitTotal})
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-left align-top whitespace-nowrap">
+                                      <span
+                                        className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                                          isInvalidRow
+                                            ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300'
+                                            : isUpdateRow
+                                              ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300'
+                                              : isDuplicateRow
+                                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300'
+                                                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
+                                        }`}
+                                      >
+                                        {isInvalidRow
+                                          ? 'Incomplete'
+                                          : isUpdateRow
+                                            ? 'Update'
+                                            : isDuplicateRow
+                                              ? 'Skipped'
+                                              : 'New'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[130px]">
+                                      {formattedInstr || '-'}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums text-blue-700 dark:text-blue-300 whitespace-nowrap">
+                                      {[rec.month_sheet, rec.record_year].filter(Boolean).join(' ') || '-'}
+                                    </td>
+                                    <td
+                                      className={`py-2.5 px-3.5 text-left align-top font-semibold whitespace-normal break-words max-w-[220px] ${
+                                        missingName
+                                          ? 'text-rose-700 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-900/40'
+                                          : isUpdateRow
+                                            ? 'text-blue-900 dark:text-blue-200'
+                                            : isDuplicateRow
+                                              ? 'text-amber-900 dark:text-amber-200'
+                                              : 'text-slate-900 dark:text-slate-100'
+                                      }`}
+                                    >
+                                      {missingName ? 'Missing Borrower Name' : rec.borrower_name}
+                                      {isUpdateRow && updateFilledLabels && (
+                                        <span
+                                          title={`Will fill missing fields only: ${updateFilledLabels.join(', ')}`}
+                                          className="block mt-0.5 text-[10px] font-medium text-blue-700 dark:text-blue-300"
+                                        >
+                                          Fills missing: {updateFilledLabels.slice(0, 3).join(', ')}
+                                          {updateFilledLabels.length > 3 ? ` +${updateFilledLabels.length - 3}` : ''}
+                                        </span>
+                                      )}
+                                      {duplicateInfo && (
+                                        <span
+                                          title={duplicateInfo.reason}
+                                          className="block mt-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                        >
+                                          {duplicateInfo.shortLabel}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-left align-top font-mono tabular-nums whitespace-normal break-words max-w-[180px]">
+                                      {isBlankPrnUnverified ? (
+                                        <span className="text-slate-400 italic">Blank</span>
+                                      ) : (
+                                        <div className="flex flex-col items-start gap-0.5">
+                                          {prnParts.map((part, pIdx) => (
+                                            <span key={`${rowNum}-p-${pIdx}`} className="break-words leading-snug">
+                                              {part}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-left align-top whitespace-normal break-words max-w-[160px]">
+                                      {rec.bank_branch_station || '-'}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-left align-top text-slate-500 dark:text-slate-400 whitespace-normal break-words max-w-[160px]">
+                                      {rec.firm_branch_station || firmBranchStation}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-left align-top text-slate-600 dark:text-slate-300 whitespace-normal break-words max-w-[240px]">
+                                      {rec.property_description || '-'}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
+                                      UGX {Number(rec.loan_amount || 0).toLocaleString()}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-left align-top whitespace-normal break-words max-w-[170px]">
+                                      {rec.type_of_mortgage || '-'}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
+                                      UGX {Number(rec.total_disbursements || 0).toLocaleString()}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
+                                      UGX {Number(rec.legal_fees || 0).toLocaleString()}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top whitespace-nowrap">
+                                      UGX {Number(rec.vat_18 || 0).toLocaleString()}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                                      UGX {Number(rec.grand_total || 0).toLocaleString()}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 font-mono tabular-nums text-right align-top font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                                      UGX {Number(rec.amount_paid || 0).toLocaleString()}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[140px]">
+                                      {rec.status_of_payment || 'Unpaid'}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-left align-top font-semibold whitespace-normal break-words max-w-[135px]">
+                                      <span
+                                        className={
+                                          effectivePrnStatus === 'Verified'
+                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                            : 'text-amber-700 dark:text-amber-400'
+                                        }
+                                      >
+                                        {effectivePrnStatus}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-left align-top text-slate-600 dark:text-slate-400 whitespace-normal break-words max-w-[220px]">
+                                      {rec.comments || '-'}
+                                    </td>
+                                  </tr>
+                                );
+                              }
+                            )}
+                          </tbody>
+                        </table>
+                      )}
+
+                      {/* Preview Pagination Bar */}
+                      {filteredPreviewRows.length > 0 && (
+                        <div className="bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                          <span>
+                            Showing{' '}
+                            <strong>
+                              {((safePreviewPage - 1) * previewPageSize + 1).toLocaleString()}–
+                              {Math.min(
+                                safePreviewPage * previewPageSize,
+                                filteredPreviewRows.length
+                              ).toLocaleString()}
+                            </strong>{' '}
+                            of <strong>{filteredPreviewRows.length.toLocaleString()}</strong> row
+                            {filteredPreviewRows.length === 1 ? '' : 's'}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={previewPageSize}
+                              onChange={(e) => {
+                                setPreviewPageSize(Number(e.target.value));
+                                setPreviewPage(1);
+                              }}
+                              className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                            >
+                              <option value={25}>25 / page</option>
+                              <option value={50}>50 / page</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
+                              disabled={safePreviewPage <= 1}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition"
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                              Prev
+                            </button>
+                            <span className="font-mono text-[11px] px-1">
+                              {safePreviewPage} / {totalPreviewPages}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewPage((p) => Math.min(totalPreviewPages, p + 1))
+                              }
+                              disabled={safePreviewPage >= totalPreviewPages}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition"
+                            >
+                              Next
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {diffReady && !scanProgress.active && parsedRecords.length === 0 && (
                   <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl text-amber-800 dark:text-amber-300 text-xs">
                     No Opportunity Bank mortgage rows were found in this sheet selection.
                   </div>
-                ) : null}
+                )}
               </div>
             )}
 
@@ -1825,18 +2318,24 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                 type="submit"
                 disabled={
                   importing ||
+                  scanProgress.active ||
                   loadingExistingRecords ||
                   !liveRecordsReady ||
+                  !diffReady ||
                   actionableRecords.length === 0
                 }
                 className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold shadow-xs disabled:opacity-50 transition flex items-center gap-1.5"
               >
-                <Upload className="w-3.5 h-3.5" />
+                {scanProgress.active || (sheets.length > 0 && !diffReady) ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
                 <span>
                   {importing
                     ? 'Syncing OPB Records...'
-                    : (loadingExistingRecords || !liveRecordsReady) && sheets.length > 0
-                      ? 'Checking Existing Records...'
+                    : scanProgress.active || ((loadingExistingRecords || !liveRecordsReady || !diffReady) && sheets.length > 0)
+                      ? 'Scanning & Comparing...'
                       : actionableRecords.length > 0
                         ? newRecords.length > 0 && updateRecords.length > 0
                           ? `Import ${newRecords.length} New & Fill ${updateRecords.length} Existing`
