@@ -5887,6 +5887,12 @@ const SERVER_IGNORED_PRN_TOKENS = new Set([
   'partially_paid',
   'pending payment',
   'fully paid',
+  'prns not captured by clerk',
+  'prn not captured by clerk',
+  'prns not captured',
+  'prn not captured',
+  'not captured by clerk',
+  'not captured',
 ]);
 
 function isServerPlaceholderPrn(raw: any): boolean {
@@ -5898,7 +5904,18 @@ function isServerPlaceholderPrn(raw: any): boolean {
     .toLowerCase();
   if (!cleaned) return true;
   const compactSlash = cleaned.replace(/\s*\/\s*/g, '/');
-  if (SERVER_IGNORED_PRN_TOKENS.has(cleaned) || SERVER_IGNORED_PRN_TOKENS.has(compactSlash)) {
+  const trimmedPunct = cleaned.replace(/[.!?:;]+$/g, '').trim();
+  if (
+    SERVER_IGNORED_PRN_TOKENS.has(cleaned) ||
+    SERVER_IGNORED_PRN_TOKENS.has(compactSlash) ||
+    SERVER_IGNORED_PRN_TOKENS.has(trimmedPunct)
+  ) {
+    return true;
+  }
+  if (/\bprns?\s+not\s+captured(?:\s+by\s+clerk)?\b/i.test(cleaned)) {
+    return true;
+  }
+  if (/^not\s+captured(?:\s+by\s+clerk)?$/i.test(trimmedPunct)) {
     return true;
   }
   return /^[-–—_./\\,\s]+$/.test(cleaned);
@@ -6178,11 +6195,11 @@ function normalizeServerPrnPaymentStatus(raw?: any): '' | 'Verified' | 'Unverifi
 function resolveServerEffectivePrnStatus(
   rawPrn: any,
   rawStatus?: any
-): '' | 'Verified' | 'Unverified' {
+): 'Verified' | 'Unverified' {
   if (isServerPlaceholderPrn(rawPrn) || splitServerFtbPrns(rawPrn).length === 0) {
     return 'Unverified';
   }
-  return normalizeServerPrnPaymentStatus(rawStatus);
+  return normalizeServerPrnPaymentStatus(rawStatus) || 'Verified';
 }
 
 function normalizeServerBankBranchLabel(raw: any): string {
@@ -6256,7 +6273,8 @@ function matchesServerPaymentStatusPrnFilter(
 ): boolean {
   const rawFilter = String(paymentStatusPrn ?? '').trim();
   if (!rawFilter || rawFilter.toLowerCase() === 'all') return true;
-  const currentStatus = normalizeServerPrnPaymentStatus(
+  const currentStatus = resolveServerEffectivePrnStatus(
+    rec?.prn ?? rec?.PRN ?? rec?.metadata?.prn ?? '',
     rec?.prn_status ||
       rec?.PRN_Status ||
       rec?.payment_status_prn ||
@@ -7244,9 +7262,23 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
       updates.branch_name = incomingBranchName || targetBranch.name;
     }
 
-    if ('prn_status' in updates) {
-      updates.payment_status_prn = updates.prn_status;
-      updates.PRN_Status = updates.prn_status;
+    const prevFtbPrn = normalizeServerFtbPrnString(existing?.prn ?? '');
+    if ('prn' in updates) {
+      updates.prn = normalizeServerFtbPrnString(updates.prn);
+    }
+    const effectiveFtbPrn = 'prn' in updates ? updates.prn : prevFtbPrn;
+    if ('prn_status' in updates || 'prn' in updates) {
+      const prnJustAdded = !prevFtbPrn && Boolean(effectiveFtbPrn);
+      const explicitStatus =
+        'prn_status' in updates
+          ? updates.prn_status
+          : prnJustAdded
+            ? ''
+            : existing?.prn_status || existing?.PRN_Status || existing?.payment_status_prn;
+      const resolvedStatus = resolveServerEffectivePrnStatus(effectiveFtbPrn, explicitStatus);
+      updates.prn_status = resolvedStatus;
+      updates.payment_status_prn = resolvedStatus;
+      updates.PRN_Status = resolvedStatus;
     }
     if ('bank_branch_station' in updates) {
       updates.bank_branch_station = canonicalizeServerBankBranch(
@@ -8638,9 +8670,23 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
       updates.firm_branch_station = incomingBranchName || targetBranch.name;
     }
 
-    if ('prn_status' in updates) {
-      updates.payment_status_prn = updates.prn_status;
-      updates.PRN_Status = updates.prn_status;
+    const prevOpbPrn = normalizeServerOpbPrnString(existing?.prn ?? '');
+    if ('prn' in updates) {
+      updates.prn = normalizeServerOpbPrnString(updates.prn);
+    }
+    const effectiveOpbPrn = 'prn' in updates ? updates.prn : prevOpbPrn;
+    if ('prn_status' in updates || 'prn' in updates) {
+      const prnJustAdded = !prevOpbPrn && Boolean(effectiveOpbPrn);
+      const explicitStatus =
+        'prn_status' in updates
+          ? updates.prn_status
+          : prnJustAdded
+            ? ''
+            : existing?.prn_status || existing?.PRN_Status || existing?.payment_status_prn;
+      const resolvedStatus = resolveServerEffectivePrnStatus(effectiveOpbPrn, explicitStatus);
+      updates.prn_status = resolvedStatus;
+      updates.payment_status_prn = resolvedStatus;
+      updates.PRN_Status = resolvedStatus;
     }
     if ('bank_branch_station' in updates) {
       updates.bank_branch_station = canonicalizeServerBankBranch(

@@ -1753,8 +1753,24 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                               <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[140px]">
                                 {rec.status_of_payment || 'Unpaid'}
                               </td>
-                              <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[135px]">
-                                {rec.prn_status || rec.payment_status_prn || '-'}
+                              <td className="py-2.5 px-3.5 text-left align-top font-semibold whitespace-normal break-words max-w-[135px]">
+                                {(() => {
+                                  const previewPrnStatus = resolveEffectivePrnStatus(
+                                    rec.prn,
+                                    rec.prn_status || rec.payment_status_prn
+                                  );
+                                  return (
+                                    <span
+                                      className={
+                                        previewPrnStatus === 'Verified'
+                                          ? 'text-emerald-700 dark:text-emerald-400'
+                                          : 'text-amber-700 dark:text-amber-400'
+                                      }
+                                    >
+                                      {previewPrnStatus}
+                                    </span>
+                                  );
+                                })()}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top text-slate-600 dark:text-slate-400 whitespace-normal break-words max-w-[220px]">
                                 {rec.comments || '-'}

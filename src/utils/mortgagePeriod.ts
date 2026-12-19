@@ -418,6 +418,112 @@ export function matchesBankBranchFilter(
   return Boolean(recBranch && recBranch === target);
 }
 
+const IGNORED_PRN_TOKENS = new Set([
+  '',
+  '-',
+  '--',
+  '---',
+  '–',
+  '—',
+  'n/a',
+  'na',
+  'n.a',
+  'n.a.',
+  'not applicable',
+  'none',
+  'nil',
+  'null',
+  'undefined',
+  'paid',
+  'unpaid',
+  'not paid',
+  'partially paid',
+  'part paid',
+  'partially_paid',
+  'pending payment',
+  'fully paid',
+  'prns not captured by clerk',
+  'prn not captured by clerk',
+  'prns not captured',
+  'prn not captured',
+  'not captured by clerk',
+  'not captured',
+]);
+
+export function isPaymentStatusValue(raw: any): boolean {
+  if (raw === null || raw === undefined) return false;
+  const cleaned = String(raw)
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return (
+    cleaned === 'paid' ||
+    cleaned === 'unpaid' ||
+    cleaned === 'not paid' ||
+    cleaned === 'partially paid' ||
+    cleaned === 'part paid' ||
+    cleaned === 'partially_paid' ||
+    cleaned === 'pending payment' ||
+    cleaned === 'fully paid'
+  );
+}
+
+export function isPlaceholderPrn(raw: any): boolean {
+  if (raw === null || raw === undefined) return true;
+  const cleaned = String(raw)
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return true;
+  if (isPaymentStatusValue(cleaned)) return true;
+  const compactSlash = cleaned.replace(/\s*\/\s*/g, '/');
+  const trimmedPunct = cleaned.replace(/[.!?:;]+$/g, '').trim();
+  if (
+    IGNORED_PRN_TOKENS.has(cleaned) ||
+    IGNORED_PRN_TOKENS.has(compactSlash) ||
+    IGNORED_PRN_TOKENS.has(trimmedPunct)
+  ) {
+    return true;
+  }
+  if (/\bprns?\s+not\s+captured(?:\s+by\s+clerk)?\b/i.test(cleaned)) {
+    return true;
+  }
+  if (/^not\s+captured(?:\s+by\s+clerk)?$/i.test(trimmedPunct)) {
+    return true;
+  }
+  if (/^[-–—_./\\,\s]+$/.test(cleaned)) {
+    return true;
+  }
+  return false;
+}
+
+export function extractNormalizedPrnTokens(rawPrn: any): string[] {
+  if (isPlaceholderPrn(rawPrn)) return [];
+  const str = String(rawPrn)
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!str) return [];
+  // Strip standalone "n/a" / "n / a" placeholders before splitting on "/" so "N/A" is never split into "N" and "A"
+  const sanitized = str.replace(/(^|[/,;\n\s])n\s*\/\s*a(?=$|[/,;\n\s])/gi, '$1');
+  const parts = sanitized
+    .split(/[/,;\n]+/)
+    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .filter((p) => !isPlaceholderPrn(p));
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const part of parts) {
+    const key = part.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      tokens.push(key);
+    }
+  }
+  return tokens;
+}
+
 export const PRN_PAYMENT_STATUS_OPTIONS = ['Verified', 'Unverified'] as const;
 export type PrnPaymentStatus = '' | (typeof PRN_PAYMENT_STATUS_OPTIONS)[number];
 
@@ -443,7 +549,12 @@ export function normalizePrnPaymentStatus(raw?: any): PrnPaymentStatus {
   return '';
 }
 
-export function extractRecordPrnStatus(rec?: Record<string, any> | null): PrnPaymentStatus {
+/**
+ * Extracts only the explicitly stored PRN status on a record (without deriving from PRN presence).
+ */
+export function extractExplicitRecordPrnStatus(
+  rec?: Record<string, any> | null
+): PrnPaymentStatus {
   if (!rec || typeof rec !== 'object') return '';
   const meta =
     rec.metadata && typeof rec.metadata === 'object' ? rec.metadata : {};
@@ -462,6 +573,35 @@ export function extractRecordPrnStatus(rec?: Record<string, any> | null): PrnPay
       bsd.PRN_Status ||
       bsd.payment_status_prn
   );
+}
+
+/**
+ * Derives effective PRN_Status / prn_status from PRN presence and explicit override:
+ * - When PRN is blank or a placeholder ("-", "n/a", "na", "nil", "none", "null", "paid", "unpaid",
+ *   "prns not captured by clerk", etc.) -> ALWAYS returns "Unverified".
+ * - When a valid non-empty, non-placeholder PRN is present -> returns explicit "Verified" / "Unverified"
+ *   if provided, otherwise defaults to "Verified".
+ */
+export function resolveEffectivePrnStatus(
+  rawPrn: any,
+  rawStatus?: any
+): 'Verified' | 'Unverified' {
+  if (extractNormalizedPrnTokens(rawPrn).length === 0) {
+    return 'Unverified';
+  }
+  return normalizePrnPaymentStatus(rawStatus) || 'Verified';
+}
+
+/**
+ * Returns the effective display/filter/export PRN status for a record, derived from PRN presence
+ * ("Verified" when a valid PRN is present unless explicitly marked "Unverified"; "Unverified" when PRN is blank/placeholder).
+ */
+export function extractRecordPrnStatus(rec?: Record<string, any> | null): PrnPaymentStatus {
+  if (!rec || typeof rec !== 'object') return '';
+  const meta =
+    rec.metadata && typeof rec.metadata === 'object' ? rec.metadata : {};
+  const rawPrn = rec.prn ?? rec.PRN ?? meta.prn ?? '';
+  return resolveEffectivePrnStatus(rawPrn, extractExplicitRecordPrnStatus(rec));
 }
 
 export function matchesPaymentStatusPrnFilter(

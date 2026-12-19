@@ -26,7 +26,7 @@ import {
   normalizeOpbPaymentStatus,
   normalizeOpbPrnString,
 } from '../../services/opbMortgageService';
-import { extractRecordPrnStatus } from '../../utils/mortgagePeriod';
+import { extractExplicitRecordPrnStatus } from '../../utils/mortgagePeriod';
 import { resolveEffectivePrnStatus } from '../../utils/mortgageDuplicate';
 import {
   getEffectiveUser,
@@ -193,7 +193,10 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
         const ftbRow = {
           ...rec,
           prn: normalizedFtbPrn,
-          prn_status: resolveEffectivePrnStatus(normalizedFtbPrn, extractRecordPrnStatus(rec)),
+          prn_status: resolveEffectivePrnStatus(
+            normalizedFtbPrn,
+            extractExplicitRecordPrnStatus(rec)
+          ),
           borrower_name: String(rec.borrower_name ?? rec.client_name ?? '').trim(),
           date_of_instruction: rec.date_of_instruction || rec.date_of_receipt || '',
           status: normalizeFtbStatus(rec.status, Boolean(rec.date_of_return)),
@@ -217,7 +220,10 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
         const opbRow = {
           ...rec,
           prn: normalizedOpbPrn,
-          prn_status: resolveEffectivePrnStatus(normalizedOpbPrn, extractRecordPrnStatus(rec)),
+          prn_status: resolveEffectivePrnStatus(
+            normalizedOpbPrn,
+            extractExplicitRecordPrnStatus(rec)
+          ),
           borrower_name: borrower,
           client_name: borrower,
           status_of_payment: normalizeOpbPaymentStatus(

@@ -733,9 +733,13 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                     value={prn}
                     onChange={(e) => {
                       const nextPrn = e.target.value;
+                      const hadValidPrn = Boolean(normalizeFtbPrnString(prn));
+                      const hasNextValidPrn = Boolean(normalizeFtbPrnString(nextPrn));
                       setPrn(nextPrn);
-                      if (!normalizeFtbPrnString(nextPrn)) {
+                      if (!hasNextValidPrn) {
                         setPrnStatus('Unverified');
+                      } else if (!hadValidPrn && hasNextValidPrn) {
+                        setPrnStatus('Verified');
                       }
                       if (fieldErrors.prn) {
                         setFieldErrors((prev) => ({ ...prev, prn: undefined }));
@@ -842,13 +846,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                   </label>
                   <select
                     name="prn_status"
-                    value={hasValidPrn ? prnStatus : 'Unverified'}
+                    value={hasValidPrn ? prnStatus || 'Verified' : 'Unverified'}
                     onChange={(e) =>
                       setPrnStatus(resolveEffectivePrnStatus(prn, e.target.value))
                     }
                     className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   >
-                    {hasValidPrn && <option value="">-- Select / Unset --</option>}
                     {PRN_PAYMENT_STATUS_OPTIONS.map((opt) => (
                       <option key={opt} value={opt} disabled={!hasValidPrn && opt === 'Verified'}>
                         {opt}

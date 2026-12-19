@@ -1619,8 +1619,24 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
                               <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[130px]">
                                 {rec.status}
                               </td>
-                              <td className="py-2.5 px-3.5 text-left align-top font-medium whitespace-normal break-words max-w-[135px]">
-                                {rec.prn_status || rec.payment_status_prn || '-'}
+                              <td className="py-2.5 px-3.5 text-left align-top font-semibold whitespace-normal break-words max-w-[135px]">
+                                {(() => {
+                                  const previewPrnStatus = resolveEffectivePrnStatus(
+                                    rec.prn,
+                                    rec.prn_status || rec.payment_status_prn
+                                  );
+                                  return (
+                                    <span
+                                      className={
+                                        previewPrnStatus === 'Verified'
+                                          ? 'text-emerald-700 dark:text-emerald-400'
+                                          : 'text-amber-700 dark:text-amber-400'
+                                      }
+                                    >
+                                      {previewPrnStatus}
+                                    </span>
+                                  );
+                                })()}
                               </td>
                               <td className="py-2.5 px-3.5 text-left align-top whitespace-normal break-words max-w-[160px]">
                                 {rec.bank_branch_station || '-'}

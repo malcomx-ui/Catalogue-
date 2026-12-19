@@ -31,6 +31,7 @@ import {
   extractAvailableMortgageYears,
   extractDistinctBankBranches,
   extractDistinctMkOffices,
+  extractExplicitRecordPrnStatus,
   extractRecordPrnStatus,
   matchesBankBranchFilter,
   matchesMkOfficeFilter,
@@ -55,6 +56,7 @@ import {
 export {
   PRN_PAYMENT_STATUS_OPTIONS,
   normalizePrnPaymentStatus,
+  extractExplicitRecordPrnStatus,
   extractRecordPrnStatus,
   resolveEffectivePrnStatus,
 };
@@ -1019,7 +1021,10 @@ export const FtbMortgageService = {
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
       status: normalizeFtbStatus(payload?.status, Boolean(payload?.date_of_return)),
-      prn_status: resolveEffectivePrnStatus(validation.prn, extractRecordPrnStatus(payload)),
+      prn_status: resolveEffectivePrnStatus(
+        validation.prn,
+        extractExplicitRecordPrnStatus(payload)
+      ),
       month_sheet: derivedPeriod.month_sheet,
       record_year: derivedPeriod.record_year || new Date().getFullYear(),
       created_at: payload?.created_at || new Date().toISOString(),
@@ -1147,19 +1152,23 @@ export const FtbMortgageService = {
         readSavedFtbBankBranches()
       );
     }
+    const previousPrn = normalizeFtbPrnString(cachedRecord?.prn ?? '');
     if ('prn' in normalizedUpdates) {
       normalizedUpdates.prn = normalizeFtbPrnString(normalizedUpdates.prn);
     }
     const effectiveUpdatedPrn =
-      'prn' in normalizedUpdates
-        ? normalizedUpdates.prn
-        : normalizeFtbPrnString(cachedRecord?.prn ?? '');
+      'prn' in normalizedUpdates ? normalizedUpdates.prn : previousPrn;
     if ('prn_status' in normalizedUpdates || 'prn' in normalizedUpdates) {
-      const resolvedStatus = resolveEffectivePrnStatus(
-        effectiveUpdatedPrn,
+      const prnJustAdded = !previousPrn && Boolean(effectiveUpdatedPrn);
+      const explicitForUpdate =
         'prn_status' in normalizedUpdates
           ? normalizedUpdates.prn_status
-          : extractRecordPrnStatus(cachedRecord)
+          : prnJustAdded
+            ? ''
+            : extractExplicitRecordPrnStatus(cachedRecord);
+      const resolvedStatus = resolveEffectivePrnStatus(
+        effectiveUpdatedPrn,
+        explicitForUpdate
       );
       normalizedUpdates.prn_status = resolvedStatus;
       normalizedUpdates.payment_status_prn = resolvedStatus;
@@ -1440,7 +1449,10 @@ export const FtbMortgageService = {
         branch_name: resolvedBranchName,
         firm_branch_station: String(raw.firm_branch_station || resolvedBranchName).trim(),
         status: normalizeFtbStatus(raw.status, Boolean(raw.date_of_return)),
-        prn_status: resolveEffectivePrnStatus(resolvedPrn, extractRecordPrnStatus(raw)),
+        prn_status: resolveEffectivePrnStatus(
+          resolvedPrn,
+          extractExplicitRecordPrnStatus(raw)
+        ),
         month_sheet: derivedRowPeriod.month_sheet,
         record_year: derivedRowPeriod.record_year || new Date().getFullYear(),
       };

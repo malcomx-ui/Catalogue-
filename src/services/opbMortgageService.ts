@@ -31,6 +31,7 @@ import {
   extractAvailableMortgageYears,
   extractDistinctBankBranches,
   extractDistinctMkOffices,
+  extractExplicitRecordPrnStatus,
   extractRecordPrnStatus,
   matchesBankBranchFilter,
   matchesMkOfficeFilter,
@@ -56,6 +57,7 @@ import {
 export {
   PRN_PAYMENT_STATUS_OPTIONS,
   normalizePrnPaymentStatus,
+  extractExplicitRecordPrnStatus,
   extractRecordPrnStatus,
   resolveEffectivePrnStatus,
 };
@@ -1107,7 +1109,10 @@ export const OpbMortgageService = {
         grandTotal,
         payload?.date_of_payment
       ),
-      prn_status: resolveEffectivePrnStatus(validation.prn, extractRecordPrnStatus(payload)),
+      prn_status: resolveEffectivePrnStatus(
+        validation.prn,
+        extractExplicitRecordPrnStatus(payload)
+      ),
       branch_id: targetBranchMeta.id,
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
@@ -1238,19 +1243,23 @@ export const OpbMortgageService = {
         readSavedOpbBankBranches()
       );
     }
+    const previousPrn = normalizeOpbPrnString(cachedRecord?.prn ?? '');
     if ('prn' in normalizedUpdates) {
       normalizedUpdates.prn = normalizeOpbPrnString(normalizedUpdates.prn);
     }
     const effectiveUpdatedPrn =
-      'prn' in normalizedUpdates
-        ? normalizedUpdates.prn
-        : normalizeOpbPrnString(cachedRecord?.prn ?? '');
+      'prn' in normalizedUpdates ? normalizedUpdates.prn : previousPrn;
     if ('prn_status' in normalizedUpdates || 'prn' in normalizedUpdates) {
-      const resolvedStatus = resolveEffectivePrnStatus(
-        effectiveUpdatedPrn,
+      const prnJustAdded = !previousPrn && Boolean(effectiveUpdatedPrn);
+      const explicitForUpdate =
         'prn_status' in normalizedUpdates
           ? normalizedUpdates.prn_status
-          : extractRecordPrnStatus(cachedRecord)
+          : prnJustAdded
+            ? ''
+            : extractExplicitRecordPrnStatus(cachedRecord);
+      const resolvedStatus = resolveEffectivePrnStatus(
+        effectiveUpdatedPrn,
+        explicitForUpdate
       );
       normalizedUpdates.prn_status = resolvedStatus;
       normalizedUpdates.payment_status_prn = resolvedStatus;
@@ -1567,7 +1576,10 @@ export const OpbMortgageService = {
           grandTotal,
           raw.date_of_payment
         ),
-        prn_status: resolveEffectivePrnStatus(resolvedPrn, extractRecordPrnStatus(raw)),
+        prn_status: resolveEffectivePrnStatus(
+          resolvedPrn,
+          extractExplicitRecordPrnStatus(raw)
+        ),
         date_of_instruction: resolvedDateInstruction,
         date_of_receipt: String(raw.date_of_receipt ?? resolvedDateInstruction).trim(),
         branch_id: String(raw.branch_id || userBranchMeta.id).trim(),

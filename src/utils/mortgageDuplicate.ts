@@ -5,10 +5,21 @@
  */
 import {
   derivePeriodFromInstructionDate,
+  extractExplicitRecordPrnStatus,
+  extractNormalizedPrnTokens,
   extractRecordPrnStatus,
-  normalizePrnPaymentStatus,
-  PrnPaymentStatus,
+  isPaymentStatusValue,
+  isPlaceholderPrn,
+  resolveEffectivePrnStatus,
 } from './mortgagePeriod';
+
+export {
+  extractExplicitRecordPrnStatus,
+  extractNormalizedPrnTokens,
+  isPaymentStatusValue,
+  isPlaceholderPrn,
+  resolveEffectivePrnStatus,
+};
 
 export type MortgageDuplicateMatchType = 'borrower_property_prn';
 
@@ -24,70 +35,6 @@ export interface MortgageDuplicateMatch {
   shortLabel: string;
   reason: string;
 }
-
-const IGNORED_PRN_TOKENS = new Set([
-  '',
-  '-',
-  '--',
-  '---',
-  '–',
-  '—',
-  'n/a',
-  'na',
-  'n.a',
-  'n.a.',
-  'not applicable',
-  'none',
-  'nil',
-  'null',
-  'undefined',
-  'paid',
-  'unpaid',
-  'not paid',
-  'partially paid',
-  'part paid',
-  'partially_paid',
-  'pending payment',
-  'fully paid',
-]);
-
-export const isPaymentStatusValue = (raw: any): boolean => {
-  if (raw === null || raw === undefined) return false;
-  const cleaned = String(raw)
-    .replace(/\u00a0/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-  return (
-    cleaned === 'paid' ||
-    cleaned === 'unpaid' ||
-    cleaned === 'not paid' ||
-    cleaned === 'partially paid' ||
-    cleaned === 'part paid' ||
-    cleaned === 'partially_paid' ||
-    cleaned === 'pending payment' ||
-    cleaned === 'fully paid'
-  );
-};
-
-export const isPlaceholderPrn = (raw: any): boolean => {
-  if (raw === null || raw === undefined) return true;
-  const cleaned = String(raw)
-    .replace(/\u00a0/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-  if (!cleaned) return true;
-  if (isPaymentStatusValue(cleaned)) return true;
-  const compactSlash = cleaned.replace(/\s*\/\s*/g, '/');
-  if (IGNORED_PRN_TOKENS.has(cleaned) || IGNORED_PRN_TOKENS.has(compactSlash)) {
-    return true;
-  }
-  if (/^[-–—_./\\,\s]+$/.test(cleaned)) {
-    return true;
-  }
-  return false;
-};
 
 const normalizeTextKey = (val: any): string =>
   String(val ?? '')
@@ -128,47 +75,6 @@ export const normalizeLoanAmountKey = (record: Record<string, any>): number => {
       : parseFloat(String(raw).replace(/ugx/gi, '').replace(/,/g, '').trim());
   if (!Number.isFinite(num) || num <= 0) return 0;
   return Math.round(num * 100) / 100;
-};
-
-export const extractNormalizedPrnTokens = (rawPrn: any): string[] => {
-  if (isPlaceholderPrn(rawPrn)) return [];
-  const str = String(rawPrn)
-    .replace(/\u00a0/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!str) return [];
-  // Strip standalone "n/a" / "n / a" placeholders before splitting on "/" so "N/A" is never split into "N" and "A"
-  const sanitized = str.replace(/(^|[/,;\n\s])n\s*\/\s*a(?=$|[/,;\n\s])/gi, '$1');
-  const parts = sanitized
-    .split(/[/,;\n]+/)
-    .map((p) => p.replace(/\s+/g, ' ').trim())
-    .filter((p) => !isPlaceholderPrn(p));
-  const seen = new Set<string>();
-  const tokens: string[] = [];
-  for (const part of parts) {
-    const key = part.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      tokens.push(key);
-    }
-  }
-  return tokens;
-};
-
-/**
- * Resolves effective PRN_Status / prn_status for a record:
- * - Whenever PRN is blank or a placeholder ("-", "n/a", "na", "nil", "none", "null", "paid", "unpaid", etc.),
- *   always returns "Unverified".
- * - When a valid non-empty PRN is present, preserves explicit "Verified" / "Unverified" (or "" if unset).
- */
-export const resolveEffectivePrnStatus = (
-  rawPrn: any,
-  rawStatus?: any
-): PrnPaymentStatus => {
-  if (extractNormalizedPrnTokens(rawPrn).length === 0) {
-    return 'Unverified';
-  }
-  return normalizePrnPaymentStatus(rawStatus);
 };
 
 interface IndexedDuplicateEntry {
@@ -446,26 +352,26 @@ export function mergeMissingMortgageFields(
     }
   };
 
-  // 1. PRN (only if existing PRN is blank/empty)
-  if (
-    extractNormalizedPrnTokens(existing?.prn).length === 0 &&
-    extractNormalizedPrnTokens(incoming?.prn).length > 0
-  ) {
+  // 1. PRN (only if existing PRN is blank/placeholder)
+  const existingHadPrn = extractNormalizedPrnTokens(existing?.prn).length > 0;
+  let prnFilledNow = false;
+  if (!existingHadPrn && extractNormalizedPrnTokens(incoming?.prn).length > 0) {
     merged.prn = String(incoming.prn).trim();
     markFilled('prn', 'PRN');
+    prnFilledNow = true;
   }
 
-  // 2. PRN Status (only if existing prn_status / PRN_Status / payment_status_prn is blank;
-  //    never allow "Verified" when merged PRN is blank/placeholder)
-  const existingPrnStatus = extractRecordPrnStatus(existing);
-  const incomingPrnStatus = resolveEffectivePrnStatus(
+  // 2. PRN Status (fill if existing explicit status is blank, or upgrade when PRN was just filled)
+  const existingPrnStatus = extractExplicitRecordPrnStatus(existing);
+  const incomingExplicitPrnStatus = extractExplicitRecordPrnStatus(incoming);
+  const resolvedMergedPrnStatus = resolveEffectivePrnStatus(
     merged.prn,
-    extractRecordPrnStatus(incoming)
+    incomingExplicitPrnStatus
   );
-  if (!existingPrnStatus && incomingPrnStatus) {
-    merged.prn_status = incomingPrnStatus;
-    merged.PRN_Status = incomingPrnStatus;
-    merged.payment_status_prn = incomingPrnStatus;
+  if ((!existingPrnStatus || prnFilledNow) && resolvedMergedPrnStatus !== existingPrnStatus) {
+    merged.prn_status = resolvedMergedPrnStatus;
+    merged.PRN_Status = resolvedMergedPrnStatus;
+    merged.payment_status_prn = resolvedMergedPrnStatus;
     markFilled('prn_status', 'PRN Status');
   }
 
