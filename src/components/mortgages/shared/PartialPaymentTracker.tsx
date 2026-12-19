@@ -458,66 +458,61 @@ export const PaymentHistoryDetailsSection: React.FC<PaymentHistoryDetailsSection
       </div>
 
       {normalizedHistory.length > 0 ? (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-900">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-100/80 dark:bg-slate-800 text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
-                <th className="px-2.5 py-1.5 font-semibold w-8">#</th>
-                <th className="px-2.5 py-1.5 font-semibold">Payment Date</th>
-                <th className="px-2.5 py-1.5 font-semibold text-right">Partial Amount</th>
-                <th className="px-2.5 py-1.5 font-semibold text-right">Balance After Payment</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {normalizedHistory.map((entry, idx) => (
-                <tr key={entry.id}>
-                  <td className="px-2.5 py-1.5 font-mono text-[11px] text-slate-400">
-                    {idx + 1}
-                  </td>
-                  <td className="px-2.5 py-1.5">
-                    <div className="font-medium text-slate-800 dark:text-slate-100 tabular-nums">
-                      {renderDate(entry.date)}
-                    </div>
-                    {(entry.note || entry.recorded_by) && (
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight mt-0.5">
-                        {entry.note}
-                        {entry.note && entry.recorded_by ? ' • ' : ''}
-                        {entry.recorded_by ? `By ${entry.recorded_by}` : ''}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-2.5 py-1.5 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white whitespace-nowrap">
+        <div className="rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
+          {normalizedHistory.map((entry, idx) => (
+            <div key={entry.id} className="px-3 py-2 text-xs text-slate-600 dark:text-slate-300">
+              <div className="flex items-baseline gap-2">
+                {normalizedHistory.length > 1 && (
+                  <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                    {idx + 1}.
+                  </span>
+                )}
+                <span>
+                  Paid{' '}
+                  <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
                     UGX {entry.amount.toLocaleString()}
-                  </td>
-                  <td className="px-2.5 py-1.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
-                    {entry.balance_after <= 0 ? (
-                      <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                        Nil
+                  </strong>
+                  {entry.date ? (
+                    <>
+                      {' '}
+                      on{' '}
+                      <span className="tabular-nums font-medium text-slate-800 dark:text-slate-100">
+                        {renderDate(entry.date)}
                       </span>
-                    ) : (
-                      <span className="text-amber-700 dark:text-amber-300">
-                        {formatDueBalance(entry.balance_after)}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    </>
+                  ) : null}
+                </span>
+              </div>
+              {(entry.note || entry.recorded_by) && (
+                <div
+                  className={`text-[11px] text-slate-500 dark:text-slate-400 leading-tight mt-0.5 ${
+                    normalizedHistory.length > 1 ? 'pl-5' : ''
+                  }`}
+                >
+                  {entry.note}
+                  {entry.note && entry.recorded_by ? ' • ' : ''}
+                  {entry.recorded_by ? `By ${entry.recorded_by}` : ''}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       ) : amountPaid > 0 ? (
-        <div className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2">
           <span>
-            Paid <strong className="font-mono text-slate-900 dark:text-white">UGX {amountPaid.toLocaleString()}</strong>
-            {dateOfPayment ? ` on ${renderDate(dateOfPayment)}` : ''}.
-          </span>
-          <span className="font-mono font-semibold">
-            Balance:{' '}
-            {dueBalance <= 0 ? (
-              <span className="text-emerald-600 dark:text-emerald-400 font-bold">Nil</span>
-            ) : (
-              <span className="text-amber-700 dark:text-amber-300">{formatDueBalance(dueBalance)}</span>
-            )}
+            Paid{' '}
+            <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
+              UGX {amountPaid.toLocaleString()}
+            </strong>
+            {dateOfPayment ? (
+              <>
+                {' '}
+                on{' '}
+                <span className="tabular-nums font-medium text-slate-800 dark:text-slate-100">
+                  {renderDate(dateOfPayment)}
+                </span>
+              </>
+            ) : null}
           </span>
         </div>
       ) : (
