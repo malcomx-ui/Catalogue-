@@ -109,7 +109,7 @@ export const BankHubPage: React.FC<{
 
   useEffect(() => {
     if (hasMortgageViewAccess) {
-      fetchPortfolios();
+      fetchPortfolios(true);
     } else {
       setLoading(false);
     }

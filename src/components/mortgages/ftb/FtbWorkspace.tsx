@@ -15,15 +15,20 @@ import {
   ChevronLeft,
   ChevronRight,
   RotateCcw,
+  RefreshCw,
 } from 'lucide-react';
 import {
   FtbMortgageService,
   FtbMortgageRecord,
   FTB_MORTGAGES_COLLECTION,
+  FTB_LOCAL_STORAGE_KEY,
   PRN_PAYMENT_STATUS_OPTIONS,
   extractRecordPrnStatus,
+  invalidateFtbMortgageCache,
+  removeLocalFtbMortgageCacheById,
   splitFtbPrns,
 } from '../../../services/ftbMortgageService';
+import { pb } from '../../../lib/pocketbase';
 import {
   CANONICAL_MONTHS,
   extractAvailableMortgageYears,
@@ -204,7 +209,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   };
 
   const loadFtbRecords = useCallback(
-    async (forceRefresh = false) => {
+    async (forceRefresh = true) => {
       setLoading(true);
       try {
         const res = await FtbMortgageService.fetchFtbMortgagesPage(effectiveUser, {
@@ -222,11 +227,30 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           branchName: activeBranchName,
           forceRefresh,
         });
+        const liveIdSet = new Set<string>(
+          Array.isArray(res.allRecordIds)
+            ? res.allRecordIds.map((id) => String(id))
+            : res.data.map((item) => String(item.id))
+        );
         setRecords(res.data);
         setTotalCount(res.count);
         setTotalPortfolioLoan(res.totalLoan);
+        setSelectedRecordForView((prev) =>
+          prev && !liveIdSet.has(String(prev.id)) ? null : prev
+        );
+        setEditingRecord((prev) =>
+          prev && !liveIdSet.has(String(prev.id)) ? null : prev
+        );
+        setReportRecords((prev) =>
+          prev.length > 0 ? prev.filter((item) => liveIdSet.has(String(item.id))) : prev
+        );
+        if (page > 1 && res.data.length === 0 && res.count > 0) {
+          setPage(Math.max(1, Math.ceil(res.count / pageSize)));
+        }
         if (res.availableYears && res.availableYears.length > 0) {
           setAvailableYears(res.availableYears);
+        } else {
+          setAvailableYears(extractAvailableMortgageYears([]));
         }
         if (isBranchScopedViewer) {
           setAvailableMkOffices([assignedBranchMeta.name]);
@@ -239,7 +263,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             )
           );
         }
-        if (res.availableBankBranches && res.availableBankBranches.length > 0) {
+        if (res.availableBankBranches) {
           setAvailableBankBranches(res.availableBankBranches);
         } else if (!filterBankBranch && res.data.length > 0) {
           setAvailableBankBranches((prev) =>
@@ -267,11 +291,97 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       activeBranchId,
       activeBranchName,
       branches,
+      isBranchScopedViewer,
+      assignedBranchMeta.name,
     ]
   );
 
   useEffect(() => {
-    loadFtbRecords(false);
+    loadFtbRecords(true);
+  }, [loadFtbRecords]);
+
+  // Keep UI strictly reconciled with PocketBase realtime deletes/changes & tab focus reloads
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => Promise<void>) | null = null;
+
+    if (pb.authStore.isValid && pb.authStore.token) {
+      pb.collection(FTB_MORTGAGES_COLLECTION)
+        .subscribe('*', (event: any) => {
+          if (!active) return;
+          invalidateFtbMortgageCache();
+          const deletedId = event?.action === 'delete' ? String(event?.record?.id || '') : '';
+          if (deletedId) {
+            removeLocalFtbMortgageCacheById(deletedId);
+            setRecords((prev) => prev.filter((item) => String(item.id) !== deletedId));
+            setSelectedRecordForView((prev) =>
+              prev && String(prev.id) === deletedId ? null : prev
+            );
+            setEditingRecord((prev) =>
+              prev && String(prev.id) === deletedId ? null : prev
+            );
+            setReportRecords((prev) =>
+              prev.filter((item) => String(item.id) !== deletedId)
+            );
+          }
+          void loadFtbRecords(true);
+        })
+        .then((unsub) => {
+          if (!active) {
+            void unsub().catch(() => {});
+          } else {
+            unsubscribe = unsub;
+          }
+        })
+        .catch(() => {
+          // Realtime optional for branch-scoped viewers or restricted proxies
+        });
+    }
+
+    let lastFocusSyncAt = 0;
+    const triggerFocusRefresh = () => {
+      const now = Date.now();
+      if (!active || now - lastFocusSyncAt < 1500) return;
+      lastFocusSyncAt = now;
+      invalidateFtbMortgageCache();
+      void loadFtbRecords(true);
+    };
+    const handleWindowFocus = () => {
+      triggerFocusRefresh();
+    };
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        triggerFocusRefresh();
+      }
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (active && e.key === FTB_LOCAL_STORAGE_KEY) {
+        invalidateFtbMortgageCache();
+        void loadFtbRecords(true);
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleWindowFocus);
+      window.addEventListener('storage', handleStorage);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      active = false;
+      if (unsubscribe) {
+        void unsubscribe().catch(() => {});
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleWindowFocus);
+        window.removeEventListener('storage', handleStorage);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
   }, [loadFtbRecords]);
 
   useEffect(() => {
@@ -343,7 +453,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     const allRecords = await FtbMortgageService.fetchFtbMortgages(effectiveUser, {
       branchId: activeBranchId,
       branchName: activeBranchName,
-      forceRefresh: false,
+      forceRefresh: true,
     });
 
     const needle = (debouncedSearch || searchQuery.trim()).toLowerCase();
@@ -671,6 +781,20 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
               </span>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              invalidateFtbMortgageCache();
+              void loadFtbRecords(true);
+            }}
+            disabled={loading}
+            title="Refresh records from central database"
+            className="px-3 py-2 border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
 
           <button
             type="button"

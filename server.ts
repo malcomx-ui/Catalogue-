@@ -508,7 +508,7 @@ async function pbListCollectionWithMeta<T = any>(
   let effectiveParams: Record<string, string> = { ...queryParams };
   let lastStatus = 200;
   let fetchedOk = false;
-  while (page <= totalPages && page <= 20) {
+  while (page <= totalPages && page <= 40) {
     const qs = new URLSearchParams({
       ...effectiveParams,
       page: String(page),
@@ -548,6 +548,7 @@ async function pbListCollectionWithMeta<T = any>(
     }
     lastStatus = res.status;
     if (!res.ok) {
+      fetchedOk = false;
       if (res.status === 404 || String(res.error || '').toLowerCase().includes('missing collection context')) {
         knownMissingPbCollections.add(collection);
       }
@@ -6820,45 +6821,53 @@ function formatServerFtbPbError(
 
 let isFtbBgSyncInFlight = false;
 
-async function syncServerFtbFromPb(bearerToken: string): Promise<any[] | null> {
+async function syncServerFtbFromPb(
+  bearerToken: string,
+  force = false
+): Promise<{ items: any[] | null; pbSynced: boolean }> {
   const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
   const suToken = verifiedActor ? await getPbSuperuserToken() : null;
   const effectiveToken = bearerToken || suToken || '';
-  if (!effectiveToken) return null;
+  if (!effectiveToken) return { items: null, pbSynced: false };
 
-  let pbItems = await pbListCollection<any>(FTB_PB_COLLECTION, effectiveToken, {
+  if (force) {
+    knownMissingPbCollections.delete(FTB_PB_COLLECTION);
+  }
+
+  let pbRes = await pbListCollectionWithMeta<any>(FTB_PB_COLLECTION, effectiveToken, {
     sort: '-created',
     perPage: '150',
   });
-  if (pbItems.length === 0 && suToken && effectiveToken !== suToken) {
-    pbItems = await pbListCollection<any>(FTB_PB_COLLECTION, suToken, {
+  if ((!pbRes.ok || pbRes.items.length === 0) && suToken && effectiveToken !== suToken) {
+    if (force) {
+      knownMissingPbCollections.delete(FTB_PB_COLLECTION);
+    }
+    const suRes = await pbListCollectionWithMeta<any>(FTB_PB_COLLECTION, suToken, {
       sort: '-created',
       perPage: '150',
     });
+    if (suRes.ok) {
+      pbRes = suRes;
+    }
   }
-  lastPbFtbMortgagesSyncAt = Date.now();
-  if (pbItems.length === 0) return null;
 
-  const latestDb = readDatabase();
-  const existingList: any[] = Array.isArray((latestDb as any).ftb_mortgages)
-    ? (latestDb as any).ftb_mortgages
-    : [];
+  if (!pbRes.ok) {
+    return { items: null, pbSynced: false };
+  }
+
+  lastPbFtbMortgagesSyncAt = Date.now();
   const byId = new Map<string, any>();
-  pbItems.forEach((row) => {
+  pbRes.items.forEach((row) => {
     const norm = normalizeServerFtbRecord(row);
     if (norm.id) byId.set(norm.id, norm);
   });
-  existingList.forEach((localRow) => {
-    const norm = normalizeServerFtbRecord(localRow);
-    if (!norm.id) return;
-    if (!byId.has(norm.id) && !isValidPbRecordIdServer(norm.id)) {
-      byId.set(norm.id, norm);
-    }
-  });
-  const merged = Array.from(byId.values());
-  (latestDb as any).ftb_mortgages = merged;
+  const reconciled = Array.from(byId.values());
+
+  // Reconcile strictly against PocketBase (pruning deleted IDs, including when 0 records remain)
+  const latestDb = readDatabase();
+  (latestDb as any).ftb_mortgages = reconciled;
   writeDatabase(latestDb);
-  return merged;
+  return { items: reconciled, pbSynced: true };
 }
 
 app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
@@ -6892,20 +6901,24 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
     const bearerToken = verified.bearerToken;
     const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';
     let list: any[] = Array.isArray((db as any).ftb_mortgages) ? (db as any).ftb_mortgages : [];
+    let pbSynced = false;
 
-    // Sync from independent PocketBase `ftb_mortgages` collection (blocking only on initial empty read or explicit sync)
+    // Reconcile directly against PocketBase `ftb_mortgages` so deleted records are pruned immediately
     const nowMs = Date.now();
-    const isStale = nowMs - lastPbFtbMortgagesSyncAt > 60000;
-    if (forceSync || list.length === 0) {
+    const isStale = nowMs - lastPbFtbMortgagesSyncAt > 5000;
+    if (forceSync || list.length === 0 || isStale) {
       try {
-        const synced = await syncServerFtbFromPb(bearerToken);
-        if (synced) list = synced;
+        const syncRes = await syncServerFtbFromPb(bearerToken, forceSync);
+        if (syncRes.pbSynced && Array.isArray(syncRes.items)) {
+          list = syncRes.items;
+          pbSynced = true;
+        }
       } catch (syncErr) {
         console.warn('[GET /api/ftb-mortgages] Sync notice:', syncErr);
       }
-    } else if (isStale && !isFtbBgSyncInFlight) {
+    } else if (!isFtbBgSyncInFlight && nowMs - lastPbFtbMortgagesSyncAt > 2000) {
       isFtbBgSyncInFlight = true;
-      void syncServerFtbFromPb(bearerToken)
+      void syncServerFtbFromPb(bearerToken, false)
         .catch(() => null)
         .finally(() => {
           isFtbBgSyncInFlight = false;
@@ -6983,6 +6996,7 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
         page: safePage,
         limit: safeLimit,
         totalPages: Math.max(1, Math.ceil(filtered.length / safeLimit)),
+        pbSynced,
         summary: {
           totalCount: filtered.length,
           totalLoan,
@@ -6998,6 +7012,7 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
       success: true,
       data: filtered,
       total: filtered.length,
+      pbSynced,
       summary: {
         totalCount: filtered.length,
         totalLoan,
@@ -8177,45 +8192,53 @@ function formatServerOpbPbError(
 
 let isOpbBgSyncInFlight = false;
 
-async function syncServerOpbFromPb(bearerToken: string): Promise<any[] | null> {
+async function syncServerOpbFromPb(
+  bearerToken: string,
+  force = false
+): Promise<{ items: any[] | null; pbSynced: boolean }> {
   const verifiedActor = bearerToken ? await pbVerifyUserToken(bearerToken) : null;
   const suToken = verifiedActor ? await getPbSuperuserToken() : null;
   const effectiveToken = bearerToken || suToken || '';
-  if (!effectiveToken) return null;
+  if (!effectiveToken) return { items: null, pbSynced: false };
 
-  let pbItems = await pbListCollection<any>(OPB_PB_COLLECTION, effectiveToken, {
+  if (force) {
+    knownMissingPbCollections.delete(OPB_PB_COLLECTION);
+  }
+
+  let pbRes = await pbListCollectionWithMeta<any>(OPB_PB_COLLECTION, effectiveToken, {
     sort: '-created',
     perPage: '150',
   });
-  if (pbItems.length === 0 && suToken && effectiveToken !== suToken) {
-    pbItems = await pbListCollection<any>(OPB_PB_COLLECTION, suToken, {
+  if ((!pbRes.ok || pbRes.items.length === 0) && suToken && effectiveToken !== suToken) {
+    if (force) {
+      knownMissingPbCollections.delete(OPB_PB_COLLECTION);
+    }
+    const suRes = await pbListCollectionWithMeta<any>(OPB_PB_COLLECTION, suToken, {
       sort: '-created',
       perPage: '150',
     });
+    if (suRes.ok) {
+      pbRes = suRes;
+    }
   }
-  lastPbOpbMortgagesSyncAt = Date.now();
-  if (pbItems.length === 0) return null;
 
-  const latestDb = readDatabase();
-  const existingList: any[] = Array.isArray((latestDb as any).opb_mortgages)
-    ? (latestDb as any).opb_mortgages
-    : [];
+  if (!pbRes.ok) {
+    return { items: null, pbSynced: false };
+  }
+
+  lastPbOpbMortgagesSyncAt = Date.now();
   const byId = new Map<string, any>();
-  pbItems.forEach((row) => {
+  pbRes.items.forEach((row) => {
     const norm = normalizeServerOpbRecord(row);
     if (norm.id) byId.set(norm.id, norm);
   });
-  existingList.forEach((localRow) => {
-    const norm = normalizeServerOpbRecord(localRow);
-    if (!norm.id) return;
-    if (!byId.has(norm.id) && !isValidPbRecordIdServer(norm.id)) {
-      byId.set(norm.id, norm);
-    }
-  });
-  const merged = Array.from(byId.values());
-  (latestDb as any).opb_mortgages = merged;
+  const reconciled = Array.from(byId.values());
+
+  // Reconcile strictly against PocketBase (pruning deleted IDs, including when 0 records remain)
+  const latestDb = readDatabase();
+  (latestDb as any).opb_mortgages = reconciled;
   writeDatabase(latestDb);
-  return merged;
+  return { items: reconciled, pbSynced: true };
 }
 
 app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
@@ -8249,20 +8272,24 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
     const bearerToken = verified.bearerToken;
     const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';
     let list: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
+    let pbSynced = false;
 
-    // Sync from independent PocketBase `opb_mortgages` collection (blocking only on initial empty read or explicit sync)
+    // Reconcile directly against PocketBase `opb_mortgages` so deleted records are pruned immediately
     const nowMs = Date.now();
-    const isStale = nowMs - lastPbOpbMortgagesSyncAt > 60000;
-    if (forceSync || list.length === 0) {
+    const isStale = nowMs - lastPbOpbMortgagesSyncAt > 5000;
+    if (forceSync || list.length === 0 || isStale) {
       try {
-        const synced = await syncServerOpbFromPb(bearerToken);
-        if (synced) list = synced;
+        const syncRes = await syncServerOpbFromPb(bearerToken, forceSync);
+        if (syncRes.pbSynced && Array.isArray(syncRes.items)) {
+          list = syncRes.items;
+          pbSynced = true;
+        }
       } catch (syncErr) {
         console.warn('[GET /api/opb-mortgages] Sync notice:', syncErr);
       }
-    } else if (isStale && !isOpbBgSyncInFlight) {
+    } else if (!isOpbBgSyncInFlight && nowMs - lastPbOpbMortgagesSyncAt > 2000) {
       isOpbBgSyncInFlight = true;
-      void syncServerOpbFromPb(bearerToken)
+      void syncServerOpbFromPb(bearerToken, false)
         .catch(() => null)
         .finally(() => {
           isOpbBgSyncInFlight = false;
@@ -8342,6 +8369,7 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
         page: safePage,
         limit: safeLimit,
         totalPages: Math.max(1, Math.ceil(filtered.length / safeLimit)),
+        pbSynced,
         summary: {
           totalCount: filtered.length,
           totalLoan,
@@ -8357,6 +8385,7 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
       success: true,
       data: filtered,
       total: filtered.length,
+      pbSynced,
       summary: {
         totalCount: filtered.length,
         totalLoan,

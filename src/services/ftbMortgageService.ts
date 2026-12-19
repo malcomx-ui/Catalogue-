@@ -65,7 +65,7 @@ export const FTB_MORTGAGES_COLLECTION = 'ftb_mortgages';
 export const FTB_MORTGAGES_API_BASE = '/api/ftb-mortgages';
 export const FTB_BANK_NAME = 'Finance Trust';
 
-const FTB_LOCAL_STORAGE_KEY = 'mk_ftb_mortgages_cache_v1';
+export const FTB_LOCAL_STORAGE_KEY = 'mk_ftb_mortgages_cache_v1';
 const FTB_BANK_BRANCHES_STORAGE_KEY = 'mk_ftb_bank_branches_v1';
 const missingFtbCollections = new Set<string>();
 
@@ -335,6 +335,11 @@ function upsertLocalFtbBatch(records: FtbMortgageRecord[]): void {
 function deleteLocalFtbMortgage(id: string): void {
   const filtered = readLocalFtbMortgages().filter((item) => String(item.id) !== String(id));
   writeLocalFtbMortgages(filtered);
+}
+
+export function removeLocalFtbMortgageCacheById(id: string): void {
+  if (!id) return;
+  deleteLocalFtbMortgage(id);
 }
 
 function parseMetaObj(raw: any): Record<string, any> {
@@ -628,25 +633,37 @@ export const FtbMortgageService = {
         if (!(await ensureFtbViewAuthorized(effectiveUser))) {
           return [];
         }
-        const byId = new Map<string, FtbMortgageRecord>();
 
-        const mergeItem = (raw: any) => {
-          if (!raw) return;
-          const norm = normalizeFtbRecord(raw);
-          if (!norm.id) return;
-          if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(norm, effectiveUser)) {
-            return;
-          }
-          const prev = byId.get(norm.id);
-          byId.set(norm.id, prev ? normalizeFtbRecord({ ...prev, ...norm }) : norm);
-        };
-
-        // 1. Read directly from independent `ftb_mortgages` collection
         if (options?.forceRefresh) {
           missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
           clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
+          invalidatePbCache(`pb:list:${FTB_MORTGAGES_COLLECTION}`);
+          invalidatePbCache(`pb:page:${FTB_MORTGAGES_COLLECTION}`);
         }
-        if (!missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
+
+        const buildAuthoritativeList = (rawItems: any[]): FtbMortgageRecord[] => {
+          const byId = new Map<string, FtbMortgageRecord>();
+          rawItems.forEach((raw) => {
+            if (!raw) return;
+            const norm = normalizeFtbRecord(raw);
+            if (!norm.id) return;
+            if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(norm, effectiveUser)) {
+              return;
+            }
+            byId.set(norm.id, norm);
+          });
+          return Array.from(byId.values()).sort((a, b) =>
+            String(b.created_at || b.created || '').localeCompare(String(a.created_at || a.created || ''))
+          );
+        };
+
+        // 1. Direct PocketBase read for built-in authorized users (strict source of truth)
+        const canReadPbDirectly =
+          !isBranchScoped &&
+          hasBuiltInMortgageViewAccess(effectiveUser) &&
+          Boolean(pb.authStore.isValid && pb.authStore.token);
+
+        if (canReadPbDirectly && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
           try {
             const pbRes = await safePbGetFullList<any>(FTB_MORTGAGES_COLLECTION, {
               sort: '-created',
@@ -655,47 +672,40 @@ export const FtbMortgageService = {
             });
             if (pbRes.missingCollection) {
               missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
-            } else if (Array.isArray(pbRes.data)) {
+            } else if (!pbRes.error && Array.isArray(pbRes.data)) {
               missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
-              pbRes.data.forEach(mergeItem);
+              const results = buildAuthoritativeList(pbRes.data);
+              // Reconcile local cache strictly against PocketBase (clears deleted items, including empty list)
+              writeLocalFtbMortgages(results);
+              return results;
             }
           } catch {
-            // handled gracefully below via server endpoint
+            // Fall through to server endpoint which reconciles via PocketBase superuser token
           }
         }
 
-        // 2. Merge independent central server endpoint `/api/ftb-mortgages`
+        // 2. Authoritative server reconciliation (`/api/ftb-mortgages?sync=1`) for branch-scoped viewers or fallback
         try {
           const authHeaders = await buildFtbAuthHeaders(effectiveUser);
-          const url = options?.forceRefresh
-            ? `${FTB_MORTGAGES_API_BASE}?sync=1`
-            : FTB_MORTGAGES_API_BASE;
-          const res = await fetch(url, { headers: authHeaders });
+          const res = await fetch(`${FTB_MORTGAGES_API_BASE}?sync=1`, { headers: authHeaders });
           const ct = res.headers.get('content-type') || '';
           if (res.ok && ct.includes('application/json')) {
             const json = await res.json();
             if (Array.isArray(json?.data)) {
-              json.data.forEach(mergeItem);
+              const results = buildAuthoritativeList(json.data);
+              // Reconcile local cache strictly against server's PocketBase-synced records
+              writeLocalFtbMortgages(results);
+              return results;
             }
           }
         } catch {
-          // Optional local backend unavailable in static deployments
+          // Server unavailable
         }
 
-        // 3. Merge isolated FTB browser cache (only if server/cloud returned no newer copy)
-        readLocalFtbMortgages().forEach((item) => {
-          if (item?.id && !byId.has(String(item.id))) {
-            mergeItem(item);
-          }
-        });
-
-        const results = Array.from(byId.values());
-        if (!isBranchScoped && results.length > 0) {
-          writeLocalFtbMortgages(results);
-        }
-        return results;
+        // Never resurrect stale/deleted records from browser localStorage
+        return [];
       },
-      15000,
+      10000,
       options?.forceRefresh
     );
   },
@@ -723,6 +733,7 @@ export const FtbMortgageService = {
     page: number;
     pageSize: number;
     totalLoan: number;
+    allRecordIds: string[];
     availableYears?: number[];
     availableMkOffices?: string[];
     availableBankBranches?: string[];
@@ -748,16 +759,6 @@ export const FtbMortgageService = {
     const mkOfficeFilter = isBranchScoped ? '' : String(options?.mkOffice || '').trim();
     const bankBranchFilter = String(options?.bankBranch || '').trim();
     const paymentStatusPrnFilter = String(options?.paymentStatusPrn || '').trim();
-    const hasFilter = Boolean(
-      searchQ ||
-        monthFilter ||
-        yearFilter ||
-        dateFromFilter ||
-        dateToFilter ||
-        mkOfficeFilter ||
-        bankBranchFilter ||
-        paymentStatusPrnFilter
-    );
     const cacheKey = `ftb:mortgages:page:${activeUserKey}:${isBranchScoped}:${effectiveBranchKey}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}:${paymentStatusPrnFilter.toLowerCase()}`;
 
     return cachedPbRequest(
@@ -770,220 +771,84 @@ export const FtbMortgageService = {
             page: safePage,
             pageSize: safePageSize,
             totalLoan: 0,
+            allRecordIds: [],
             availableYears: [],
             availableMkOffices: [],
             availableBankBranches: [],
           };
         }
-        if (options?.forceRefresh) {
-          missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
-          clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
-        }
 
-        let apiOk = false;
-        let apiRows: FtbMortgageRecord[] = [];
-        let apiTotal = 0;
-        let apiTotalLoan = 0;
-        let apiAvailableYears: number[] | undefined;
-        let apiAvailableMkOffices: string[] | undefined;
-        let apiAvailableBankBranches: string[] | undefined;
+        // Always derive page rows, counts, totals, and filter facets from authoritative PocketBase records
+        const allRecords = await this.fetchFtbMortgages(userProfile, {
+          branchId: options?.branchId,
+          branchName: options?.branchName,
+          forceRefresh: options?.forceRefresh,
+        });
 
-        const apiPromise = (async () => {
-          try {
-            const authHeaders = await buildFtbAuthHeaders(effectiveUser);
-            const params = new URLSearchParams({
-              page: String(safePage),
-              limit: String(safePageSize),
-            });
-            if (options?.forceRefresh) params.set('sync', '1');
-            if (searchQ) params.set('search', searchQ);
-            if (monthFilter) params.set('month', monthFilter);
-            if (yearFilter) params.set('record_year', yearFilter);
-            if (dateFromFilter) params.set('dateFrom', dateFromFilter);
-            if (dateToFilter) params.set('dateTo', dateToFilter);
-            if (mkOfficeFilter) params.set('mkOffice', mkOfficeFilter);
-            if (bankBranchFilter) params.set('bankBranch', bankBranchFilter);
-            if (paymentStatusPrnFilter) params.set('prnStatus', paymentStatusPrnFilter);
-            const res = await fetch(`${FTB_MORTGAGES_API_BASE}?${params.toString()}`, {
-              headers: authHeaders,
-            });
-            const ct = res.headers.get('content-type') || '';
-            if (res.ok && ct.includes('application/json')) {
-              const json = await res.json();
-              if (json?.success && Array.isArray(json.data)) {
-                apiOk = true;
-                apiRows = json.data
-                  .map(normalizeFtbRecord)
-                  .filter(
-                    (rec: FtbMortgageRecord) =>
-                      !isBranchScoped || doesMortgageRecordMatchAssignedBranch(rec, effectiveUser)
-                  );
-                apiTotal = Number(json.total ?? apiRows.length) || 0;
-                apiTotalLoan = Number(json.summary?.totalLoan ?? 0) || 0;
-                if (Array.isArray(json.summary?.availableYears)) {
-                  apiAvailableYears = json.summary.availableYears
-                    .map((y: any) => Number(y))
-                    .filter((y: number) => Number.isFinite(y));
-                }
-                if (Array.isArray(json.summary?.availableMkOffices)) {
-                  apiAvailableMkOffices = isBranchScoped
-                    ? [assignedBranch.name]
-                    : json.summary.availableMkOffices
-                        .map((v: any) => String(v || '').trim())
-                        .filter(Boolean);
-                }
-                if (Array.isArray(json.summary?.availableBankBranches)) {
-                  apiAvailableBankBranches = json.summary.availableBankBranches
-                    .map((v: any) => String(v || '').trim())
-                    .filter(Boolean);
-                }
-              }
-            }
-          } catch {
-            // Optional local backend unavailable in static deployments
+        const qLower = searchQ.toLowerCase();
+        const filtered = allRecords.filter((rec) => {
+          if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(rec, effectiveUser)) {
+            return false;
           }
-        })();
-
-        let pbItems: FtbMortgageRecord[] = [];
-        let pbTotal = 0;
-
-        const pbPromise =
-          !isBranchScoped && !hasFilter && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)
-            ? safePbGetPage<any>(FTB_MORTGAGES_COLLECTION, safePage, safePageSize, {
-                sort: '-created',
-                skipCache: options?.forceRefresh,
-              })
-                .then((res) => {
-                  if (res.missingCollection) {
-                    missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
-                  } else {
-                    missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
-                    pbItems = (res.items || []).map(normalizeFtbRecord);
-                    pbTotal = Number(res.totalItems || 0);
-                  }
-                })
-                .catch(() => undefined)
-            : Promise.resolve();
-
-        await Promise.all([apiPromise, pbPromise]);
-
-        if ((hasFilter || isBranchScoped) && !apiOk) {
-          const allRecords = await this.fetchFtbMortgages(userProfile, options);
-          const qLower = searchQ.toLowerCase();
-          const filtered = allRecords.filter((rec) => {
-            if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(rec, effectiveUser)) {
-              return false;
-            }
-            if (
-              !matchesMortgagePeriodFilters(rec, {
-                month: monthFilter,
-                year: yearFilter,
-                dateFrom: dateFromFilter,
-                dateTo: dateToFilter,
-              })
-            ) {
-              return false;
-            }
-            if (mkOfficeFilter && !matchesMkOfficeFilter(rec, mkOfficeFilter)) {
-              return false;
-            }
-            if (bankBranchFilter && !matchesBankBranchFilter(rec, bankBranchFilter)) {
-              return false;
-            }
-            if (
-              paymentStatusPrnFilter &&
-              !matchesPaymentStatusPrnFilter(rec, paymentStatusPrnFilter)
-            ) {
-              return false;
-            }
-            if (!qLower) return true;
-            const normalizedPrns = splitFtbPrns(rec.prn).join(' ').toLowerCase();
-            return (
-              String(rec.prn || '').toLowerCase().includes(qLower) ||
-              normalizedPrns.includes(qLower) ||
-              String(rec.borrower_name || '').toLowerCase().includes(qLower) ||
-              String(rec.bank_branch_station || '').toLowerCase().includes(qLower) ||
-              String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
-              String(rec.property_description || '').toLowerCase().includes(qLower) ||
-              String(rec.status || '').toLowerCase().includes(qLower) ||
-              String(extractRecordPrnStatus(rec) || '').toLowerCase().includes(qLower)
-            );
-          });
-          const totalLoan = filtered.reduce(
-            (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
-            0
+          if (
+            !matchesMortgagePeriodFilters(rec, {
+              month: monthFilter,
+              year: yearFilter,
+              dateFrom: dateFromFilter,
+              dateTo: dateToFilter,
+            })
+          ) {
+            return false;
+          }
+          if (mkOfficeFilter && !matchesMkOfficeFilter(rec, mkOfficeFilter)) {
+            return false;
+          }
+          if (bankBranchFilter && !matchesBankBranchFilter(rec, bankBranchFilter)) {
+            return false;
+          }
+          if (
+            paymentStatusPrnFilter &&
+            !matchesPaymentStatusPrnFilter(rec, paymentStatusPrnFilter)
+          ) {
+            return false;
+          }
+          if (!qLower) return true;
+          const normalizedPrns = splitFtbPrns(rec.prn).join(' ').toLowerCase();
+          return (
+            String(rec.prn || '').toLowerCase().includes(qLower) ||
+            normalizedPrns.includes(qLower) ||
+            String(rec.borrower_name || '').toLowerCase().includes(qLower) ||
+            String(rec.bank_branch_station || '').toLowerCase().includes(qLower) ||
+            String(rec.firm_branch_station || rec.branch_name || '').toLowerCase().includes(qLower) ||
+            String(rec.property_description || '').toLowerCase().includes(qLower) ||
+            String(rec.status || '').toLowerCase().includes(qLower) ||
+            String(extractRecordPrnStatus(rec) || '').toLowerCase().includes(qLower) ||
+            String(rec.comments || '').toLowerCase().includes(qLower)
           );
-          const from = (safePage - 1) * safePageSize;
-          const distinctBranches = rememberFtbBankBranches(extractDistinctBankBranches(allRecords));
-          return {
-            data: filtered.slice(from, from + safePageSize),
-            count: filtered.length,
-            page: safePage,
-            pageSize: safePageSize,
-            totalLoan,
-            availableYears: extractAvailableMortgageYears(allRecords),
-            availableMkOffices: isBranchScoped
-              ? [assignedBranch.name]
-              : extractDistinctMkOffices(allRecords),
-            availableBankBranches: distinctBranches,
-          };
-        }
+        });
 
-        const byId = new Map<string, FtbMortgageRecord>();
-        if (apiOk) {
-          apiRows.forEach((item) => {
-            if (item.id) byId.set(item.id, item);
-          });
-          if (!isBranchScoped && !hasFilter && safePage === 1) {
-            pbItems.forEach((item) => {
-              if (item.id && !byId.has(item.id)) byId.set(item.id, item);
-            });
-          }
-        } else {
-          pbItems.forEach((item) => {
-            if (item.id) byId.set(item.id, item);
-          });
-          if (!isBranchScoped && !hasFilter && safePage === 1) {
-            readLocalFtbMortgages().forEach((item) => {
-              const norm = normalizeFtbRecord(item);
-              if (norm.id && !byId.has(norm.id)) byId.set(norm.id, norm);
-            });
-          }
-        }
-
-        const pageRows = Array.from(byId.values()).slice(0, safePageSize);
-        const totalCount = apiOk
-          ? Math.max(apiTotal, pageRows.length)
-          : Math.max(pbTotal, pageRows.length);
-        const totalLoan = apiOk
-          ? apiTotalLoan
-          : pageRows.reduce(
-              (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
-              0
-            );
-        const fallbackOptionSeed =
-          !apiOk && !isBranchScoped
-            ? [...pageRows, ...readLocalFtbMortgages().map(normalizeFtbRecord)]
-            : pageRows;
-
-        const mergedBankBranches = rememberFtbBankBranches(
-          apiAvailableBankBranches || extractDistinctBankBranches(fallbackOptionSeed)
+        const totalLoan = filtered.reduce(
+          (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
+          0
         );
+        const from = (safePage - 1) * safePageSize;
+        const distinctBranches = rememberFtbBankBranches(extractDistinctBankBranches(allRecords));
 
         return {
-          data: pageRows,
-          count: totalCount,
+          data: filtered.slice(from, from + safePageSize),
+          count: filtered.length,
           page: safePage,
           pageSize: safePageSize,
           totalLoan,
-          availableYears: apiAvailableYears || extractAvailableMortgageYears(fallbackOptionSeed),
+          allRecordIds: allRecords.map((rec) => String(rec.id)),
+          availableYears: extractAvailableMortgageYears(allRecords),
           availableMkOffices: isBranchScoped
             ? [assignedBranch.name]
-            : apiAvailableMkOffices || extractDistinctMkOffices(fallbackOptionSeed),
-          availableBankBranches: mergedBankBranches,
+            : extractDistinctMkOffices(allRecords),
+          availableBankBranches: distinctBranches,
         };
       },
-      12000,
+      10000,
       options?.forceRefresh
     );
   },
@@ -1033,9 +898,9 @@ export const FtbMortgageService = {
     if (!(await ensureFtbViewAuthorized(effectiveUser))) {
       return null;
     }
-    if (isValidPbId(id)) {
+    if (isValidPbId(id) && pb.authStore.isValid && pb.authStore.token) {
       try {
-        const rec = await pb.collection(FTB_MORTGAGES_COLLECTION).getOne(id);
+        const rec = await pb.collection(FTB_MORTGAGES_COLLECTION).getOne(id, { requestKey: null });
         if (rec) {
           missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
           clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
@@ -1044,11 +909,16 @@ export const FtbMortgageService = {
       } catch (err: any) {
         if (isMissingCollectionError(err)) {
           missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
+        } else if (Number(err?.status) === 404) {
+          // Record was deleted in PocketBase: prune local cache immediately and return null
+          deleteLocalFtbMortgage(id);
+          invalidateFtbMortgageCache();
+          return null;
         }
       }
     }
-    const local = readLocalFtbMortgages().find((item) => String(item.id) === String(id));
-    return local ? normalizeFtbRecord(local) : null;
+    const allLive = await this.fetchFtbMortgages(effectiveUser, { forceRefresh: true });
+    return allLive.find((item) => String(item.id) === String(id)) || null;
   },
 
   async checkFtbDuplicate(
@@ -1059,9 +929,9 @@ export const FtbMortgageService = {
     const effectiveUser = getEffectiveUser(userProfile);
     let existing: FtbMortgageRecord[] = [];
     try {
-      existing = await this.fetchFtbMortgages(effectiveUser);
+      existing = await this.fetchFtbMortgages(effectiveUser, { forceRefresh: true });
     } catch {
-      existing = readLocalFtbMortgages().map(normalizeFtbRecord);
+      existing = [];
     }
     return findMortgageDuplicate(candidate, existing, excludeId);
   },
@@ -1328,7 +1198,7 @@ export const FtbMortgageService = {
         } else if (json.cloudError && !cloudError) {
           cloudError = json.cloudError;
         }
-      } else if (res.status === 404) {
+      } else if (res.status === 404 && cloudSaved) {
         const postRes = await fetch(FTB_MORTGAGES_API_BASE, {
           method: 'POST',
           headers: authHeaders,
@@ -1476,7 +1346,7 @@ export const FtbMortgageService = {
     try {
       existingRegisterRecords = await this.fetchFtbMortgages(effectiveUser, { forceRefresh: true });
     } catch {
-      existingRegisterRecords = readLocalFtbMortgages().map(normalizeFtbRecord);
+      existingRegisterRecords = [];
     }
     const duplicateIndex = createMortgageDuplicateIndex(existingRegisterRecords);
     const handledRegisterIds = new Set<string>();
