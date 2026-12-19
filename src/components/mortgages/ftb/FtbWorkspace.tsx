@@ -16,6 +16,7 @@ import {
   ChevronRight,
   RotateCcw,
   RefreshCw,
+  FileCheck2,
 } from 'lucide-react';
 import {
   FtbMortgageService,
@@ -50,7 +51,11 @@ import {
   isBranchScopedMortgageViewer,
   resolveBranchMeta,
 } from '../../../lib/supabase';
-import { canViewTotalPortfolioValue } from '../../../utils/permissions';
+import {
+  canViewTotalPortfolioValue,
+  canMarkMortgageSettled,
+  canReopenSettledMortgage,
+} from '../../../utils/permissions';
 import { useApp } from '../../../context/AppContext';
 import { showCleanMessage } from '../../../utils/notification';
 import { DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
@@ -62,6 +67,16 @@ import {
   formatDueBalance,
 } from '../../../utils/mortgagePayment';
 import { PaymentHistoryDetailsSection } from '../shared/PartialPaymentTracker';
+import {
+  MortgageLifecycleFilter,
+  extractMortgageLifecycleState,
+  matchesMortgageLifecycleFilter,
+  normalizeMortgageLifecycleStatus,
+} from '../../../utils/mortgageLifecycle';
+import {
+  MortgageLifecycleDetailsCard,
+  MortgageSettlementModal,
+} from '../shared/MortgageSettlementModal';
 
 export interface FtbWorkspaceProps {
   currentUser?: any;
@@ -132,6 +147,9 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const effectiveUser = useMemo(() => getEffectiveUser(currentUser), [currentUser]);
   const isStrictSuper = isStrictSuperAdmin(effectiveUser);
   const canMutate = canModifyFtbOrOpbMortgages(effectiveUser);
+  const canMarkSettled = canMarkMortgageSettled(effectiveUser);
+  const canReopenSettled = canReopenSettledMortgage(effectiveUser);
+  const showActionsColumn = canMutate || canMarkSettled || canReopenSettled;
   const isBranchScopedViewer = isBranchScopedMortgageViewer(effectiveUser);
   const assignedBranchMeta = useMemo(
     () => resolveBranchMeta(effectiveUser?.branchId, effectiveUser?.branchName),
@@ -173,14 +191,21 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const [availableBankBranches, setAvailableBankBranches] = useState<string[]>(() =>
     FtbMortgageService.getKnownBankBranches()
   );
+  const [lifecycleTab, setLifecycleTab] = useState<MortgageLifecycleFilter>('active');
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(25);
   const [totalCount, setTotalCount] = useState<number>(0);
+  const [activeCount, setActiveCount] = useState<number>(0);
+  const [settledCount, setSettledCount] = useState<number>(0);
   const [totalPortfolioLoan, setTotalPortfolioLoan] = useState<number>(0);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [editingRecord, setEditingRecord] = useState<FtbMortgageRecord | null>(null);
   const [selectedRecordForView, setSelectedRecordForView] = useState<FtbMortgageRecord | null>(null);
+  const [settlementModalState, setSettlementModalState] = useState<{
+    mode: 'settle' | 'reopen';
+    record: FtbMortgageRecord;
+  } | null>(null);
   const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
   const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
   const excelFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -188,6 +213,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   const [isReportOpen, setIsReportOpen] = useState<boolean>(false);
   const [reportLoading, setReportLoading] = useState<boolean>(false);
   const [reportRecords, setReportRecords] = useState<FtbMortgageRecord[]>([]);
+  const [reportLifecycleScope, setReportLifecycleScope] = useState<MortgageLifecycleFilter>('all');
 
   useEffect(() => {
     if (isBranchScopedViewer) {
@@ -220,6 +246,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     dateTo,
     pageSize,
     activeBranchId,
+    lifecycleTab,
   ]);
 
   const hasActiveFilters = useMemo(
@@ -279,6 +306,8 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       data: FtbMortgageRecord[];
       count: number;
       totalLoan: number;
+      activeCount?: number;
+      settledCount?: number;
       availableYears?: number[];
       availableMkOffices?: string[];
       availableBankBranches?: string[];
@@ -286,7 +315,21 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       setRecords(res.data);
       setTotalCount(res.count);
       setTotalPortfolioLoan(res.totalLoan);
-      if (res.count === 0) {
+      if (typeof res.activeCount === 'number') {
+        setActiveCount(res.activeCount);
+      } else if (lifecycleTab === 'active') {
+        setActiveCount(res.count);
+      }
+      if (typeof res.settledCount === 'number') {
+        setSettledCount(res.settledCount);
+      } else if (lifecycleTab === 'settled') {
+        setSettledCount(res.count);
+      }
+      const totalAcrossAll =
+        typeof res.activeCount === 'number' && typeof res.settledCount === 'number'
+          ? res.activeCount + res.settledCount
+          : res.count;
+      if (totalAcrossAll === 0 && res.count === 0) {
         setSelectedRecordForView(null);
         setEditingRecord(null);
         setReportRecords([]);
@@ -296,7 +339,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       }
       if (res.availableYears && res.availableYears.length > 0) {
         setAvailableYears(res.availableYears);
-      } else if (res.count === 0) {
+      } else if (totalAcrossAll === 0) {
         setAvailableYears(extractAvailableMortgageYears([]));
       }
       if (isBranchScopedViewer) {
@@ -318,7 +361,15 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         );
       }
     },
-    [page, pageSize, isBranchScopedViewer, assignedBranchMeta.name, branches, filterBankBranch]
+    [
+      page,
+      pageSize,
+      lifecycleTab,
+      isBranchScopedViewer,
+      assignedBranchMeta.name,
+      branches,
+      filterBankBranch,
+    ]
   );
 
   const loadFtbRecords = useCallback(
@@ -337,6 +388,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         dateTo: dateTo || undefined,
         branchId: activeBranchId,
         branchName: activeBranchName,
+        lifecycleStatus: lifecycleTab,
       };
 
       // Stale-While-Revalidate: paint immediately from short-lived cache on tab/page switches
@@ -382,6 +434,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       dateTo,
       activeBranchId,
       activeBranchName,
+      lifecycleTab,
       isBranchScopedViewer,
       assignedBranchMeta.name,
       applyPageSnapshot,
@@ -619,6 +672,59 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     [effectiveUser, records.length, page, loadFtbRecords]
   );
 
+  const handleConfirmLifecycle = useCallback(
+    async (payload: { settled_date?: string; settlement_ref?: string; reason?: string }) => {
+      if (!settlementModalState) return;
+      const { mode, record } = settlementModalState;
+      const result =
+        mode === 'settle'
+          ? await FtbMortgageService.markFtbMortgageSettled(
+              record.id,
+              {
+                settled_date: payload.settled_date,
+                settlement_ref: payload.settlement_ref,
+              },
+              effectiveUser,
+              record
+            )
+          : await FtbMortgageService.reopenFtbMortgageToActive(
+              record.id,
+              payload.reason,
+              effectiveUser,
+              record
+            );
+
+      if (!result.success || !result.data) {
+        throw new Error(
+          result.error ||
+            result.cloudError ||
+            'Unable to update Finance Trust mortgage settlement status.'
+        );
+      }
+
+      if (result.cloudSaved === false && result.cloudError) {
+        setSyncNotice(result.cloudError);
+      } else if (result.cloudSaved) {
+        setSyncNotice(null);
+      }
+
+      const updatedLifecycleRecord = result.data;
+      setSelectedRecordForView((prev) =>
+        prev && String(prev.id) === String(record.id) ? updatedLifecycleRecord : prev
+      );
+      setSettlementModalState(null);
+      showCleanMessage(
+        mode === 'settle'
+          ? `${record.borrower_name || 'Mortgage file'} marked as Settled and moved to Settled Mortgages.`
+          : `${record.borrower_name || 'Mortgage file'} reopened to Active Mortgages.`,
+        'success'
+      );
+      invalidateFtbMortgageCache();
+      void loadFtbRecords(true);
+    },
+    [settlementModalState, effectiveUser, loadFtbRecords]
+  );
+
   const fetchFilteredFtbRecords = useCallback(async (): Promise<FtbMortgageRecord[]> => {
     const allRecords = await FtbMortgageService.fetchFtbMortgages(effectiveUser, {
       branchId: activeBranchId,
@@ -661,6 +767,9 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         rec.month_sheet,
         rec.record_year,
         rec.comments,
+        rec.file_lifecycle_status,
+        rec.settlement_ref,
+        rec.settled_by,
       ]
         .map((v) => String(v || '').toLowerCase())
         .join(' ');
@@ -689,6 +798,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         showCleanMessage('No Finance Trust records match the selected filters for this report.', 'warning');
         return;
       }
+      setReportLifecycleScope('all');
       setReportRecords(matching);
       setIsReportOpen(true);
     } catch (err: any) {
@@ -732,6 +842,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         'Date of Return',
         'Status',
         'PRN Status',
+        'File Lifecycle',
+        'Settled Date',
+        'Settlement Ref',
+        'Settled By',
         'Month Sheet',
         'Record Year',
         'Comments / Remarks',
@@ -743,6 +857,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           const period = getRecordDerivedPeriod(rec);
           const instructionDate = formatDateShort(rec.date_of_instruction || rec.date_of_receipt);
           const dueBal = computeDueBalance(rec.grand_total, rec.amount_paid);
+          const lifecycle = extractMortgageLifecycleState(rec);
           return [
             instructionDate === '-' ? '' : instructionDate,
             String(rec.prn || ''),
@@ -767,6 +882,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
             String(rec.status || 'Active'),
             extractRecordPrnStatus(rec),
+            lifecycle.file_lifecycle_status === 'settled' ? 'Settled' : 'Active',
+            lifecycle.settled_date || '',
+            lifecycle.settlement_ref || '',
+            lifecycle.settled_by || '',
             period.month_sheet || String(rec.month_sheet || ''),
             period.record_year || rec.record_year || '',
             String(rec.comments || ''),
@@ -809,6 +928,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         { wch: 16 },
         { wch: 20 },
         { wch: 14 },
+        { wch: 14 },
+        { wch: 22 },
+        { wch: 20 },
+        { wch: 14 },
         { wch: 12 },
         { wch: 30 },
       ];
@@ -829,8 +952,29 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     }
   };
 
+  const displayedReportRecords = useMemo(
+    () =>
+      reportRecords.filter((rec) =>
+        matchesMortgageLifecycleFilter(rec, reportLifecycleScope)
+      ),
+    [reportRecords, reportLifecycleScope]
+  );
+
+  const reportLifecycleCounts = useMemo(() => {
+    let active = 0;
+    let settled = 0;
+    for (const rec of reportRecords) {
+      if (normalizeMortgageLifecycleStatus(rec.file_lifecycle_status) === 'settled') {
+        settled += 1;
+      } else {
+        active += 1;
+      }
+    }
+    return { active, settled, all: reportRecords.length };
+  }, [reportRecords]);
+
   const handleExportReportCsv = () => {
-    if (reportRecords.length === 0) return;
+    if (displayedReportRecords.length === 0) return;
     const headers = [
       'Date of Instruction',
       'Period',
@@ -848,14 +992,19 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       'Due Bal (UGX)',
       'Status',
       'PRN Status',
+      'File Lifecycle',
+      'Settled Date',
+      'Settlement Ref',
+      'Settled By',
       'Date of Payment',
       'Date of Return',
       'Comments / Remarks',
     ];
-    const rows = reportRecords.map((rec) => {
+    const rows = displayedReportRecords.map((rec) => {
       const period = getRecordDerivedPeriod(rec);
       const instr = formatDateShort(rec.date_of_instruction || rec.date_of_receipt);
       const dueBal = computeDueBalance(rec.grand_total, rec.amount_paid);
+      const lifecycle = extractMortgageLifecycleState(rec);
       return [
         instr === '-' ? '' : instr,
         [period.month_sheet || rec.month_sheet, period.record_year || rec.record_year].filter(Boolean).join(' '),
@@ -873,6 +1022,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         dueBal <= 0 ? 'Nil' : dueBal,
         String(rec.status || 'Active'),
         extractRecordPrnStatus(rec),
+        lifecycle.file_lifecycle_status === 'settled' ? 'Settled' : 'Active',
+        lifecycle.settled_date || '',
+        lifecycle.settlement_ref || '',
+        lifecycle.settled_by || '',
         formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
         formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
         String(rec.comments || ''),
@@ -893,7 +1046,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   };
 
   const reportSummary = useMemo(() => {
-    return reportRecords.reduce(
+    return displayedReportRecords.reduce(
       (acc, rec) => {
         acc.loan += Number(rec.loan_amount || 0);
         acc.disbursements += Number(rec.total_disbursements || 0);
@@ -906,7 +1059,9 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       },
       { loan: 0, disbursements: 0, legalFees: 0, vat: 0, grandTotal: 0, amountPaid: 0, dueBalance: 0 }
     );
-  }, [reportRecords]);
+  }, [displayedReportRecords]);
+
+  const totalAcrossLifecycles = activeCount + settledCount;
 
   return (
     <>
@@ -928,7 +1083,18 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                 Finance Trust Bank (FTB)
               </h1>
               <span className="text-xs text-[#0070F2] dark:text-[#4DB1FF] font-semibold whitespace-nowrap tabular-nums">
-                · {totalCount.toLocaleString()} {totalCount === 1 ? 'Record' : 'Records'}
+                · {totalCount.toLocaleString()}{' '}
+                {lifecycleTab === 'active'
+                  ? totalCount === 1
+                    ? 'Active Record'
+                    : 'Active Records'
+                  : lifecycleTab === 'settled'
+                    ? totalCount === 1
+                      ? 'Settled Record'
+                      : 'Settled Records'
+                    : totalCount === 1
+                      ? 'Record'
+                      : 'Records'}
               </span>
               {!canMutate && (
                 <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap">
@@ -951,7 +1117,11 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           {canViewPortfolioValue && (
             <div className="text-left sm:text-right sm:border-r sm:border-[#E5E8EC] dark:sm:border-[#2E3742] sm:pr-4 mr-auto lg:mr-0">
               <span className="text-xs text-[#556B82] dark:text-[#8A9DB2] block">
-                Total Portfolio Value
+                {lifecycleTab === 'settled'
+                  ? 'Settled Portfolio Value'
+                  : lifecycleTab === 'active'
+                    ? 'Active Portfolio Value'
+                    : 'Total Portfolio Value'}
               </span>
               <span className="text-sm font-bold text-[#0070F2] dark:text-[#4DB1FF] font-mono tabular-nums whitespace-nowrap">
                 {totalPortfolioValue > 0
@@ -978,7 +1148,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           <button
             type="button"
             onClick={handleOpenReport}
-            disabled={reportLoading || loading || totalCount === 0}
+            disabled={reportLoading || loading || (totalCount === 0 && totalAcrossLifecycles === 0)}
             className="px-3.5 py-2 border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             {reportLoading ? (
@@ -992,7 +1162,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => handleExportExcel()}
-            disabled={exporting || loading || totalCount === 0}
+            disabled={exporting || loading || (totalCount === 0 && totalAcrossLifecycles === 0)}
             className="px-3.5 py-2 border border-[#D9DFE6] dark:border-[#2E3742] bg-white dark:bg-[#171C22] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 text-[#1D2D3E] dark:text-[#EAECEE] rounded-md text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             {exporting ? (
@@ -1064,8 +1234,64 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         </div>
       )}
 
+      {/* Active vs. Settled Lifecycle Tabs */}
+      <div className="bg-white dark:bg-[#1D232A] px-3.5 py-2.5 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] flex flex-wrap items-center justify-between gap-2.5">
+        <div className="inline-flex items-center rounded-lg bg-[#F5F6F7] dark:bg-[#171C22] p-1 border border-[#D9DFE6] dark:border-[#2E3742] gap-1">
+          <button
+            type="button"
+            onClick={() => setLifecycleTab('active')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+              lifecycleTab === 'active'
+                ? 'bg-white dark:bg-[#24394E] text-[#0070F2] dark:text-[#4DB1FF] shadow-xs border border-[#D9DFE6] dark:border-[#3A4D61]'
+                : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE]'
+            }`}
+          >
+            <span>Active Mortgages</span>
+            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono tabular-nums">
+              {activeCount.toLocaleString()}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLifecycleTab('settled')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+              lifecycleTab === 'settled'
+                ? 'bg-white dark:bg-[#24394E] text-emerald-700 dark:text-emerald-400 shadow-xs border border-[#D9DFE6] dark:border-[#3A4D61]'
+                : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE]'
+            }`}
+          >
+            <FileCheck2 className="w-3.5 h-3.5" />
+            <span>Settled Mortgages</span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono tabular-nums">
+              {settledCount.toLocaleString()}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLifecycleTab('all')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+              lifecycleTab === 'all'
+                ? 'bg-white dark:bg-[#24394E] text-[#1D2D3E] dark:text-[#EAECEE] shadow-xs border border-[#D9DFE6] dark:border-[#3A4D61]'
+                : 'text-[#556B82] dark:text-[#8A9DB2] hover:text-[#1D2D3E] dark:hover:text-[#EAECEE]'
+            }`}
+          >
+            <span>All</span>
+            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono tabular-nums">
+              {totalAcrossLifecycles.toLocaleString()}
+            </span>
+          </button>
+        </div>
+        <span className="text-[11px] text-[#556B82] dark:text-[#8A9DB2]">
+          {lifecycleTab === 'active'
+            ? 'Showing active files only · Settled files remain included in exports, reports & audit logs'
+            : lifecycleTab === 'settled'
+              ? 'Showing settled loan/client files · Separate from fee payment status'
+              : 'Showing both Active and Settled files'}
+        </span>
+      </div>
+
       {/* Search & Period Filters */}
-      {(totalCount > 0 || records.length > 0 || hasActiveFilters) && (
+      {(totalCount > 0 || totalAcrossLifecycles > 0 || records.length > 0 || hasActiveFilters) && (
         <div className="bg-white dark:bg-[#1D232A] p-3.5 rounded-lg border border-[#D9DFE6] dark:border-[#2E3742] flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2 flex-1 min-w-[220px] bg-[#F5F6F7] dark:bg-[#171C22] px-3 py-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742]">
             <Search className="w-4 h-4 text-slate-400 shrink-0" />
@@ -1221,14 +1447,32 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             </div>
             <h2 className="text-sm font-semibold text-[#1D2D3E] dark:text-[#EAECEE]">
               {!hasActiveFilters
-                ? 'No Finance Trust Bank Records Yet'
+                ? lifecycleTab === 'settled'
+                  ? 'No Settled Finance Trust Mortgages Yet'
+                  : lifecycleTab === 'active' && settledCount > 0
+                    ? 'No Active Finance Trust Mortgages Remaining'
+                    : 'No Finance Trust Bank Records Yet'
                 : 'No Matching Finance Trust Records'}
             </h2>
             <p className="text-xs text-[#556B82] dark:text-[#8A9DB2] max-w-lg mx-auto leading-relaxed">
               {!hasActiveFilters
-                ? `Click "+ Add Mortgage File" to create a Finance Trust Bank record in the dedicated ${FTB_MORTGAGES_COLLECTION} register.`
+                ? lifecycleTab === 'settled'
+                  ? 'Files confirmed as settled move here from Active Mortgages while remaining included in exports, reports, and audit logs.'
+                  : lifecycleTab === 'active' && settledCount > 0
+                    ? `All ${settledCount.toLocaleString()} Finance Trust file(s) are currently in Settled Mortgages.`
+                    : `Click "+ Add Mortgage File" to create a Finance Trust Bank record in the dedicated ${FTB_MORTGAGES_COLLECTION} register.`
                 : 'Try adjusting your MK Office, Bank Branch, Month, Year, Dates, or Search filters to view matching Finance Trust records.'}
             </p>
+            {!hasActiveFilters && lifecycleTab === 'active' && settledCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setLifecycleTab('settled')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 transition cursor-pointer"
+              >
+                <FileCheck2 className="w-3.5 h-3.5" />
+                <span>View Settled Mortgages ({settledCount.toLocaleString()})</span>
+              </button>
+            )}
             {hasActiveFilters && (
               <button
                 type="button"
@@ -1279,8 +1523,8 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                   <th className="py-2 px-1.5 font-semibold text-left align-bottom whitespace-normal w-[88px]">
                     Status of Payment
                   </th>
-                  {canMutate && (
-                    <th className="py-2 px-1.5 font-semibold text-right align-bottom whitespace-nowrap w-[62px]">
+                  {showActionsColumn && (
+                    <th className="py-2 px-1.5 font-semibold text-right align-bottom whitespace-nowrap w-[84px]">
                       Actions
                     </th>
                   )}
@@ -1312,6 +1556,8 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                       : paymentStatus === 'Partially Paid'
                         ? 'text-amber-700 dark:text-amber-400 font-semibold'
                         : 'text-rose-700 dark:text-rose-400 font-semibold';
+                  const lifecycleState = extractMortgageLifecycleState(rec);
+                  const isSettledRecord = lifecycleState.file_lifecycle_status === 'settled';
 
                   return (
                     <tr
@@ -1354,6 +1600,22 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                             title={rec.comments}
                           >
                             Note: {rec.comments}
+                          </div>
+                        )}
+                        {isSettledRecord && (
+                          <div
+                            className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5 leading-tight truncate"
+                            title={[
+                              'Settled',
+                              lifecycleState.settled_date,
+                              lifecycleState.settlement_ref ? `Ref: ${lifecycleState.settlement_ref}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          >
+                            Settled
+                            {lifecycleState.settled_date ? ` · ${lifecycleState.settled_date}` : ''}
+                            {lifecycleState.settlement_ref ? ` · ${lifecycleState.settlement_ref}` : ''}
                           </div>
                         )}
                       </td>
@@ -1421,35 +1683,65 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                       >
                         {paymentStatus}
                       </td>
-                      {canMutate && (
+                      {showActionsColumn && (
                         <td
-                          className="py-1.5 px-1.5 text-right align-top whitespace-nowrap w-[66px]"
+                          className="py-1.5 px-1.5 text-right align-top whitespace-nowrap w-[84px]"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center justify-end gap-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openEditModal(rec);
-                              }}
-                              className="p-1 rounded border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
-                              title="Edit record"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={deletingId === rec.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDelete(rec);
-                              }}
-                              className="p-1 rounded border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
-                              title="Delete record"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {!isSettledRecord && canMarkSettled && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSettlementModalState({ mode: 'settle', record: rec });
+                                }}
+                                className="p-1 rounded border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition cursor-pointer"
+                                title="Mark as Settled"
+                              >
+                                <FileCheck2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {isSettledRecord && canReopenSettled && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSettlementModalState({ mode: 'reopen', record: rec });
+                                }}
+                                className="p-1 rounded border border-amber-200 dark:border-amber-800/70 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition cursor-pointer"
+                                title="Reopen to Active (Approver / Super Admin)"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {canMutate && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditModal(rec);
+                                  }}
+                                  className="p-1 rounded border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
+                                  title="Edit record"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingId === rec.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDelete(rec);
+                                  }}
+                                  className="p-1 rounded border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
+                                  title="Delete record"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       )}
@@ -1821,6 +2113,19 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                   formatDate={formatDateShort}
                 />
 
+                {/* Dedicated Loan / Client File Settlement Card & Audit Log */}
+                <MortgageLifecycleDetailsCard
+                  record={viewRec}
+                  canMarkSettled={canMarkSettled}
+                  canReopenSettled={canReopenSettled}
+                  onRequestSettle={() =>
+                    setSettlementModalState({ mode: 'settle', record: viewRec })
+                  }
+                  onRequestReopen={() =>
+                    setSettlementModalState({ mode: 'reopen', record: viewRec })
+                  }
+                />
+
                 {/* Section 3: Dates, Assignment & Comments */}
                 <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-3">
                   <h3 className="font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider text-[11px]">
@@ -1933,6 +2238,17 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           }}
         />
       )}
+
+      {/* Dedicated Mark as Settled / Reopen Modal */}
+      <MortgageSettlementModal
+        isOpen={Boolean(settlementModalState)}
+        mode={settlementModalState?.mode || 'settle'}
+        bankLabel="Finance Trust Bank (FTB)"
+        record={settlementModalState?.record || null}
+        actorName={effectiveUser?.name || effectiveUser?.email || 'Current User'}
+        onClose={() => setSettlementModalState(null)}
+        onConfirm={handleConfirmLifecycle}
+      />
     </div>
 
     {isReportOpen && (
@@ -1974,13 +2290,39 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           </div>
 
           <div className="p-6 space-y-5 overflow-y-auto flex-1 print:overflow-visible">
+            <div className="no-print flex flex-wrap items-center justify-between gap-2 pb-1">
+              <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 gap-1 text-xs">
+                {(['all', 'active', 'settled'] as MortgageLifecycleFilter[]).map((scope) => (
+                  <button
+                    key={scope}
+                    type="button"
+                    onClick={() => setReportLifecycleScope(scope)}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
+                      reportLifecycleScope === scope
+                        ? 'bg-white dark:bg-slate-700 text-blue-700 dark:text-blue-300 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {scope === 'all'
+                      ? `All (${reportLifecycleCounts.all})`
+                      : scope === 'active'
+                        ? `Active (${reportLifecycleCounts.active})`
+                        : `Settled (${reportLifecycleCounts.settled})`}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Includes settled mortgages by default
+              </span>
+            </div>
+
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
                   Matching Records
                 </span>
                 <span className="text-sm font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
-                  {reportRecords.length.toLocaleString()}
+                  {displayedReportRecords.length.toLocaleString()}
                 </span>
               </div>
               {canViewPortfolioValue && (
@@ -2063,14 +2405,17 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                     <th className="py-2.5 px-3 font-bold text-right tabular-nums text-emerald-800 dark:text-emerald-300">Amount Paid</th>
                     <th className="py-2.5 px-3 font-semibold text-right tabular-nums text-amber-800 dark:text-amber-300">Due Bal</th>
                     <th className="py-2.5 px-3 font-semibold text-left">Status</th>
+                    <th className="py-2.5 px-3 font-semibold text-left">Lifecycle</th>
                     <th className="py-2.5 px-3 font-semibold text-left">PRN Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
-                  {reportRecords.map((rec) => {
+                  {displayedReportRecords.map((rec) => {
                     const period = getRecordDerivedPeriod(rec);
                     const prnParts = splitFtbPrns(rec.prn);
                     const dueBal = computeDueBalance(rec.grand_total, rec.amount_paid);
+                    const lifecycle = extractMortgageLifecycleState(rec);
+                    const isSettled = lifecycle.file_lifecycle_status === 'settled';
                     return (
                       <tr key={`rep-${rec.id}`}>
                         <td className="py-2 px-3 align-top font-mono tabular-nums whitespace-nowrap">
@@ -2122,6 +2467,22 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                         <td className="py-2 px-3 align-top whitespace-normal">
                           {rec.status || 'Active'}
                         </td>
+                        <td className="py-2 px-3 align-top whitespace-nowrap">
+                          <span
+                            className={`font-semibold ${
+                              isSettled
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-sky-700 dark:text-sky-400'
+                            }`}
+                          >
+                            {isSettled ? 'Settled' : 'Active'}
+                          </span>
+                          {isSettled && lifecycle.settled_date && (
+                            <div className="text-[10px] font-mono text-slate-500">
+                              {lifecycle.settled_date}
+                            </div>
+                          )}
+                        </td>
                         <td className="py-2 px-3 align-top whitespace-normal">
                           {extractRecordPrnStatus(rec) || '-'}
                         </td>
@@ -2144,7 +2505,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => handleExportExcel(reportRecords)}
+              onClick={() => handleExportExcel(displayedReportRecords)}
               disabled={exporting}
               className="px-3.5 py-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
             >

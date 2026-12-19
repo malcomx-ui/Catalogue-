@@ -61,6 +61,21 @@ import {
   deriveMortgagePaymentStatus,
   normalizePaymentHistory,
 } from '../utils/mortgagePayment';
+import {
+  MortgageFileLifecycleStatus,
+  MortgageLifecycleEvent,
+  MortgageLifecycleFilter,
+  createLifecycleEventId,
+  extractMortgageLifecycleState,
+  matchesMortgageLifecycleFilter,
+  normalizeMortgageLifecycleFilter,
+  normalizeMortgageLifecycleStatus,
+  sanitizeSettlementPayload,
+} from '../utils/mortgageLifecycle';
+import {
+  canMarkMortgageSettled,
+  canReopenSettledMortgage,
+} from '../utils/permissions';
 
 export {
   PRN_PAYMENT_STATUS_OPTIONS,
@@ -69,8 +84,16 @@ export {
   extractRecordPrnStatus,
   resolveEffectivePrnStatus,
   computeDueBalance,
+  normalizeMortgageLifecycleStatus,
+  extractMortgageLifecycleState,
 };
-export type { PrnPaymentStatus, MortgagePaymentHistoryEntry };
+export type {
+  PrnPaymentStatus,
+  MortgagePaymentHistoryEntry,
+  MortgageFileLifecycleStatus,
+  MortgageLifecycleEvent,
+  MortgageLifecycleFilter,
+};
 
 async function ensureFtbViewAuthorized(effectiveUser: any): Promise<boolean> {
   if (!effectiveUser) return false;
@@ -268,6 +291,10 @@ export interface FtbMortgageRecord {
   amount_paid: number;
   due_balance: number;
   status_of_payment?: string;
+  file_lifecycle_status: MortgageFileLifecycleStatus;
+  settled_date?: string;
+  settlement_ref?: string;
+  settled_by?: string;
   date_of_payment: string;
   date_of_return: string;
   comments: string;
@@ -467,10 +494,16 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     grandTotal,
     amountPaid
   );
+  const lifecycle = extractMortgageLifecycleState({ ...raw, metadata: meta });
   const normalizedMeta: Record<string, any> = {
     ...meta,
     due_balance: dueBalance,
     status_of_payment: statusOfPayment,
+    file_lifecycle_status: lifecycle.file_lifecycle_status,
+    settled_date: lifecycle.settled_date,
+    settlement_ref: lifecycle.settlement_ref,
+    settled_by: lifecycle.settled_by,
+    ...(lifecycle.lifecycle_history.length > 0 ? { lifecycle_history: lifecycle.lifecycle_history } : {}),
     ...(paymentHistory.length > 0 ? { payment_history: paymentHistory } : {}),
   };
 
@@ -519,6 +552,10 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     amount_paid: amountPaid,
     due_balance: dueBalance,
     status_of_payment: statusOfPayment,
+    file_lifecycle_status: lifecycle.file_lifecycle_status,
+    settled_date: lifecycle.settled_date,
+    settlement_ref: lifecycle.settlement_ref,
+    settled_by: lifecycle.settled_by,
     date_of_payment: dateOfPayment,
     date_of_return: dateOfReturn,
     comments: String(raw?.comments ?? meta.comments ?? '').trim(),
@@ -567,6 +604,10 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
     grand_total: norm.grand_total,
     amount_paid: norm.amount_paid,
     due_balance: norm.due_balance,
+    file_lifecycle_status: normalizeMortgageLifecycleStatus(norm.file_lifecycle_status),
+    settled_date: norm.settled_date || '',
+    settlement_ref: norm.settlement_ref || '',
+    settled_by: norm.settled_by || '',
     date_of_payment: norm.date_of_payment,
     date_of_return: norm.date_of_return,
     comments: norm.comments,
@@ -580,6 +621,10 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
     norm.grand_total,
     norm.amount_paid
   );
+  const lifecycleState = extractMortgageLifecycleState({
+    ...norm,
+    metadata: { ...cleanMeta, ...(norm.metadata || {}) },
+  });
 
   return {
     ...structuredFields,
@@ -588,6 +633,7 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
       ...structuredFields,
       status_of_payment: norm.status_of_payment,
       payment_history: normalizedHistory,
+      lifecycle_history: lifecycleState.lifecycle_history,
     },
   };
 }
@@ -681,10 +727,10 @@ async function safeFtbPbMutation(
 
 // Slim field projections excluding heavy `metadata` JSON blob for list/page/summary queries
 export const FTB_LIST_FIELDS =
-  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,status,prn_status,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,due_balance,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
+  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,status,prn_status,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,due_balance,file_lifecycle_status,settled_date,settlement_ref,settled_by,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
 
 export const FTB_SUMMARY_FIELDS =
-  'id,loan_amount,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,prn_status,created,updated';
+  'id,loan_amount,file_lifecycle_status,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,prn_status,created,updated';
 
 export const FTB_PREVIEW_MINIMAL_FIELDS =
   'id,borrower_name,property_description,prn,prn_status,updated';
@@ -700,7 +746,7 @@ export interface FtbPreviewMinimalRecord {
 
 const FTB_DUPLICATE_FIELDS = 'id,borrower_name,property_description,prn,prn_status';
 
-const FTB_SWR_SESSION_KEY = 'mk_ftb_swr_pages_v1';
+const FTB_SWR_SESSION_KEY = 'mk_ftb_swr_pages_v2';
 const FTB_SWR_TTL_MS = 60_000;
 const FTB_SWR_MAX_MEMORY_ENTRIES = 40;
 const FTB_SWR_MAX_SESSION_ENTRIES = 8;
@@ -726,6 +772,10 @@ export interface FtbMortgagesPageResult {
   page: number;
   pageSize: number;
   totalLoan: number;
+  activeCount?: number;
+  settledCount?: number;
+  activeTotalLoan?: number;
+  settledTotalLoan?: number;
   allRecordIds: string[];
   availableYears?: number[];
   availableMkOffices?: string[];
@@ -881,6 +931,7 @@ function buildFtbPageCacheKey(
     mkOffice?: string;
     bankBranch?: string;
     paymentStatusPrn?: string;
+    lifecycleStatus?: MortgageLifecycleFilter;
     branchId?: string;
     branchName?: string;
   }
@@ -906,7 +957,8 @@ function buildFtbPageCacheKey(
   const mkOfficeFilter = isBranchScoped ? '' : String(options?.mkOffice || '').trim();
   const bankBranchFilter = String(options?.bankBranch || '').trim();
   const paymentStatusPrnFilter = String(options?.paymentStatusPrn || '').trim();
-  return `ftb:mortgages:page:${activeUserKey}:${isBranchScoped}:${effectiveBranchKey}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}:${paymentStatusPrnFilter.toLowerCase()}`;
+  const lifecycleFilter = normalizeMortgageLifecycleFilter(options?.lifecycleStatus, 'all');
+  return `ftb:mortgages:page:${activeUserKey}:${isBranchScoped}:${effectiveBranchKey}:${safePage}:${safePageSize}:${lifecycleFilter}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}:${paymentStatusPrnFilter.toLowerCase()}`;
 }
 
 function buildFtbPbServerFilter(params: {
@@ -918,47 +970,56 @@ function buildFtbPbServerFilter(params: {
   mkOfficeFilter: string;
   bankBranchFilter: string;
   paymentStatusPrnFilter: string;
-}): { filter: string; canUseDirectServerPagination: boolean } {
+  lifecycleFilter: MortgageLifecycleFilter;
+}): { filter: string; nonLifecycleFilter: string; canUseDirectServerPagination: boolean } {
   // Complex alias/derived filters use slim client-side filtering for exact parity
   if (params.mkOfficeFilter || params.bankBranchFilter || params.paymentStatusPrnFilter) {
-    return { filter: '', canUseDirectServerPagination: false };
+    return { filter: '', nonLifecycleFilter: '', canUseDirectServerPagination: false };
   }
-  const clauses: string[] = [];
+  const baseClauses: string[] = [];
   if (params.yearFilter && /^\d{4}$/.test(params.yearFilter)) {
     const yrNum = Number(params.yearFilter);
     const yrEsc = escapePbFilterValue(`${params.yearFilter}-`);
-    clauses.push(`(record_year = ${yrNum} || date_of_instruction ~ "${yrEsc}" || date_of_receipt ~ "${yrEsc}")`);
+    baseClauses.push(`(record_year = ${yrNum} || date_of_instruction ~ "${yrEsc}" || date_of_receipt ~ "${yrEsc}")`);
   }
   if (params.monthFilter) {
     const monthEsc = escapePbFilterValue(params.monthFilter);
     const monthNum = FTB_MONTH_TO_NUM[params.monthFilter];
     if (monthNum) {
-      clauses.push(
+      baseClauses.push(
         `(month_sheet = "${monthEsc}" || date_of_instruction ~ "-${monthNum}-" || date_of_receipt ~ "-${monthNum}-")`
       );
     } else {
-      clauses.push(`month_sheet = "${monthEsc}"`);
+      baseClauses.push(`month_sheet = "${monthEsc}"`);
     }
   }
   if (params.dateFromFilter) {
     const fromEsc = escapePbFilterValue(params.dateFromFilter);
-    clauses.push(`(date_of_instruction >= "${fromEsc}" || (date_of_instruction = "" && date_of_receipt >= "${fromEsc}"))`);
+    baseClauses.push(`(date_of_instruction >= "${fromEsc}" || (date_of_instruction = "" && date_of_receipt >= "${fromEsc}"))`);
   }
   if (params.dateToFilter) {
     const toEsc = escapePbFilterValue(`${params.dateToFilter} 23:59:59`);
     const toShortEsc = escapePbFilterValue(params.dateToFilter);
-    clauses.push(
+    baseClauses.push(
       `(date_of_instruction <= "${toEsc}" || (date_of_instruction = "" && date_of_receipt != "" && date_of_receipt <= "${toShortEsc}"))`
     );
   }
   if (params.searchQ) {
     const qEsc = escapePbFilterValue(params.searchQ);
-    clauses.push(
+    baseClauses.push(
       `(prn ~ "${qEsc}" || borrower_name ~ "${qEsc}" || property_description ~ "${qEsc}" || bank_branch_station ~ "${qEsc}" || firm_branch_station ~ "${qEsc}" || branch_name ~ "${qEsc}" || status ~ "${qEsc}" || prn_status ~ "${qEsc}" || comments ~ "${qEsc}")`
     );
   }
+  const nonLifecycleFilter = baseClauses.join(' && ');
+  const fullClauses = [...baseClauses];
+  if (params.lifecycleFilter === 'settled') {
+    fullClauses.push('file_lifecycle_status = "settled"');
+  } else if (params.lifecycleFilter === 'active') {
+    fullClauses.push('file_lifecycle_status != "settled"');
+  }
   return {
-    filter: clauses.join(' && '),
+    filter: fullClauses.join(' && '),
+    nonLifecycleFilter,
     canUseDirectServerPagination: true,
   };
 }
@@ -993,6 +1054,7 @@ export const FtbMortgageService = {
       mkOffice?: string;
       bankBranch?: string;
       paymentStatusPrn?: string;
+      lifecycleStatus?: MortgageLifecycleFilter;
       branchId?: string;
       branchName?: string;
     }
@@ -1078,6 +1140,10 @@ export const FtbMortgageService = {
   ): Promise<{
     totalCount: number;
     totalLoan: number;
+    activeCount: number;
+    settledCount: number;
+    activeTotalLoan: number;
+    settledTotalLoan: number;
     availableYears: number[];
     availableMkOffices: string[];
     availableBankBranches: string[];
@@ -1100,6 +1166,10 @@ export const FtbMortgageService = {
           return {
             totalCount: 0,
             totalLoan: 0,
+            activeCount: 0,
+            settledCount: 0,
+            activeTotalLoan: 0,
+            settledTotalLoan: 0,
             availableYears: [],
             availableMkOffices: [],
             availableBankBranches: readSavedFtbBankBranches(),
@@ -1109,6 +1179,10 @@ export const FtbMortgageService = {
           return {
             totalCount: 0,
             totalLoan: 0,
+            activeCount: 0,
+            settledCount: 0,
+            activeTotalLoan: 0,
+            settledTotalLoan: 0,
             availableYears: [],
             availableMkOffices: [],
             availableBankBranches: readSavedFtbBankBranches(),
@@ -1116,10 +1190,22 @@ export const FtbMortgageService = {
         }
         const rows = pbRes.data;
         let totalLoan = 0;
+        let activeCount = 0;
+        let settledCount = 0;
+        let activeTotalLoan = 0;
+        let settledTotalLoan = 0;
         let latestUpdated = '';
         let latestId = '';
         for (const r of rows) {
-          totalLoan += Number(r?.loan_amount ?? r?.facility_amount ?? 0) || 0;
+          const loan = Number(r?.loan_amount ?? r?.facility_amount ?? 0) || 0;
+          totalLoan += loan;
+          if (normalizeMortgageLifecycleStatus(r?.file_lifecycle_status) === 'settled') {
+            settledCount += 1;
+            settledTotalLoan += loan;
+          } else {
+            activeCount += 1;
+            activeTotalLoan += loan;
+          }
           const upd = String(r?.updated || '');
           if (upd > latestUpdated) {
             latestUpdated = upd;
@@ -1137,6 +1223,10 @@ export const FtbMortgageService = {
         return {
           totalCount: rows.length,
           totalLoan,
+          activeCount,
+          settledCount,
+          activeTotalLoan,
+          settledTotalLoan,
           availableYears: extractAvailableMortgageYears(rows),
           availableMkOffices: extractDistinctMkOffices(rows),
           availableBankBranches: distinctBranches,
@@ -1440,6 +1530,7 @@ export const FtbMortgageService = {
       mkOffice?: string;
       bankBranch?: string;
       paymentStatusPrn?: string;
+      lifecycleStatus?: MortgageLifecycleFilter;
       branchId?: string;
       branchName?: string;
       forceRefresh?: boolean;
@@ -1464,6 +1555,7 @@ export const FtbMortgageService = {
     const mkOfficeFilter = isBranchScoped ? '' : String(options?.mkOffice || '').trim();
     const bankBranchFilter = String(options?.bankBranch || '').trim();
     const paymentStatusPrnFilter = String(options?.paymentStatusPrn || '').trim();
+    const lifecycleFilter = normalizeMortgageLifecycleFilter(options?.lifecycleStatus, 'all');
     const cacheKey = buildFtbPageCacheKey(userProfile, options);
 
     return cachedPbRequest(
@@ -1476,6 +1568,10 @@ export const FtbMortgageService = {
             page: safePage,
             pageSize: safePageSize,
             totalLoan: 0,
+            activeCount: 0,
+            settledCount: 0,
+            activeTotalLoan: 0,
+            settledTotalLoan: 0,
             allRecordIds: [],
             availableYears: [],
             availableMkOffices: [],
@@ -1505,8 +1601,10 @@ export const FtbMortgageService = {
           mkOfficeFilter,
           bankBranchFilter,
           paymentStatusPrnFilter,
+          lifecycleFilter,
         });
 
+        let pbDirectFilterFailed = false;
         if (
           canReadPbDirectly &&
           !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION) &&
@@ -1533,30 +1631,47 @@ export const FtbMortgageService = {
                 .map((raw) => normalizeFtbRecord(raw))
                 .filter((rec) => Boolean(rec.id));
 
-              let totalLoan = facets.totalLoan;
-              if (serverFilterSpec.filter) {
-                if (pageRes.totalItems === 0) {
-                  totalLoan = 0;
-                } else if (pageRes.totalItems <= normalizedPage.length) {
-                  totalLoan = normalizedPage.reduce(
-                    (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
-                    0
-                  );
-                } else {
-                  const loanRows = await safePbGetFullList<any>(FTB_MORTGAGES_COLLECTION, {
-                    filter: serverFilterSpec.filter,
-                    fields: 'id,loan_amount',
-                    pageSize: 500,
-                    maxPages: 100,
-                    skipCache: options?.forceRefresh,
-                    cacheTtlMs: 15000,
-                  });
-                  if (!loanRows.error && Array.isArray(loanRows.data)) {
-                    totalLoan = loanRows.data.reduce(
-                      (sum, r) => sum + (Number(r?.loan_amount ?? 0) || 0),
-                      0
-                    );
+              let activeCount = facets.activeCount;
+              let settledCount = facets.settledCount;
+              let activeTotalLoan = facets.activeTotalLoan;
+              let settledTotalLoan = facets.settledTotalLoan;
+              let totalLoan =
+                lifecycleFilter === 'active'
+                  ? facets.activeTotalLoan
+                  : lifecycleFilter === 'settled'
+                    ? facets.settledTotalLoan
+                    : facets.totalLoan;
+
+              if (serverFilterSpec.nonLifecycleFilter) {
+                const scopedRows = await safePbGetFullList<any>(FTB_MORTGAGES_COLLECTION, {
+                  filter: serverFilterSpec.nonLifecycleFilter,
+                  fields: 'id,loan_amount,file_lifecycle_status',
+                  pageSize: 500,
+                  maxPages: 100,
+                  skipCache: options?.forceRefresh,
+                  cacheTtlMs: 15000,
+                });
+                if (!scopedRows.error && Array.isArray(scopedRows.data)) {
+                  activeCount = 0;
+                  settledCount = 0;
+                  activeTotalLoan = 0;
+                  settledTotalLoan = 0;
+                  for (const r of scopedRows.data) {
+                    const loan = Number(r?.loan_amount ?? 0) || 0;
+                    if (normalizeMortgageLifecycleStatus(r?.file_lifecycle_status) === 'settled') {
+                      settledCount += 1;
+                      settledTotalLoan += loan;
+                    } else {
+                      activeCount += 1;
+                      activeTotalLoan += loan;
+                    }
                   }
+                  totalLoan =
+                    lifecycleFilter === 'active'
+                      ? activeTotalLoan
+                      : lifecycleFilter === 'settled'
+                        ? settledTotalLoan
+                        : activeTotalLoan + settledTotalLoan;
                 }
               }
 
@@ -1566,6 +1681,10 @@ export const FtbMortgageService = {
                 page: safePage,
                 pageSize: safePageSize,
                 totalLoan,
+                activeCount,
+                settledCount,
+                activeTotalLoan,
+                settledTotalLoan,
                 allRecordIds: normalizedPage.map((rec) => String(rec.id)),
                 availableYears: facets.availableYears,
                 availableMkOffices: facets.availableMkOffices,
@@ -1573,20 +1692,23 @@ export const FtbMortgageService = {
               };
               setFtbSwrCacheEntry(cacheKey, result);
               return result;
+            } else {
+              pbDirectFilterFailed = true;
             }
           } catch {
-            // Fall through to slim-list or server-paginated fallback
+            pbDirectFilterFailed = true;
           }
         }
 
-        // 2. Server-side paginated endpoint fallback (branch-scoped viewers or direct PB fallback)
-        if (!canReadPbDirectly || missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
+        // 2. Server-side paginated endpoint fallback (branch-scoped viewers or unmigrated PB lifecycle column fallback)
+        if (!canReadPbDirectly || missingFtbCollections.has(FTB_MORTGAGES_COLLECTION) || pbDirectFilterFailed) {
           try {
             const authHeaders = await buildFtbAuthHeaders(effectiveUser);
             const qs = new URLSearchParams({
               page: String(safePage),
               limit: String(safePageSize),
               includeMetadata: '0',
+              lifecycle: lifecycleFilter,
             });
             if (options?.forceRefresh) qs.set('sync', '1');
             if (searchQ) qs.set('search', searchQ);
@@ -1619,6 +1741,18 @@ export const FtbMortgageService = {
                   page: safePage,
                   pageSize: safePageSize,
                   totalLoan: Number(json?.summary?.totalLoan ?? 0) || 0,
+                  activeCount:
+                    json?.summary?.activeCount !== undefined ? Number(json.summary.activeCount) : undefined,
+                  settledCount:
+                    json?.summary?.settledCount !== undefined ? Number(json.summary.settledCount) : undefined,
+                  activeTotalLoan:
+                    json?.summary?.activeTotalLoan !== undefined
+                      ? Number(json.summary.activeTotalLoan)
+                      : undefined,
+                  settledTotalLoan:
+                    json?.summary?.settledTotalLoan !== undefined
+                      ? Number(json.summary.settledTotalLoan)
+                      : undefined,
                   allRecordIds: pageRows.map((rec: FtbMortgageRecord) => String(rec.id)),
                   availableYears: Array.isArray(json?.summary?.availableYears)
                     ? json.summary.availableYears
@@ -1648,7 +1782,7 @@ export const FtbMortgageService = {
         });
 
         const qLower = searchQ.toLowerCase();
-        const filtered = allRecords.filter((rec) => {
+        const preLifecycleFiltered = allRecords.filter((rec) => {
           if (isBranchScoped && !doesMortgageRecordMatchAssignedBranch(rec, effectiveUser)) {
             return false;
           }
@@ -1685,9 +1819,31 @@ export const FtbMortgageService = {
             String(rec.property_description || '').toLowerCase().includes(qLower) ||
             String(rec.status || '').toLowerCase().includes(qLower) ||
             String(extractRecordPrnStatus(rec) || '').toLowerCase().includes(qLower) ||
+            String(rec.settlement_ref || '').toLowerCase().includes(qLower) ||
+            String(rec.settled_by || '').toLowerCase().includes(qLower) ||
             String(rec.comments || '').toLowerCase().includes(qLower)
           );
         });
+
+        let activeCount = 0;
+        let settledCount = 0;
+        let activeTotalLoan = 0;
+        let settledTotalLoan = 0;
+        preLifecycleFiltered.forEach((rec) => {
+          const loan = Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0;
+          if (normalizeMortgageLifecycleStatus(rec.file_lifecycle_status) === 'settled') {
+            settledCount += 1;
+            settledTotalLoan += loan;
+          } else {
+            activeCount += 1;
+            activeTotalLoan += loan;
+          }
+        });
+
+        const filtered =
+          lifecycleFilter === 'all'
+            ? preLifecycleFiltered
+            : preLifecycleFiltered.filter((rec) => matchesMortgageLifecycleFilter(rec, lifecycleFilter));
 
         const totalLoan = filtered.reduce(
           (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
@@ -1702,6 +1858,10 @@ export const FtbMortgageService = {
           page: safePage,
           pageSize: safePageSize,
           totalLoan,
+          activeCount,
+          settledCount,
+          activeTotalLoan,
+          settledTotalLoan,
           allRecordIds: allRecords.map((rec) => String(rec.id)),
           availableYears: extractAvailableMortgageYears(allRecords),
           availableMkOffices: isBranchScoped
@@ -2045,6 +2205,20 @@ export const FtbMortgageService = {
       existingRecord || readLocalFtbMortgages().find((item) => String(item.id) === String(id));
 
     const normalizedUpdates = { ...updates };
+    // Never allow normal record/payment edits to overwrite settlement lifecycle fields
+    delete normalizedUpdates.file_lifecycle_status;
+    delete normalizedUpdates.settled_date;
+    delete normalizedUpdates.settlement_ref;
+    delete normalizedUpdates.settled_by;
+    if (normalizedUpdates.metadata && typeof normalizedUpdates.metadata === 'object') {
+      const cleanUpdateMeta = { ...normalizedUpdates.metadata };
+      delete cleanUpdateMeta.file_lifecycle_status;
+      delete cleanUpdateMeta.settled_date;
+      delete cleanUpdateMeta.settlement_ref;
+      delete cleanUpdateMeta.settled_by;
+      delete cleanUpdateMeta.lifecycle_history;
+      normalizedUpdates.metadata = cleanUpdateMeta;
+    }
     if ('bank_branch_station' in normalizedUpdates) {
       normalizedUpdates.bank_branch_station = canonicalizeBankBranch(
         normalizedUpdates.bank_branch_station,
@@ -2669,6 +2843,168 @@ export const FtbMortgageService = {
       failedRows,
       cloudError: fullySaved ? undefined : firstError,
     };
+  },
+
+  /**
+   * Dedicated settlement lifecycle transition (Mark as Settled or Reopen to Active).
+   * Strictly decoupled from amount_paid, due_balance, status_of_payment, and payment_history.
+   */
+  async updateFtbLifecycleStatus(
+    id: string,
+    action: 'settle' | 'reopen',
+    payload: { settled_date?: string; settlement_ref?: string; reason?: string } = {},
+    userProfile?: any,
+    existingRecord?: FtbMortgageRecord | null
+  ): Promise<{
+    success: boolean;
+    data?: FtbMortgageRecord;
+    error?: string;
+    cloudSaved?: boolean;
+    cloudError?: string;
+  }> {
+    const effectiveUser = getEffectiveUser(userProfile);
+    if (action === 'settle' && !canMarkMortgageSettled(effectiveUser)) {
+      const msg =
+        'Permission Denied: You are not authorized to mark Finance Trust Bank mortgage files as Settled.';
+      showCleanMessage(msg, 'warning');
+      return { success: false, error: msg };
+    }
+    if (action === 'reopen' && !canReopenSettledMortgage(effectiveUser)) {
+      const msg =
+        'Permission Denied: Only Approvers, Managing Partner, or Super Admin can reopen a Settled mortgage file.';
+      showCleanMessage(msg, 'warning');
+      return { success: false, error: msg };
+    }
+
+    const sanitized = sanitizeSettlementPayload(payload);
+
+    // 1. Primary authoritative server route (handles schema bootstrap, PB write, audit logs, and strict auth)
+    try {
+      const authHeaders = await buildFtbAuthHeaders(effectiveUser);
+      const res = await fetch(`${FTB_MORTGAGES_API_BASE}/${encodeURIComponent(id)}/lifecycle`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          action,
+          settled_date: sanitized.settled_date,
+          settlement_ref: sanitized.settlement_ref,
+          reason: sanitized.reason,
+        }),
+      });
+      const ct = res.headers.get('content-type') || '';
+      const json = ct.includes('application/json') ? await res.json().catch(() => null) : null;
+      if (res.ok && json?.data) {
+        const updated = normalizeFtbRecord(json.data);
+        upsertLocalFtbMortgage(updated);
+        invalidateFtbMortgageCache();
+        return {
+          success: true,
+          data: updated,
+          cloudSaved: Boolean(json.cloudSaved),
+          cloudError: json.cloudError,
+        };
+      }
+      if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) {
+        return {
+          success: false,
+          error: json?.error || `Failed to update settlement status (HTTP ${res.status}).`,
+        };
+      }
+    } catch {
+      // Fallback to direct PocketBase update if API server is unreachable
+    }
+
+    // 2. Direct PocketBase fallback for authorized PB editors
+    const baseRecord =
+      (await this.fetchFtbMortgageById(id, effectiveUser)) ||
+      existingRecord ||
+      readLocalFtbMortgages().find((item) => String(item.id) === String(id));
+    if (!baseRecord) {
+      return { success: false, error: 'Finance Trust mortgage record not found.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorLabel = String(
+      effectiveUser?.name ||
+        (effectiveUser as any)?.full_name ||
+        effectiveUser?.email ||
+        'Authorized Staff'
+    ).trim();
+    const prevLifecycle = extractMortgageLifecycleState(baseRecord);
+    const nextStatus: MortgageFileLifecycleStatus = action === 'settle' ? 'settled' : 'active';
+    const newEvent: MortgageLifecycleEvent = {
+      id: createLifecycleEventId(),
+      action,
+      from_status: prevLifecycle.file_lifecycle_status,
+      to_status: nextStatus,
+      date: action === 'settle' ? sanitized.settled_date : nowIso.slice(0, 10),
+      settlement_ref: action === 'settle' ? sanitized.settlement_ref : prevLifecycle.settlement_ref || '',
+      actor_name: actorLabel,
+      actor_email: String(effectiveUser?.email || '').trim(),
+      actor_role: String(effectiveUser?.roleTitle || effectiveUser?.role || '').trim(),
+      reason: sanitized.reason || undefined,
+      due_balance_at_action: computeDueBalance(baseRecord.grand_total, baseRecord.amount_paid),
+      recorded_at: nowIso,
+    };
+
+    const updatedRec = normalizeFtbRecord({
+      ...baseRecord,
+      file_lifecycle_status: nextStatus,
+      settled_date: action === 'settle' ? sanitized.settled_date : '',
+      settlement_ref: action === 'settle' ? sanitized.settlement_ref : '',
+      settled_by: action === 'settle' ? actorLabel : '',
+      metadata: {
+        ...parseMetaObj(baseRecord.metadata),
+        file_lifecycle_status: nextStatus,
+        settled_date: action === 'settle' ? sanitized.settled_date : '',
+        settlement_ref: action === 'settle' ? sanitized.settlement_ref : '',
+        settled_by: action === 'settle' ? actorLabel : '',
+        lifecycle_history: [...prevLifecycle.lifecycle_history, newEvent],
+      },
+      updated_at: nowIso,
+    });
+
+    if (isValidPbId(id)) {
+      const pbRes = await safeFtbPbMutation('update', buildFtbPbPayload(updatedRec), id);
+      if (pbRes.data?.id) {
+        const finalRec = normalizeFtbRecord({
+          ...updatedRec,
+          ...pbRes.data,
+          file_lifecycle_status: nextStatus,
+          settled_date: updatedRec.settled_date,
+          settlement_ref: updatedRec.settlement_ref,
+          settled_by: updatedRec.settled_by,
+          metadata: { ...parseMetaObj(pbRes.data?.metadata), ...updatedRec.metadata },
+        });
+        upsertLocalFtbMortgage(finalRec);
+        invalidateFtbMortgageCache();
+        return { success: true, data: finalRec, cloudSaved: true };
+      }
+      return {
+        success: false,
+        error: pbRes.error?.message || 'Unable to update settlement status in PocketBase.',
+      };
+    }
+
+    return { success: false, error: 'Unable to update settlement status.' };
+  },
+
+  async markFtbMortgageSettled(
+    id: string,
+    payload: { settled_date?: string; settlement_ref?: string },
+    userProfile?: any,
+    existingRecord?: FtbMortgageRecord | null
+  ) {
+    return this.updateFtbLifecycleStatus(id, 'settle', payload, userProfile, existingRecord);
+  },
+
+  async reopenFtbMortgageToActive(
+    id: string,
+    reason?: string,
+    userProfile?: any,
+    existingRecord?: FtbMortgageRecord | null
+  ) {
+    return this.updateFtbLifecycleStatus(id, 'reopen', { reason }, userProfile, existingRecord);
   },
 };
 

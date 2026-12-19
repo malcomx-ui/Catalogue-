@@ -975,3 +975,38 @@ export function canViewTotalPortfolioValue(
   );
 }
 
+/**
+ * Strictly restricts reopening a Settled mortgage file back to Active
+ * to Approvers (Level 1 / Level 2 / Final Approver), Managing Partner, or Super Admin.
+ */
+export function canReopenSettledMortgage(
+  user: UserProfile | Record<string, any> | null | undefined
+): boolean {
+  if (!user) return false;
+  return canAccessApprovalsModule(user as UserProfile);
+}
+
+/**
+ * Allows authorized mortgage editors (Super Admin / Esther Jean) as well as
+ * Approvers / Managing Partner to explicitly mark a mortgage file as Settled.
+ */
+export function canMarkMortgageSettled(
+  user: UserProfile | Record<string, any> | null | undefined
+): boolean {
+  if (!user) return false;
+  if (canReopenSettledMortgage(user)) return true;
+  if (isStrictSuperAdmin(user as UserProfile)) return true;
+  const email = String((user as any).email || '').trim().toLowerCase();
+  const name = String((user as any).name || (user as any).full_name || '').trim().toLowerCase();
+  if (
+    email === 'estherjean@mkadvocates.ug' ||
+    email === 'estherjeann@mkadvocates.ug' ||
+    email.startsWith('estherjean@') ||
+    (name.includes('esther') && name.includes('jean'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+

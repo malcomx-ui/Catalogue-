@@ -12,6 +12,16 @@ import {
   deriveMortgagePaymentStatus,
   normalizePaymentHistory,
 } from './src/utils/mortgagePayment.ts';
+import {
+  MortgageFileLifecycleStatus,
+  MortgageLifecycleEvent,
+  createLifecycleEventId,
+  extractMortgageLifecycleState,
+  matchesMortgageLifecycleFilter,
+  normalizeMortgageLifecycleFilter,
+  normalizeMortgageLifecycleStatus,
+  sanitizeSettlementPayload,
+} from './src/utils/mortgageLifecycle.ts';
 
 const POCKETBASE_URL = (
   process.env.VITE_POCKETBASE_URL ||
@@ -3325,11 +3335,14 @@ interface VerifiedServerActor {
   branchName: string;
   isSuperAdmin: boolean;
   isManagingPartner: boolean;
+  isApprover: boolean;
   isEstherJean: boolean;
   isBarbara: boolean;
   isJanet: boolean;
   hasBuiltInViewAccess: boolean;
   canMutateFtbOrOpb: boolean;
+  canMarkMortgageSettled: boolean;
+  canReopenSettledMortgage: boolean;
 }
 
 async function resolveVerifiedServerActor(
@@ -3382,12 +3395,38 @@ async function resolveVerifiedServerActor(
         roleMeta.roleId === 'role-managing-partner' ||
         pbEmail === 'charlesmuhumuza@mkadvocates.ug')
   );
+  const matchedDbUserAny = matchedDbUser as any;
+  const isSuspended = Boolean(
+    pbUser.is_suspended === true ||
+      pbUser.isSuspended === true ||
+      matchedDbUserAny?.isSuspended === true ||
+      matchedDbUserAny?.is_suspended === true
+  );
+  const hasApproverFlag = Boolean(
+    !isSuspended &&
+      (pbUser.is_level1_approver === true ||
+        pbUser.isLevel1Approver === true ||
+        pbUser.is_level2_approver === true ||
+        pbUser.isLevel2Approver === true ||
+        pbUser.is_final_approver === true ||
+        pbUser.isFinalApprover === true ||
+        matchedDbUserAny?.isLevel1Approver === true ||
+        matchedDbUserAny?.is_level1_approver === true ||
+        matchedDbUserAny?.isLevel2Approver === true ||
+        matchedDbUserAny?.is_level2_approver === true ||
+        matchedDbUserAny?.isFinalApprover === true ||
+        matchedDbUserAny?.is_final_approver === true)
+  );
+  const isApprover = Boolean(!isSuspended && (isSuperAdmin || isManagingPartner || hasApproverFlag));
   const isEstherJean = isServerEstherJeanUser(combinedUser);
   const isBarbara = isServerBarbaraUser(combinedUser);
   const isJanet = isServerJanetUser(combinedUser);
   const hasBuiltInViewAccess = Boolean(
     isSuperAdmin || isEstherJean || isBarbara || isJanet || isManagingPartner
   );
+  const canMutateFtbOrOpb = Boolean(isSuperAdmin || isEstherJean);
+  const canReopenSettledMortgage = Boolean(isApprover);
+  const canMarkMortgageSettled = Boolean(canMutateFtbOrOpb || canReopenSettledMortgage);
 
   return {
     bearerToken,
@@ -3402,11 +3441,14 @@ async function resolveVerifiedServerActor(
     branchName: branchMeta.name,
     isSuperAdmin,
     isManagingPartner,
+    isApprover,
     isEstherJean,
     isBarbara,
     isJanet,
     hasBuiltInViewAccess,
-    canMutateFtbOrOpb: Boolean(isSuperAdmin || isEstherJean),
+    canMutateFtbOrOpb,
+    canMarkMortgageSettled,
+    canReopenSettledMortgage,
   };
 }
 
@@ -6540,10 +6582,16 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     grandTotal,
     amountPaid
   );
+  const lifecycle = extractMortgageLifecycleState({ ...raw, metadata: meta });
   const normalizedMeta: Record<string, any> = {
     ...meta,
     due_balance: dueBalance,
     status_of_payment: statusOfPayment,
+    file_lifecycle_status: lifecycle.file_lifecycle_status,
+    settled_date: lifecycle.settled_date,
+    settlement_ref: lifecycle.settlement_ref,
+    settled_by: lifecycle.settled_by,
+    ...(lifecycle.lifecycle_history.length > 0 ? { lifecycle_history: lifecycle.lifecycle_history } : {}),
     ...(paymentHistory.length > 0 ? { payment_history: paymentHistory } : {}),
   };
 
@@ -6590,6 +6638,10 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     amount_paid: amountPaid,
     due_balance: dueBalance,
     status_of_payment: statusOfPayment,
+    file_lifecycle_status: lifecycle.file_lifecycle_status,
+    settled_date: lifecycle.settled_date,
+    settlement_ref: lifecycle.settlement_ref,
+    settled_by: lifecycle.settled_by,
     date_of_payment: dateOfPayment,
     date_of_return: dateOfReturn,
     comments: String(raw?.comments ?? meta.comments ?? '').trim(),
@@ -6638,6 +6690,10 @@ function buildServerFtbPbPayload(record: Record<string, any>): Record<string, an
     grand_total: norm.grand_total,
     amount_paid: norm.amount_paid,
     due_balance: norm.due_balance,
+    file_lifecycle_status: normalizeMortgageLifecycleStatus(norm.file_lifecycle_status),
+    settled_date: norm.settled_date || '',
+    settlement_ref: norm.settlement_ref || '',
+    settled_by: norm.settled_by || '',
     date_of_payment: norm.date_of_payment,
     date_of_return: norm.date_of_return,
     comments: norm.comments,
@@ -6651,6 +6707,10 @@ function buildServerFtbPbPayload(record: Record<string, any>): Record<string, an
     norm.grand_total,
     norm.amount_paid
   );
+  const lifecycleState = extractMortgageLifecycleState({
+    ...norm,
+    metadata: { ...cleanMeta, ...(norm.metadata || {}) },
+  });
 
   return {
     ...structuredFields,
@@ -6659,6 +6719,7 @@ function buildServerFtbPbPayload(record: Record<string, any>): Record<string, an
       ...structuredFields,
       status_of_payment: norm.status_of_payment,
       payment_history: normalizedHistory,
+      lifecycle_history: lifecycleState.lifecycle_history,
     },
   };
 }
@@ -6763,6 +6824,16 @@ const FTB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
   { name: 'grand_total', type: 'number', required: false },
   { name: 'amount_paid', type: 'number', required: false },
   { name: 'due_balance', type: 'number', required: false },
+  {
+    name: 'file_lifecycle_status',
+    type: 'select',
+    required: false,
+    maxSelect: 1,
+    values: ['active', 'settled'],
+  },
+  { name: 'settled_date', type: 'text', required: false },
+  { name: 'settlement_ref', type: 'text', required: false },
+  { name: 'settled_by', type: 'text', required: false },
   { name: 'date_of_payment', type: 'text', required: false },
   { name: 'date_of_return', type: 'text', required: false },
   { name: 'comments', type: 'text', required: false },
@@ -6975,10 +7046,11 @@ function formatServerFtbPbError(
 }
 
 const SERVER_FTB_LIST_FIELDS =
-  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,status,prn_status,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,due_balance,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
+  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,status,prn_status,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,due_balance,file_lifecycle_status,settled_date,settlement_ref,settled_by,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
 
 let isFtbBgSyncInFlight = false;
 let lastPbFtbWatermark = '';
+let ftbLifecycleSchemaEnsured = false;
 
 function stripHeavyMortgageMetadata<T extends Record<string, any>>(rec: T): T {
   if (!rec || typeof rec !== 'object') return rec;
@@ -7023,6 +7095,15 @@ async function syncServerFtbFromPb(
   }
 
   lastPbFtbMortgagesSyncAt = Date.now();
+  const latestDb = readDatabase();
+  const existingById = new Map<string, any>();
+  const existingList: any[] = Array.isArray((latestDb as any).ftb_mortgages)
+    ? (latestDb as any).ftb_mortgages
+    : [];
+  existingList.forEach((item) => {
+    if (item?.id) existingById.set(String(item.id), item);
+  });
+
   const byId = new Map<string, any>();
   let latestUpdated = '';
   let latestId = '';
@@ -7032,14 +7113,25 @@ async function syncServerFtbFromPb(
       latestUpdated = upd;
       latestId = String(row?.id || '');
     }
-    const norm = normalizeServerFtbRecord(row);
+    const prev = existingById.get(String(row?.id || ''));
+    const hasPbLifecycleColumn = row && Object.prototype.hasOwnProperty.call(row, 'file_lifecycle_status');
+    const mergedRow =
+      !hasPbLifecycleColumn && prev
+        ? {
+            ...row,
+            file_lifecycle_status: prev.file_lifecycle_status,
+            settled_date: prev.settled_date,
+            settlement_ref: prev.settlement_ref,
+            settled_by: prev.settled_by,
+          }
+        : row;
+    const norm = normalizeServerFtbRecord(mergedRow);
     if (norm.id) byId.set(norm.id, norm);
   });
   const reconciled = Array.from(byId.values());
   lastPbFtbWatermark = `${reconciled.length}:${latestId}:${latestUpdated}`;
 
   // Reconcile strictly against PocketBase (pruning deleted IDs, including when 0 records remain)
-  const latestDb = readDatabase();
   (latestDb as any).ftb_mortgages = reconciled;
   writeDatabase(latestDb);
   return { items: reconciled, pbSynced: true };
@@ -7174,11 +7266,35 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
           rec.property_description,
           rec.status,
           rec.prn_status || rec.PRN_Status || rec.payment_status_prn,
+          rec.settlement_ref,
+          rec.settled_by,
           rec.month_sheet,
           rec.record_year,
           rec.comments,
         ].some((v) => String(v || '').toLowerCase().includes(q))
       );
+    }
+
+    let activeCount = 0;
+    let settledCount = 0;
+    let activeTotalLoan = 0;
+    let settledTotalLoan = 0;
+    filtered.forEach((rec) => {
+      const loan = Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0;
+      if (normalizeMortgageLifecycleStatus(rec.file_lifecycle_status) === 'settled') {
+        settledCount += 1;
+        settledTotalLoan += loan;
+      } else {
+        activeCount += 1;
+        activeTotalLoan += loan;
+      }
+    });
+
+    const lifecycleFilter = req.query.lifecycle
+      ? normalizeMortgageLifecycleFilter(req.query.lifecycle, 'all')
+      : 'all';
+    if (lifecycleFilter !== 'all') {
+      filtered = filtered.filter((rec) => matchesMortgageLifecycleFilter(rec, lifecycleFilter));
     }
 
     filtered.sort((a: any, b: any) =>
@@ -7209,6 +7325,10 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
         summary: {
           totalCount: filtered.length,
           totalLoan,
+          activeCount,
+          settledCount,
+          activeTotalLoan,
+          settledTotalLoan,
           availableYears,
           availableMkOffices,
           availableBankBranches,
@@ -7225,6 +7345,10 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
       summary: {
         totalCount: filtered.length,
         totalLoan,
+        activeCount,
+        settledCount,
+        activeTotalLoan,
+        settledTotalLoan,
         availableYears,
         availableMkOffices,
         availableBankBranches,
@@ -7468,9 +7592,21 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
         getPersistedServerBankBranches(db, 'ftb')
       );
     }
+    // Keep settlement lifecycle strictly decoupled from normal record/payment edits
+    delete updates.file_lifecycle_status;
+    delete updates.settled_date;
+    delete updates.settlement_ref;
+    delete updates.settled_by;
+    const incomingFtbMeta = { ...parseServerFtbMeta(updates.metadata) };
+    delete incomingFtbMeta.file_lifecycle_status;
+    delete incomingFtbMeta.settled_date;
+    delete incomingFtbMeta.settlement_ref;
+    delete incomingFtbMeta.settled_by;
+    delete incomingFtbMeta.lifecycle_history;
+
     const mergedFtbMeta = {
       ...parseServerFtbMeta(existing?.metadata),
-      ...parseServerFtbMeta(updates.metadata),
+      ...incomingFtbMeta,
     };
     let updatedMerged = normalizeServerFtbRecord({
       ...existing,
@@ -7531,6 +7667,221 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/ftb-mortgages/:id/lifecycle', async (req: Request, res: Response) => {
+  try {
+    const recordId = String(req.params.id || '').trim();
+    if (!recordId) {
+      return res.status(400).json({ success: false, error: 'Missing mortgage record ID.' });
+    }
+    const db = readDatabase();
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+
+    const rawAction = String(req.body?.action || '').trim().toLowerCase();
+    if (rawAction !== 'settle' && rawAction !== 'reopen') {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid lifecycle action. Expected "settle" or "reopen".',
+      });
+    }
+    if (rawAction === 'settle' && !verified.canMarkMortgageSettled) {
+      return res.status(403).json({
+        success: false,
+        error:
+          'Permission Denied: You are not authorized to mark Finance Trust Bank mortgage files as Settled.',
+      });
+    }
+    if (rawAction === 'reopen' && !verified.canReopenSettledMortgage) {
+      return res.status(403).json({
+        success: false,
+        error:
+          'Permission Denied: Only Approvers, Managing Partner, or Super Admin can reopen a Settled mortgage file.',
+      });
+    }
+
+    const suToken = await getPbSuperuserToken();
+    const effectiveToken = verified.bearerToken || suToken || '';
+    if (suToken && !ftbLifecycleSchemaEnsured) {
+      ftbLifecycleSchemaEnsured = true;
+      await bootstrapFtbMortgagesCollection(suToken).catch(() => null);
+    }
+
+    // Fetch latest authoritative record (with full metadata/payment_history) from PocketBase first
+    let baseRecord: Record<string, any> | null = null;
+    if (effectiveToken && isValidPbRecordIdServer(recordId)) {
+      let pbFetch = await pbRequest<any>(
+        `/api/collections/${encodeURIComponent(FTB_PB_COLLECTION)}/records/${encodeURIComponent(recordId)}`,
+        { token: effectiveToken }
+      );
+      if (!pbFetch.ok && pbFetch.status !== 404 && suToken && effectiveToken !== suToken) {
+        pbFetch = await pbRequest<any>(
+          `/api/collections/${encodeURIComponent(FTB_PB_COLLECTION)}/records/${encodeURIComponent(recordId)}`,
+          { token: suToken }
+        );
+      }
+      if (pbFetch.status === 404) {
+        return res.status(404).json({ success: false, error: 'Finance Trust mortgage record not found.' });
+      }
+      if (pbFetch.ok && pbFetch.data) {
+        baseRecord = normalizeServerFtbRecord(pbFetch.data);
+      }
+    }
+
+    const currentList: any[] = Array.isArray((db as any).ftb_mortgages) ? (db as any).ftb_mortgages : [];
+    const existingIdx = currentList.findIndex((m) => String(m?.id) === recordId);
+    if (!baseRecord && existingIdx >= 0) {
+      baseRecord = normalizeServerFtbRecord(currentList[existingIdx]);
+    }
+    if (!baseRecord) {
+      return res.status(404).json({ success: false, error: 'Finance Trust mortgage record not found.' });
+    }
+
+    const sanitized = sanitizeSettlementPayload(req.body || {});
+    const nowIso = new Date().toISOString();
+    const actorLabel = verified.name || verified.email || 'Authorized Staff';
+    const prevLifecycle = extractMortgageLifecycleState(baseRecord);
+    const nextStatus: MortgageFileLifecycleStatus = rawAction === 'settle' ? 'settled' : 'active';
+
+    const newEvent: MortgageLifecycleEvent = {
+      id: createLifecycleEventId(),
+      action: rawAction,
+      from_status: prevLifecycle.file_lifecycle_status,
+      to_status: nextStatus,
+      date: rawAction === 'settle' ? sanitized.settled_date : nowIso.slice(0, 10),
+      settlement_ref: rawAction === 'settle' ? sanitized.settlement_ref : prevLifecycle.settlement_ref || '',
+      actor_name: actorLabel,
+      actor_email: verified.email || '',
+      actor_role: verified.roleTitle || verified.role || '',
+      reason: sanitized.reason || undefined,
+      due_balance_at_action: computeDueBalance(baseRecord.grand_total, baseRecord.amount_paid),
+      recorded_at: nowIso,
+    };
+
+    const nextHistory = [...prevLifecycle.lifecycle_history, newEvent];
+    const existingMeta = parseServerFtbMeta(baseRecord.metadata);
+    let updatedRecord = normalizeServerFtbRecord({
+      ...baseRecord,
+      file_lifecycle_status: nextStatus,
+      settled_date: rawAction === 'settle' ? sanitized.settled_date : '',
+      settlement_ref: rawAction === 'settle' ? sanitized.settlement_ref : '',
+      settled_by: rawAction === 'settle' ? actorLabel : '',
+      metadata: {
+        ...existingMeta,
+        file_lifecycle_status: nextStatus,
+        settled_date: rawAction === 'settle' ? sanitized.settled_date : '',
+        settlement_ref: rawAction === 'settle' ? sanitized.settlement_ref : '',
+        settled_by: rawAction === 'settle' ? actorLabel : '',
+        lifecycle_history: nextHistory,
+      },
+      updated_at: nowIso,
+    });
+
+    let cloudSaved = false;
+    let cloudError: string | undefined;
+    if (isValidPbRecordIdServer(recordId)) {
+      const pbRes = await pbWriteFtbWithFieldPruning(
+        'PATCH',
+        `/api/collections/${FTB_PB_COLLECTION}/records/${encodeURIComponent(recordId)}`,
+        verified.bearerToken,
+        suToken,
+        buildServerFtbPbPayload(updatedRecord)
+      );
+      if (pbRes.ok) {
+        cloudSaved = true;
+        if (pbRes.data?.id) {
+          updatedRecord = normalizeServerFtbRecord({
+            ...updatedRecord,
+            ...pbRes.data,
+            file_lifecycle_status: nextStatus,
+            settled_date: updatedRecord.settled_date,
+            settlement_ref: updatedRecord.settlement_ref,
+            settled_by: updatedRecord.settled_by,
+            metadata: {
+              ...parseServerFtbMeta(pbRes.data?.metadata),
+              ...updatedRecord.metadata,
+            },
+            id: String(pbRes.data.id),
+          });
+        }
+      } else {
+        cloudError = formatServerFtbPbError(
+          pbRes,
+          'Failed to sync Finance Trust settlement status to ftb_mortgages.'
+        );
+      }
+    }
+
+    if (existingIdx >= 0) {
+      currentList[existingIdx] = updatedRecord;
+    } else {
+      currentList.unshift(updatedRecord);
+    }
+    (db as any).ftb_mortgages = currentList;
+    const auditLogs: any[] = Array.isArray((db as any).audit_logs) ? (db as any).audit_logs : [];
+    auditLogs.unshift({
+      id: createLifecycleEventId(),
+      collection: FTB_PB_COLLECTION,
+      record_id: updatedRecord.id,
+      borrower_name: updatedRecord.borrower_name,
+      prn: updatedRecord.prn,
+      action: rawAction === 'settle' ? 'FTB_MORTGAGE_MARKED_SETTLED' : 'FTB_MORTGAGE_REOPENED_ACTIVE',
+      performed_by: actorLabel,
+      user_id: verified.id || null,
+      user_email: verified.email || null,
+      user_role: verified.roleTitle || verified.role,
+      branch: updatedRecord.firm_branch_station || verified.branchName,
+      changes: newEvent,
+      created_at: nowIso,
+    });
+    (db as any).audit_logs = auditLogs.slice(0, 2000);
+    writeDatabase(db);
+    lastPbFtbMortgagesSyncAt = Date.now();
+    lastPbFtbWatermark = '';
+
+    if (effectiveToken && !knownMissingPbCollections.has('audit_logs')) {
+      const auditRes = await pbRequest('/api/collections/audit_logs/records', {
+        method: 'POST',
+        token: effectiveToken,
+        body: {
+          case_id: null,
+          case_number: updatedRecord.prn || updatedRecord.id,
+          action: rawAction === 'settle' ? 'FTB_MORTGAGE_MARKED_SETTLED' : 'FTB_MORTGAGE_REOPENED_ACTIVE',
+          performed_by: actorLabel,
+          user_id: verified.id || null,
+          user_email: verified.email || null,
+          user_role: verified.roleTitle || verified.role,
+          branch: updatedRecord.firm_branch_station || verified.branchName,
+          changes: newEvent,
+        },
+      }).catch(() => null);
+      if (
+        auditRes &&
+        (auditRes.status === 404 ||
+          String(auditRes.error || '').toLowerCase().includes('missing collection context'))
+      ) {
+        knownMissingPbCollections.add('audit_logs');
+      }
+    }
+
+    return res.json({
+      success: true,
+      data: updatedRecord,
+      cloudSaved,
+      cloudError,
+      event: newEvent,
+      collection: FTB_PB_COLLECTION,
+      message:
+        rawAction === 'settle'
+          ? 'Finance Trust Bank mortgage file marked as Settled.'
+          : 'Finance Trust Bank mortgage file reopened to Active.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Unable to update lifecycle status.' });
   }
 });
 
@@ -8058,11 +8409,17 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     grandTotal,
     amountPaid
   );
+  const lifecycle = extractMortgageLifecycleState({ ...raw, metadata: meta });
   const { statutory_disbursements: _ignoredStat, ...restRaw } = raw || {};
   const { statutory_disbursements: _ignoredMetaStat, ...cleanMeta } = meta;
   const normalizedMeta: Record<string, any> = {
     ...cleanMeta,
     due_balance: dueBalance,
+    file_lifecycle_status: lifecycle.file_lifecycle_status,
+    settled_date: lifecycle.settled_date,
+    settlement_ref: lifecycle.settlement_ref,
+    settled_by: lifecycle.settled_by,
+    ...(lifecycle.lifecycle_history.length > 0 ? { lifecycle_history: lifecycle.lifecycle_history } : {}),
     ...(paymentHistory.length > 0 ? { payment_history: paymentHistory } : {}),
   };
 
@@ -8100,6 +8457,10 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     amount_paid: amountPaid,
     due_balance: dueBalance,
     status_of_payment: statusOfPayment,
+    file_lifecycle_status: lifecycle.file_lifecycle_status,
+    settled_date: lifecycle.settled_date,
+    settlement_ref: lifecycle.settlement_ref,
+    settled_by: lifecycle.settled_by,
     prn_status: resolveServerEffectivePrnStatus(
       prn,
       raw?.prn_status ||
@@ -8180,6 +8541,10 @@ function buildServerOpbPbPayload(record: Record<string, any>): Record<string, an
     amount_paid: norm.amount_paid,
     due_balance: norm.due_balance,
     status_of_payment: norm.status_of_payment,
+    file_lifecycle_status: normalizeMortgageLifecycleStatus(norm.file_lifecycle_status),
+    settled_date: norm.settled_date || '',
+    settlement_ref: norm.settlement_ref || '',
+    settled_by: norm.settled_by || '',
     prn_status: norm.prn_status || '',
     date_of_payment: norm.date_of_payment,
     date_of_return: norm.date_of_return,
@@ -8194,6 +8559,10 @@ function buildServerOpbPbPayload(record: Record<string, any>): Record<string, an
     norm.grand_total,
     norm.amount_paid
   );
+  const lifecycleState = extractMortgageLifecycleState({
+    ...norm,
+    metadata: { ...cleanMeta, ...(norm.metadata || {}) },
+  });
 
   return {
     ...structuredFields,
@@ -8201,6 +8570,7 @@ function buildServerOpbPbPayload(record: Record<string, any>): Record<string, an
       ...cleanMeta,
       ...structuredFields,
       payment_history: normalizedHistory,
+      lifecycle_history: lifecycleState.lifecycle_history,
     },
   };
 }
@@ -8292,6 +8662,16 @@ const OPB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
   { name: 'grand_total', type: 'number', required: false },
   { name: 'amount_paid', type: 'number', required: false },
   { name: 'due_balance', type: 'number', required: false },
+  {
+    name: 'file_lifecycle_status',
+    type: 'select',
+    required: false,
+    maxSelect: 1,
+    values: ['active', 'settled'],
+  },
+  { name: 'settled_date', type: 'text', required: false },
+  { name: 'settlement_ref', type: 'text', required: false },
+  { name: 'settled_by', type: 'text', required: false },
   {
     name: 'status_of_payment',
     type: 'select',
@@ -8517,10 +8897,11 @@ function formatServerOpbPbError(
 }
 
 const SERVER_OPB_LIST_FIELDS =
-  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,type_of_mortgage,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,due_balance,status_of_payment,prn_status,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
+  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,type_of_mortgage,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,due_balance,status_of_payment,file_lifecycle_status,settled_date,settlement_ref,settled_by,prn_status,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
 
 let isOpbBgSyncInFlight = false;
 let lastPbOpbWatermark = '';
+let opbLifecycleSchemaEnsured = false;
 
 async function syncServerOpbFromPb(
   bearerToken: string,
@@ -8559,6 +8940,15 @@ async function syncServerOpbFromPb(
   }
 
   lastPbOpbMortgagesSyncAt = Date.now();
+  const latestDb = readDatabase();
+  const existingById = new Map<string, any>();
+  const existingList: any[] = Array.isArray((latestDb as any).opb_mortgages)
+    ? (latestDb as any).opb_mortgages
+    : [];
+  existingList.forEach((item) => {
+    if (item?.id) existingById.set(String(item.id), item);
+  });
+
   const byId = new Map<string, any>();
   let latestUpdated = '';
   let latestId = '';
@@ -8568,14 +8958,25 @@ async function syncServerOpbFromPb(
       latestUpdated = upd;
       latestId = String(row?.id || '');
     }
-    const norm = normalizeServerOpbRecord(row);
+    const prev = existingById.get(String(row?.id || ''));
+    const hasPbLifecycleColumn = row && Object.prototype.hasOwnProperty.call(row, 'file_lifecycle_status');
+    const mergedRow =
+      !hasPbLifecycleColumn && prev
+        ? {
+            ...row,
+            file_lifecycle_status: prev.file_lifecycle_status,
+            settled_date: prev.settled_date,
+            settlement_ref: prev.settlement_ref,
+            settled_by: prev.settled_by,
+          }
+        : row;
+    const norm = normalizeServerOpbRecord(mergedRow);
     if (norm.id) byId.set(norm.id, norm);
   });
   const reconciled = Array.from(byId.values());
   lastPbOpbWatermark = `${reconciled.length}:${latestId}:${latestUpdated}`;
 
   // Reconcile strictly against PocketBase (pruning deleted IDs, including when 0 records remain)
-  const latestDb = readDatabase();
   (latestDb as any).opb_mortgages = reconciled;
   writeDatabase(latestDb);
   return { items: reconciled, pbSynced: true };
@@ -8711,11 +9112,35 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
           rec.property_description,
           rec.status_of_payment,
           rec.prn_status || rec.PRN_Status || rec.payment_status_prn,
+          rec.settlement_ref,
+          rec.settled_by,
           rec.month_sheet,
           rec.record_year,
           rec.comments,
         ].some((v) => String(v || '').toLowerCase().includes(q))
       );
+    }
+
+    let activeCount = 0;
+    let settledCount = 0;
+    let activeTotalLoan = 0;
+    let settledTotalLoan = 0;
+    filtered.forEach((rec) => {
+      const loan = Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0;
+      if (normalizeMortgageLifecycleStatus(rec.file_lifecycle_status) === 'settled') {
+        settledCount += 1;
+        settledTotalLoan += loan;
+      } else {
+        activeCount += 1;
+        activeTotalLoan += loan;
+      }
+    });
+
+    const lifecycleFilter = req.query.lifecycle
+      ? normalizeMortgageLifecycleFilter(req.query.lifecycle, 'all')
+      : 'all';
+    if (lifecycleFilter !== 'all') {
+      filtered = filtered.filter((rec) => matchesMortgageLifecycleFilter(rec, lifecycleFilter));
     }
 
     filtered.sort((a: any, b: any) =>
@@ -8746,6 +9171,10 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
         summary: {
           totalCount: filtered.length,
           totalLoan,
+          activeCount,
+          settledCount,
+          activeTotalLoan,
+          settledTotalLoan,
           availableYears,
           availableMkOffices,
           availableBankBranches,
@@ -8762,6 +9191,10 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
       summary: {
         totalCount: filtered.length,
         totalLoan,
+        activeCount,
+        settledCount,
+        activeTotalLoan,
+        settledTotalLoan,
         availableYears,
         availableMkOffices,
         availableBankBranches,
@@ -9031,9 +9464,21 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
         };
       }
     }
+    // Keep settlement lifecycle strictly decoupled from normal record/payment edits
+    delete updates.file_lifecycle_status;
+    delete updates.settled_date;
+    delete updates.settlement_ref;
+    delete updates.settled_by;
+    const incomingOpbMeta = { ...parseServerOpbMeta(updates.metadata) };
+    delete incomingOpbMeta.file_lifecycle_status;
+    delete incomingOpbMeta.settled_date;
+    delete incomingOpbMeta.settlement_ref;
+    delete incomingOpbMeta.settled_by;
+    delete incomingOpbMeta.lifecycle_history;
+
     const mergedOpbMeta = {
       ...parseServerOpbMeta(existing?.metadata),
-      ...parseServerOpbMeta(updates.metadata),
+      ...incomingOpbMeta,
     };
     const updatedMerged = normalizeServerOpbRecord({
       ...existing,
@@ -9092,6 +9537,221 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/opb-mortgages/:id/lifecycle', async (req: Request, res: Response) => {
+  try {
+    const recordId = String(req.params.id || '').trim();
+    if (!recordId) {
+      return res.status(400).json({ success: false, error: 'Missing mortgage record ID.' });
+    }
+    const db = readDatabase();
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+
+    const rawAction = String(req.body?.action || '').trim().toLowerCase();
+    if (rawAction !== 'settle' && rawAction !== 'reopen') {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid lifecycle action. Expected "settle" or "reopen".',
+      });
+    }
+    if (rawAction === 'settle' && !verified.canMarkMortgageSettled) {
+      return res.status(403).json({
+        success: false,
+        error:
+          'Permission Denied: You are not authorized to mark Opportunity Bank mortgage files as Settled.',
+      });
+    }
+    if (rawAction === 'reopen' && !verified.canReopenSettledMortgage) {
+      return res.status(403).json({
+        success: false,
+        error:
+          'Permission Denied: Only Approvers, Managing Partner, or Super Admin can reopen a Settled mortgage file.',
+      });
+    }
+
+    const suToken = await getPbSuperuserToken();
+    const effectiveToken = verified.bearerToken || suToken || '';
+    if (suToken && !opbLifecycleSchemaEnsured) {
+      opbLifecycleSchemaEnsured = true;
+      await bootstrapOpbMortgagesCollection(suToken).catch(() => null);
+    }
+
+    // Fetch latest authoritative record (with full metadata/payment_history) from PocketBase first
+    let baseRecord: Record<string, any> | null = null;
+    if (effectiveToken && isValidPbRecordIdServer(recordId)) {
+      let pbFetch = await pbRequest<any>(
+        `/api/collections/${encodeURIComponent(OPB_PB_COLLECTION)}/records/${encodeURIComponent(recordId)}`,
+        { token: effectiveToken }
+      );
+      if (!pbFetch.ok && pbFetch.status !== 404 && suToken && effectiveToken !== suToken) {
+        pbFetch = await pbRequest<any>(
+          `/api/collections/${encodeURIComponent(OPB_PB_COLLECTION)}/records/${encodeURIComponent(recordId)}`,
+          { token: suToken }
+        );
+      }
+      if (pbFetch.status === 404) {
+        return res.status(404).json({ success: false, error: 'Opportunity Bank mortgage record not found.' });
+      }
+      if (pbFetch.ok && pbFetch.data) {
+        baseRecord = normalizeServerOpbRecord(pbFetch.data);
+      }
+    }
+
+    const currentList: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
+    const existingIdx = currentList.findIndex((m) => String(m?.id) === recordId);
+    if (!baseRecord && existingIdx >= 0) {
+      baseRecord = normalizeServerOpbRecord(currentList[existingIdx]);
+    }
+    if (!baseRecord) {
+      return res.status(404).json({ success: false, error: 'Opportunity Bank mortgage record not found.' });
+    }
+
+    const sanitized = sanitizeSettlementPayload(req.body || {});
+    const nowIso = new Date().toISOString();
+    const actorLabel = verified.name || verified.email || 'Authorized Staff';
+    const prevLifecycle = extractMortgageLifecycleState(baseRecord);
+    const nextStatus: MortgageFileLifecycleStatus = rawAction === 'settle' ? 'settled' : 'active';
+
+    const newEvent: MortgageLifecycleEvent = {
+      id: createLifecycleEventId(),
+      action: rawAction,
+      from_status: prevLifecycle.file_lifecycle_status,
+      to_status: nextStatus,
+      date: rawAction === 'settle' ? sanitized.settled_date : nowIso.slice(0, 10),
+      settlement_ref: rawAction === 'settle' ? sanitized.settlement_ref : prevLifecycle.settlement_ref || '',
+      actor_name: actorLabel,
+      actor_email: verified.email || '',
+      actor_role: verified.roleTitle || verified.role || '',
+      reason: sanitized.reason || undefined,
+      due_balance_at_action: computeDueBalance(baseRecord.grand_total, baseRecord.amount_paid),
+      recorded_at: nowIso,
+    };
+
+    const nextHistory = [...prevLifecycle.lifecycle_history, newEvent];
+    const existingMeta = parseServerOpbMeta(baseRecord.metadata);
+    let updatedRecord = normalizeServerOpbRecord({
+      ...baseRecord,
+      file_lifecycle_status: nextStatus,
+      settled_date: rawAction === 'settle' ? sanitized.settled_date : '',
+      settlement_ref: rawAction === 'settle' ? sanitized.settlement_ref : '',
+      settled_by: rawAction === 'settle' ? actorLabel : '',
+      metadata: {
+        ...existingMeta,
+        file_lifecycle_status: nextStatus,
+        settled_date: rawAction === 'settle' ? sanitized.settled_date : '',
+        settlement_ref: rawAction === 'settle' ? sanitized.settlement_ref : '',
+        settled_by: rawAction === 'settle' ? actorLabel : '',
+        lifecycle_history: nextHistory,
+      },
+      updated_at: nowIso,
+    });
+
+    let cloudSaved = false;
+    let cloudError: string | undefined;
+    if (isValidPbRecordIdServer(recordId)) {
+      const pbRes = await pbWriteOpbWithFieldPruning(
+        'PATCH',
+        `/api/collections/${OPB_PB_COLLECTION}/records/${encodeURIComponent(recordId)}`,
+        verified.bearerToken,
+        suToken,
+        buildServerOpbPbPayload(updatedRecord)
+      );
+      if (pbRes.ok) {
+        cloudSaved = true;
+        if (pbRes.data?.id) {
+          updatedRecord = normalizeServerOpbRecord({
+            ...updatedRecord,
+            ...pbRes.data,
+            file_lifecycle_status: nextStatus,
+            settled_date: updatedRecord.settled_date,
+            settlement_ref: updatedRecord.settlement_ref,
+            settled_by: updatedRecord.settled_by,
+            metadata: {
+              ...parseServerOpbMeta(pbRes.data?.metadata),
+              ...updatedRecord.metadata,
+            },
+            id: String(pbRes.data.id),
+          });
+        }
+      } else {
+        cloudError = formatServerOpbPbError(
+          pbRes,
+          'Failed to sync Opportunity Bank settlement status to opb_mortgages.'
+        );
+      }
+    }
+
+    if (existingIdx >= 0) {
+      currentList[existingIdx] = updatedRecord;
+    } else {
+      currentList.unshift(updatedRecord);
+    }
+    (db as any).opb_mortgages = currentList;
+    const auditLogs: any[] = Array.isArray((db as any).audit_logs) ? (db as any).audit_logs : [];
+    auditLogs.unshift({
+      id: createLifecycleEventId(),
+      collection: OPB_PB_COLLECTION,
+      record_id: updatedRecord.id,
+      borrower_name: updatedRecord.borrower_name,
+      prn: updatedRecord.prn,
+      action: rawAction === 'settle' ? 'OPB_MORTGAGE_MARKED_SETTLED' : 'OPB_MORTGAGE_REOPENED_ACTIVE',
+      performed_by: actorLabel,
+      user_id: verified.id || null,
+      user_email: verified.email || null,
+      user_role: verified.roleTitle || verified.role,
+      branch: updatedRecord.firm_branch_station || verified.branchName,
+      changes: newEvent,
+      created_at: nowIso,
+    });
+    (db as any).audit_logs = auditLogs.slice(0, 2000);
+    writeDatabase(db);
+    lastPbOpbMortgagesSyncAt = Date.now();
+    lastPbOpbWatermark = '';
+
+    if (effectiveToken && !knownMissingPbCollections.has('audit_logs')) {
+      const auditRes = await pbRequest('/api/collections/audit_logs/records', {
+        method: 'POST',
+        token: effectiveToken,
+        body: {
+          case_id: null,
+          case_number: updatedRecord.prn || updatedRecord.id,
+          action: rawAction === 'settle' ? 'OPB_MORTGAGE_MARKED_SETTLED' : 'OPB_MORTGAGE_REOPENED_ACTIVE',
+          performed_by: actorLabel,
+          user_id: verified.id || null,
+          user_email: verified.email || null,
+          user_role: verified.roleTitle || verified.role,
+          branch: updatedRecord.firm_branch_station || verified.branchName,
+          changes: newEvent,
+        },
+      }).catch(() => null);
+      if (
+        auditRes &&
+        (auditRes.status === 404 ||
+          String(auditRes.error || '').toLowerCase().includes('missing collection context'))
+      ) {
+        knownMissingPbCollections.add('audit_logs');
+      }
+    }
+
+    return res.json({
+      success: true,
+      data: updatedRecord,
+      cloudSaved,
+      cloudError,
+      event: newEvent,
+      collection: OPB_PB_COLLECTION,
+      message:
+        rawAction === 'settle'
+          ? 'Opportunity Bank mortgage file marked as Settled.'
+          : 'Opportunity Bank mortgage file reopened to Active.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Unable to update lifecycle status.' });
   }
 });
 
